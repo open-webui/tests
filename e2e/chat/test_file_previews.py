@@ -339,11 +339,13 @@ def retrieved_in_pieces(admin, preserve):
     """Every file sent as its three closest pieces until switched to Using Entire Document.
 
     Since 98f7a6146 a file under the Full Text Threshold goes whole and its dialog shows no switch,
-    and Top K defaults to 10, more pieces than the long report has.
+    and Top K defaults to 10, more pieces than the long report has. No Max Upload Count, as the
+    mode switch test attaches two files.
     """
     preserve(RETRIEVAL_CONFIG)
+    pieces = {"RAG_FULL_TEXT_THRESHOLD": 0, "TOP_K": 3, "FILE_MAX_COUNT": ""}
     with admin.client() as client:
-        saved = client.post(RETRIEVAL_CONFIG[1], json={"RAG_FULL_TEXT_THRESHOLD": 0, "TOP_K": 3})
+        saved = client.post(RETRIEVAL_CONFIG[1], json=pieces)
     assert saved.status_code == 200, saved.text
 
 

@@ -149,7 +149,7 @@ def preserve(request: pytest.FixtureRequest) -> Generator[Callable[..., None], N
     A setting is a name from `SETTINGS` or a `(read endpoint, write endpoint)` pair. Pass
     `on=` an instance from `instance_with` to preserve its settings instead of the shared one's.
     """
-    snapshots: list[tuple[LaunchedInstance, str, dict]] = []
+    snapshots: list[tuple[LaunchedInstance, str, str, dict]] = []
 
     def snapshot(*settings: str | tuple[str, str], on: LaunchedInstance | None = None) -> None:
         # the shared instance only boots when a test preserves its settings
@@ -159,18 +159,47 @@ def preserve(request: pytest.FixtureRequest) -> Generator[Callable[..., None], N
                 read_path, write_path = SETTINGS[setting] if isinstance(setting, str) else setting
                 current = client.get(read_path)
                 current.raise_for_status()
-                snapshots.append((target, write_path, current.json()))
+                snapshots.append((target, read_path, write_path, current.json()))
 
     yield snapshot
     failures = []
-    for target, write_path, value in reversed(snapshots):
+    for target, read_path, write_path, value in reversed(snapshots):
         # a new connection: one kept from the snapshot can be closed by the server's keep-alive
         # timeout just as the restore goes out on it
         with target.client() as client:
             restored = client.post(write_path, json=value)
-        if restored.status_code != 200:
-            failures.append(f"restoring {write_path} failed: {restored.text}")
+            if restored.status_code != 200:
+                failures.append(f"restoring {write_path} failed: {restored.text}")
+                continue
+            failures += _clear_unset_values(client, read_path, write_path, value)
     assert not failures, failures
+
+
+def _clear_unset_values(client, read_path: str, write_path: str, value: dict) -> list[str]:
+    """Clear a number or text the test set where the snapshot had nothing, which a restore skips.
+
+    An update endpoint that writes only the values it is sent skips a None (the retrieval
+    config's Max Upload Count), so a limit a test set would outlive it; an empty value clears it,
+    as the admin page's empty field does.
+    """
+    if not isinstance(value, dict):
+        return []
+    left = client.get(read_path)
+    if left.status_code != 200:
+        return [f"reading {read_path} after the restore failed: {left.text}"]
+    stuck = [
+        key
+        for key, was in value.items()
+        if was is None and type(left.json().get(key)) in (int, str)
+    ]
+    if not stuck:
+        return []
+    cleared = client.post(write_path, json={key: "" for key in stuck})
+    after = client.get(read_path).json()
+    still = {key: after.get(key) for key in stuck if after.get(key) is not None}
+    if cleared.status_code != 200 or still:
+        return [f"{write_path} kept {still or stuck} the test set: {cleared.text}"]
+    return []
 
 
 @pytest.fixture
