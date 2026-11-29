@@ -11,6 +11,9 @@ errors as notifications.
 Discriminates: passes on dev ebc6add67; the error test fails on a build whose reply hides its
 error and the regenerate test on a build whose Regenerate ignores a failed reply.
 
+Since open-webui/open-webui#35141 (f725d5c75) the error reads "The connection to the model closed
+before the reply finished."
+
 open-webui/open-webui#34814: Continue Response on the dropped reply streamed a whole answer but kept
 the drop error under it. The continue test fails on dev c1f3b6fd1 (the error box stays under the
 continued answer) and passes with the fix; integration/chat/test_stream_error_close.py pins the
@@ -42,7 +45,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 PROMPT = "tell me the story of the lighthouse"
 RECEIVED = "part-0 part-1 part-2"
 NEVER_SENT = "part-3"
-DROP_ERROR = re.compile("payload is not completed", re.IGNORECASE)
+DROP_ERROR = re.compile("connection to the model closed before the reply finished", re.IGNORECASE)
 
 
 @pytest.fixture
@@ -56,6 +59,8 @@ def dropped_reply(chat_for, make_user, upstream):
     send(chat, PROMPT)
     expect(last_reply(chat)).to_contain_text("part-2")
     expect(stop_button(chat)).to_be_hidden()
+    # The checks that the error clears need it shown first.
+    expect(last_reply(chat)).to_contain_text(DROP_ERROR)
     return chat
 
 
