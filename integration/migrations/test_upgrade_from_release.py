@@ -11,7 +11,11 @@ changed from their defaults, a default model among them, and skills, one of them
 fifth account deleted since (`test_skill_history_upgrade.py` reads those). Its manifest records
 what was made and for whom. The checkout boots on a copy of it (`harness.upgraded_release`),
 running every migration since that release, and each account signs in with its old password
-and finds its data intact, while access grants still apply to the right accounts. The Postgres
+and finds its data intact, while access grants still apply to the right accounts. A second
+tool and filter were saved with plain def methods, which since dev 2a01914ff (#35240) must be
+async def: each is switched off when it first loads, the load says why, and it comes back on,
+with its readers, global switch and valves, once its code is async (those two tests fail on its
+parent, which loads plain def code). The Postgres
 data sets restore a `pg_dump` into an embedded server first. `scripts/seed_upgrade_data.py`
 regenerates the data sets; the browser twin, `e2e/migrations/test_upgrade_from_release.py`,
 opens the same data in the app.
@@ -298,6 +302,67 @@ def test_the_function_stays_active_global_and_keeps_its_valves(upgraded):
     assert valves == function["valves"]
     spec = upgraded.get("admin", f"/api/v1/functions/id/{function['id']}/valves/spec")
     assert spec.status_code == 200, f"the function no longer loads: {spec.text}"
+    assert "suffix" in spec.json()["properties"]
+
+
+def _switched_off_on_load_and_back_on_once_async(upgraded: Upgraded, kind: str, plugin: dict):
+    """Load the plain def plugin, then save it async and switch it on; returns the stored rows."""
+    path = f"/api/v1/{kind}/id/{plugin['id']}"
+    stored = upgraded.get("admin", path)
+    assert stored.status_code == 200, stored.text
+    stored = stored.json()
+    first_load = upgraded.get("admin", f"{path}/valves/spec")
+    after_load = upgraded.get("admin", path).json()
+
+    method = plugin["method"]
+    detail = str(first_load.json().get("detail"))
+    assert first_load.status_code == 400 and "async def" in detail and method in detail, (
+        f"loading the plain def {kind} did not say why it failed: {first_load.text}"
+    )
+    assert after_load["is_active"] is False, f"the plain def {kind} stayed switched on"
+
+    plain = f"    def {method}("
+    assert plain in stored["content"], f"the stored {kind} has no plain def {method}"
+    form = {
+        "id": stored["id"],
+        "name": stored["name"],
+        "content": stored["content"].replace(plain, f"    async def {method}("),
+        "meta": stored["meta"],
+    }
+    with upgraded.client("admin") as client:
+        updated = client.post(f"{path}/update", json=form)
+        assert updated.status_code == 200, f"the async {kind} was refused: {updated.text}"
+        switched = client.post(f"{path}/toggle")
+        assert switched.status_code == 200, switched.text
+    after_switch = upgraded.get("admin", path).json()
+    assert after_switch["is_active"] is True, f"the async {kind} did not switch back on"
+    return after_switch
+
+
+def test_the_plain_def_tool_is_switched_off_on_load_and_back_on_for_its_readers_once_async(
+    upgraded,
+):
+    tool = upgraded.manifest["plain_tool"]
+    _switched_off_on_load_and_back_on_once_async(upgraded, "tools", tool)
+
+    spec = upgraded.get("admin", f"/api/v1/tools/id/{tool['id']}/valves/spec")
+    assert spec.status_code == 200, f"the async tool does not load: {spec.text}"
+    assert "units" in spec.json()["properties"]
+    for who in tool["readers"]:
+        listed = upgraded.get(who, "/api/v1/tools/").json()
+        assert tool["id"] in {item["id"] for item in listed}, f"{who} lost the tool"
+    assert tool["id"] not in {item["id"] for item in upgraded.get("carol", "/api/v1/tools/").json()}
+
+
+def test_the_plain_def_function_is_switched_off_on_load_and_back_on_global_once_async(upgraded):
+    function = upgraded.manifest["plain_function"]
+    stored = _switched_off_on_load_and_back_on_once_async(upgraded, "functions", function)
+
+    assert stored["is_global"] is True, "the function switched back on is no longer global"
+    path = f"/api/v1/functions/id/{function['id']}"
+    assert upgraded.get("admin", f"{path}/valves").json() == function["valves"]
+    spec = upgraded.get("admin", f"{path}/valves/spec")
+    assert spec.status_code == 200, f"the async function does not load: {spec.text}"
     assert "suffix" in spec.json()["properties"]
 
 

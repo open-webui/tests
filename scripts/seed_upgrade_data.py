@@ -81,7 +81,7 @@ class Tools:
     def __init__(self):
         self.valves = self.Valves()
 
-    def get_weather(self, city: str) -> str:
+    async def get_weather(self, city: str) -> str:
         """Report the weather in a city."""
         return f"Sunny in {city}"
 '''
@@ -100,9 +100,13 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         return body
 '''
+
+# the same two as a user wrote them before tool methods and function hooks had to be async def
+PLAIN_TOOL_SOURCE = TOOL_SOURCE.replace("async def get_weather", "def get_weather")
+PLAIN_FUNCTION_SOURCE = FUNCTION_SOURCE.replace("async def inlet", "def inlet")
 
 AUTOMATION_ZONE = "Asia/Tokyo"
 # what the digest automation is run with, in order, before the upgrade
@@ -409,39 +413,46 @@ class Seeder:
                 ),
                 "creating the shared prompt",
             )
-            _ensure(
-                client.post(
-                    "/api/v1/tools/create",
-                    json={
-                        "id": "weather_tool",
-                        "name": "Weather",
-                        "content": TOOL_SOURCE,
-                        "meta": {"description": "Weather lookups"},
-                        "access_grants": [group_reads],
-                    },
-                ),
-                "creating the tool",
-            )
-            _ensure(
-                client.post(
-                    "/api/v1/functions/create",
-                    json={
-                        "id": "shout_filter",
-                        "name": "Shout filter",
-                        "content": FUNCTION_SOURCE,
-                        "meta": {"description": "Adds emphasis"},
-                    },
-                ),
-                "creating the function",
-            )
-            _ensure(client.post("/api/v1/functions/id/shout_filter/toggle"), "activating it")
-            _ensure(client.post("/api/v1/functions/id/shout_filter/toggle/global"), "globalising")
-            _ensure(
-                client.post(
-                    "/api/v1/functions/id/shout_filter/valves/update", json={"suffix": "!!!"}
-                ),
-                "setting the function's valves",
-            )
+            for tool_id, name, content in (
+                ("weather_tool", "Weather", TOOL_SOURCE),
+                ("plain_weather_tool", "Plain weather", PLAIN_TOOL_SOURCE),
+            ):
+                _ensure(
+                    client.post(
+                        "/api/v1/tools/create",
+                        json={
+                            "id": tool_id,
+                            "name": name,
+                            "content": content,
+                            "meta": {"description": "Weather lookups"},
+                            "access_grants": [group_reads],
+                        },
+                    ),
+                    f"creating the tool {tool_id}",
+                )
+            for function_id, name, content in (
+                ("shout_filter", "Shout filter", FUNCTION_SOURCE),
+                ("plain_shout_filter", "Plain shout filter", PLAIN_FUNCTION_SOURCE),
+            ):
+                _ensure(
+                    client.post(
+                        "/api/v1/functions/create",
+                        json={
+                            "id": function_id,
+                            "name": name,
+                            "content": content,
+                            "meta": {"description": "Adds emphasis"},
+                        },
+                    ),
+                    f"creating the function {function_id}",
+                )
+                path = f"/api/v1/functions/id/{function_id}"
+                _ensure(client.post(f"{path}/toggle"), f"activating {function_id}")
+                _ensure(client.post(f"{path}/toggle/global"), f"globalising {function_id}")
+                _ensure(
+                    client.post(f"{path}/valves/update", json={"suffix": "!!!"}),
+                    f"setting the valves of {function_id}",
+                )
             _ensure(
                 client.post(
                     "/api/v1/models/create",
@@ -491,6 +502,18 @@ class Seeder:
         self.manifest["function"] = {
             "id": "shout_filter",
             "name": "Shout filter",
+            "valves": {"suffix": "!!!"},
+        }
+        self.manifest["plain_tool"] = {
+            "id": "plain_weather_tool",
+            "name": "Plain weather",
+            "method": "get_weather",
+            "readers": ["alice", "bob"],
+        }
+        self.manifest["plain_function"] = {
+            "id": "plain_shout_filter",
+            "name": "Plain shout filter",
+            "method": "inlet",
             "valves": {"suffix": "!!!"},
         }
         self.manifest["model"] = {
