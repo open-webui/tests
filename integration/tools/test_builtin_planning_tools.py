@@ -28,7 +28,7 @@ it left.
 
 Bug (dev affe67b7d, from 00bc5c3dc): the schema marks the action's `type` optional, but an
 action without it is refused with a raw validation error
-(`test_a_prompt_automation_written_as_the_model_is_shown_is_accepted`, issue pending). Bug (same
+(`test_a_prompt_automation_written_as_the_model_is_shown_is_accepted`, open-webui#35379). Bug (same
 commit): switching an existing automation to continue this chat sends the next run to a new
 chat, as saving keeps the old, empty ongoing chat
 (`test_the_model_changes_only_what_it_names_in_an_update`, issue pending).
