@@ -20,8 +20,8 @@ import uuid
 import httpx
 import pytest
 
+from harness import automations
 from harness.actors import Actor
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -31,9 +31,9 @@ DAILY = "RRULE:FREQ=DAILY"
 
 def _form(**changes) -> dict:
     return {
-        "name": f"digest {uuid.uuid4().hex[:8]}",
-        "is_active": False,
-        "data": {"prompt": "summarise the day", "model_id": MOCK_MODEL_ID, "rrule": DAILY},
+        **automations.form(
+            "summarise the day", name=f"digest {uuid.uuid4().hex[:8]}", is_active=False, rrule=DAILY
+        ),
         **changes,
     }
 
@@ -179,9 +179,8 @@ def _channel_for(admin: Actor, account: Actor, permissions: tuple[str, ...]) -> 
 
 
 def _posting_to(channel_id: str) -> dict:
-    form = _form()
-    form["data"]["target"] = {"type": "channel", "channel_id": channel_id}
-    return form
+    target = {"type": "channel", "channel_id": channel_id}
+    return _form(data=automations.data("summarise the day", rrule=DAILY, target=target))
 
 
 @pytest.mark.parametrize("permissions", [(), ("read",)], ids=["no grant", "read grant"])
@@ -214,4 +213,4 @@ def test_an_automation_posts_into_a_channel_the_user_may_write(
         created = client.post("/api/v1/automations/create", json=_posting_to(channel_id))
 
     assert created.status_code == OK, created.text
-    assert created.json()["data"]["target"]["channel_id"] == channel_id
+    assert automations.action_of(created.json())["target"]["channel_id"] == channel_id
