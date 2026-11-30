@@ -967,7 +967,9 @@ def test_an_open_terminal_only_appends(
 
     requests = chat.requests()
     assert {"run_command", "write_file", "read_file"} <= offered_tools(requests[0])
-    assert "You have access to a computer" in requests[0]["messages"][0]["content"]
+    assert open_terminal.system_prompt() in requests[0]["messages"][0]["content"], (
+        "the model was not sent the terminal's system prompt"
+    )
     assert tool_results(requests[-1]).count("06:40 from pier 7") >= 2, tool_results(requests[-1])
     assert_append_only(requests, chat.generated)
 

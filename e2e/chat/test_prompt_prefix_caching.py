@@ -256,7 +256,9 @@ def test_a_chat_with_an_open_terminal_only_appends(terminal_chat, open_terminal,
     assert {"run_command", "write_file", "read_file"} <= {
         tool["function"]["name"] for tool in requests[0]["tools"]
     }
-    assert "You have access to a computer" in requests[0]["messages"][0]["content"]
+    assert open_terminal.system_prompt() in requests[0]["messages"][0]["content"], (
+        "the model was not sent the terminal's system prompt"
+    )
     assert (open_terminal.home / "ferry.txt").read_text() == "06:40 from pier 7\n"
     assert_append_only(requests)
 

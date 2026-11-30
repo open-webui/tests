@@ -130,6 +130,16 @@ class OpenTerminal:
         )
         return EventCounts(*map(int, read.stdout.split()))
 
+    def system_prompt(self) -> str:
+        """The prompt the terminal offers a model, read from its own `/system`."""
+        answer = httpx.get(
+            f"{self.base_url}/system",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            timeout=30.0,
+        )
+        assert answer.status_code == 200, f"the terminal's /system answered {answer.text}"
+        return answer.json()["prompt"]
+
     def connection(self, **fields) -> dict:
         """The terminal connection as the admin form saves it, bearer auth with its key."""
         return {
