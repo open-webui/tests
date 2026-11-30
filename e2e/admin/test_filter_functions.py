@@ -48,7 +48,7 @@ from utils.workspace_list import item_row
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 GATE_FILTER = """class Filter:
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         body["messages"][-1]["content"] += " (logged at the harbour gate)"
         return body
 """
@@ -65,7 +65,7 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         reply = body["messages"][-1]
         reply["content"] += " [{tag}]"
         for item in reply.get("output") or []:
@@ -82,7 +82,7 @@ class Filter:
     class UserValves(BaseModel):
         signature: str = Field("a guest", description="Who signs your replies")
 
-    def outlet(self, body: dict, __user__: dict) -> dict:
+    async def outlet(self, body: dict, __user__: dict) -> dict:
         signed = f" [signed by {__user__['valves'].signature}]"
         reply = body["messages"][-1]
         reply["content"] += signed
@@ -103,7 +103,7 @@ class Filter:
     def __init__(self):
         self.toggle = True
 
-    def outlet(self, body: dict, __user__: dict) -> dict:
+    async def outlet(self, body: dict, __user__: dict) -> dict:
         stamp = f" [{__user__['valves'].stamp}]"
         reply = body["messages"][-1]
         reply["content"] += stamp

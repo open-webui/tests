@@ -6,6 +6,9 @@ editing an existing pipe shows where it fails to parse and the Python error, kee
 code and leaves the pipe on, still answering with its old code. Code edited and saved without a
 mistake answers the next chat. Import from URL fetches a function's source into
 the editor, named after its file, and once saved and switched on it answers a chat.
+Since 2a01914ff (#35240) hooks must be written with async def: an edit that writes the pipe
+with a plain def is refused with an error naming it, and the stored code and switch stay as
+they were. The Filter and Event starter code each save as they are.
 
 `test_edited_code_answers_the_next_chat` failed on dev 76ad6f97c in CI with the reply left blank
 although the server answered it, and passed 3 of 3 locally: since de73bb830 the reply in a new chat
@@ -19,6 +22,9 @@ update switches the function off.
 The link import test was retargeted for d54aa9836, which renamed the menu entry to Import
 from URL: it passes on dev 76ad6f97c (3 of 3) and fails in a backend copy of it whose link import
 answers a placeholder.
+The plain def test passes on dev affe67b7d and fails in a backend copy of it whose async check
+lets every method through (the edit is saved, no error shows). The starter test is the nearby
+layer: it passes on dev affe67b7d.
 """
 
 from __future__ import annotations
@@ -39,14 +45,19 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 def clock_pipe(answer: str) -> str:
     return f"""class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "{answer}"
 """
 
 
 MISSING_COLON = """class Pipe:
-    def pipe(self, body: dict) -> str
+    async def pipe(self, body: dict) -> str
         return "never"
+"""
+
+PLAIN_DEF_PIPE = """class Pipe:
+    def pipe(self, body: dict) -> str:
+        return "High tide at ten."
 """
 
 PARSE_ERROR = re.compile(r"Cannot parse.*2:\d+")
@@ -169,3 +180,41 @@ def test_a_function_imported_from_a_link_is_saved_and_answers(page_for, editor_a
     assert toggled.value.ok, toggled.value.text()
     expect(switch).to_be_checked()
     ask_pipe(page, file_name, "when is low tide?", "Low tide at three.")
+
+
+def test_the_filter_and_event_starters_save_as_they_are(page_for, editor_admin):
+    for starter, kind in (("Filter", "filter"), ("Event", "event")):
+        name = f"Harbour {kind} {uuid.uuid4().hex[:6]}"
+        page = page_for(editor_admin, path="/admin/functions/create")
+        editor = page.get_by_role("main")
+        editor.get_by_label("Function starter").select_option(starter)
+        expect(editor.locator(".cm-content")).to_contain_text(f"class {starter}")
+        editor.get_by_role("textbox", name="Function Name").fill(name)
+        editor.get_by_role("textbox", name="Function Description").fill("the starter code")
+        editor.get_by_role("button", name="Save & Create").click()
+        confirm(page)
+        expect(page).to_have_url(re.compile(r"/admin/functions$"))
+
+        with editor_admin.client() as client:
+            stored = {
+                function["name"]: function for function in client.get("/api/v1/functions/").json()
+            }
+        assert name in stored, f"the {starter} starter was not saved: {sorted(stored)}"
+        assert stored[name]["type"] == kind, stored[name]
+
+
+def test_an_edit_with_a_plain_def_hook_is_refused_by_name_and_the_pipe_keeps_its_code(
+    page_for, admin, editor_admin
+):
+    old_source = clock_pipe("High tide at nine.")
+    with installed_function(admin, old_source) as pipe_id:
+        page = page_for(editor_admin)
+        open_editor(page, pipe_id)
+        replace_code(page, PLAIN_DEF_PIPE)
+        page.get_by_role("main").get_by_role("button", name="Save", exact=True).click()
+
+        expect(page.get_by_text(re.compile(r"async def\W+pipe$"))).to_be_visible()
+        with editor_admin.client() as client:
+            stored = client.get(f"/api/v1/functions/id/{pipe_id}").json()
+        assert stored["content"] == old_source, stored["content"]
+        expect(pipe_card(page, pipe_id).get_by_role("switch")).to_be_checked()

@@ -27,7 +27,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 
 def clock_pipe(answer: str) -> str:
-    return f'class Pipe:\n    def pipe(self, body: dict) -> str:\n        return "{answer}"\n'
+    return f'class Pipe:\n    async def pipe(self, body: dict) -> str:\n        return "{answer}"\n'
 
 
 OLD_SOURCE = clock_pipe("High tide at nine.")

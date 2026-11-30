@@ -33,7 +33,7 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         signed = f" [{self.valves.signature}]"
         reply = body["messages"][-1]
         reply["content"] += signed

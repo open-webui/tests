@@ -6,7 +6,9 @@ function calling, the default). The tool runs on the server, the model is sent i
 the reply shows the call; opening it shows what the tool returned. Import from URL fetches a
 tool's source from a URL into the editor, named after its file, and saving it stores that source.
 Source that does not parse is refused: the editor shows where it fails, stays open and stores
-nothing.
+nothing. Since 2a01914ff (#35240) tool methods must be written with async def: a tool with one
+plain def method is refused with an error naming that method only, and the starter code saves
+as it is.
 
 Discriminates: passes on dev ac00d40e3; in a backend copy, with `/api/v1/tools/create` storing
 the editor's source without its `specs` the model is never offered the tool. On dev 30f3f6a8f,
@@ -16,6 +18,8 @@ test fails.
 The link import test was retargeted for d54aa9836, which renamed the menu entry to Import
 from URL: it passes on dev 76ad6f97c (3 of 3) and fails in a backend copy of it whose link import
 answers a placeholder.
+The plain def test passes on dev affe67b7d and fails in a backend copy of it whose async check
+lets every method through (the tool is saved, no error shows).
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import re
 import uuid
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Page, expect
 
 from harness import upstream as reply
 from harness.listener import text_answer
@@ -34,7 +38,7 @@ from utils.chat_ui import conversation, expect_reply, send
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 LOCKER_TOOL = """class Tools:
-    def lookup_locker(self, number: int) -> str:
+    async def lookup_locker(self, number: int) -> str:
         \"\"\"Look up who holds a locker.
 
         :param number: the locker number
@@ -117,12 +121,12 @@ def test_a_tool_imported_from_a_link_opens_in_the_editor_and_saves_its_source(
 
     with toolsmith.client() as client:
         stored = client.get("/api/v1/tools/id/locker_desk").json()
-    assert "def lookup_locker(self, number: int) -> str:" in stored["content"]
+    assert "async def lookup_locker(self, number: int) -> str:" in stored["content"]
     assert [spec["name"] for spec in stored["specs"]] == ["lookup_locker"]
 
 
 MISSING_COLON = """class Tools:
-    def lookup_locker(self, number: int) -> str
+    async def lookup_locker(self, number: int) -> str
         return "never"
 """
 
@@ -147,3 +151,47 @@ def test_a_tool_that_does_not_parse_is_refused_with_the_error_shown(page_for, to
     with toolsmith.client() as client:
         stored = [tool["name"] for tool in client.get("/api/v1/tools/").json()]
     assert name not in stored
+
+
+HALF_ASYNC_TOOL = """class Tools:
+    async def ring_bell(self) -> str:
+        return "ding"
+
+    def lookup_locker(self, number: int) -> str:
+        return f"Locker {number} belongs to Ada."
+"""
+
+
+def save_new_tool(page: Page, name: str) -> None:
+    editor = page.get_by_role("main")
+    editor.get_by_role("textbox", name="Tool Name").fill(name)
+    editor.get_by_role("textbox", name="Tool Description").fill("who holds which locker")
+    editor.get_by_role("button", name="Save & Create").click()
+    page.get_by_role("dialog", name="Confirm your action").get_by_role(
+        "button", name="Confirm"
+    ).click()
+
+
+def test_a_plain_def_method_is_refused_by_name_and_the_starter_tool_saves(page_for, toolsmith):
+    refused_name = f"Lockers {uuid.uuid4().hex[:6]}"
+    page = page_for(toolsmith, path="/workspace/tools/create")
+    page.get_by_role("main").locator(".cm-content").click()
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.insert_text(HALF_ASYNC_TOOL)
+    save_new_tool(page, refused_name)
+
+    error = page.get_by_text(re.compile(r"async def\W+lookup_locker$"))
+    expect(error).to_be_visible()
+    assert "ring_bell" not in error.inner_text(), "the async method was named as plain def"
+    expect(page).to_have_url(re.compile(r"/workspace/tools/create$"))
+
+    starter_name = f"Starter {uuid.uuid4().hex[:6]}"
+    page.goto("/workspace/tools/create")
+    expect(page.get_by_role("main").locator(".cm-content")).to_contain_text("class Tools")
+    save_new_tool(page, starter_name)
+    expect(page).to_have_url(re.compile(r"/workspace/tools$"))
+
+    with toolsmith.client() as client:
+        stored = {tool["name"]: tool for tool in client.get("/api/v1/tools/").json()}
+    assert refused_name not in stored, "a tool with a plain def method was saved"
+    assert starter_name in stored, f"the starter tool was not saved: {sorted(stored)}"

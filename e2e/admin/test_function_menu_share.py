@@ -21,7 +21,7 @@ from utils.workspace_list import item_row
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 FILTER = """class Filter:
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         return body
 """
 

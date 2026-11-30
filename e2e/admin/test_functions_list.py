@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 SIGNATURE = "[filed by the harbour office]"
 SIGNING_FILTER = f"""class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         reply = body["messages"][-1]
         reply["content"] += " {SIGNATURE}"
         for item in reply.get("output") or []:

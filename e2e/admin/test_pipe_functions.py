@@ -36,7 +36,7 @@ from utils.workspace_list import item_row
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 ECHO_PIPE = """class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "The pier office heard: " + body["messages"][-1]["content"]
 """
 
@@ -44,10 +44,10 @@ MANIFOLD_PIPE = """class Pipe:
     def __init__(self):
         self.name = "Pier/"
 
-    def pipes(self):
+    async def pipes(self):
         return [{"id": "north", "name": "North quay"}, {"id": "south", "name": "South quay"}]
 
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "Answered by " + body["model"]
 """
 
@@ -58,7 +58,7 @@ class Pipe:
     class UserValves(BaseModel):
         name: str = Field("traveller", description="What the pier calls you")
 
-    def pipe(self, body: dict, __user__: dict) -> str:
+    async def pipe(self, body: dict, __user__: dict) -> str:
         return f"Welcome aboard, {__user__['valves'].name}."
 """
 
