@@ -195,6 +195,17 @@ def stored(client: httpx.Client, turn: ChatTurn) -> dict:
     return chat.json()["chat"]["history"]["messages"][turn.assistant_message_id]
 
 
+def failed_reply(client: httpx.Client, turn: ChatTurn) -> dict:
+    """The stored reply of a turn the agent fails, once its error is stored as well."""
+    reply = wait_for_reply(client, turn, REPLY_TIMEOUT)
+    deadline = time.monotonic() + REPLY_TIMEOUT
+    # The reply is stored as done a moment before its error.
+    while not reply.get("error") and time.monotonic() < deadline:
+        time.sleep(0.1)
+        reply = stored(client, turn)
+    return reply
+
+
 def pending_call(client: httpx.Client, turn: ChatTurn) -> dict:
     """The agent request waiting for the person, once it is stored."""
     deadline = time.monotonic() + REPLY_TIMEOUT
@@ -691,9 +702,7 @@ def test_an_agent_that_refuses_the_prompt_shows_its_error(make_user, connect):
     terminal = connect(person)
 
     with person.client() as client:
-        reply = wait_for_reply(
-            client, ask_agent(client, terminal["id"], "[refuse] no"), REPLY_TIMEOUT
-        )
+        reply = failed_reply(client, ask_agent(client, terminal["id"], "[refuse] no"))
 
     assert (reply.get("error") or {}).get("content") == REFUSAL, reply
 
@@ -703,9 +712,7 @@ def test_an_agent_that_crashes_mid_turn_ends_the_reply_with_an_error(make_user, 
     terminal = connect(person)
 
     with person.client() as client:
-        reply = wait_for_reply(
-            client, ask_agent(client, terminal["id"], "[crash] go"), REPLY_TIMEOUT
-        )
+        reply = failed_reply(client, ask_agent(client, terminal["id"], "[crash] go"))
 
     assert reply.get("error"), f"a crashed agent left no error on the reply: {reply}"
     assert "3" in reply["error"]["content"], reply["error"]
@@ -858,7 +865,7 @@ def test_with_chat_uploads_on_filesystem_the_agent_is_told_the_attached_files_pa
             parent_id=second.assistant_message_id,
             message_files=[{**attached, "machine_id": "another-terminal"}],
         )
-        foreign_reply = wait_for_reply(client, foreign, REPLY_TIMEOUT)
+        foreign_reply = failed_reply(client, foreign)
         # an API client may send the file on the request alone, with no stored message
         api = ask_agent(
             client, terminal["id"], "read it over the api", files=[attached], user_message=None
@@ -1215,7 +1222,7 @@ def test_a_picture_sent_to_an_agent_that_takes_none_ends_the_reply_with_the_reas
             "what is on this?",
             messages=[{"role": "user", "content": seen}],
         )
-        refused = wait_for_reply(client, turn, REPLY_TIMEOUT)
+        refused = failed_reply(client, turn)
         plain = wait_for_reply(
             client, ask_agent(client, terminal["id"], "what is on this?"), REPLY_TIMEOUT
         )
@@ -1287,7 +1294,16 @@ def test_the_reasoning_effort_reaches_the_agent_and_one_its_model_lacks_stops_th
         deep = ask("think harder", DEEP, "max")
         set_picked = _efforts_set(agent_terminal)[set_before:]
         prompts_before = len(agent_terminal.received("session/prompt"))
-        lacking = ask("think harder", FAST, "max")
+        lacking = failed_reply(
+            client,
+            ask_agent(
+                client,
+                terminal["id"],
+                "think harder",
+                model=FAST,
+                params={"reasoning_effort": "max"},
+            ),
+        )
         prompts_after = len(agent_terminal.received("session/prompt"))
 
     for reply_ in (plain, high, deep):
