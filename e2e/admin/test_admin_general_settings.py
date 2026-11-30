@@ -286,10 +286,12 @@ def edit_folder_with_files(page: Page, folder_name: str, *names: str) -> Locator
     chooser.value.set_files(
         [{"name": name, "mimeType": "text/plain", "buffer": name.encode()} for name in names]
     )
+    # A row's name tooltip repeats the name when the pointer rests on it.
+    menu = page.get_by_role("menu")
     for name in names:
-        expect(page.get_by_text(name, exact=True)).to_be_visible()
-    expect(page.get_by_text("Uploading")).to_have_count(0)
-    page.get_by_role("menuitem", name="Done").click()
+        expect(menu.get_by_text(name, exact=True)).to_be_visible()
+    expect(menu.get_by_text("Uploading")).to_have_count(0)
+    menu.get_by_role("menuitem", name="Done").click()
     return dialog
 
 
