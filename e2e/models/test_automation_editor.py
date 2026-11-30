@@ -21,7 +21,8 @@ test_automation_runs.py, e2e/terminals/test_automation_terminal.py).
 
 Bug, red on dev affe67b7d: a Custom schedule left empty is saved as no schedule, without the
 editor's own "Invalid value: Custom schedule" error, so the automation never runs by itself.
-`test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing` (its last step).
+`test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing` (its last step),
+issue open-webui/open-webui#35386.
 
 Discriminates: passes on dev affe67b7d apart from the bug above. Frontend copies of affe67b7d
 turned each test red at its own step: the dialog clearing the prompt on switching to Code
@@ -212,7 +213,10 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     choose_schedule(page, dialog, "Custom", "Once")
     page.get_by_label("Date", exact=True).fill("2020-03-03")
     page.keyboard.press("Escape")
-    refused_create(page, dialog)
+    # The dialog's own check or the server's, whichever refuses it first.
+    create.click()
+    expect(toast(page, re.compile("future"))).to_be_visible()
+    expect(dialog).to_be_visible()
     assert stored_automations(scheduler) == [], (
         f"a refused Create saved an automation: {stored_automations(scheduler)}"
     )
