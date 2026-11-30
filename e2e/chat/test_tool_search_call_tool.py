@@ -114,11 +114,11 @@ CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 REJECTED = "Error: tool call rejected by user."
 SHOUTING_TOOL = '''
 class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Shout the text."""
         return text.upper()
 
-    def mumble(self, text: str) -> str:
+    async def mumble(self, text: str) -> str:
         """Mumble the text."""
         return text.lower()
 '''
@@ -326,7 +326,7 @@ class Tools:
         )
         return f"report for {harbour}"
 
-    def harbour_chart(self, harbour: str) -> HTMLResponse:
+    async def harbour_chart(self, harbour: str) -> HTMLResponse:
         """Show a chart of a harbour."""
         page = f'<p id="chart">Chart of {harbour}</p>'
         return HTMLResponse(content=page, headers={"Content-Disposition": "inline"})
