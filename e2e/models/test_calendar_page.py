@@ -126,9 +126,10 @@ def _days_showing(page: Page, title: str) -> list[int]:
     return days_showing(page, _chip(page, title))
 
 
-def _open_editor(page: Page, at: dt.time = dt.time(12)) -> Locator:
-    """The header's editor, opened at `at` today: its new event starts then."""
-    page.clock.set_fixed_time(dt.datetime.combine(dt.date.today(), at))
+def _open_editor(page: Page, at: dt.time = dt.time(12), zone: ZoneInfo | None = None) -> Locator:
+    """The header's editor, opened at `at` today in `zone` (the runner's by default): its new event
+    starts then."""
+    page.clock.set_fixed_time(dt.datetime.combine(dt.datetime.now(zone).date(), at, zone))
     page.goto("/calendar")
     page.get_by_role("button", name="Create", exact=True).click()
     editor = page.get_by_role("dialog")
@@ -355,7 +356,7 @@ def test_a_weekday_event_stays_on_weekdays_in_a_browser_far_from_utc(page_for, m
     page = page_for(owner, **IN_TOKYO)
 
     # six in the morning in Tokyo is still Sunday in UTC and in Europe
-    editor = _open_editor(page)
+    editor = _open_editor(page, zone=TOKYO)
     editor.get_by_placeholder("Event title").fill(title)
     _fill_when(editor, first_monday, "06:00", "07:00")
     _repeat(editor, "Monday – Friday")

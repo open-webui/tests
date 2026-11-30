@@ -261,6 +261,10 @@ def test_a_shared_event_shows_to_the_reader_at_the_readers_time_and_day(page_for
     reader_page = page_for(
         reader, path="/calendar", timezone_id="America/Los_Angeles", locale="en-US"
     )
+    # for some hours at a month's end Tokyo has the next month while Los Angeles does not
+    reader_today = dt.datetime.now(los_angeles).date()
+    for _ in range((day.year - reader_today.year) * 12 + day.month - reader_today.month):
+        reader_page.get_by_role("button", name="Next", exact=True).click()
     expect(_chip(reader_page, title)).to_have_text(
         re.compile(rf"^\s*{reader_start.hour - 12}:00\W*PM\s*{title}\s*$")
     )
