@@ -437,6 +437,7 @@ def test_an_agents_question_is_answered_through_the_question_card(native, make_u
 
 @each_agent
 def test_a_failed_turn_shows_the_agents_reason(native, make_user, connect):
+    """The reply's error is the agent's own reason, not its raw error object (open-webui#35381)."""
     person = make_user()
     terminal_id = connect(person)
 

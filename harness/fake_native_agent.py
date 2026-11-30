@@ -321,7 +321,10 @@ def codex() -> None:
     def turn(text: str) -> None:
         log({"conversation": state["thread"]})
         if "[refuse]" in text:
-            failed = {"id": state["turn"], "status": "failed", "error": REFUSAL}
+            # Real Codex reports the error as an object, first on its own, then with the turn.
+            error = {"message": REFUSAL, "codexErrorInfo": "other", "additionalDetails": None}
+            notify("error", error=error, willRetry=False, threadId=state["thread"])
+            failed = {"id": state["turn"], "status": "failed", "error": error}
             return notify("turn/completed", turn=failed)
         if "[slow]" in text:
             say("Working on it... ")
