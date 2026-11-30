@@ -23,7 +23,7 @@ open-webui 0.11.1 and 0.11.2 fixes, each pinned where a user or the provider see
   and leaves the stored grants as they were.
 * Automation sharing (e72b31f01, v0.13.5): `sharing.automations` had no field on
   `SharingPermissions`, so the admin's default Automations Sharing switch was dropped on save
-  and read back off, and every user's share of an automation got a 403. Fix pending.
+  and read back off, and every user's share of an automation got a 403 (#35396).
 
 The router-level half of `ad8c79f686` (#27766, a partial settings save serialized every default)
 is no longer visible on its own: the settings store now patches `ui` field by field, so a
