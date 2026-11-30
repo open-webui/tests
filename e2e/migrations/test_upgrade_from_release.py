@@ -23,6 +23,12 @@ deleted version, two models' answers stand side by side, the delegated task open
 sub-agent's report, whose own chat opens too, the cited reply keeps its source and the chat
 started in a folder is listed in it.
 
+Automations v0.13.5 saved in their flat shape, before `68fed817af47` moved them to triggers and
+an action, run on the v0.13.5 automations set: the list names each one's schedule and webhook (or
+None), and the digest's page shows its Daily schedule, its old webhook URL, its folder and its
+two runs. The integration twin, integration/migrations/test_automations_upgrade.py, checks every
+field and that the old URLs still start runs.
+
 Discriminates: passes on dev ebc6add67 for both data sets; with the last migration of a copy of it
 mangling one kind of data on the v0.10.2 SQLite set, each test fails on its kind: assistant replies
 blanked (the branch, cited reply and continuation tests), the regenerated branch dropped (the
@@ -37,6 +43,8 @@ The v0.13.4 chat tests pass on dev 893584700 on both v0.13.4 sets, and all but t
 (whose sidebar opens another way there) pass on v0.13.4 itself with its own frontend; with
 `5e7a2c9d4b13` of a backend copy clearing each moved reply's output items, the tool reply and
 delegation tests fail on the SQLite set (no steps to open).
+The automation test passes on dev affe67b7d; with `68fed817af47` of a backend copy skipping the
+webhook it fails (the list and the page show no webhook).
 """
 
 from __future__ import annotations
@@ -52,6 +60,7 @@ from harness.file_context import file_context_ticked
 from harness.instance import resolve_backend, resolve_frontend_build
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 from harness.upstream import MOCK_MODEL_ID
+from utils.automations_page import automation_page, automation_row, schedule_values, webhook_value
 from utils.cached_chat import attach_from_menu, calling, turn_on_tool
 from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, replies, send
 from utils.citations_files import expect_marked, file_panel
@@ -78,6 +87,10 @@ RELEASE_ENVIRONMENT = {
 KEPT_DATA_SETS = {"v0.10.2-sqlite", "v0.11.4-postgres"}
 # chats as 0.13 stores them, kept whole per message: the move into rows changes what each holds
 V013_DATA_SETS = [param for param in data_set_params() if param.id.startswith("v0.13.")]
+# automations in the flat shape, before triggers; the integration twin runs the Postgres set too
+AUTOMATION_DATA_SETS = [
+    param for param in data_set_params(having="automations") if param.id.endswith("-sqlite")
+]
 
 
 @pytest.fixture(
@@ -583,3 +596,26 @@ def test_a_group_reader_mentions_an_old_skill_in_a_new_chat(open_as, upgraded, p
     [request] = [body for body in provider.chat_requests() if _the_chat_asking(question)(body)]
     given = "\n".join(reply.context_results(request, "view_skill"))
     assert "Prefer night trains over flights." in given, given
+
+
+@pytest.mark.parametrize("upgraded", AUTOMATION_DATA_SETS, indirect=True)
+def test_automations_from_v0_13_5_show_their_schedule_webhook_and_runs(open_as, upgraded):
+    seeded = upgraded.manifest["automations"]
+    digest = seeded["digest"]
+    page = open_as("alice", "/automations")
+
+    expect(automation_row(page, digest["name"])).to_contain_text(
+        re.compile(r"Daily at 9:00\s*AM \+ Webhook")
+    )
+    expect(automation_row(page, seeded["hook"]["name"])).to_contain_text(re.compile(r"\bWebhook ·"))
+    expect(automation_row(page, seeded["manual"]["name"])).to_contain_text("None ·")
+
+    page.goto(f"/automations/{digest['id']}")
+    token = digest["data"]["webhook"]["token"]
+    old_url = page.evaluate("location.origin") + f"/api/v1/automations/hooks/{digest['id']}/{token}"
+    expect(schedule_values(page)).to_have_text(["Daily"])
+    expect(webhook_value(page)).to_have_text(old_url)
+    expect(automation_page(page).get_by_text("Reports", exact=True)).to_be_visible()
+    automation_page(page).get_by_role("tab", name="Run history").click()
+    ran = automation_page(page).get_by_role("button", name=re.compile(r"^Succeeded\s+Ran\b"))
+    expect(ran).to_have_count(len(digest["runs"]))
