@@ -48,7 +48,7 @@ import uuid
 import httpx
 import pytest
 
-from harness import backends
+from harness import automations, backends
 from harness.actors import admin_of, create_user
 from harness.chat import send_message, wait_for_reply
 from harness.json_codecs import CODECS, MIXED_TEXT, codec_pair, nested, stored_text
@@ -329,11 +329,7 @@ def _automation(client: httpx.Client) -> str:
         "/api/v1/automations/create",
         json={
             "name": f"weekly {uuid.uuid4().hex[:6]}",
-            "data": {
-                "prompt": CAPITALISED_PROMPT,
-                "model_id": MOCK_MODEL_ID,
-                "rrule": "RRULE:FREQ=WEEKLY",
-            },
+            "data": automations.data(CAPITALISED_PROMPT, rrule="RRULE:FREQ=WEEKLY"),
             "is_active": False,
         },
     )

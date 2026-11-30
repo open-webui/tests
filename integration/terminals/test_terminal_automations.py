@@ -46,6 +46,7 @@ from typing import Iterator
 import httpx
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.access import make_group
 from harness.backends import wait_until
@@ -143,10 +144,14 @@ def _connect(admin, *servers: FakeTerminalServer, shared_with=(), **fields) -> l
 
 def _form(prompt: str, machine: dict | None = None, **data) -> dict:
     """An automation as its editor sends it; `machine` is `{server_id, cwd}`."""
-    data = {"prompt": prompt, "model_id": MOCK_MODEL_ID, "rrule": SCHEDULE, **data}
-    if machine:
-        data["machine"] = machine
-    return {"name": f"Watch {uuid.uuid4().hex[:8]}", "is_active": False, "data": data}
+    return automations.form(
+        prompt,
+        name=f"Watch {uuid.uuid4().hex[:8]}",
+        is_active=False,
+        rrule=SCHEDULE,
+        machine=machine or None,
+        **data,
+    )
 
 
 def _saved(owner, form: dict) -> dict:
@@ -160,7 +165,7 @@ def _stored_terminal(owner, automation_id: str) -> dict | None:
     with owner.client() as client:
         read = client.get(f"/api/v1/automations/{automation_id}")
     assert read.status_code == 200, read.text
-    return read.json()["data"].get("machine")
+    return automations.action_of(read.json()).get("machine")
 
 
 def _finished_run(owner, automation_id: str) -> dict:
@@ -242,7 +247,7 @@ def test_an_automation_keeps_the_terminal_and_working_directory_it_was_saved_wit
         cleared = client.post(f"/api/v1/automations/{automation['id']}/update", json=_form(prompt))
         after_clearing = _stored_terminal(scheduler, automation["id"])
 
-    assert automation["data"]["machine"] == first, (
+    assert automations.action_of(automation)["machine"] == first, (
         f"the answer to Create names another terminal: {automation['data']}"
     )
     assert after_create == first, f"the saved automation holds {after_create}"
@@ -558,14 +563,14 @@ def test_an_agent_automation_needs_its_terminal_a_chat_and_an_agent_the_terminal
     valid = _form(prompt, {"server_id": terminal_id}, model_id=model_id(terminal_id, FAST))
     changed = json.loads(json.dumps(valid))
     if change == "without a terminal":
-        del changed["data"]["machine"]
+        del changed["data"]["action"]["machine"]
     if change == "posting to a channel":
-        changed["data"]["target"] = {
+        changed["data"]["action"]["target"] = {
             "type": "channel",
             "channel_id": _channel_written_by(admin, scheduler),
         }
     if change == "naming an agent the terminal lacks":
-        changed["data"]["model_id"] = model_id(terminal_id, "fake-gone")
+        changed["data"]["action"]["model_id"] = model_id(terminal_id, "fake-gone")
 
     with scheduler.client() as client:
         refused = client.post("/api/v1/automations/create", json=changed)

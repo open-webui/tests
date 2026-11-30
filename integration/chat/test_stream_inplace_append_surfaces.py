@@ -36,7 +36,7 @@ import uuid
 import httpx
 import pytest
 
-from harness import raw_provider
+from harness import automations, raw_provider
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
 from harness.channel_quotes import enable_channels, group_channel, post_message
@@ -556,7 +556,7 @@ def test_an_automation_run_streams_its_reply_into_a_new_chat(scheduler, streamin
             json={
                 "name": "digest",
                 "is_active": True,
-                "data": {"prompt": prompt, "model_id": MOCK_MODEL_ID, "rrule": SCHEDULE},
+                "data": automations.data(prompt, rrule=SCHEDULE),
             },
         )
         created.raise_for_status()
@@ -586,7 +586,7 @@ def test_a_subagent_reply_of_many_pieces_comes_back_whole_to_an_automation_run(
             json={
                 "name": "books",
                 "is_active": True,
-                "data": {"prompt": prompt, "model_id": MOCK_MODEL_ID, "rrule": SCHEDULE},
+                "data": automations.data(prompt, rrule=SCHEDULE),
             },
         )
         created.raise_for_status()
@@ -621,12 +621,9 @@ def test_an_automation_run_streams_its_reply_into_a_channel(scheduler, channels_
             json={
                 "name": "standup",
                 "is_active": True,
-                "data": {
-                    "prompt": prompt,
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": SCHEDULE,
-                    "target": {"type": "channel", "channel_id": channel_id},
-                },
+                "data": automations.data(
+                    prompt, rrule=SCHEDULE, target={"type": "channel", "channel_id": channel_id}
+                ),
             },
         )
         created.raise_for_status()

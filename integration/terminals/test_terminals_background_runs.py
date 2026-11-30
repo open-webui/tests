@@ -36,13 +36,14 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.backends import wait_until
 from harness.channel_quotes import enable_channels
 from harness.chat import ask
 from harness.terminal_server import read_grant
 from harness.terminals import create_template, execute, output_of, share_template
-from harness.upstream import MOCK_MODEL_ID, conversation
+from harness.upstream import conversation
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -113,17 +114,13 @@ def _printed_by_the_last_command(request: dict) -> str:
 
 def _automation(owner, terminal_id: str, prompt: str, **data):
     """Save an automation of `owner` on the terminal, the way its editor does."""
-    form = {
-        "name": f"Watch {uuid.uuid4().hex[:8]}",
-        "is_active": False,
-        "data": {
-            "prompt": prompt,
-            "model_id": MOCK_MODEL_ID,
-            "rrule": SCHEDULE,
-            "machine": {"server_id": terminal_id},
-            **data,
-        },
-    }
+    form = automations.form(
+        prompt,
+        name=f"Watch {uuid.uuid4().hex[:8]}",
+        is_active=False,
+        rrule=SCHEDULE,
+        **{"machine": {"server_id": terminal_id}, **data},
+    )
     with owner.client() as client:
         return client.post("/api/v1/automations/create", json=form)
 

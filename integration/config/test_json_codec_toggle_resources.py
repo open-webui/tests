@@ -34,6 +34,7 @@ from typing import Callable
 import httpx
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.actors import create_user
 from harness.calendar_api import HOUR_NS, to_ns, to_utc
@@ -493,11 +494,9 @@ FAMILIES = [
         create_path="/api/v1/automations/create",
         form=lambda tag: {
             "name": f"{MIXED_TEXT['german']} report {tag}",
-            "data": {
-                "prompt": f"{MIXED_TEXT['chinese']} report {tag}",
-                "model_id": MOCK_MODEL_ID,
-                "rrule": "RRULE:FREQ=DAILY",
-            },
+            "data": automations.data(
+                f"{MIXED_TEXT['chinese']} report {tag}", rrule="RRULE:FREQ=DAILY"
+            ),
             "meta": {"extra": nested()},
             "is_active": False,
         },
@@ -508,7 +507,9 @@ FAMILIES = [
         update_path="/api/v1/automations/{id}/update",
         changes=lambda form: {
             "name": f"{MIXED_TEXT['russian']} report {form['name'].split()[-1]}",
-            "data": {**form["data"], "prompt": f"{MIXED_TEXT['emoji']} {form['name'].split()[-1]}"},
+            "data": automations.data(
+                f"{MIXED_TEXT['emoji']} {form['name'].split()[-1]}", rrule="RRULE:FREQ=DAILY"
+            ),
         },
     ),
     Family(
