@@ -28,6 +28,12 @@ The header test fails on dev a5bc78300 (open-webui/open-webui#31581): the sorted
 `aria-sort`, added by #27501 to tell screen readers the sort, keeps the value it had on load,
 since in legacy mode Svelte does not re-run a template call to a helper when the state that
 helper reads changes. It passes since dev dc713a68a, which hands the sort state to that helper.
+
+The email fields of the sign-in page and of the Add User and Edit User dialogs tell a phone
+keyboard not to capitalise, correct or spell check the address (open-webui/open-webui#35415).
+
+Discriminates: passes on the fix branch fix/email-field-autocapitalize (e8a9c6d99); on dev
+4a5172623 each of the three fields fails on its own.
 """
 
 from __future__ import annotations
@@ -268,3 +274,37 @@ def test_adding_an_email_already_registered_says_so_and_keeps_the_dialog_open(
     with admin.client() as client:
         found = client.get("/api/v1/users/", params={"query": existing.email}).json()["users"]
     assert [account["email"] for account in found] == [existing.email]
+
+
+# what keeps a phone keyboard from capitalising or correcting an address as it is typed
+NO_PHONE_KEYBOARD_EDITS = {"autocapitalize": "off", "autocorrect": "off", "spellcheck": "false"}
+
+
+def _expect_no_phone_keyboard_edits(field: Locator, where: str) -> None:
+    changed = f"a phone keyboard can change the {where} email (open-webui/open-webui#35415)"
+    for name, value in NO_PHONE_KEYBOARD_EDITS.items():
+        expect(field, changed).to_have_attribute(name, value)
+
+
+def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
+    admin_page, make_user, page
+):
+    """Red: on an iPhone the sign-in, Add User and Edit User email fields capitalised the first
+    letter and autocorrected the address (open-webui/open-webui#35415); passes on the fix branch
+    fix/email-field-autocapitalize and fails on dev 4a5172623.
+    """
+    page.goto("/auth")
+    _expect_no_phone_keyboard_edits(page.get_by_label("Email"), "sign-in")
+
+    account = make_user()
+    users = _user_list(admin_page)
+    users.get_by_role("button", name="Add User").click()
+    adding = admin_page.get_by_role("dialog").filter(has_text="Add User")
+    _expect_no_phone_keyboard_edits(adding.get_by_role("textbox", name="Email"), "Add User")
+    adding.get_by_role("button", name="Close").click()
+    expect(adding).to_be_hidden()
+
+    _search(users, account.email)
+    _row(users, account.email).get_by_role("button", name="Edit User").click()
+    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    _expect_no_phone_keyboard_edits(editing.get_by_role("textbox", name="Email"), "Edit User")
