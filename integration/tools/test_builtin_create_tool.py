@@ -13,6 +13,9 @@ permission checks of `get_builtin_tools` and `create_tool` turned the no-permiss
 (offered), and with the create route's check dropped too the call saved a tool; `create_tool`
 saving an everyone-reads grant turned the admin's private tool test red; and ignoring
 `builtinTools.tools` turned the switch test red.
+
+Since dev 2a01914ff (#35240) a tool written with plain def is refused, and the model is told the
+reason naming the method; that test fails on its parent, which creates the tool.
 """
 
 from __future__ import annotations
@@ -33,7 +36,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_sour
 
 TOOL_BUILDER = {"workspace": {"tools": True}}
 SOURCE = '''class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Say the text back in capitals.
 
         :param text: what to say
@@ -49,14 +52,14 @@ def tool_builder(admin, make_user):
 
 
 @contextlib.contextmanager
-def created_from_chat(account, upstream) -> Iterator[tuple[str, dict]]:
+def created_from_chat(account, upstream, content: str = SOURCE) -> Iterator[tuple[str, dict]]:
     """Have the model call `create_tool` for `account`; yields what it was told and the request."""
     tag = uuid.uuid4().hex[:8]
     request = {
         "id": f"shouter_{tag}",
         "name": f"Shouter {tag}",
         "description": f"Says things loudly {tag}",
-        "content": SOURCE,
+        "content": content,
     }
     with account.client() as client:
         result = run_tool(client, upstream, "create_tool", request)
@@ -119,6 +122,18 @@ def test_without_the_tools_permission_no_tool_is_created_from_chat(admin, make_u
         with admin.client() as client:
             stored = client.get(f"/api/v1/tools/id/{request['id']}")
     assert stored.status_code == 404, f"a tool was created ({result}): {stored.text}"
+
+
+def test_a_tool_written_with_plain_def_is_refused_and_the_model_is_told_why(admin, upstream):
+    """Since dev 2a01914ff (#35240) tool methods must be written with async def."""
+    plain_source = SOURCE.replace("async def shout", "def shout")
+    with created_from_chat(admin, upstream, plain_source) as (result, request):
+        with admin.client() as client:
+            stored = client.get(f"/api/v1/tools/id/{request['id']}")
+
+    error = json.loads(result).get("error", "")
+    assert "async def" in error and "shout" in error, f"the model was told {result}"
+    assert stored.status_code == 404, f"the plain def tool was created: {stored.text}"
 
 
 @contextlib.contextmanager

@@ -13,6 +13,11 @@ selected, and it does not run when the model calls it, also when it was switched
 reply started. Switching it on brings all of it back. Only the owner, a writer and the admin may
 switch it.
 
+Since dev 2a01914ff (#35240) tool methods and function hooks must be written with async def.
+Saving a tool or a pipe, filter, action or event function with a plain def one is refused with
+an error naming each of them and no helper, and a refused update leaves the stored code running.
+The plain def tests fail on its parent, which saves all of them.
+
 Discriminates: in a backend copy, the function valves update skipping its save turned both valves
 tests red; the update route not replacing the cached module while the cache also ignored changed
 source turned the updated-source test red; the update storing source whose load failed, and a
@@ -77,7 +82,7 @@ LABELLING_PIPE = source(
         def __init__(self):
             self.valves = self.Valves()
 
-        def pipe(self, body):
+        async def pipe(self, body):
             return f"answered by {self.valves.label}"
     """
 )
@@ -93,7 +98,7 @@ KEYED_PIPE = source(
 
         valves = None
 
-        def pipe(self, body):
+        async def pipe(self, body):
             return f"answered with key {self.valves.api_key}"
     """
 )
@@ -103,7 +108,7 @@ def versioned_pipe(version: str) -> str:
     return source(
         f"""
         class Pipe:
-            def pipe(self, body):
+            async def pipe(self, body):
                 return "answered by version {version}"
         """
     )
@@ -112,7 +117,7 @@ def versioned_pipe(version: str) -> str:
 UNCOMPILABLE_PIPE = source(
     """
     class Pipe:
-        def pipe(self, body)
+        async def pipe(self, body)
             return "never compiled"
     """
 )
@@ -131,7 +136,7 @@ VALVED_TOOL = source(
         def __init__(self):
             self.valves = self.Valves()
 
-        def ping(self) -> str:
+        async def ping(self) -> str:
             \"\"\"Answer pong.\"\"\"
             return "pong"
     """
@@ -230,6 +235,164 @@ def test_source_that_does_not_compile_is_refused_and_the_stored_code_keeps_answe
     assert after == "answered by version one"
 
 
+# Each source mixes plain def entry points (named in the refusal) with async def ones and a
+# plain def helper (both left out of it).
+PLAIN_DEF_SOURCES = {
+    "tool": (
+        "tools",
+        source(
+            """
+            class Tools:
+                def _shout(self, text):
+                    return text.upper()
+
+                def lookup(self, text: str) -> str:
+                    \"\"\"Look a word up.\"\"\"
+                    return self._shout(text)
+
+                async def ping(self) -> str:
+                    \"\"\"Answer pong.\"\"\"
+                    return "pong"
+            """
+        ),
+        ["lookup"],
+    ),
+    "pipe": (
+        "functions",
+        source(
+            """
+            class Pipe:
+                def pipe(self, body):
+                    return "never answers"
+            """
+        ),
+        ["pipe"],
+    ),
+    "manifold": (
+        "functions",
+        source(
+            """
+            class Pipe:
+                def pipes(self):
+                    return [{"id": "one", "name": "One"}]
+
+                async def pipe(self, body):
+                    return "never answers"
+            """
+        ),
+        ["pipes"],
+    ),
+    "filter": (
+        "functions",
+        source(
+            """
+            class Filter:
+                def _mark(self, body):
+                    return body
+
+                def inlet(self, body):
+                    return self._mark(body)
+
+                async def outlet(self, body):
+                    return body
+
+                def stream(self, event):
+                    return event
+            """
+        ),
+        ["inlet", "stream"],
+    ),
+    "action": (
+        "functions",
+        source(
+            """
+            class Action:
+                def action(self, body):
+                    return None
+            """
+        ),
+        ["action"],
+    ),
+    "event": (
+        "functions",
+        source(
+            """
+            class Event:
+                def event(self, event):
+                    return None
+            """
+        ),
+        ["event"],
+    ),
+}
+
+
+def _assert_names_only(detail: str, named: list[str]) -> None:
+    listed = detail.rsplit(":", 1)[-1].replace("]", "")
+    listed_names = {name.strip() for name in listed.split(",")}
+    assert "async def" in detail, f"the refusal does not say async def is needed: {detail!r}"
+    assert listed_names == set(named), (
+        f"the refusal should name exactly {named}: {detail!r}"
+    )
+
+
+@pytest.mark.parametrize("kind", list(PLAIN_DEF_SOURCES))
+def test_saving_plain_def_entry_points_is_refused_naming_each_one(admin, kind):
+    """Since dev 2a01914ff (#35240) tool methods and function hooks must be written with async def."""
+    route, code, named = PLAIN_DEF_SOURCES[kind]
+    plugin_id = f"plain_{uuid.uuid4().hex[:8]}"
+    form = {"id": plugin_id, "name": plugin_id, "content": code, "meta": {"description": kind}}
+    with admin.client() as client:
+        refused = client.post(f"/api/v1/{route}/create", json=form)
+        listed = client.get(f"/api/v1/{route}/list")
+    assert listed.status_code == 200, listed.text
+
+    assert refused.status_code == 400, f"the {kind} was saved: {refused.text}"
+    _assert_names_only(refused.json()["detail"], named)
+    assert plugin_id not in {entry["id"] for entry in listed.json()}, f"the refused {kind} was stored"
+
+
+def test_updating_a_pipe_to_plain_def_is_refused_and_the_stored_code_keeps_answering(admin):
+    with installed_function(admin, versioned_pipe("one")) as pipe_id:
+        _pipe_reply(admin, pipe_id)
+        refused = _update_function_source(admin, pipe_id, PLAIN_DEF_SOURCES["pipe"][1])
+        with admin.client() as client:
+            stored = client.get(f"/api/v1/functions/id/{pipe_id}").json()
+        after = _pipe_reply(admin, pipe_id)
+
+    assert refused.status_code == 400, f"the plain def pipe was saved: {refused.text}"
+    _assert_names_only(refused.json()["detail"], ["pipe"])
+    assert (stored["content"], stored["is_active"]) == (versioned_pipe("one"), True)
+    assert after == "answered by version one"
+
+
+def test_updating_a_tool_to_plain_def_is_refused_and_the_stored_tool_keeps_running(
+    admin, make_user, upstream
+):
+    chatter = make_user()
+    plain_tool = PLAIN_DEF_SOURCES["tool"][1]
+    with python_tool(admin, TIDE_TOOL, name="Tides") as tool_id:
+        with admin.client() as client:
+            refused = client.post(
+                f"/api/v1/tools/id/{tool_id}/update",
+                json={
+                    "id": tool_id,
+                    "name": "Tides",
+                    "content": plain_tool,
+                    "meta": {"description": "Tides"},
+                },
+            )
+            stored = client.get(f"/api/v1/tools/id/{tool_id}").json()
+        with chatter.client() as client:
+            _, offered, ran = _tide_turn(client, upstream, tool_id)
+
+    assert refused.status_code == 400, f"the plain def tool was saved: {refused.text}"
+    _assert_names_only(refused.json()["detail"], ["lookup"])
+    assert (stored["content"], stored["is_active"]) == (TIDE_TOOL, True)
+    assert "tide_mark" in offered, f"the stored tool is no longer offered: {sorted(offered)}"
+    assert any(TIDE_MARK in result for result in ran), f"the stored tool returned {ran}"
+
+
 def _shared_tool(admin, reader, writer) -> str:
     tool_id = f"tool_{uuid.uuid4().hex[:8]}"
     grants = [
@@ -318,7 +481,7 @@ TIDE_MARK = "high water at 12:04"
 TIDE_TOOL = source(
     f"""
     class Tools:
-        def tide_mark(self) -> str:
+        async def tide_mark(self) -> str:
             \"\"\"Read the harbour's tide mark.\"\"\"
             return "{TIDE_MARK}"
     """
