@@ -321,7 +321,8 @@ def codex() -> None:
     def turn(text: str) -> None:
         log({"conversation": state["thread"]})
         if "[refuse]" in text:
-            return notify("turn/completed", turn={"status": "failed", "error": REFUSAL})
+            failed = {"id": state["turn"], "status": "failed", "error": REFUSAL}
+            return notify("turn/completed", turn=failed)
         if "[slow]" in text:
             say("Working on it... ")
             time.sleep(0.2)

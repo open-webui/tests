@@ -213,6 +213,22 @@ def _ask(client: httpx.Client, terminal_id: str, native: Native, text: str, **ex
     return wait_for_reply(client, _send(client, terminal_id, native, text, **extra), REPLY_TIMEOUT)
 
 
+def _ask_failing(
+    client: httpx.Client, terminal_id: str, native: Native, text: str, **extra
+) -> dict:
+    """The stored reply of a turn the agent fails, once its error is stored as well."""
+    turn = _send(client, terminal_id, native, text, **extra)
+    reply = wait_for_reply(client, turn, REPLY_TIMEOUT)
+    deadline = time.monotonic() + REPLY_TIMEOUT
+    # The reply is stored as done a moment before its error.
+    while not reply.get("error") and time.monotonic() < deadline:
+        time.sleep(0.1)
+        chat = client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert chat.status_code == 200, chat.text
+        reply = chat.json()["chat"]["history"]["messages"][turn.assistant_message_id]
+    return reply
+
+
 def _output_text(message: dict, kind: str) -> str:
     return "".join(
         part.get("text", "")
@@ -425,7 +441,7 @@ def test_a_failed_turn_shows_the_agents_reason(native, make_user, connect):
     terminal_id = connect(person)
 
     with person.client() as client:
-        reply = _ask(client, terminal_id, native, "[refuse] no")
+        reply = _ask_failing(client, terminal_id, native, "[refuse] no")
 
     assert (reply.get("error") or {}).get("content") == REFUSAL, (
         f"the failed turn did not show the agent's reason: {reply}"
@@ -898,7 +914,7 @@ def test_the_reasoning_effort_reaches_the_agent_and_one_its_model_lacks_stops_th
             client, terminal_id, native, "think hard", params={"reasoning_effort": "high"}
         )
         told_picked = _effort_messages(native_agent_terminal, native)[told_before:]
-        lacking = _ask(
+        lacking = _ask_failing(
             client, terminal_id, native, "think harder", params={"reasoning_effort": "max"}
         )
 
