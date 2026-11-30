@@ -315,7 +315,7 @@ def test_reasoning_details_are_merged_per_index(streaming, owner, second_provide
 
 WEATHER_TOOL = '''
 class Tools:
-    def weather(self, city: str, country: str) -> str:
+    async def weather(self, city: str, country: str) -> str:
         """Report the weather in a city.
 
         :param city: the city

@@ -41,7 +41,7 @@ OLLAMA_MODEL = "llama3:latest"
 FINISH_REASON_FILTER = textwrap.dedent(
     """
     class Filter:
-        def outlet(self, body):
+        async def outlet(self, body):
             for message in body["messages"]:
                 reason = message.get("finish_reason")
                 if reason:

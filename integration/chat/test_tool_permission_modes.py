@@ -75,7 +75,7 @@ REJECTED = "Error: tool call rejected by user."
 
 NOTICE_TOOL = '''
 class Tools:
-    def post_notice(self, text: str) -> str:
+    async def post_notice(self, text: str) -> str:
         """Post a notice on the board.
 
         :param text: The notice to post

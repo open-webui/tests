@@ -38,7 +38,7 @@ CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 
 BUOY_TOOL = '''
 class Tools:
-    def check_buoy(self, buoy: str) -> str:
+    async def check_buoy(self, buoy: str) -> str:
         """Read the light and battery of a harbour buoy.
 
         :param buoy: The buoy to check

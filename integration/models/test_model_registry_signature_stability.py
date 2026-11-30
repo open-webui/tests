@@ -33,7 +33,7 @@ class Filter:
     def __init__(self):
         self.toggle = True
 
-    def inlet(self, body):
+    async def inlet(self, body):
         return body
 """
 

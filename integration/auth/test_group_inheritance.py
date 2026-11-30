@@ -32,7 +32,7 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 TOOL_SOURCE = '''class Tools:
-    def ping(self) -> str:
+    async def ping(self) -> str:
         """Answer pong."""
         return "pong"
 '''

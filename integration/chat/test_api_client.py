@@ -69,7 +69,7 @@ DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
 MEMORY_TOOLS = {"search_memories", "add_memory"}
 TOOL_SOURCE = '''
 class Tools:
-    def lookup_ticket(self, ticket: str, __files__=None) -> str:
+    async def lookup_ticket(self, ticket: str, __files__=None) -> str:
         """
         Look a support ticket up.
         :param ticket: The ticket number.

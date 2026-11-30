@@ -61,14 +61,14 @@ EVERY_INSTANCE = [None, *SWITCHES]
 TIDE_MARK = "high water at 12:04"
 TOOL_SOURCE = f'''
 class Tools:
-    def tide_mark(self) -> str:
+    async def tide_mark(self) -> str:
         """Read the harbour's tide mark."""
         return "{TIDE_MARK}"
 '''
 FILTER_MARK = "[seen by the harbour filter]"
 FILTER_SOURCE = f"""
 class Filter:
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         body["messages"][-1]["content"] += " {FILTER_MARK}"
         return body
 """

@@ -60,13 +60,13 @@ OUTLET_WAIT = 30.0
 
 TOOL_SOURCE = '''
 class Tools:
-    def label(self) -> str:
+    async def label(self) -> str:
         """Say which tool this is."""
         return "imported tool"
 '''
 FUNCTION_SOURCE = """
 class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "imported function"
 """
 

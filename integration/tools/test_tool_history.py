@@ -39,7 +39,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 TOOL_BUILDER = {"workspace": {"tools": True}}
 SOURCE = '''class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Say the text back.
 
         :param text: what to say
@@ -155,8 +155,8 @@ def test_comparing_an_old_version_to_production_shows_what_changed(toolsmith):
     diff = compared.json()
     removed = [line for line in diff["content_diff"].splitlines() if line.startswith("-    ")]
     added = [line for line in diff["content_diff"].splitlines() if line.startswith("+    ")]
-    assert "-    def shout(self, text: str) -> str:" in removed
-    assert "+    def whisper(self, text: str) -> str:" in added
+    assert "-    async def shout(self, text: str) -> str:" in removed
+    assert "+    async def whisper(self, text: str) -> str:" in added
     assert diff["metadata"]["name"] == {"before": "Echo", "after": "Whisper"}
     assert "meta" not in diff["metadata"]
 

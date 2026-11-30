@@ -52,7 +52,7 @@ title: Weather
 
 
 class Tools:
-    def get_weather(self, city: str) -> str:
+    async def get_weather(self, city: str) -> str:
         """Report the weather in a city."""
         return f"Sunny in {city}"
 '''

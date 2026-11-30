@@ -162,7 +162,7 @@ import json
 
 
 class Tools:
-    def log_catch(self, fish: str, count: int, weight: float, released: bool) -> str:
+    async def log_catch(self, fish: str, count: int, weight: float, released: bool) -> str:
         """Log a catch in the harbour book.
 
         :param fish: The kind of fish.

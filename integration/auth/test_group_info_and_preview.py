@@ -31,7 +31,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 PERMISSIONS = {"workspace": {"models": True}}
 TOOL_SOURCE = '''class Tools:
-    def ping(self) -> str:
+    async def ping(self) -> str:
         """Answer pong."""
         return "pong"
 '''

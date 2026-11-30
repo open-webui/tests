@@ -181,7 +181,7 @@ def test_a_model_that_keeps_calling_tools_is_cut_off(instance_with):
 
 BERTH_TOOL_SOURCE = '''
 class Tools:
-    def open_berth(self, berth: str) -> str:
+    async def open_berth(self, berth: str) -> str:
         """Open a berth in the harbour.
 
         :param berth: The berth to open.

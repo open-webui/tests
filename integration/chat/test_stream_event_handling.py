@@ -165,7 +165,7 @@ def test_a_reply_cut_off_at_the_token_limit_keeps_its_usage(admin, responses_con
 
 PASSTHROUGH_FILTER = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         return body
 """
 
@@ -281,7 +281,7 @@ def test_a_provider_error_after_a_tool_ran_is_stored(make_user, upstream):
 
 ECHO_TOOL = '''
 class Tools:
-    def echo_result(self, text: str) -> str:
+    async def echo_result(self, text: str) -> str:
         """
         Return the given text as the tool result.
         :param text: The result to return.

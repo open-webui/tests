@@ -99,7 +99,7 @@ MEMORY_WRITERS = {"add_memory", "update_memory", "replace_memory_content", "dele
 DEFAULT_PERMISSIONS = ("/api/v1/users/default/permissions", "/api/v1/users/default/permissions")
 SHOUTING_TOOL = '''
 class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Shout the text."""
         return text.upper()
 '''

@@ -74,7 +74,7 @@ DEAD_URL = "http://127.0.0.1:9"
 
 DOCUMENTED_TOOL = '''
 class Tools:
-    def search(self, query: str, mode: str = "fast", topic: str = "", __user__: dict = None) -> str:
+    async def search(self, query: str, mode: str = "fast", topic: str = "", __user__: dict = None) -> str:
         """
         Search something.
 

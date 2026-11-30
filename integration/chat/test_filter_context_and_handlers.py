@@ -132,7 +132,7 @@ class Filter:
         body["messages"][-1]["content"] += " [request]"
         return body
 
-    def stream(self, event):
+    async def stream(self, event):
         for choice in event.get("choices", []):
             if choice.get("delta", {}).get("content"):
                 choice["delta"]["content"] += " [stream]"
@@ -168,7 +168,7 @@ class Filter:
 
 LATE_STAGES_FILTER = """
 class Filter:
-    def stream(self, event):
+    async def stream(self, event):
         for choice in event.get("choices", []):
             if choice.get("delta", {}).get("content"):
                 choice["delta"]["content"] += " [late stream]"

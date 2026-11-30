@@ -28,7 +28,7 @@ from typing import Literal
 
 
 class Tools:
-    def book_berth(
+    async def book_berth(
         self,
         vessel: str,
         hours: int,

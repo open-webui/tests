@@ -76,35 +76,35 @@ import base64
 
 
 class Tools:
-    def render_chart(self) -> dict:
+    async def render_chart(self) -> dict:
         """Render the sales chart."""
         return {{"chart": {PNG!r}, "summary": "chart of sales"}}
 
-    def take_screenshot(self) -> str:
+    async def take_screenshot(self) -> str:
         """Take one screenshot."""
         return {PNG!r}
 
-    def take_screenshots(self) -> list:
+    async def take_screenshots(self) -> list:
         """Take two screenshots."""
         return [{PNG!r}, {JPEG!r}]
 
-    def render_frames(self) -> dict:
+    async def render_frames(self) -> dict:
         """Render the animation frames."""
         return {{"frames": ({{"shot": {PNG!r}}}, {{"shot": {JPEG!r}}})}}
 
-    def export_report(self) -> list:
+    async def export_report(self) -> list:
         """Export the report with its chart."""
         return [{PNG!r}, {PDF!r}, "plain text"]
 
-    def describe_documents(self) -> dict:
+    async def describe_documents(self) -> dict:
         """Describe the documents."""
         return {{"doc": {PDF!r}, "caption": "see {PNG} above", "count": 3, "none": None}}
 
-    def draw_diagram(self) -> dict:
+    async def draw_diagram(self) -> dict:
         """Draw the diagram."""
         return {{"diagram": {SVG!r}}}
 
-    def capture_screen(self) -> dict:
+    async def capture_screen(self) -> dict:
         """Capture the whole screen."""
         return {{"screen": "data:image/png;base64," + base64.b64encode(bytes(1_200_000)).decode()}}
 '''

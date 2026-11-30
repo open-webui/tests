@@ -43,7 +43,7 @@ SAVED_NOTE = re.compile(
 )
 REPORT_TOOL = f'''
 class Tools:
-    def long_report(self) -> str:
+    async def long_report(self) -> str:
         """Return the long sample report."""
         return {REPORT!r}
 '''
