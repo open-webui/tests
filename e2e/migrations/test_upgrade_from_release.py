@@ -15,10 +15,10 @@ channel keeps its message, reaction and thread. Alice's old skill opens in the e
 instructions and saves a new version on top of the one the skill history migration gave it,
 and Bob, who reads it through the group, mentions it in a new chat and the model gets it.
 A second tool and filter were saved with plain def methods, which since dev 2a01914ff (#35240)
-must be async def. The filter shows switched off and its editor names the method when a save
-is refused; the tool answers Alice's chat with the method to fix and shows switched off. Once the
-admin makes each async in its editor and switches it on, the filter's valves open again and the
-tool answers Alice.
+must be async def. The filter shows switched off, opening its valves names the method to fix
+and its editor names it too when a save is refused; the tool answers Alice's chat with the method
+to fix, shows switched off and opening its valves names the method. Once the admin makes each
+async in its editor and switches it on, the filter's valves open again and the tool answers Alice.
 
 The chats v0.13.4 saved, after the move of chat messages into rows (`5e7a2c9d4b13`, PR
 open-webui/open-webui#34689), run on both v0.13.4 sets: each shows every question and answer of
@@ -52,6 +52,9 @@ The automation test passes on dev affe67b7d; with `68fed817af47` of a backend co
 webhook it fails (the list and the page show no webhook).
 The two plain def tests pass on dev affe67b7d on both data sets and fail in a backend copy of it
 whose async check lets every method through (the filter stays on, the tool answers).
+That the valves of each name the method passes with the frontend of faab9f2b2 (branch
+fix/valves-load-reason of Classic298/open-webui) and fails with dev eba8cf55a's, whose toast only
+says "Failed to load valves".
 """
 
 from __future__ import annotations
@@ -578,14 +581,23 @@ def _switch_on(page: Page, switch: Locator) -> None:
     expect(switch).to_be_checked()
 
 
+def _expect_valves_to_name(page: Page, row: Locator, method: str) -> None:
+    row.get_by_role("button", name="Valves").click()
+    expect(page.get_by_text(re.compile(rf"async def\W+{method}$"))).to_be_visible()
+
+
 def _save_edit(page: Page) -> None:
     page.get_by_role("main").get_by_role("button", name="Save", exact=True).click()
 
 
-def test_the_plain_def_filter_is_switched_off_and_comes_back_once_made_async(open_as, upgraded):
+def test_the_plain_def_filter_is_switched_off_says_why_and_comes_back_once_made_async(
+    open_as, upgraded
+):
     function = upgraded.manifest["plain_function"]
     page = open_as("admin", "/admin/functions")
-    expect(_named_row(page, function["name"]).get_by_role("switch")).not_to_be_checked()
+    row = _named_row(page, function["name"])
+    expect(row.get_by_role("switch")).not_to_be_checked()
+    _expect_valves_to_name(page, row, function["method"])
 
     page.goto(f"/admin/functions/edit?id={function['id']}")
     editor = page.get_by_role("main")
@@ -620,7 +632,9 @@ def test_the_plain_def_tool_says_why_it_fails_is_switched_off_and_runs_again_onc
     expect_reply(page, f"Methods must be defined with async def: {tool['method']}")
 
     page = open_as("admin", "/workspace/tools")
-    expect(_named_row(page, tool["name"]).get_by_role("switch")).not_to_be_checked()
+    row = _named_row(page, tool["name"])
+    expect(row.get_by_role("switch")).not_to_be_checked()
+    _expect_valves_to_name(page, row, tool["method"])
     page.goto(f"/workspace/tools/edit?id={tool['id']}")
     expect(page.get_by_role("main").locator(".cm-content")).to_contain_text("class Tools")
     _replace_code(page, _made_async(upgraded, "tools", tool))
