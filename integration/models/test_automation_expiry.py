@@ -21,7 +21,7 @@ listing a schedule's runs after the expiry (`test_the_upcoming_runs_stop_at_the_
 schedule with the expiry left as it is and resuming a paused automation after its expiry leave a
 next run after the expiry on the page and in the model's answer
 (`test_editing_the_schedule_past_the_expiry_shows_no_run_after_it`,
-`test_resuming_after_the_expiry_shows_no_run_after_it`).
+`test_resuming_after_the_expiry_shows_no_run_after_it`, open-webui#35401).
 
 Discriminates: every test fails on dev affe67b7d, before 55521ccd2 (the expiry is not stored, no
 refusal). In backend copies of eba8cf55a: dropping `check_automation_expiry` turned the past and
