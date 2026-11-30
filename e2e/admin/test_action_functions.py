@@ -9,7 +9,13 @@ one button per sub-action, each running its own branch, and the buttons are orde
 action's `priority` valve, so raising one in its Valves dialog moves its buttons to the end. An
 action switched off in Admin Panel > Functions leaves the reply.
 
-Every test runs in the main chat and in a side chat (`utils/chat_surface.py`). A side chat reply
+A confirmation longer than a phone's screen scrolls inside its dialog, so its Confirm button can be
+reached and the action goes ahead. The dialog had no scrolling of its own and the page behind it
+is locked, so on a 375 by 667 screen Confirm and Cancel sat below the screen with no way to reach
+them (open-webui/open-webui#35414, fixed on fix/confirm-dialog-scroll 7b0bcad99). That test runs
+in the main chat only, as the dialog is the same beside a side chat.
+
+The other tests run in the main chat and a side chat (`utils/chat_surface.py`). A side chat reply
 had none of the action buttons (open-webui/open-webui#34014, fix PR open-webui/open-webui#34064):
 the side chat variants are red on dev c15f28649.
 
@@ -23,7 +29,8 @@ whose action route hands the action no event caller, whose model list orders act
 and whose active function lookup ignores the switch turned the dialog, priority and switch tests
 red, each on its own edit. The script test goes red on the 0.12.4 pre-fix build (2d9852c60
 reverted among other fixes): the typed answer goes to the script's call and never reaches the
-action.
+action. The long confirmation test passes on the 7b0bcad99 build and is red on the dev build
+4085102d2: Confirm only comes on the screen by scrolling the locked box behind the dialog.
 """
 
 from __future__ import annotations
@@ -35,6 +42,7 @@ from harness import upstream as reply
 from harness.plugins import installed_function
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import expect_reply, last_reply, send, start_from_link
+from utils.phone import PHONE, expect_reachable, send_by_tapping, tap_on_screen
 from utils.valves import customise, valve
 from utils.workspace_list import item_row
 
@@ -118,6 +126,24 @@ class Action:
         note = {"type": "success", "content": f"Stamped {__id__}"}
         await __event_emitter__({"type": "notification", "data": note})
 """
+
+FERRY_TERMS_ACTION = """TERMS = "\\n\\n".join(
+    f"Term {number}: the ferry may leave early in a storm, and a missed sailing is not refunded."
+    for number in range(1, 41)
+)
+
+
+class Action:
+    async def action(self, body: dict, __event_call__=None, __event_emitter__=None):
+        agreed = await __event_call__(
+            {"type": "confirmation", "data": {"title": "Accept the ferry terms?", "message": TERMS}}
+        )
+        note = "Ferry ticket booked" if agreed else "Booking cancelled"
+        await __event_emitter__({"type": "notification", "data": {"type": "info", "content": note}})
+"""
+
+# a small phone, where the forty terms run far past the foot of the screen
+SMALL_PHONE = {**PHONE, "viewport": {"width": 375, "height": 667}}
 
 LOGGING_ACTION = """from pydantic import BaseModel, Field
 
@@ -223,6 +249,28 @@ def test_an_answer_reaches_the_action_after_it_ran_a_script_in_the_page(
         action_button(chat, action_id).click()
         dialog.get_by_role("button", name="Cancel").click()
         expect(page.get_by_text("Boarding cancelled")).to_be_visible()
+
+
+def test_a_confirmation_longer_than_a_phone_screen_scrolls_to_its_buttons(
+    page_for, admin, make_user, upstream
+):
+    """open-webui/open-webui#35414: Confirm sat below the screen with no way to scroll to it."""
+    with installed_function(admin, FERRY_TERMS_ACTION, is_global=True) as action_id:
+        page = page_for(make_user(), **SMALL_PHONE)
+        upstream.queue(
+            reply.text("Tickets are on sale.", match=reply.answering("can I book the ferry?"))
+        )
+        # Enter on a phone's keyboard starts a new line, so the message goes with the send button
+        send_by_tapping(page, "can I book the ferry?")
+        expect_reply(page, "Tickets are on sale.")
+
+        tap_on_screen(action_button(page, action_id))
+        dialog = page.get_by_role("dialog", name="Accept the ferry terms?")
+        expect(dialog).to_contain_text("Term 40: the ferry may leave early")
+        confirm = dialog.get_by_role("button", name="Confirm")
+        expect_reachable(confirm)
+        confirm.tap()
+        expect(page.get_by_text("Ferry ticket booked")).to_be_visible()
 
 
 def action_order(chat: ChatSurface, names: list[str]) -> list[str]:
