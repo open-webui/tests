@@ -58,7 +58,7 @@ def _chat_shared_to_reply(client: httpx.Client, grants: list[dict]) -> str:
 
 
 TOOL_SOURCE = '''class Tools:
-    def echo(self, text: str) -> str:
+    async def echo(self, text: str) -> str:
         """Say the text back.
 
         :param text: what to say

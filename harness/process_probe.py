@@ -73,7 +73,7 @@ def _strings_containing(marker):
 
 
 class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         marker = body["messages"][-1]["content"]
         return json.dumps(
             {"containers": _containers(), "strings": _strings_containing(marker)}
