@@ -7,7 +7,7 @@
         "integration": 2366,
         "integration-postgres-redis": 2300,
         "run": 345,
-        "timeouts": 9
+        "timeouts": 13
     },
     "terminals": {
         "e2e": 1912,
