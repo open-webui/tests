@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 FOLDER = "Research"
 TOOL_SOURCE = '''
 class Tools:
-    def lookup(self, term: str) -> str:
+    async def lookup(self, term: str) -> str:
         """Look a term up."""
         return term
 '''

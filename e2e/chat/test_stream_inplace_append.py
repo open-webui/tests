@@ -645,7 +645,7 @@ def test_a_background_subagent_report_and_its_follow_up_show_after_a_reload(
 
 REDACTING_STREAM = """
 class Filter:
-    def stream(self, event):
+    async def stream(self, event):
         for choice in event.get("choices", []):
             content = choice.get("delta", {}).get("content")
             if isinstance(content, str):
@@ -673,16 +673,16 @@ def test_a_stream_filter_rewriting_a_word_shows_the_rewrite_live_and_after_a_rel
 
 
 SLOW_PIPE = """
-import time
+import asyncio
 
 
 WORDS = ["Roses ", "are ", "red, ", "violets ", "are ", "blue, ", "sugar ", "is sweet."]
 
 
 class Pipe:
-    def pipe(self, body):
+    async def pipe(self, body):
         for piece in WORDS:
-            time.sleep(0.3)
+            await asyncio.sleep(0.3)
             yield piece
 """
 

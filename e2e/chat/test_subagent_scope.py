@@ -50,7 +50,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
 TOOL_SOURCE = '''
 class Tools:
-    def {name}(self, text: str) -> str:
+    async def {name}(self, text: str) -> str:
         """Shout the text."""
         return text.upper()
 '''

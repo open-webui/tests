@@ -35,7 +35,7 @@ from utils.chat_ui import chat_input, expect_reply, replies, send
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TIDE_TOOL = """class Tools:
-    def tide_times(self, harbour: str) -> str:
+    async def tide_times(self, harbour: str) -> str:
         \"\"\"Tell when the tide turns.
 
         :param harbour: the harbour

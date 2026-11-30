@@ -352,7 +352,7 @@ def test_a_closed_side_chat_is_gone_and_the_next_one_starts_empty(
 
 
 TIDE_TOOL = '''class Tools:
-    def tide_times(self, harbour: str) -> str:
+    async def tide_times(self, harbour: str) -> str:
         """Tell the tide times of a harbour."""
         return "high water at noon"
 '''

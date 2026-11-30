@@ -63,7 +63,7 @@ from utils.user_menu import open_settings
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 PUFFIN_TOOL = '''class Tools:
-    def count_puffins(self, cliff: str) -> str:
+    async def count_puffins(self, cliff: str) -> str:
         """Count the puffins nesting on a cliff."""
         return "forty"
 '''

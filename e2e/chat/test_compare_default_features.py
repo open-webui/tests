@@ -87,7 +87,7 @@ def make_model(admin):
 
 
 LOOKUP_TOOL = '''class Tools:
-    def lookup(self, term: str) -> str:
+    async def lookup(self, term: str) -> str:
         """Look a term up."""
         return term
 '''

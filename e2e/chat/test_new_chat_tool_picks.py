@@ -36,7 +36,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 PUFFIN_TOOL = '''
 class Tools:
-    def count_puffins(self, cliff: str) -> str:
+    async def count_puffins(self, cliff: str) -> str:
         """Count the puffins nesting on a cliff."""
         return "forty"
 '''

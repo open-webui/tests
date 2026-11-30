@@ -32,7 +32,7 @@ CUT_OFF = "(cut off at the token limit)"
 CUT_OFF_FILTER = textwrap.dedent(
     f"""
     class Filter:
-        def outlet(self, body):
+        async def outlet(self, body):
             answer = body["messages"][-1]
             if answer.get("finish_reason") != "length":
                 return body

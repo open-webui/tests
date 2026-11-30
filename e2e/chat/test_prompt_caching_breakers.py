@@ -110,7 +110,7 @@ SKILL = (
 )
 TIDE_TOOL = """
 class Tools:
-    def tide_time(self, harbour: str) -> str:
+    async def tide_time(self, harbour: str) -> str:
         \"\"\"
         The next high tide in a harbour.
         :param harbour: The harbour's name

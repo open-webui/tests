@@ -45,7 +45,7 @@ CALL_IDS = itertools.count(1)
 
 TOOL_SOURCE = '''
 class Tools:
-    def read_log(self, page: str) -> str:
+    async def read_log(self, page: str) -> str:
         """Read one page of the harbour log."""
         return "entry " * 300
 '''

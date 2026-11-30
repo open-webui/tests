@@ -53,7 +53,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 PUFFIN_TOOL = '''
 class Tools:
-    def count_puffins(self, cliff: str) -> str:
+    async def count_puffins(self, cliff: str) -> str:
         """Count the puffins nesting on a cliff."""
         return "forty"
 '''
@@ -119,7 +119,7 @@ def test_a_tool_ticked_before_the_model_list_is_in_stays_ticked(
 
 TIDE_TOOL = '''
 class Tools:
-    def read_tide(self, harbour: str) -> str:
+    async def read_tide(self, harbour: str) -> str:
         """Read the tide table of a harbour."""
         return "high at noon"
 '''

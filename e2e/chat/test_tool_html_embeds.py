@@ -51,17 +51,17 @@ from fastapi.responses import HTMLResponse
 
 
 class Tools:
-    def show_quoted(self) -> HTMLResponse:
+    async def show_quoted(self) -> HTMLResponse:
         """Show the quoted page."""
         page = '<p id="probe" title="a &quot;b&quot;">He said &quot;hi&quot; &amp; left</p>'
         return HTMLResponse(content=page, headers={"Content-Disposition": "inline"})
 
-    def show_escaped(self) -> HTMLResponse:
+    async def show_escaped(self) -> HTMLResponse:
         """Show the escaped page."""
         page = '<p id="probe">Fish &amp;amp; chips &lt;b&gt;plain&lt;/b&gt;</p>'
         return HTMLResponse(content=page, headers={"Content-Disposition": "inline"})
 
-    def show_asker(self, prompt: str) -> HTMLResponse:
+    async def show_asker(self, prompt: str) -> HTMLResponse:
         """Show a page that asks the chat a question."""
         message = json.dumps({"type": "input:prompt:submit", "text": prompt})
         page = (

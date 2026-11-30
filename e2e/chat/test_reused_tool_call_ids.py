@@ -29,7 +29,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 SHOUTING_TOOL = '''
 class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Shout the text."""
         return text.upper()
 '''

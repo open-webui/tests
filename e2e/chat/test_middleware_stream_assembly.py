@@ -74,7 +74,7 @@ def second_model_page(chat_for, make_user, second_provider):
 def test_an_outlet_edit_to_the_output_survives_a_reload(chat_for, make_user, admin, upstream):
     appends = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         body["messages"][-1]["output"][-1]["content"][0]["text"] += " [reviewed]"
         return body
 """
