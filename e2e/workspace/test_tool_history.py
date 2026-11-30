@@ -39,9 +39,9 @@ from harness.actors import Actor
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TOOL_BUILDER = {"workspace": {"tools": True}}
-OLD_SOURCE = 'class Tools:\n    def ping(self) -> str:\n        return "pong"\n'
+OLD_SOURCE = 'class Tools:\n    async def ping(self) -> str:\n        return "pong"\n'
 # The save formats the code first, which drops the last newline.
-NEW_SOURCE = 'class Tools:\n    def ping(self) -> str:\n        return "ping back"'
+NEW_SOURCE = 'class Tools:\n    async def ping(self) -> str:\n        return "ping back"'
 # A non-admin's save formats the code with Pyodide in the browser, seconds on CI.
 SAVE_TIMEOUT_MS = 30_000
 

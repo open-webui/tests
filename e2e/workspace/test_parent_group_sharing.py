@@ -47,7 +47,7 @@ from utils.workspace_list import item_row
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TOOL_SOURCE = '''class Tools:
-    def ping(self) -> str:
+    async def ping(self) -> str:
         """Answer pong."""
         return "pong"
 '''

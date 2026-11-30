@@ -44,7 +44,7 @@ STALE_ANSWER = (
     "an answer to the search asked before the view changed was added to the list afterwards, "
     "so the other account's item shows under Created by you (#31965)"
 )
-TOOL_SOURCE = 'class Tools:\n    def ping(self) -> str:\n        return "pong"\n'
+TOOL_SOURCE = 'class Tools:\n    async def ping(self) -> str:\n        return "pong"\n'
 
 
 Cleanup = Callable[[httpx.Client], httpx.Response]
