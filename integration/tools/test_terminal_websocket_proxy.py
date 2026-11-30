@@ -538,7 +538,7 @@ import urllib.request
 
 
 class Event:
-    def event(self, event):
+    async def event(self, event):
         if event["event"].startswith("terminal.session."):
             body = json.dumps(event).encode()
             headers = {{"Content-Type": "application/json"}}
