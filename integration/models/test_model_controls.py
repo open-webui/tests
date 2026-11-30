@@ -49,7 +49,7 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 PIPE_SOURCE = """class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "piped"
 """
 

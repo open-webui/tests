@@ -44,7 +44,7 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         body["messages"][-1]["content"] += " [{tag}]"
         return body
 """
@@ -57,7 +57,7 @@ class Filter:
     class UserValves(BaseModel):
         tag: str = "guest"
 
-    def inlet(self, body: dict, __user__: dict) -> dict:
+    async def inlet(self, body: dict, __user__: dict) -> dict:
         body["messages"][-1]["content"] += f" [{__user__['valves'].tag}]"
         return body
 """
@@ -87,7 +87,7 @@ STAMPING_ACTION = """class Action:
 """
 
 ECHO_PIPE = """class Pipe:
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "answered by " + body["model"]
 """
 
@@ -95,10 +95,10 @@ MANIFOLD_PIPE = """class Pipe:
     def __init__(self):
         self.name = "Pier/"
 
-    def pipes(self):
+    async def pipes(self):
         return [{"id": "north", "name": "North quay"}, {"id": "south", "name": "South quay"}]
 
-    def pipe(self, body: dict) -> str:
+    async def pipe(self, body: dict) -> str:
         return "answered by " + body["model"]
 """
 

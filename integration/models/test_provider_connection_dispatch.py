@@ -60,7 +60,7 @@ PREFIXED_NAME = "llama3.acme.tuned"
 
 PIPE_WITH_A_TOOL_CALL = """
 class Pipe:
-    def pipe(self, body):
+    async def pipe(self, body):
         if any(message.get("role") == "tool" for message in body["messages"]):
             return f"answered after the tool with seed {body.get('seed')}"
         call = {
@@ -74,13 +74,13 @@ class Pipe:
 
 EMPTY_PIPE = """
 class Pipe:
-    def pipe(self, body):
+    async def pipe(self, body):
         return "nothing"
 """
 
 EMPTY_TOOLKIT = '''
 class Tools:
-    def ping(self) -> str:
+    async def ping(self) -> str:
         """Answer pong."""
         return "pong"
 '''

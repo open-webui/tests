@@ -147,7 +147,7 @@ TOOL_CALLING_PIPE = source(
     import json
 
     class Pipe:
-        def pipe(self, body, __files__):
+        async def pipe(self, body, __files__):
             messages = body["messages"]
             rounds = sum(1 for message in messages if message["role"] == "tool")
             if rounds < 2:
@@ -200,7 +200,7 @@ MESSAGES_PIPE = source(
     import json
 
     class Pipe:
-        def pipe(self, body):
+        async def pipe(self, body):
             messages = body["messages"]
             return json.dumps([[message["role"], message.get("content")] for message in messages])
     """
@@ -294,7 +294,7 @@ def test_empty_and_null_deltas_are_skipped(admin, raw):
 UPPERCASE_STREAM_FILTER = source(
     """
     class Filter:
-        def stream(self, event):
+        async def stream(self, event):
             for choice in event.get("choices", []):
                 content = choice.get("delta", {}).get("content")
                 if isinstance(content, str):
@@ -346,7 +346,7 @@ RAISING_OUTLET = source(
 RAISING_STREAM = source(
     """
     class Filter:
-        def stream(self, event):
+        async def stream(self, event):
             raise RuntimeError("stream exploded")
     """
 )

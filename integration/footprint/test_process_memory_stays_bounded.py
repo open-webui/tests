@@ -30,7 +30,7 @@ class Tools:
     def __init__(self):
         pass
 
-    def ping(self) -> str:
+    async def ping(self) -> str:
         """Answer pong."""
         return "pong"
 '''

@@ -151,7 +151,7 @@ def audit_source(url: str, body: str) -> str:
 REDACTING_STREAM = source(
     """
     class Filter:
-        def stream(self, event):
+        async def stream(self, event):
             for choice in event.get("choices", []):
                 content = choice.get("delta", {}).get("content")
                 if isinstance(content, str):
@@ -204,7 +204,7 @@ def test_an_outlet_filter_sees_the_whole_reply_and_its_edit_is_saved(
 TEXT_PIPE = source(
     """
     class Pipe:
-        def pipe(self, body):
+        async def pipe(self, body):
             for piece in ["Roses ", "are ", "red, ", "violets ", "are blue."]:
                 yield piece
     """
@@ -232,7 +232,7 @@ CHUNK_PIPE = source(
 
 
     class Pipe:
-        def pipe(self, body):
+        async def pipe(self, body):
             yield piece(role="assistant", reasoning_content="The user wants ")
             yield piece(reasoning_content="a greeting. ")
             yield piece(content="Good ")

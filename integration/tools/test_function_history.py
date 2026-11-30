@@ -35,7 +35,7 @@ def versioned_pipe(version: str) -> str:
         textwrap.dedent(
             f"""
             class Pipe:
-                def pipe(self, body):
+                async def pipe(self, body):
                     return "answered by version {version}"
             """
         ).strip()

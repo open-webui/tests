@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_sour
 
 SHOUTING_TOOL = '''
 class Tools:
-    def shout(self, text: str) -> str:
+    async def shout(self, text: str) -> str:
         """Shout the text."""
         return text.upper()
 '''

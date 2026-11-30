@@ -147,7 +147,7 @@ def tool_source(note: str, default: str) -> str:
             def __init__(self):
                 self.valves = self.Valves()
 
-            def describe(self, topic: str) -> str:
+            async def describe(self, topic: str) -> str:
                 """{note}"""
                 return topic
         '''
@@ -173,7 +173,7 @@ def function_source(default: str) -> str:
             def __init__(self):
                 self.valves = self.Valves()
 
-            def pipe(self, body):
+            async def pipe(self, body):
                 return "answered by " + self.valves.label
         '''
     )

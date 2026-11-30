@@ -53,7 +53,7 @@ ARGUMENTS = {
 LOOKUP = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
 PASS_THROUGH_STREAM_FILTER = """
 class Filter:
-    def stream(self, event):
+    async def stream(self, event):
         return event
 """
 

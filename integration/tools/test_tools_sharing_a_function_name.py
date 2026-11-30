@@ -32,7 +32,7 @@ TOOL_SERVERS_CONFIG = ("/api/v1/configs/tool_servers", "/api/v1/configs/tool_ser
 def _toolkit(answer: str) -> str:
     return f'''
 class Tools:
-    def lookup(self) -> str:
+    async def lookup(self) -> str:
         """Look the answer up."""
         return "{answer}"
 '''

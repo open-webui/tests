@@ -60,7 +60,7 @@ LINE_SEPARATORS = ("\u2028", "\u2029", "\x85")
 # Makes the server parse and re-serialize every streamed chunk.
 PASS_THROUGH_STREAM_FILTER = """
 class Filter:
-    def stream(self, event):
+    async def stream(self, event):
         return event
 """
 

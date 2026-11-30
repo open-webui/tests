@@ -95,7 +95,7 @@ FOLLOW_UP = "and the night shift log?"
 
 TOOL_SOURCE = '''
 class Tools:
-    def read_log(self, page: str) -> str:
+    async def read_log(self, page: str) -> str:
         """Read one page of the harbour log."""
         return "entry " * 300
 '''
@@ -480,7 +480,7 @@ def test_the_next_message_resumes_from_the_runs_last_summary(user, upstream, com
 
 PASS_THROUGH_FILTER = """
 class Filter:
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         return body
 """
 EARLIER_SUMMARY = "SUMMARY OF THE FIRST TURNS"
@@ -598,7 +598,7 @@ def test_the_next_message_resumes_from_a_turn_summary_made_after_a_run_summary(
 
 DUMP_TOOL_SOURCE = '''
 class Tools:
-    def dump_table(self, name: str) -> str:
+    async def dump_table(self, name: str) -> str:
         """Dump a whole table."""
         return "row " * 125_000
 '''

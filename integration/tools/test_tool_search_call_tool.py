@@ -162,7 +162,7 @@ WAIT = 20.0
 
 HARBOUR_TOOLS = '''
 class Tools:
-    def harbour_lights(self, harbour: str) -> str:
+    async def harbour_lights(self, harbour: str) -> str:
         """Report whether the lights of a harbour are lit.
 
         :param harbour: Name of the harbour
@@ -1357,14 +1357,14 @@ WEATHER_DESCRIPTION = (
 
 HARBOUR_DESK_TOOLS = '''
 class Tools:
-    def harbour_lights(self, harbour: str) -> str:
+    async def harbour_lights(self, harbour: str) -> str:
         """Report whether the lights of a harbour are lit.
 
         :param harbour: Name of the harbour
         """
         return f"lit at {harbour}"
 
-    def tide_table(self, harbour: str, days: int = 7) -> str:
+    async def tide_table(self, harbour: str, days: int = 7) -> str:
         """TIDE_DESCRIPTION
 
         :param harbour: Name of the harbour
@@ -1372,7 +1372,7 @@ class Tools:
         """
         return "high water at noon"
 
-    def beacon_status(self, harbour: str) -> str:
+    async def beacon_status(self, harbour: str) -> str:
         """Report whether the beacon
         of a harbour is flashing.
 
@@ -1380,7 +1380,7 @@ class Tools:
         """
         return "flashing"
 
-    def weather_report(self, harbour: str) -> str:
+    async def weather_report(self, harbour: str) -> str:
         """WEATHER_DESCRIPTION
 
         :param harbour: Name of the harbour
@@ -1393,25 +1393,25 @@ DESK_NAMES = ["beacon_status", "harbour_lights", "tide_table", "weather_report"]
 
 FORGE_TOOLS = '''
 class Tools:
-    def github_create_issue(self, title: str) -> str:
+    async def github_create_issue(self, title: str) -> str:
         """Open an issue on GitHub.
 
         :param title: Title of the issue
         """
         return "opened"
 
-    def github_list_repos(self) -> str:
+    async def github_list_repos(self) -> str:
         """List the GitHub repositories of the account."""
         return "none"
 
-    def gitlab_create_issue(self, title: str) -> str:
+    async def gitlab_create_issue(self, title: str) -> str:
         """Open an issue on GitLab.
 
         :param title: Title of the issue
         """
         return "opened"
 
-    def my_github_sync(self) -> str:
+    async def my_github_sync(self) -> str:
         """Sync the mirror of a GitHub repository."""
         return "synced"
 '''
@@ -2315,7 +2315,7 @@ class Tools:
         )
         return f"report for {harbour}"
 
-    def harbour_chart(self, harbour: str) -> HTMLResponse:
+    async def harbour_chart(self, harbour: str) -> HTMLResponse:
         """Show a chart of a harbour.
 
         :param harbour: Name of the harbour
