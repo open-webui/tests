@@ -358,6 +358,10 @@ def test_a_lower_case_query_finds_capitalised_non_ascii_prompts_the_same_way(pai
         f"on {database}, searching {query!r} found (reader: {{writer: found}}) {found}: a "
         "case-insensitive match folds the raw text orjson stores, not the escapes stdlib stores"
     )
+    assert by_writer == {True}, (
+        f"on {database}, the lower-case query {query!r} found none of the automations whose "
+        f"prompt starts with {CAPITALISED_PROMPT.split()[0]!r}: {found}"
+    )
 
 
 # ---------------------------------------------------------------- the Anthropic-compatible API
