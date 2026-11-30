@@ -9,7 +9,7 @@ refusal back to the model as an error.
 
 Twin of unit/security/test_assistant_automation_limits.py.
 
-Bug (dev affe67b7d, from 00bc5c3dc, issue pending): since automations take a list of triggers the
+Bug (dev affe67b7d, from 00bc5c3dc, open-webui#35378): since automations take a list of triggers the
 model's create checks the count only with its first schedule, so an automation with no schedule
 is never counted (`test_the_model_cannot_create_past_the_max_count_without_a_schedule`).
 
@@ -102,7 +102,7 @@ def test_the_model_cannot_create_past_the_max_count(limits, make_user, upstream)
 
 
 def test_the_model_cannot_create_past_the_max_count_without_a_schedule(limits, make_user, upstream):
-    # the cap counts automations, whatever starts them; one run by hand still counts
+    # open-webui#35378: the cap counts automations, also one only run by hand
     with make_user().client() as client:
         for _ in range(MAX_COUNT):
             _create_over_http(client)
