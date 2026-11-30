@@ -9,10 +9,10 @@ opens the folder above, and a path that climbs above the terminal's home with `.
 a path with no leading slash opens below the folder shown. A folder's arrow opens it in place, with
 its entries under it and the rest of the list around them, and closes it again, as Expand and
 Collapse in the folder's More menu do; Refresh also reads the folders that are open. The Sort menu
-orders the list by name, size, date modified or date added with folders always first, a second pick
-of the same order turns it around, and the two date orders show each entry's age. A right click on
-the empty part of the list offers the folder's own actions. Show Hidden Files is still on after the
-page was loaded again.
+orders the list by name, size, date modified or date added with folders always first, the two date
+orders start with the newest, a second pick of the same order turns it around, and the two date
+orders show each entry's age. A right click on the empty part of the list offers the folder's own
+actions. Show Hidden Files and the sort order are still as picked after the page was loaded again.
 
 The right-click menu near the lower edge of the window is a known red, see its test.
 
@@ -26,7 +26,12 @@ doing nothing (B) for the right click test. On A alone: the hidden files switch 
 when the browser opens (reload test) and an entry's menu without Open (menus test). The lower
 edge test passes on A, which also keeps the right-click menu inside the window. The typed path
 test fails on dev 32243bdf7 (no box to type into) and passes on branch feat/file-browser-type-path
-d2d33848c.
+d2d33848c. Since dev 8713ff860 (#35279) the date orders start with the newest and since dev
+68a0a4bce (#35305) the sort order is kept: the sort and reload tests pass on the dev c2bbab6cf
+backend with the eba8cf55a build, five runs of the module. The reload test fails on the affe67b7d
+build (largest first not kept after the reload). On a dev build with a date order starting with
+the oldest and the kept sort order not read back, the sort test fails at the first Date Modified
+pick and the reload test fails after the reload.
 """
 
 from __future__ import annotations
@@ -255,12 +260,12 @@ def test_the_sort_menu_orders_the_list_and_a_second_pick_turns_the_order_around(
     expect_listed(browser, "sheds/", "anchor.txt", "chain.txt", "buoy.txt")
 
     sort_by(browser, "Date Modified")
-    expect_listed(browser, "sheds/", "chain.txt", "anchor.txt", "buoy.txt")
+    expect_listed(browser, "sheds/", "buoy.txt", "anchor.txt", "chain.txt")
     expect(row(browser, "buoy.txt")).to_contain_text("3h ago")
     expect(row(browser, "anchor.txt")).to_contain_text("2d ago")
     expect(row(browser, "chain.txt")).to_contain_text("5d ago")
     sort_by(browser, "Date Modified")
-    expect_listed(browser, "sheds/", "buoy.txt", "anchor.txt", "chain.txt")
+    expect_listed(browser, "sheds/", "chain.txt", "anchor.txt", "buoy.txt")
 
     with person.client() as client:
         told = client.get(
@@ -275,10 +280,10 @@ def test_the_sort_menu_orders_the_list_and_a_second_pick_turns_the_order_around(
         f"the terminal does not tell the three files apart by when they were added: {added}"
     )
     sort_by(browser, "Date Added")
-    expect_listed(browser, "sheds/", "buoy.txt", "chain.txt", "anchor.txt")
+    expect_listed(browser, "sheds/", "anchor.txt", "chain.txt", "buoy.txt")
     expect(row(browser, "anchor.txt")).to_contain_text("just now")
     sort_by(browser, "Date Added")
-    expect_listed(browser, "sheds/", "anchor.txt", "chain.txt", "buoy.txt")
+    expect_listed(browser, "sheds/", "buoy.txt", "chain.txt", "anchor.txt")
 
 
 def _wait_for_the_disks_clock() -> None:
@@ -366,10 +371,13 @@ def test_a_right_click_near_the_lower_edge_shows_the_whole_menu(browser, quay):
         ).to_be_in_viewport(ratio=1)
 
 
-def test_hidden_files_are_still_shown_after_the_page_is_loaded_again(
+def test_hidden_files_and_the_sort_order_are_kept_after_the_page_is_loaded_again(
     browser, quay, upstream, config
 ):
     (quay / ".tide-table").write_text("high at six\n")
+    # largest first differs from either name order and from smallest first
+    (quay / "anchor.txt").write_bytes(b"x" * 300)
+    (quay / "buoy.txt").write_bytes(b"x" * 100)
     page = browser.page
     # a saved chat keeps its terminal and its tabs over a reload
     page.keyboard.press("Control+Backslash")
@@ -378,6 +386,10 @@ def test_hidden_files_are_still_shown_after_the_page_is_loaded_again(
     expect(row(browser, ".tide-table")).to_have_count(0)
     choose_action(browser, "Show Hidden Files")
     expect(row(browser, ".tide-table")).to_be_visible()
+    sort_by(browser, "Size")
+    sort_by(browser, "Size")
+    largest_first = ["sheds/", "anchor.txt", "buoy.txt", ".tide-table", "nets.txt"]
+    expect_listed(browser, *largest_first)
 
     page.reload()
 
@@ -385,6 +397,9 @@ def test_hidden_files_are_still_shown_after_the_page_is_loaded_again(
     # a reload is a cold load, which page_for would otherwise wait out
     expect(row(reloaded, "nets.txt")).to_be_visible(timeout=config.navigation_timeout)
     expect(row(reloaded, ".tide-table"), "the hidden file after the reload").to_be_visible()
+    expect_listed(reloaded, *largest_first)
+    sort_by(reloaded, "Size")
+    expect_listed(reloaded, "sheds/", "nets.txt", ".tide-table", "buoy.txt", "anchor.txt")
     choose_action(reloaded, "Hide Hidden Files")
     expect(row(reloaded, "nets.txt")).to_be_visible()
     expect(row(reloaded, ".tide-table")).to_have_count(0)

@@ -3740,7 +3740,7 @@
     "e2e/tools/test_terminal_file_browser_navigation.py::test_a_right_click_near_the_lower_edge_shows_the_whole_menu[chromium]": 4.636,
     "e2e/tools/test_terminal_file_browser_navigation.py::test_a_right_click_on_the_empty_part_of_the_list_offers_the_folders_actions[chromium]": 6.029,
     "e2e/tools/test_terminal_file_browser_navigation.py::test_back_and_forward_step_through_the_folders_visited[chromium]": 7.814,
-    "e2e/tools/test_terminal_file_browser_navigation.py::test_hidden_files_are_still_shown_after_the_page_is_loaded_again[chromium]": 8.981,
+    "e2e/tools/test_terminal_file_browser_navigation.py::test_hidden_files_and_the_sort_order_are_kept_after_the_page_is_loaded_again[chromium]": 8.981,
     "e2e/tools/test_terminal_file_browser_navigation.py::test_the_menus_of_a_file_and_of_a_folder_offer_what_can_be_done_with_each[chromium]": 6.342,
     "e2e/tools/test_terminal_file_browser_navigation.py::test_the_sort_menu_orders_the_list_and_a_second_pick_turns_the_order_around[chromium]": 11.61,
     "e2e/tools/test_terminal_file_browser_row_actions.py::test_a_file_dragged_onto_a_folder_in_the_path_moves_there[chromium]": 4.42,
