@@ -31,7 +31,7 @@ action without it is refused with a raw validation error
 (`test_a_prompt_automation_written_as_the_model_is_shown_is_accepted`, open-webui#35379). Bug (same
 commit): switching an existing automation to continue this chat sends the next run to a new
 chat, as saving keeps the old, empty ongoing chat
-(`test_the_model_changes_only_what_it_names_in_an_update`, issue pending).
+(`test_the_model_changes_only_what_it_names_in_an_update`, open-webui#35380).
 
 Discriminates: in a backend copy, `update_task` dropping its not-found answer turned the task
 list test red; `toggle_automation` and `delete_automation` skipping the owner check turned the
