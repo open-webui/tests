@@ -13,6 +13,12 @@ subscribed to `model.available` and `model.unavailable` receives each once when 
 in or drops out of the fetched model list, naming the model; a fetch that finds the same list
 announces nothing.
 
+Dev 1c59e41e5 (titled `refac`) renamed fourteen events (`auth.signup` became `auth.signed_up`,
+and so on). An event webhook an admin saved under the old names, as 0.13.5 stores it, keeps
+working after the upgrade: the admin list shows it under the new names, a signup is delivered to
+it as `auth.signed_up`, and adding another webhook keeps it. On dev the old name makes the whole
+webhook invalid, so it is missing from the list, never called and dropped by the next save.
+
 The page sends the user's timezone on every load. One subscribed to `user.updated` receives the
 event once when the timezone changes and nothing when a load sends the timezone already stored;
 on dev every load announces a user update, so that test stays red until
@@ -54,6 +60,7 @@ from __future__ import annotations
 import time
 import uuid
 
+import httpx
 import pytest
 
 from harness import upstream as reply
@@ -73,6 +80,8 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 PERMISSIONS = "/api/v1/users/default/permissions"
 TARGETS = "/api/v1/notifications/targets"
 EVENT_WEBHOOKS = "/api/events/webhooks"
+CONFIG_IMPORT = "/api/v1/configs/import"
+CONFIG_EXPORT = "/api/v1/configs/export"
 REFUSED = {401, 403}
 
 
@@ -323,6 +332,89 @@ def test_a_model_appearing_and_disappearing_is_delivered_to_an_event_webhook(
         assert event["subject"] == {"type": "model", "id": model_id}, event
         assert event["source"] == "system", event
         assert event["data"] == {"name": model_id}, event
+
+
+RENAMED_EVENTS = {
+    "auth.signup": "auth.signed_up",
+    "auth.login": "auth.logged_in",
+    "auth.logout": "auth.logged_out",
+    "chat.finished": "chat.response_completed",
+    "chat.failed": "chat.response_failed",
+    "chat.deleted_all": "chat.all_deleted",
+    "channel.message": "channel.message_posted",
+    "file.deleted_all": "file.all_deleted",
+    "function.enable_started": "function.enabling",
+    "function.disable_started": "function.disabling",
+    "calendar.alert": "calendar.alert_triggered",
+    "feedback.deleted_all": "feedback.all_deleted",
+    "notification.test": "notification.test_sent",
+    "notification.manual": "notification.sent",
+}
+
+
+def _store_event_webhooks(client, webhooks: list[dict]) -> None:
+    imported = client.post(CONFIG_IMPORT, json={"config": {"events.webhooks": webhooks}})
+    assert imported.status_code == 200, imported.text
+
+
+@pytest.mark.regression
+def test_a_webhook_saved_under_renamed_events_keeps_working_after_the_upgrade(
+    fetching_instance, preserve, listener
+):
+    preserve("admin_config", on=fetching_instance)
+    listener.route("POST", "/renamed", json_answer({}))
+    webhook_id = f"renamed-{uuid.uuid4().hex[:8]}"
+    now = int(time.time())
+    # the webhook as 0.13.5 saved it, under the event names of that release
+    saved_before_upgrade = {
+        "id": webhook_id,
+        "name": "Signups",
+        "url": f"{listener.base_url}/renamed",
+        "enabled": True,
+        "events": list(RENAMED_EVENTS),
+        "targets": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    email = f"signup-{uuid.uuid4().hex[:8]}@example.com"
+    with admin_of(fetching_instance).client() as client:
+        _save(client, ADMIN_CONFIG, ENABLE_SIGNUP=True)
+        stored = client.get(CONFIG_EXPORT).json().get("events.webhooks") or []
+        _store_event_webhooks(client, [*stored, saved_before_upgrade])
+        try:
+            listed = client.get(EVENT_WEBHOOKS).json()
+            shown = next((webhook for webhook in listed if webhook["id"] == webhook_id), None)
+            assert shown is not None, "the webhook saved under the old event names is not listed"
+            assert shown["events"] == list(RENAMED_EVENTS.values()), shown
+
+            signed_up = httpx.post(
+                f"{fetching_instance.base_url}/api/v1/auths/signup",
+                json={"name": "New Person", "email": email, "password": "signup-password-1"},
+                timeout=60.0,
+            )
+            assert signed_up.status_code == 200, signed_up.text
+            assert _wait_for(lambda: len(listener.requests_to("/renamed")) >= 2), (
+                "the signup was not delivered to the webhook saved under `auth.signup` and "
+                f"`auth.login`: {[request.json() for request in listener.requests_to('/renamed')]}"
+            )
+
+            added = client.post(
+                EVENT_WEBHOOKS,
+                json={"url": f"{listener.base_url}/other", "events": ["user.created"]},
+            )
+            assert added.status_code == 200, added.text
+            kept = [webhook["id"] for webhook in client.get(EVENT_WEBHOOKS).json()]
+        finally:
+            _store_event_webhooks(client, stored)
+
+    assert webhook_id in kept, "adding another webhook dropped the one saved under the old names"
+    events = {
+        request.json()["event"]: request.json() for request in listener.requests_to("/renamed")
+    }
+    assert sorted(events) == ["auth.logged_in", "auth.signed_up"], events
+    for event in events.values():
+        assert event["subject"] == {"type": "user", "id": signed_up.json()["id"]}, event
+    assert events["auth.signed_up"]["data"] == {"email": email}, events
 
 
 # a finished reply and the user's targets
