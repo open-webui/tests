@@ -12,6 +12,11 @@ on it also sends chats the way that release's web client does and records every 
 whole: a tool call with its output, reasoning and usage, a reply edited and saved, three
 answers to one question with the middle one deleted, two models side by side, a delegation with
 the sub-agent's own chat, a chat started inside a folder and a share others may continue.
+`--only automations` makes a data set of its own, `<release>-automations-<engine>`, with the
+accounts, the group, the channel and automations in the flat shape releases before the triggers
+stored: on a schedule, behind a webhook, both, neither, paused, filed into a folder, continuing
+one chat, posting into the channel and running on a machine, run by hand and by webhook. Its
+manifest says `"only": "automations"`, so only the tests that ask for it boot it.
 
     python scripts/seed_upgrade_data.py --clone ../open-webui v0.9.6 v0.10.2 v0.11.4 v0.13.4
 """
@@ -99,6 +104,10 @@ class Filter:
         return body
 '''
 
+AUTOMATION_ZONE = "Asia/Tokyo"
+# what the digest automation is run with, in order, before the upgrade
+DIGEST_ALERTS = ("disk full on db-1", "backup late on db-2")
+
 # what the group's members may do beyond the defaults
 GROUP_PERMISSIONS = {"workspace": {"models": True}}
 
@@ -137,6 +146,11 @@ def writes_output_items(release: str) -> bool:
     """From v0.13 on replies are stored as typed output items; sub-agents and share modes exist."""
     major, minor = (int(part) for part in release.lstrip("v").split(".")[:2])
     return (major, minor) >= (0, 13)
+
+
+def has_automation_webhooks(release: str) -> bool:
+    """From v0.13.5 on an automation can have a webhook besides its schedule."""
+    return tuple(int(part) for part in release.lstrip("v").split(".")[:3]) >= (0, 13, 5)
 
 
 def _message_path(messages: dict, leaf_id: str) -> list[dict]:
@@ -249,6 +263,19 @@ class Seeder:
             self.output_item_chats()
         self.notes_and_memories()
         self.channel()
+        return self.manifest
+
+    def run_automations(self) -> dict:
+        if not has_automation_webhooks(self.release):
+            raise SystemExit(f"{self.release} has no automation webhooks; use v0.13.5 or later")
+        self.accounts()
+        self.group()
+        with self.client("admin") as client:
+            config = _ensure(client.get("/api/v1/auths/admin/config"), "reading the admin config")
+            config["ENABLE_CHANNELS"] = True
+            _ensure(client.post("/api/v1/auths/admin/config", json=config), "turning channels on")
+        self.channel()
+        self.automations()
         return self.manifest
 
     def accounts(self) -> None:
@@ -1300,6 +1327,166 @@ class Seeder:
             "reaction": "thumbsup",
         }
 
+    def _automation(self, who: str, name: str, data: dict, **form) -> dict:
+        body = {
+            "name": name,
+            "is_active": True,
+            "data": {"model_id": MOCK_MODEL_ID, **data},
+            **form,
+        }
+        with self.client(who) as client:
+            return _ensure(client.post("/api/v1/automations/create", json=body), f"creating {name}")
+
+    def _wait_for_runs(self, who: str, automation_id: str, count: int) -> list[dict]:
+        deadline = time.monotonic() + 60
+        with self.client(who) as client:
+            while time.monotonic() < deadline:
+                runs = _ensure(client.get(f"/api/v1/automations/{automation_id}/runs"), "runs")
+                if len(runs) >= count:
+                    return runs
+                time.sleep(0.2)
+        raise SystemExit(f"automation {automation_id} never recorded {count} run(s)")
+
+    def automations(self) -> None:
+        """Automations in the flat shape, each kind once, with runs by hand and by webhook."""
+        with self.client("admin") as client:
+            permissions = _ensure(client.get("/api/v1/users/default/permissions"), "permissions")
+            permissions["features"]["automations"] = True
+            _ensure(
+                client.post("/api/v1/users/default/permissions", json=permissions),
+                "letting users create automations",
+            )
+            # everyone may use the model, as the admin's visibility toggle makes it, so runs
+            # after the upgrade find it without the seeding instance's access bypass
+            _ensure(client.get("/api/models"), "listing the models")
+            _ensure(
+                client.post(
+                    "/api/v1/models/model/access/update",
+                    json={
+                        "id": MOCK_MODEL_ID,
+                        "name": MOCK_MODEL_ID,
+                        "access_grants": [_grant("user", "*")],
+                    },
+                ),
+                "publishing the model",
+            )
+            machine = {
+                "id": "seed-machine",
+                "name": "Build box",
+                "enabled": True,
+                "url": "http://127.0.0.1:9",
+                "path": "/openapi.json",
+                "key": "",
+                "auth_type": "bearer",
+                "config": {"enable": True},
+            }
+            _ensure(
+                client.post("/api/v1/configs/machines", json={"MACHINE_CONNECTIONS": [machine]}),
+                "adding a machine",
+            )
+        # schedules run in the owner's zone; a fixed one keeps the next runs the same on any server
+        for who in ("admin", "alice"):
+            with self.client(who) as client:
+                _ensure(
+                    client.post(
+                        "/api/v1/auths/update/timezone", json={"timezone": AUTOMATION_ZONE}
+                    ),
+                    f"setting {who}'s timezone",
+                )
+        far_daily = "DTSTART:20990101T090000\nRRULE:FREQ=DAILY"
+        far_weekly = "DTSTART:20990105T070000\nRRULE:FREQ=WEEKLY;BYDAY=MO"
+        with self.client("alice") as client:
+            folder = _ensure(client.post("/api/v1/folders/", json={"name": "Reports"}), "folder")
+        channel_id = self.manifest["channel"]["id"]
+        made = {
+            "digest": self._automation(
+                "alice",
+                "Morning digest",
+                {
+                    "prompt": "Summarise the night's alerts: {{message}}",
+                    "rrule": far_daily,
+                    "webhook": {"allow_get": True},
+                    "target": {"type": "chat", "new_chat": False},
+                },
+                folder_id=folder["id"],
+            ),
+            "hook": self._automation(
+                "alice",
+                "Deploy notes",
+                {"prompt": "Write release notes for {{version | text:required}}.", "webhook": {}},
+            ),
+            "manual": self._automation(
+                "alice", "Ad hoc check", {"prompt": "Check the lighthouse lamp."}
+            ),
+            "channel": self._automation(
+                "alice",
+                "Lighthouse roundup",
+                {
+                    "prompt": "Post the week's lighthouse roundup.",
+                    "rrule": far_weekly,
+                    "target": {"type": "channel", "channel_id": channel_id, "new_thread": True},
+                },
+            ),
+            "machine": self._automation(
+                "admin",
+                "Nightly cleanup",
+                {
+                    "prompt": "Clean the build cache.",
+                    "rrule": far_daily,
+                    "machine": {"server_id": "seed-machine", "cwd": "/srv/build"},
+                },
+                is_active=False,
+            ),
+        }
+        owners = {"digest": "alice", "hook": "alice", "manual": "alice", "channel": "alice"}
+        owners["machine"] = "admin"
+
+        digest, hook = made["digest"], made["hook"]
+        with self.client("alice") as client:
+            # the second run continues the chat the first one started
+            for count, message in enumerate(DIGEST_ALERTS, start=1):
+                _ensure(
+                    client.post(
+                        f"/api/v1/automations/{digest['id']}/run",
+                        json={"variables": {"message": message}},
+                    ),
+                    "running the digest",
+                )
+                self._wait_for_runs("alice", digest["id"], count)
+            _ensure(client.post(f"/api/v1/automations/{made['manual']['id']}/run"), "running")
+        self._wait_for_runs("alice", made["manual"]["id"], 1)
+        token = hook["data"]["webhook"]["token"]
+        called = httpx.post(
+            f"{self.base_url}/api/v1/automations/hooks/{hook['id']}/{token}",
+            json={"version": "1.4.2"},
+            timeout=60,
+        )
+        if called.status_code != 202:
+            raise SystemExit(f"calling the webhook failed: {called.status_code} {called.text}")
+        self._wait_for_runs("alice", hook["id"], 1)
+
+        self.manifest["automations"] = {}
+        for key, automation in made.items():
+            who = owners[key]
+            with self.client(who) as client:
+                stored = _ensure(client.get(f"/api/v1/automations/{automation['id']}"), "reading")
+                runs = _ensure(client.get(f"/api/v1/automations/{automation['id']}/runs"), "runs")
+            self.manifest["automations"][key] = {
+                "owner": who,
+                "id": stored["id"],
+                "name": stored["name"],
+                "folder_id": stored["folder_id"],
+                "is_active": stored["is_active"],
+                "data": stored["data"],
+                "next_run_at": stored["next_run_at"],
+                "next_runs": stored.get("next_runs") or [],
+                "asked": list(DIGEST_ALERTS) if key == "digest" else [],
+                "runs": [
+                    {key: run[key] for key in ("id", "chat_id", "status", "created_at")}
+                    for run in runs
+                ],
+            }
+
 
 def compact(database: Path) -> None:
     """Fold the write-ahead log into the file and shrink it, so the file alone is the data."""
@@ -1309,7 +1496,7 @@ def compact(database: Path) -> None:
         connection.execute("VACUUM")
 
 
-def seed(clone: Path, release: str, engine: str, work: Path) -> None:
+def seed(clone: Path, release: str, engine: str, work: Path, only: str | None = None) -> None:
     backend = archived_backend(clone, release, work / "source")
     overlay = boot_overlay(backend, work / "overlay")
     data_dir = work / "data"
@@ -1341,7 +1528,8 @@ def seed(clone: Path, release: str, engine: str, work: Path) -> None:
             dump_with = (binaries / "pg_dump", url.replace("+psycopg2", ""))
         database_url = settings.get("DATABASE_URL", f"sqlite:///{data_dir / 'webui.db'}")
         with serving(data_dir, settings, backend=backend) as running:
-            manifest = Seeder(running.base_url, provider, release, database_url).run()
+            seeder = Seeder(running.base_url, provider, release, database_url)
+            manifest = seeder.run_automations() if only == "automations" else seeder.run()
         if dump_with:
             pg_dump, url = dump_with
             dump = subprocess.run(
@@ -1354,8 +1542,10 @@ def seed(clone: Path, release: str, engine: str, work: Path) -> None:
         compact(database)
     # uploads are stored by absolute path, which the tests point at their own copy
     manifest = {"release": release, "engine": engine, "data_dir": str(data_dir), **manifest}
+    if only:
+        manifest["only"] = only
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    name = f"{release}-{engine}"
+    name = f"{release}-{only}-{engine}" if only else f"{release}-{engine}"
     with tarfile.open(OUTPUT_DIR / f"{name}.tar.gz", "w:gz") as tar:
         for path in sorted(data_dir.rglob("*")):
             if path.is_file() and not path.name.endswith(("-wal", "-shm", "-journal")):
@@ -1368,6 +1558,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--clone", type=Path, required=True, help="an Open WebUI git clone")
     parser.add_argument("--engine", choices=["sqlite", "postgres", "both"], default="both")
+    parser.add_argument("--only", choices=["automations"], help="a data set of only these")
     parser.add_argument("releases", nargs="+", help="release tags, e.g. v0.11.4")
     options = parser.parse_args()
     engines = ["sqlite", "postgres"] if options.engine == "both" else [options.engine]
@@ -1376,7 +1567,7 @@ def main() -> None:
     for release in options.releases:
         for engine in engines:
             with tempfile.TemporaryDirectory(prefix=f"seed-{release}-") as work:
-                seed(options.clone.resolve(), release, engine, Path(work))
+                seed(options.clone.resolve(), release, engine, Path(work), options.only)
 
 
 if __name__ == "__main__":

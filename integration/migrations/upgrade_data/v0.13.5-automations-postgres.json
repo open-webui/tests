@@ -1,0 +1,236 @@
+{
+  "release": "v0.13.5",
+  "engine": "postgres",
+  "data_dir": "/home/tmp/trig-seed/seed-v0.13.5-xnmfhlsw/data",
+  "accounts": {
+    "admin": {
+      "name": "Ada Admin",
+      "email": "admin@example.com",
+      "password": "admin-pass-1",
+      "id": "d3f297c3-04fe-4c70-9951-7534919e58db",
+      "role": "admin"
+    },
+    "alice": {
+      "name": "Alice Author",
+      "email": "alice@example.com",
+      "password": "alice-pass-1",
+      "id": "b91a0120-47e8-4d01-aa68-94abc24ba9a6",
+      "role": "user"
+    },
+    "bob": {
+      "name": "Bob Reader",
+      "email": "bob@example.com",
+      "password": "bob-pass-1",
+      "id": "55861566-060a-4c55-8c47-b6528b451e8f",
+      "role": "user"
+    },
+    "carol": {
+      "name": "Carol Outsider",
+      "email": "carol@example.com",
+      "password": "carol-pass-1",
+      "id": "2df18274-6210-4ce9-ad2b-2493a94bc133",
+      "role": "user"
+    }
+  },
+  "group": {
+    "id": "0031fc00-70bf-49ef-aeac-e3e5059c285f",
+    "name": "Research",
+    "members": [
+      "alice",
+      "bob"
+    ],
+    "permissions": {
+      "workspace": {
+        "models": true
+      }
+    }
+  },
+  "channel": {
+    "id": "d0ecd6f6-e492-45e3-9efa-7e158e273846",
+    "name": "lighthouse",
+    "readers": [
+      "alice",
+      "bob"
+    ],
+    "message": {
+      "id": "305c89f6-e8b9-4e87-95e1-e9e8f0371116",
+      "content": "Who has the lighthouse key?"
+    },
+    "reply": {
+      "id": "8bcf14ab-a39d-4a2f-9a3c-12794b25a61d",
+      "content": "Behind the blue door."
+    },
+    "reaction": "thumbsup"
+  },
+  "automations": {
+    "digest": {
+      "owner": "alice",
+      "id": "8085dd12-0956-4548-ab34-b68762967fab",
+      "name": "Morning digest",
+      "folder_id": "74b21a0b-74cb-4b5c-9a2b-c3900aa4ac61",
+      "is_active": true,
+      "data": {
+        "prompt": "Summarise the night's alerts: {{message}}",
+        "model_id": "mock-model",
+        "rrule": "DTSTART:20990101T090000\nRRULE:FREQ=DAILY",
+        "machine": null,
+        "target": {
+          "type": "chat",
+          "channel_id": null,
+          "new_chat": false,
+          "chat_id": "4e9d1da3-1174-4d2f-b6d0-7eab4a3f4614",
+          "new_thread": true,
+          "thread_id": null,
+          "reply_in_thread": null
+        },
+        "webhook": {
+          "token": "V3A4CxnqCVxJgB-oK2FSEIXyv7xQmcOv1l0qX3Fyi1M",
+          "allow_get": true
+        }
+      },
+      "next_run_at": 4070908800000000000,
+      "next_runs": [
+        4070908800000000000,
+        4070995200000000000,
+        4071081600000000000,
+        4071168000000000000,
+        4071254400000000000
+      ],
+      "asked": [
+        "disk full on db-1",
+        "backup late on db-2"
+      ],
+      "runs": [
+        {
+          "id": "77e330e9-d9e1-4f9a-9b2f-28f672545211",
+          "chat_id": "4e9d1da3-1174-4d2f-b6d0-7eab4a3f4614",
+          "status": "success",
+          "created_at": 1796061310599833565
+        },
+        {
+          "id": "305be8ec-8ce5-4777-adc4-cb64cb881949",
+          "chat_id": "4e9d1da3-1174-4d2f-b6d0-7eab4a3f4614",
+          "status": "success",
+          "created_at": 1796061309974013482
+        }
+      ]
+    },
+    "hook": {
+      "owner": "alice",
+      "id": "4bbe86f1-5785-4ff3-b0c5-b4db37efb0cc",
+      "name": "Deploy notes",
+      "folder_id": null,
+      "is_active": true,
+      "data": {
+        "prompt": "Write release notes for {{version | text:required}}.",
+        "model_id": "mock-model",
+        "rrule": "",
+        "machine": null,
+        "target": null,
+        "webhook": {
+          "token": "HcOjYackSYycQAYGtfta-Szvrbn1LMljqgXQCJic4uE",
+          "allow_get": false
+        }
+      },
+      "next_run_at": null,
+      "next_runs": [],
+      "asked": [],
+      "runs": [
+        {
+          "id": "c7f52ecd-bd6d-4958-af1b-6dbbff67b671",
+          "chat_id": "547cb751-e4fe-41f2-85e2-1f8b734ceca2",
+          "status": "success",
+          "created_at": 1796061311934968550
+        }
+      ]
+    },
+    "manual": {
+      "owner": "alice",
+      "id": "01bf0d0c-7bc0-4831-b516-c50ec255b037",
+      "name": "Ad hoc check",
+      "folder_id": null,
+      "is_active": true,
+      "data": {
+        "prompt": "Check the lighthouse lamp.",
+        "model_id": "mock-model",
+        "rrule": "",
+        "machine": null,
+        "target": null,
+        "webhook": null
+      },
+      "next_run_at": null,
+      "next_runs": [],
+      "asked": [],
+      "runs": [
+        {
+          "id": "a106936f-dbdd-4d13-8a2f-9841df36027d",
+          "chat_id": "ebbc4f30-c806-41fd-be04-e9b95c459c70",
+          "status": "success",
+          "created_at": 1796061311281259272
+        }
+      ]
+    },
+    "channel": {
+      "owner": "alice",
+      "id": "70a3361a-cb07-48e4-bd4f-4339b2d6bd53",
+      "name": "Lighthouse roundup",
+      "folder_id": null,
+      "is_active": true,
+      "data": {
+        "prompt": "Post the week's lighthouse roundup.",
+        "model_id": "mock-model",
+        "rrule": "DTSTART:20990105T070000\nRRULE:FREQ=WEEKLY;BYDAY=MO",
+        "machine": null,
+        "target": {
+          "type": "channel",
+          "channel_id": "d0ecd6f6-e492-45e3-9efa-7e158e273846",
+          "new_chat": true,
+          "chat_id": null,
+          "new_thread": true,
+          "thread_id": null,
+          "reply_in_thread": null
+        },
+        "webhook": null
+      },
+      "next_run_at": 4071247200000000000,
+      "next_runs": [
+        4071247200000000000,
+        4071852000000000000,
+        4072456800000000000,
+        4073061600000000000,
+        4073666400000000000
+      ],
+      "asked": [],
+      "runs": []
+    },
+    "machine": {
+      "owner": "admin",
+      "id": "59108df8-3339-45b3-a823-0b0daa9a2f4d",
+      "name": "Nightly cleanup",
+      "folder_id": null,
+      "is_active": false,
+      "data": {
+        "prompt": "Clean the build cache.",
+        "model_id": "mock-model",
+        "rrule": "DTSTART:20990101T090000\nRRULE:FREQ=DAILY",
+        "machine": {
+          "server_id": "seed-machine",
+          "cwd": "/srv/build"
+        },
+        "target": null,
+        "webhook": null
+      },
+      "next_run_at": 4070908800000000000,
+      "next_runs": [
+        4070908800000000000,
+        4070995200000000000,
+        4071081600000000000,
+        4071168000000000000,
+        4071254400000000000
+      ],
+      "asked": [],
+      "runs": []
+    }
+  },
+  "only": "automations"
+}
