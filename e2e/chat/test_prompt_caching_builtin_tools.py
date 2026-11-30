@@ -31,6 +31,7 @@ import uuid
 import pytest
 from playwright.sync_api import expect
 
+from harness import automations
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
 from harness.channel_chat import enable_channels, serve_openai_images
@@ -518,10 +519,15 @@ def test_the_automation_and_calendar_tools_only_append(page_for, cached_setup, m
         page,
         upstream,
         "send me the ferry times every morning",
-        calling("create_automation", {"name": "Ferry", "prompt": "ferry times", "rrule": SCHEDULE}),
+        calling(
+            "create_automation",
+            automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE),
+        ),
         reply.text("Scheduled."),
     )
-    automation_id = last_result(upstream)["id"]
+    created = last_result(upstream)
+    assert created.get("status") == "success", f"the model's automation was refused: {created}"
+    automation_id = created["id"]
     ask(
         page,
         upstream,
