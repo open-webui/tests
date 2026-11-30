@@ -11,8 +11,8 @@ the page, also once it has passed.
 The server's rules, the runs it refuses after the expiry, the model's tools and who may change
 the expiry are pinned by integration/models/test_automation_expiry.py.
 
-Bug (dev eba8cf55a, from 55521ccd2): the page sends the expiry back cut to the minute, so saving
-any other edit moves an expiry the model set up to a minute earlier
+Bug open-webui#35395 (dev eba8cf55a, from 55521ccd2): the page sends the expiry back cut to the
+minute, so saving any other edit moves an expiry the model set up to a minute earlier
 (`test_editing_the_page_keeps_an_expiry_the_model_set`), and once it has passed the edit is
 refused with "The expiry time is in the past."
 (`test_an_expired_automation_can_still_be_renamed`).
