@@ -13,6 +13,7 @@ from typing import Callable
 
 import pytest
 
+from harness import automations
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 
@@ -40,12 +41,12 @@ def make_automation() -> Callable[..., dict]:
         form = {
             "name": f"Weekly report {uuid.uuid4().hex[:6]}",
             "is_active": is_active,
-            "data": {
-                "prompt": prompt or f"Write the weekly report, batch {uuid.uuid4().hex[:6]}.",
-                "model_id": model_id,
-                "rrule": rrule,
-                "target": {"type": "chat"},
-            },
+            "data": automations.data(
+                prompt or f"Write the weekly report, batch {uuid.uuid4().hex[:6]}.",
+                model_id=model_id,
+                rrule=rrule,
+                target={"type": "chat"},
+            ),
         }
         with owner.client() as client:
             created = client.post("/api/v1/automations/create", json=form)

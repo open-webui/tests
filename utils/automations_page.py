@@ -8,6 +8,8 @@ An automation's page is its editor since dev 9723b3a6a: the Name and Instruction
 Properties whose values (Schedule, Model, Destination, Terminal) are the dropdowns of the Create
 dialog shown as plain values, then the Activity list of its runs. A Save button shows in the
 page's header while a field differs from the saved automation; Delete moved into its More menu.
+Since dev 00bc5c3dc the page opens on its Overview tab (Action, Triggers, Properties) and lists
+the runs on its Run history tab, which `show_run_history` opens.
 Since dev 86aac87f8 a saved prompt opens collapsed, as a button reading it under the name
 Instructions; clicking it opens the Instructions box. Since dev f5cabe6ee only a prompt longer
 than the five-line preview collapses; a shorter one shows in the open Instructions box.
@@ -24,10 +26,11 @@ import re
 
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations
 from harness.backends import wait_until
 from utils.workspace_list import item_rows
 
-RUN_ENTRY = re.compile(r"^\s*(Ran|Failed)\b")
+RUN_ENTRY = re.compile(r"^\s*(Ran|Checked|Failed)\b")
 RUN_TIMEOUT_MS = 30_000
 
 
@@ -86,7 +89,7 @@ def name_box(page: Page) -> Locator:
 
 def open_automation(page: Page, automation: dict) -> None:
     page.goto(f"/automations/{automation['id']}")
-    expect_instructions(page, automation["data"]["prompt"])
+    expect_instructions(page, automations.action_of(automation)["prompt"])
 
 
 def property_row(page: Page, label: str) -> Locator:
@@ -105,8 +108,16 @@ def save_changes(page: Page) -> None:
     expect(save).to_be_hidden()
 
 
+def show_run_history(page: Page) -> None:
+    """Open the page's Run history tab, where its runs are listed."""
+    tab = automation_page(page).get_by_role("tab", name="Run history", exact=True)
+    if tab.get_attribute("aria-selected") != "true":
+        tab.click()
+    expect(tab).to_have_attribute("aria-selected", "true")
+
+
 def run_entries(page: Page) -> Locator:
-    """The page's Activity entries for runs, each reading Ran or Failed and its time."""
+    """The Run history entries, each reading Ran, Checked or Failed and its time."""
     return automation_page(page).get_by_role("button").filter(has_text=RUN_ENTRY)
 
 
@@ -130,11 +141,13 @@ def run_now(page: Page, owner, automation_id: str, runs: int = 1) -> None:
             f"Run now never recorded run {runs}: the server lists {listed()}"
         )
     page.reload()
+    show_run_history(page)
     expect(run_entries(page)).to_have_count(runs)
 
 
 def expect_no_runs(page: Page) -> None:
-    """The Activity list has loaded with only the automation's creation in it."""
+    """The Run history has loaded with only the automation's creation in it."""
+    show_run_history(page)
     expect(automation_page(page).get_by_text("Automation created")).to_be_visible()
     expect(run_entries(page)).to_have_count(0)
 

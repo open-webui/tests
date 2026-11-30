@@ -33,6 +33,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from harness import automations
 from harness import upstream as reply
 from utils.automations_page import (
     automation_row,
@@ -87,7 +88,7 @@ def test_the_run_history_lists_every_run_with_its_chat(
     page_for, scheduler, make_automation, upstream
 ):
     automation = make_automation(scheduler)
-    prompt = automation["data"]["prompt"]
+    prompt = automations.action_of(automation)["prompt"]
     upstream.queue(
         reply.text("First report.", match=reply.answering(prompt)),
         reply.text("Second report.", match=reply.answering(prompt)),
@@ -105,7 +106,7 @@ def test_the_run_history_lists_every_run_with_its_chat(
 
 def test_a_run_whose_model_is_gone_is_listed_as_failed(page_for, scheduler, make_automation):
     automation = make_automation(scheduler, model_id=f"retired-{uuid.uuid4().hex[:6]}")
-    prompt = automation["data"]["prompt"]
+    prompt = automations.action_of(automation)["prompt"]
     page = page_for(scheduler, path=f"/automations/{automation['id']}")
     expect_no_runs(page)
 
@@ -128,7 +129,7 @@ def _list_row(page: Page, name: str):
 
 def test_a_manual_run_shows_as_the_last_run(page_for, scheduler, make_automation, upstream):
     automation = make_automation(scheduler)
-    prompt = automation["data"]["prompt"]
+    prompt = automations.action_of(automation)["prompt"]
     upstream.queue(reply.text("The report.", match=reply.answering(prompt)))
     page = page_for(scheduler)
     expect(_list_row(page, automation["name"])).to_contain_text("Never")

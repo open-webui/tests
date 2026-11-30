@@ -26,6 +26,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from harness import automations
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import automation_row
@@ -69,12 +70,11 @@ def create_automation(owner: Actor, rrule: str) -> dict:
     form = {
         "name": f"Hafenbericht {uuid.uuid4().hex[:6]}",
         "is_active": True,
-        "data": {
-            "prompt": f"Write the harbour report, batch {uuid.uuid4().hex[:6]}.",
-            "model_id": MOCK_MODEL_ID,
-            "rrule": rrule,
-            "target": {"type": "chat"},
-        },
+        "data": automations.data(
+            f"Write the harbour report, batch {uuid.uuid4().hex[:6]}.",
+            rrule=rrule,
+            target={"type": "chat"},
+        ),
     }
     with owner.client() as client:
         created = client.post("/api/v1/automations/create", json=form)

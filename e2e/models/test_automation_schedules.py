@@ -67,6 +67,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations
 from harness import upstream as reply
 from harness.calendar_api import set_timezone
 from harness.upstream import MOCK_MODEL_ID
@@ -208,7 +209,7 @@ def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler
     close_schedule(dialog, kind)
     automation_id = finish(page, dialog, f"Write the {kind.lower()} report.", title)
 
-    assert stored(scheduler, automation_id)["data"]["rrule"] == rule
+    assert automations.rrule_of(stored(scheduler, automation_id)) == rule
     # the page names the kind; the list words the whole schedule
     expect(property_row(page, "Schedule")).to_contain_text(kind)
     page.goto("/automations")
@@ -331,12 +332,11 @@ def test_the_calendar_shows_an_active_automations_runs_and_opens_them(
             json={
                 "name": title,
                 "is_active": True,
-                "data": {
-                    "prompt": prompt,
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": f"RRULE:FREQ=WEEKLY;BYDAY={weekday};BYHOUR=9;BYMINUTE=0",
-                    "target": {"type": "chat"},
-                },
+                "data": automations.data(
+                    prompt,
+                    rrule=f"RRULE:FREQ=WEEKLY;BYDAY={weekday};BYHOUR=9;BYMINUTE=0",
+                    target={"type": "chat"},
+                ),
             },
         )
     assert created.status_code == 200, created.text
@@ -385,7 +385,7 @@ def rename_on_its_page(page: Page, scheduler, rule: str) -> str:
             json={
                 "name": title,
                 "is_active": False,
-                "data": {"prompt": "Post the rota.", "model_id": MOCK_MODEL_ID, "rrule": rule},
+                "data": automations.data("Post the rota.", rrule=rule),
             },
         )
     assert created.status_code == 200, created.text
@@ -402,7 +402,7 @@ def rename_on_its_page(page: Page, scheduler, rule: str) -> str:
     tabs = page.get_by_role("tablist", name="Tabs")
     expect(tabs.get_by_role("tab", name=renamed, exact=True)).to_be_visible()
     expect(page_tab(page, renamed)).to_be_visible()
-    return stored(scheduler, automation_id)["data"]["rrule"]
+    return automations.rrule_of(stored(scheduler, automation_id))
 
 
 def test_renaming_an_automation_keeps_its_schedule(page_for, scheduler):

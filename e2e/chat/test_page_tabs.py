@@ -33,10 +33,10 @@ from contextlib import contextmanager
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations
 from harness import upstream as reply
 from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_calendar_id, to_ns
 from harness.chat_history import seed_chat
-from harness.upstream import MOCK_MODEL_ID
 from harness.workspace_search import create_note
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, expect_reply, send
 from utils.page_tabs import page_tab
@@ -104,12 +104,11 @@ def _calendar_automations_and_playground(account):
             json={
                 "name": automation_name,
                 "is_active": False,
-                "data": {
-                    "prompt": "Write the tide report.",
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": "DTSTART:20990101T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
-                    "target": {"type": "chat"},
-                },
+                "data": automations.data(
+                    "Write the tide report.",
+                    rrule="DTSTART:20990101T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                    target={"type": "chat"},
+                ),
             },
         )
         assert automation.status_code == 200, automation.text

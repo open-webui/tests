@@ -22,8 +22,8 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from harness import automations
 from harness.calendar_api import set_timezone
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -65,7 +65,7 @@ def test_a_four_run_schedule_shows_the_two_runs_left(page_for, automation_author
             json={
                 "name": name,
                 "is_active": True,
-                "data": {"prompt": "write the report", "model_id": MOCK_MODEL_ID, "rrule": rule},
+                "data": automations.data("write the report", rrule=rule),
             },
         )
     assert response.status_code == 200, response.text
