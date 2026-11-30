@@ -6,12 +6,13 @@ the caller owned that chat, so a filter or action wrote into another user's conv
 two known routes are pinned over HTTP by integration/security/test_chat_ownership_endpoints.py;
 this `ast` sweep covers the class, so the next route that reads a body `chat_id` (or forwards
 the body to a handler that does) needs `verify_chat_ownership`, `is_chat_owner`, a write-level
-`get_accessible_chat_by_id` (since 6cfd6987e/de73bb830 the owner or a collaborator on a chat
-shared to continue) or an admin-only dependency.
+`get_accessible_chat_by_id` or `has_chat_access` (since 6cfd6987e/de73bb830 the owner or a
+collaborator on a chat shared to continue; dev 5f4c16ce0 moved `chat_completion` to the latter)
+or an admin-only dependency. A read-level check does not count.
 
-Discriminates: passes on dev b5a20423e; fails with either `verify_chat_ownership` call removed
-from main.py, or with the write-level `get_accessible_chat_by_id` call removed from
-`chat_completion` (the route shows up as ungated).
+Discriminates: passes on dev 55f1b5c0c; fails with either `verify_chat_ownership` call removed
+from main.py, with the write-level `has_chat_access` call removed from `chat_completion`, or
+with its permission lowered to read (the route shows up as ungated).
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ KNOWN_BODY_CHAT_ID_ROUTES = {"chat_completion", "chat_completed", "chat_action"}
 CHAT_ID_SINKS = {"chat_completed_handler", "chat_action_handler", "get_event_emitter"}
 
 OWNERSHIP_GATES = {"verify_chat_ownership", "is_chat_owner"}
+
+WRITE_ACCESS_CHECKS = {"get_accessible_chat_by_id", "has_chat_access"}
 
 
 def _called_name(call: ast.Call) -> str | None:
@@ -71,7 +74,7 @@ def _reads_body_chat_id(function: ast.AST) -> bool:
 
 def _is_write_access_check(call: ast.Call) -> bool:
     # A read-level lookup would let a reader of a shared chat write into it.
-    return _called_name(call) == "get_accessible_chat_by_id" and any(
+    return _called_name(call) in WRITE_ACCESS_CHECKS and any(
         keyword.arg == "permission"
         and isinstance(keyword.value, ast.Constant)
         and keyword.value.value == "write"
