@@ -16,6 +16,8 @@ than the five-line preview collapses; a shorter one shows in the open Instructio
 
 The list's header opens the Create dialog with its New automation button (since dev db884d2c3).
 
+The page's Triggers section (since dev 00bc5c3dc): `schedule_values` and `webhook_value`.
+
 The Create dialog's and the page's Terminal dropdown: `terminal_button`, `open_terminal_menu`,
 `toggle_terminal`, `close_terminal_menu` and `working_directory`.
 """
@@ -159,6 +161,31 @@ def open_page_menu_entry(page: Page, name: str) -> None:
     menu.get_by_role("button", name=name, exact=True).or_(
         menu.get_by_role("menuitem", name=name, exact=True)
     ).click()
+
+
+def _trigger_rows(page: Page) -> Locator:
+    """The rows of the page's Triggers section: each Schedule row, then the Webhook row."""
+    section = (
+        automation_page(page)
+        .get_by_text("Triggers", exact=True)
+        .locator("xpath=following-sibling::div[1]")
+    )
+    return section.locator("xpath=./div")
+
+
+def schedule_values(page: Page) -> Locator:
+    """The value of every Schedule row, in order (None for no schedule); each opens its menu.
+    Add schedule and Remove schedule beside them are the labelled buttons."""
+    return (
+        _trigger_rows(page)
+        .filter(has_not=page.get_by_role("button", name="Webhook"))
+        .locator("button:not([aria-label])")
+    )
+
+
+def webhook_value(page: Page) -> Locator:
+    """The Webhook row's value: Off, On, or the URL once saved for its owner; opens its menu."""
+    return automation_page(page).get_by_role("button", name="Webhook", exact=True)
 
 
 def terminal_button(scope: Locator, shown: str = "Machine") -> Locator:
