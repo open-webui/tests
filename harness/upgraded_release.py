@@ -10,12 +10,14 @@ a manifest account in with its old password, `client(who)` keeps that session an
 the account as the browser suite's `page_for` takes it. `prepare(release)` runs on the unpacked
 data set before the checkout first starts on it. `data_set_params()` gives every data set
 as a pytest param, the Postgres ones marked `requires_postgres`; `released_before=(0, 12)` only
-those of releases older than v0.12.
+those of releases older than v0.12. A data set made of one kind of data only (its manifest says
+`"only": "automations"`) is left out unless a test asks for it with `having="automations"`.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
@@ -30,10 +32,15 @@ from harness.prepared_data import ReleaseData, RunningBackend, release_data, ser
 DATA_SETS = Path(__file__).resolve().parent.parent / "integration" / "migrations" / "upgrade_data"
 
 
-def data_set_params(released_before: tuple[int, int] | None = None) -> list:
+def data_set_params(
+    released_before: tuple[int, int] | None = None, having: str | None = None
+) -> list:
     params = []
     for manifest in sorted(DATA_SETS.glob("*.json")):
         name = manifest.stem
+        recorded = json.loads(manifest.read_text())
+        if (having and having not in recorded) or recorded.get("only", having) != having:
+            continue
         release = tuple(int(part) for part in name.split("-")[0].lstrip("v").split(".")[:2])
         if released_before and release >= released_before:
             continue
