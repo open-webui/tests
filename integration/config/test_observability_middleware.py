@@ -97,17 +97,19 @@ OBSERVED = {
 WAIT_SECONDS = 10.0
 
 FORWARD_FEEDBACK_EVENTS = """
+import asyncio
 import json
 import urllib.request
 
 
 class Event:
-    def event(self, event):
+    async def event(self, event):
         if event["event"].startswith("feedback."):
             body = json.dumps(event).encode()
             headers = {{"Content-Type": "application/json"}}
             request = urllib.request.Request("{url}", data=body, headers=headers)
-            urllib.request.urlopen(request, timeout=10).close()
+            response = await asyncio.to_thread(urllib.request.urlopen, request, timeout=10)
+            response.close()
 """
 
 
@@ -241,7 +243,7 @@ def test_a_get_is_not_audited_and_a_sign_in_is(observed):
 
 ADD_TOOL = '''
 class Tools:
-    def add(self, a: int, b: int) -> int:
+    async def add(self, a: int, b: int) -> int:
         """Add two numbers."""
         return a + b
 '''
@@ -451,7 +453,7 @@ PRIVATE_MESSAGE = "pw hunter2"
 
 FAILING_OUTLET = """
 class Filter:
-    def outlet(self, body):
+    async def outlet(self, body):
         raise RuntimeError("the outlet filter broke")
 """
 
