@@ -32,6 +32,13 @@ none. A side chat raised nothing at all (open-webui/open-webui#34025).
 
 Discriminates: the side chat variants fail on dev 262a8c6f7 and pass on the fix branch
 fix/side-chat-background-notification; the main chat variant passes on both.
+
+Chrome on Android grants the permission and then throws on a page's own notification, which also
+stopped the toast of a reply finished in another chat and of a channel message
+(open-webui/open-webui#35408).
+
+Discriminates: passes on the fix branch fix/android-notification-toast (e2a33755f); on dev
+4a5172623 the reply's toast never shows, and with the reply left out the channel message's neither.
 """
 
 from __future__ import annotations
@@ -376,6 +383,54 @@ def test_a_calendar_reminder_shows_a_browser_notification_that_opens_the_calenda
 
     click_the_browser_notification(page)
     expect(page).to_have_url(re.compile(r"/calendar$"))
+
+
+# Chrome on Android grants the permission but throws on `new Notification()`, as it only shows
+# notifications from a service worker
+NOTIFICATION_THROWS = """
+window.Notification = new Proxy(window.Notification, {
+    construct() {
+        throw new TypeError("Failed to construct 'Notification': Illegal constructor.");
+    },
+    get(target, name) {
+        return name === 'permission' ? 'granted' : Reflect.get(target, name);
+    }
+});
+"""
+
+
+def test_a_browser_that_refuses_notifications_still_shows_the_toast(
+    page_for, make_user, admin, preserve, upstream
+):
+    """Red: on Android, with Browser Notifications on, a reply finished in another chat and a
+    channel message show no toast (open-webui/open-webui#35408); passes on the fix branch
+    fix/android-notification-toast and fails on dev 4a5172623.
+    """
+    preserve("admin_config")
+    enable_channels(admin)
+    reader, writer = make_user(), make_user()
+    channel_id = group_channel(writer, reader)
+    page = page_for(reader)
+    page.context.grant_permissions(["notifications"])
+    page.add_init_script(NOTIFICATION_THROWS)
+    switch_browser_notifications_on(page)
+
+    load(page, "/")
+    left_the_chat = threading.Event()
+    question = f"When does the tide turn on Android? ({uuid.uuid4().hex[:6]})"
+    upstream.queue(reply.text(ANSWER, hold=left_the_chat, match=reply.answering(question)))
+    send(page, question)
+    expect(page).to_have_url(re.compile(r"/c/"))
+    expect(conversation(page)).to_contain_text(question)
+    page.get_by_role("link", name="New Chat").click()
+    expect(conversation(page)).to_have_count(0)
+    left_the_chat.set()
+    no_toast = "no toast once the browser refused the notification (open-webui/open-webui#35408)"
+    expect(page.get_by_role("status").filter(has_text=ANSWER).last, no_toast).to_be_visible()
+
+    message = f"The ferry leaves at five {uuid.uuid4().hex[:6]}"
+    post_message(writer, channel_id, message)
+    expect(page.get_by_role("status").filter(has_text=message).last, no_toast).to_be_visible()
 
 
 def test_the_browser_notification_of_a_thread_reply_opens_the_thread_as_the_toast_does(
