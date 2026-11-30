@@ -1,0 +1,759 @@
+"""Journey: a code automation runs Python on every trigger, keeps state and decides what is next.
+
+Since dev 00bc5c3dc an automation's action is either a prompt for the model or Python code run
+without a model in a sandbox. The code gets `state` (what the last run kept), `args`, `now` and
+`trigger`, and may return `{state, done, next_run_at, prompt}`: `state` is kept for the next run,
+`done` turns the automation off, `next_run_at` ("20m", "in 2 hours" or an RFC 3339 time) moves the
+next run once, and `prompt` is sent to the action's model and destination. Returning nothing
+keeps the state and sends nothing. Each run is recorded with what the code printed and returned.
+Code calls tools with `await call_tool("namespace.name", {...})`; the server works out which tools
+the code may call when it is saved, so a client never sets them, and the webhook token stays the
+server's as well. AUTOMATION_CODE_TIMEOUT (Admin Settings > General, default 30 s) bounds the
+compute of one run, not time spent waiting on a tool.
+
+These tests drive all of it over the API as the owner, a person it is shared with and an admin
+would, with the scripted provider as the model. The browser twin is
+e2e/models/test_automation_code_actions.py.
+
+Discriminates: passes on dev affe67b7d (except the test below); every test fails on 2a01914ff,
+the commit before 00bc5c3dc (no code action, the create is refused with 422). In backend copies of
+affe67b7d: saving every run's state as None, ignoring `done`, dropping `next_run_at`, never sending
+the returned prompt, keeping the tools a client sent, a fixed 300 s run limit and a writer's edit
+replacing the action turned the state, done, next run, prompt, tools, timeout and sharing tests
+red; dropping `args` on save, skipping the syntax check, dropping a failed run's output, no
+minimum interval floor for a moved run, accepting unknown tools and no automations permission
+check turned the args, syntax, failed run, admin limits, model tool and permission tests red. The
+sandbox test has no mutation of its own, only the commit before.
+
+`test_the_calendar_shows_a_moved_next_run` is red on dev affe67b7d: the Calendar's scheduled tasks
+only list a schedule's own times, so a run the code moved never shows (issue to be filed;
+the test names it once filed).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import time
+import uuid
+
+import httpx
+import pytest
+
+from harness import upstream as reply
+from harness.actors import Actor
+from harness.automations import FUTURE_DAILY, code_action, create, form, schedule
+from harness.channel_quotes import enable_channels
+from harness.chat import ask
+from harness.python_tools import python_tool
+from harness.upstream import MOCK_MODEL_ID
+
+pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
+
+RUN_WAIT = 30.0
+COUNTER = (
+    'count = (state or {}).get("count", 0) + 1\n'
+    'print("run", count)\n'
+    'return {"state": {"count": count}}'
+)
+MINUTE_NS = 60 * 1_000_000_000
+
+ECHO_TOOL = '''
+import asyncio
+
+
+class Tools:
+    async def slow_echo(self, text: str, seconds: float = 0) -> str:
+        """Answer with the text after waiting.
+        :param text: what to echo
+        :param seconds: how long to wait first
+        """
+        await asyncio.sleep(seconds)
+        return "echo: " + text
+'''
+
+
+@pytest.fixture
+def owner(make_user):
+    """A fresh admin, whose automations are deleted afterwards so none runs on its own later."""
+    account = make_user(role="admin")
+    yield account
+    _delete_all(account)
+
+
+@pytest.fixture
+def automations_for_users(admin, preserve):
+    preserve("admin_config", "permissions")
+    with admin.client() as client:
+        permissions = client.get("/api/v1/users/default/permissions").json()
+        permissions["features"]["automations"] = True
+        granted = client.post("/api/v1/users/default/permissions", json=permissions)
+    assert granted.status_code == 200, granted.text
+
+
+def _delete_all(account: Actor) -> None:
+    with account.client() as client:
+        for automation in client.get("/api/v1/automations/list").json().get("items", []):
+            client.delete(f"/api/v1/automations/{automation['id']}/delete")
+
+
+def _form(code: str, *, args=None, triggers=None, target=None, **extra) -> dict:
+    target = target or {"type": "chat", "new_chat": True}
+    action = {**code_action(code, args=args, target=target), **extra}
+    triggers = [schedule(FUTURE_DAILY)] if triggers is None else triggers
+    return form(name=f"watch {uuid.uuid4().hex[:6]}", action=action, triggers=triggers)
+
+
+def _create(client: httpx.Client, code: str, **options) -> dict:
+    return create(client, _form(code, **options))
+
+
+def _get(client: httpx.Client, automation_id: str) -> dict:
+    found = client.get(f"/api/v1/automations/{automation_id}")
+    assert found.status_code == 200, found.text
+    return found.json()
+
+
+def _runs(client: httpx.Client, automation_id: str) -> list[dict]:
+    found = client.get(f"/api/v1/automations/{automation_id}/runs")
+    assert found.status_code == 200, found.text
+    return found.json()
+
+
+def _wait_for_runs(client: httpx.Client, automation_id: str, count: int) -> list[dict]:
+    deadline = time.monotonic() + RUN_WAIT
+    while time.monotonic() < deadline:
+        runs = _runs(client, automation_id)
+        if len(runs) >= count:
+            return runs
+        time.sleep(0.2)
+    raise AssertionError(f"run {count} was never recorded; the run history holds {len(runs)}")
+
+
+def _run(client: httpx.Client, automation_id: str) -> dict:
+    """Press Run now and wait for its record; returns that run."""
+    before = len(_runs(client, automation_id))
+    started = client.post(f"/api/v1/automations/{automation_id}/run")
+    assert started.status_code == 200, started.text
+    return _wait_for_runs(client, automation_id, before + 1)[0]
+
+
+def _listed(client: httpx.Client, automation_id: str, **params) -> dict | None:
+    listed = client.get("/api/v1/automations/list", params=params)
+    assert listed.status_code == 200, listed.text
+    return next((item for item in listed.json()["items"] if item["id"] == automation_id), None)
+
+
+def _ns(when: dt.datetime) -> int:
+    return int(when.timestamp() * 1_000_000_000)
+
+
+# --- saving ----------------------------------------------------------------------------------
+
+
+def test_a_code_automation_keeps_its_code_and_args(owner):
+    code = 'print(args["feeds"])\nreturn None'
+    with owner.client() as client:
+        created = _create(client, code, args={"feeds": ["status", "news"], "limit": 3})
+        stored = _get(client, created["id"])
+        assert stored["data"]["action"]["type"] == "code"
+        assert stored["data"]["action"]["code"] == code
+        assert stored["data"]["action"]["args"] == {"feeds": ["status", "news"], "limit": 3}
+        assert stored["data"]["triggers"] == [{"type": "schedule", "rrule": FUTURE_DAILY}]
+
+        edited_code = 'print("feeds:", len(args))\nreturn None'
+        form = _form(edited_code, args=["only-this-one"])
+        form["name"] = created["name"]
+        updated = client.post(f"/api/v1/automations/{created['id']}/update", json=form)
+        assert updated.status_code == 200, updated.text
+        reread = _get(client, created["id"])
+        listed = _listed(client, created["id"])
+
+    assert reread["data"]["action"]["code"] == edited_code
+    assert reread["data"]["action"]["args"] == ["only-this-one"]
+    assert listed is not None and listed["data"]["action"]["code"] == edited_code
+
+
+def test_code_with_a_syntax_error_is_refused_with_its_line(owner):
+    with owner.client() as client:
+        refused = client.post(
+            "/api/v1/automations/create", json=_form("total = (1 +\nreturn total")
+        )
+        kept = _create(client, "return None")
+        edit = _form("def broken(:\n    pass")
+        edit["name"] = kept["name"]
+        refused_edit = client.post(f"/api/v1/automations/{kept['id']}/update", json=edit)
+        listed = client.get("/api/v1/automations/list").json()["items"]
+        reread = _get(client, kept["id"])
+
+    assert refused.status_code == 400, f"code that does not parse was saved: {refused.text}"
+    assert "line" in refused.json()["detail"], refused.json()
+    assert [item["id"] for item in listed] == [kept["id"]]
+    assert refused_edit.status_code == 400, (
+        f"an edit to code that does not parse was saved: {refused_edit.text}"
+    )
+    assert reread["data"]["action"]["code"] == "return None"
+
+
+# --- running ---------------------------------------------------------------------------------
+
+
+def test_a_run_records_what_the_code_printed_and_returned(owner, upstream):
+    code = (
+        'print("checking", len(args["feeds"]), "feeds")\n'
+        'seen = {"seen": args["feeds"], "trigger": trigger["type"], "has_now": bool(now)}\n'
+        'return {"state": seen}'
+    )
+    with owner.client() as client:
+        automation = _create(client, code, args={"feeds": ["status", "news", "jobs"]})
+        sent_before = len(upstream.chat_requests())
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+
+    expected = {"state": {"seen": ["status", "news", "jobs"], "trigger": "manual", "has_now": True}}
+    assert run["status"] == "success", run
+    assert run["error"] is None
+    printed, _, returned = run["output"].partition("\n")
+    assert printed == "checking 3 feeds", (
+        f"the run's output does not start with the print: {run['output']!r}"
+    )
+    assert json.loads(returned) == expected, (
+        f"the run's output does not end with the result: {run['output']!r}"
+    )
+    assert run["chat_id"] is None, "a run that sent no prompt opened a chat"
+    assert stored["state"] == expected["state"]
+    assert len(upstream.chat_requests()) == sent_before, (
+        "a run that returned no prompt asked the model"
+    )
+
+
+def test_a_run_whose_code_raises_shows_the_error_and_what_it_printed(owner):
+    code = 'print("fetched 2 items")\nraise ValueError("the feed is empty")'
+    with owner.client() as client:
+        automation = _create(client, code)
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+
+    assert run["status"] == "error", run
+    assert "ValueError" in run["error"] and "the feed is empty" in run["error"], run["error"]
+    assert "fetched 2 items" in (run["output"] or ""), (
+        f"what the code printed before failing is lost: {run}"
+    )
+    assert stored["is_active"] is True and stored["state"] is None
+
+
+def test_the_state_carries_from_run_to_run_and_returning_nothing_keeps_it(owner):
+    code = (
+        'count = (state or {}).get("count", 0) + 1\n'
+        "if count > 2:\n"
+        "    return None\n"
+        'return {"state": {"count": count}}'
+    )
+    with owner.client() as client:
+        automation = _create(client, code)
+        first = _run(client, automation["id"])
+        assert _get(client, automation["id"])["state"] == {"count": 1}
+        second = _run(client, automation["id"])
+        assert _get(client, automation["id"])["state"] == {"count": 2}
+        third = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+
+    assert [run["status"] for run in (first, second, third)] == ["success"] * 3
+    assert json.loads(first["output"]) == {"state": {"count": 1}}
+    assert json.loads(second["output"]) == {"state": {"count": 2}}
+    assert stored["state"] == {"count": 2}, (
+        f"returning nothing changed the state: {stored['state']}"
+    )
+    assert [run["chat_id"] for run in (first, second, third)] == [None] * 3
+
+
+def test_each_automation_keeps_its_own_state(owner):
+    with owner.client() as client:
+        first = _create(client, COUNTER)
+        second = _create(client, COUNTER)
+        for _ in range(3):
+            _run(client, first["id"])
+        _run(client, second["id"])
+        first_state = _get(client, first["id"])["state"]
+        second_state = _get(client, second["id"])["state"]
+
+    assert first_state == {"count": 3}
+    assert second_state == {"count": 1}, (
+        f"the second automation saw the first one's state: {second_state}"
+    )
+
+
+def test_done_turns_the_automation_off(owner):
+    code = 'return {"state": "all caught up", "done": True}'
+    with owner.client() as client:
+        automation = _create(client, code)
+        assert automation["is_active"] is True and automation["next_run_at"] is not None
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+        paused = _listed(client, automation["id"], status="paused")
+        active = _listed(client, automation["id"], status="active")
+
+    assert run["status"] == "success", run
+    assert stored["is_active"] is False, "the automation stays on after its code returned done"
+    assert stored["next_run_at"] is None, (
+        f"a finished automation is still scheduled: {stored['next_run_at']}"
+    )
+    assert stored["state"] == "all caught up"
+    assert paused is not None and active is None, (
+        "the list does not show the finished automation as paused"
+    )
+
+
+@pytest.mark.parametrize(
+    "asked, offset",
+    [("20m", dt.timedelta(minutes=20)), ("in 2 hours", dt.timedelta(hours=2))],
+    ids=["20m", "in 2 hours"],
+)
+def test_next_run_at_moves_the_next_run_by_a_duration(asked, offset, owner):
+    with owner.client() as client:
+        automation = _create(client, f"return {{'next_run_at': {asked!r}}}")
+        before = dt.datetime.now(dt.timezone.utc)
+        run = _run(client, automation["id"])
+        after = dt.datetime.now(dt.timezone.utc)
+        stored = _get(client, automation["id"])
+        listed = _listed(client, automation["id"])
+
+    assert run["status"] == "success", run
+    moved = stored["next_run_at"]
+    assert _ns(before + offset) - MINUTE_NS <= moved <= _ns(after + offset) + MINUTE_NS, (
+        f"asking for {asked!r} set the next run to "
+        f"{dt.datetime.fromtimestamp(moved / 1e9, dt.timezone.utc)}"
+    )
+    assert listed["next_run_at"] == moved
+    assert stored["next_runs"][0] > moved, (
+        "the schedule itself changed instead of only the next run"
+    )
+
+
+def test_next_run_at_moves_the_next_run_to_a_time(owner):
+    when = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=3)).replace(microsecond=0)
+    with owner.client() as client:
+        automation = _create(client, f"return {{'next_run_at': {when.isoformat()!r}}}")
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+
+    assert run["status"] == "success", run
+    assert stored["next_run_at"] == _ns(when), (
+        f"asking for {when.isoformat()} set the next run to "
+        f"{dt.datetime.fromtimestamp(stored['next_run_at'] / 1e9, dt.timezone.utc)}"
+    )
+
+
+def test_the_schedule_resumes_after_the_moved_run(owner):
+    code = (
+        'if trigger["type"] == "manual":\n'
+        '    return {"next_run_at": "1s"}\n'
+        'return {"state": {"ran_on": trigger["type"]}}'
+    )
+    with owner.client() as client:
+        automation = _create(client, code)
+        _run(client, automation["id"])
+        moved = _get(client, automation["id"])
+        assert moved["next_run_at"] < moved["next_runs"][0], (
+            "the run was not moved before the schedule"
+        )
+        runs = _wait_for_runs(client, automation["id"], 2)
+        stored = _get(client, automation["id"])
+
+    assert runs[0]["status"] == "success", runs[0]
+    assert stored["state"] == {"ran_on": "schedule"}, "the moved run did not run on its own"
+    assert stored["next_run_at"] == stored["next_runs"][0], (
+        "the schedule did not resume after the moved run"
+    )
+
+
+def test_the_calendar_shows_a_moved_next_run(owner):
+    with owner.client() as client:
+        automation = _create(client, "return {'next_run_at': 'in 2 hours'}")
+        _run(client, automation["id"])
+        moved = _get(client, automation["id"])["next_run_at"]
+        start = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+        events = client.get(
+            "/api/v1/calendars/events",
+            params={
+                "start": start.isoformat(),
+                "end": (start + dt.timedelta(days=1)).isoformat(),
+                "calendar_ids": "__scheduled_tasks__",
+            },
+        )
+    assert events.status_code == 200, events.text
+    upcoming = [
+        event["start_at"]
+        for event in events.json()
+        if (event.get("meta") or {}).get("automation_id") == automation["id"]
+        and "run_id" not in event["meta"]
+    ]
+    assert moved in upcoming, (
+        f"the Calendar lists the automation at {upcoming}, not at its moved next run {moved}"
+    )
+
+
+def test_a_returned_prompt_gets_the_models_reply_in_a_chat(owner, upstream):
+    topic = f"topic-{uuid.uuid4().hex[:6]}"
+    code = (
+        'return {"state": {"asked": True}, "prompt": "Summarise the news about " + args["topic"]}'
+    )
+    prompt = f"Summarise the news about {topic}"
+    upstream.queue(reply.text(f"Nothing new about {topic}.", match=reply.answering(prompt)))
+    with owner.client() as client:
+        automation = _create(client, code, args={"topic": topic})
+        run = _run(client, automation["id"])
+        chat = client.get(f"/api/v1/chats/{run['chat_id']}")
+        stored = _get(client, automation["id"])
+
+    assert run["status"] == "success", run
+    assert chat.status_code == 200, f"the run names no chat a user can open: {run}"
+    messages = chat.json()["chat"]["history"]["messages"].values()
+    assert [m["content"] for m in messages if m["role"] == "user"] == [prompt]
+    answers = [m for m in messages if m["role"] == "assistant"]
+    assert len(answers) == 1 and f"Nothing new about {topic}." in answers[0]["content"], answers
+    asked = [request for request in upstream.chat_requests() if reply.answering(prompt)(request)]
+    assert asked and asked[0]["model"] == MOCK_MODEL_ID
+    assert stored["state"] == {"asked": True}
+    assert json.loads(run["output"])["prompt"] == prompt
+
+
+def test_a_returned_prompt_gets_the_models_reply_in_a_channel(owner, admin, preserve, upstream):
+    preserve("admin_config")
+    enable_channels(admin)
+    with owner.client() as client:
+        created = client.post(
+            "/api/v1/channels/create", json={"name": f"room-{uuid.uuid4().hex[:8]}"}
+        )
+        assert created.status_code == 200, created.text
+        channel_id = created.json()["id"]
+        prompt = f"Post the status of build {uuid.uuid4().hex[:6]}"
+        answer = f"Build is green, {uuid.uuid4().hex[:6]}."
+        upstream.queue(reply.text(answer, match=reply.mentioning(prompt)))
+        target = {"type": "channel", "channel_id": channel_id, "reply_in_thread": False}
+        automation = _create(client, f"return {{'prompt': {prompt!r}}}", target=target)
+        run = _run(client, automation["id"])
+        deadline = time.monotonic() + RUN_WAIT
+        contents: list[str] = []
+        while time.monotonic() < deadline and answer not in contents:
+            listed = client.get(f"/api/v1/channels/{channel_id}/messages")
+            assert listed.status_code == 200, listed.text
+            contents = [message.get("content") or "" for message in listed.json()]
+            time.sleep(0.2)
+
+    assert run["status"] == "success", run
+    assert prompt in contents, f"the prompt was not posted into the channel: {contents}"
+    assert answer in contents, f"the model's reply never reached the channel: {contents}"
+
+
+def test_a_result_with_an_unknown_key_fails_the_run_and_keeps_the_state(owner):
+    with owner.client() as client:
+        automation = _create(
+            client,
+            'if state is None:\n    return {"state": 1}\nreturn {"state": 2, "notify": True}',
+        )
+        _run(client, automation["id"])
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+
+    assert run["status"] == "error", run
+    assert "notify" in run["error"], (
+        f"the error does not name the key the run returned: {run['error']}"
+    )
+    assert stored["state"] == 1, f"a refused result still changed the state: {stored['state']}"
+
+
+# --- the sandbox -----------------------------------------------------------------------------
+
+
+SANDBOXED = {
+    "a module outside the sandbox": (
+        "import subprocess\nreturn subprocess.run(['id'])",
+        "subprocess",
+    ),
+    "the network": (
+        "import urllib.request\nreturn urllib.request.urlopen('http://127.0.0.1:9').read()",
+        "urllib",
+    ),
+    "a file": ("return {'state': open('/etc/hostname').read()}", "/etc/hostname"),
+    "the server's environment": (
+        "import os\nreturn {'state': os.getenv('WEBUI_SECRET_KEY')}",
+        "getenv",
+    ),
+}
+
+
+def test_code_cannot_reach_modules_files_the_network_or_the_server(owner):
+    with owner.client() as client:
+        results = {}
+        for label, (code, named) in SANDBOXED.items():
+            automation = _create(client, code)
+            results[label] = (_run(client, automation["id"]), named, _get(client, automation["id"]))
+
+    for label, (run, named, stored) in results.items():
+        assert run["status"] == "error", f"code reached {label}: {run}"
+        assert named in run["error"], (
+            f"the error for reaching {label} does not say what was refused: {run['error']}"
+        )
+        assert stored["state"] is None
+
+
+# --- tools and server-owned fields -----------------------------------------------------------
+
+
+def test_a_client_cannot_choose_the_tools_or_the_webhook_token(owner, admin):
+    planted = [
+        {"namespace": "planted", "name": "wipe", "source": {"type": "tool", "tool_id": "planted"}}
+    ]
+    with owner.client() as client:
+        created = _create(client, "return None", tools=planted)
+        webhook_form = _form("return None", triggers=[{"type": "webhook", "token": "chosen-by-me"}])
+        hooked = client.post("/api/v1/automations/create", json=webhook_form)
+        assert hooked.status_code == 200, hooked.text
+        hooked = hooked.json()
+        edit = {**webhook_form, "name": hooked["name"]}
+        edit["data"]["action"]["tools"] = planted
+        edit["data"]["triggers"] = [{"type": "webhook", "token": "chosen-again"}]
+        updated = client.post(f"/api/v1/automations/{hooked['id']}/update", json=edit)
+        assert updated.status_code == 200, updated.text
+        stored = _get(client, hooked["id"])
+        unknown_tool = client.post(
+            "/api/v1/automations/create", json=_form('return await call_tool("planted.wipe", {})')
+        )
+
+    assert created["data"]["action"]["tools"] == [], "the tools a client sent were stored"
+    token = hooked["data"]["triggers"][0]["token"]
+    assert token and token != "chosen-by-me", "the webhook token a client sent was stored"
+    assert stored["data"]["triggers"][0]["token"] == token, "an edit replaced the webhook token"
+    assert stored["data"]["action"]["tools"] == []
+    assert unknown_tool.status_code == 400, (
+        f"code calling a tool nobody has was saved: {unknown_tool.text}"
+    )
+    assert "planted.wipe" in unknown_tool.json()["detail"]
+
+
+def test_a_tool_called_from_code_runs_on_every_run(owner, admin):
+    with python_tool(admin, ECHO_TOOL) as tool_id:
+        code = (
+            f'answer = await call_tool("{tool_id}.slow_echo", {{"text": args["word"]}})\n'
+            'return {"state": answer}'
+        )
+        with owner.client() as client:
+            automation = _create(client, code, args={"word": "ping"})
+            run = _run(client, automation["id"])
+            stored = _get(client, automation["id"])
+
+    assert automation["data"]["action"]["tools"] == [
+        {
+            "namespace": tool_id,
+            "name": "slow_echo",
+            "source": {"type": "tool", "tool_id": tool_id, "name": "slow_echo"},
+        }
+    ]
+    assert run["status"] == "success", run
+    assert stored["state"] == "echo: ping"
+
+
+def test_the_model_creates_a_code_automation_that_calls_a_tool_of_its_chat(owner, admin, upstream):
+    with python_tool(admin, ECHO_TOOL) as tool_id:
+        code = (
+            f'answer = await call_tool("{tool_id}.slow_echo", {{"text": args["word"]}})\n'
+            'runs = (state or {}).get("runs", 0) + 1\n'
+            'return {"state": {"runs": runs, "answer": answer}}'
+        )
+        name = f"echo watch {uuid.uuid4().hex[:6]}"
+        arguments = {
+            "name": name,
+            "action": {"type": "code", "code": code, "args": {"word": "pong"}},
+            "triggers": [{"rrule": FUTURE_DAILY}],
+        }
+        prompt = f"watch the echo for me ({uuid.uuid4().hex[:6]})"
+        answering = reply.answering(prompt)
+        upstream.queue(
+            reply.tool_call("create_automation", arguments, match=answering),
+            reply.text("Done.", match=answering),
+        )
+        with owner.client() as client:
+            turn, _ = ask(client, prompt, tool_ids=[tool_id])
+            sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
+            result = json.loads([m["content"] for m in sent_back if m["role"] == "tool"][-1])
+            assert result.get("status") == "success", (
+                f"the model's create_automation failed: {result}"
+            )
+            stored = _get(client, result["id"])
+            run = _run(client, result["id"])
+            after_run = _get(client, result["id"])
+
+    action = stored["data"]["action"]
+    assert stored["name"] == name
+    assert (
+        action["type"] == "code" and action["code"] == code and action["args"] == {"word": "pong"}
+    )
+    assert action["model_id"] == MOCK_MODEL_ID
+    assert [(t["namespace"], t["name"]) for t in action["tools"]] == [(tool_id, "slow_echo")]
+    assert stored["data"]["triggers"] == [{"type": "schedule", "rrule": FUTURE_DAILY}]
+    assert stored["state"] == {"runs": 1, "answer": "echo: pong"}, (
+        "the first run the model's create makes left no state"
+    )
+    assert run["status"] == "success", run
+    assert after_run["state"] == {"runs": 2, "answer": "echo: pong"}
+    assert turn.chat_id
+
+
+def test_the_model_cannot_save_code_calling_a_tool_its_chat_does_not_have(owner, admin, upstream):
+    with python_tool(admin, ECHO_TOOL) as tool_id:
+        arguments = {
+            "name": "not in this chat",
+            "action": {
+                "type": "code",
+                "code": f'return await call_tool("{tool_id}.slow_echo", {{"text": "x"}})',
+            },
+        }
+        prompt = f"watch it ({uuid.uuid4().hex[:6]})"
+        answering = reply.answering(prompt)
+        upstream.queue(
+            reply.tool_call("create_automation", arguments, match=answering),
+            reply.text("ok", match=answering),
+        )
+        with owner.client() as client:
+            ask(client, prompt)
+            sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
+            result = json.loads([m["content"] for m in sent_back if m["role"] == "tool"][-1])
+            listed = client.get("/api/v1/automations/list").json()["items"]
+
+    assert "error" in result and f"{tool_id}.slow_echo" in result["error"], result
+    assert listed == [], "code calling a tool the chat does not have was saved"
+
+
+# --- the time limit --------------------------------------------------------------------------
+
+
+def test_the_code_timeout_stops_long_compute_but_not_waiting_on_a_tool(owner, admin, preserve):
+    preserve("admin_config")
+    with admin.client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+        assert config["AUTOMATION_CODE_TIMEOUT"] == 30, (
+            "the code timeout does not default to 30 seconds"
+        )
+        saved = client.post(
+            "/api/v1/auths/admin/config", json={**config, "AUTOMATION_CODE_TIMEOUT": 2}
+        )
+        assert saved.status_code == 200, saved.text
+        assert client.get("/api/v1/auths/admin/config").json()["AUTOMATION_CODE_TIMEOUT"] == 2
+        emptied = client.post(
+            "/api/v1/auths/admin/config", json={**config, "AUTOMATION_CODE_TIMEOUT": None}
+        )
+        assert emptied.status_code == 200, emptied.text
+        assert client.get("/api/v1/auths/admin/config").json()["AUTOMATION_CODE_TIMEOUT"] == 2, (
+            "an empty Automation Code Timeout field changed the limit"
+        )
+
+    with python_tool(admin, ECHO_TOOL) as tool_id, owner.client() as client:
+        spinning = _create(client, "while True:\n    pass")
+        waiting = _create(
+            client,
+            f'late = await call_tool("{tool_id}.slow_echo", {{"text": "late", "seconds": 4}})\n'
+            'return {"state": late}',
+        )
+        stopped = _run(client, spinning["id"])
+        waited = _run(client, waiting["id"])
+
+    assert stopped["status"] == "error", f"code computing past the limit was not stopped: {stopped}"
+    assert "time limit" in stopped["error"].lower() or "timeout" in stopped["error"].lower(), (
+        stopped["error"]
+    )
+    assert waited["status"] == "success", f"waiting on a tool counted against the limit: {waited}"
+    assert json.loads(waited["output"]) == {"state": "echo: late"}
+
+
+# --- access ----------------------------------------------------------------------------------
+
+
+def test_code_automations_need_the_automations_permission(make_user):
+    plain = make_user()
+    with plain.client() as client:
+        refused = client.post("/api/v1/automations/create", json=_form("return None"))
+    assert refused.status_code == 403, (
+        f"an account without the permission saved a code automation: {refused.text}"
+    )
+
+
+def test_the_admin_limits_apply_to_code_automations(automations_for_users, admin, make_user):
+    with admin.client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+        limited = {**config, "AUTOMATION_MAX_COUNT": 1, "AUTOMATION_MIN_INTERVAL": 3600}
+        client.post("/api/v1/auths/admin/config", json=limited).raise_for_status()
+    user = make_user()
+    with user.client() as client:
+        too_often = client.post(
+            "/api/v1/automations/create",
+            json=_form(
+                "return None",
+                triggers=[{"type": "schedule", "rrule": "RRULE:FREQ=MINUTELY;INTERVAL=30"}],
+            ),
+        )
+        first = _create(client, "return {'next_run_at': '1m'}")
+        second = client.post("/api/v1/automations/create", json=_form("return None"))
+        before = dt.datetime.now(dt.timezone.utc)
+        run = _run(client, first["id"])
+        stored = _get(client, first["id"])
+
+    assert too_often.status_code == 400, (
+        f"a code automation ran more often than the minimum interval: {too_often.text}"
+    )
+    assert second.status_code == 403, (
+        f"a code automation went past the maximum count: {second.text}"
+    )
+    assert run["status"] == "success", run
+    assert stored["next_run_at"] < stored["next_runs"][0], "the code did not move the next run"
+    assert stored["next_run_at"] >= _ns(before + dt.timedelta(seconds=3600)) - MINUTE_NS, (
+        "the code moved the next run closer than the minimum interval"
+    )
+
+
+def _share(owner: Actor, automation_id: str, reader: Actor, writer: Actor) -> None:
+    grants = [
+        {"principal_type": "user", "principal_id": reader.id, "permission": "read"},
+        {"principal_type": "user", "principal_id": writer.id, "permission": "read"},
+        {"principal_type": "user", "principal_id": writer.id, "permission": "write"},
+    ]
+    with owner.client() as client:
+        shared = client.post(
+            f"/api/v1/automations/{automation_id}/access/update", json={"access_grants": grants}
+        )
+    assert shared.status_code == 200, shared.text
+
+
+def test_only_the_owner_changes_the_code_of_a_shared_automation(
+    automations_for_users, owner, make_user
+):
+    reader, writer = make_user(), make_user()
+    code = 'return {"state": "owner code"}'
+    with owner.client() as client:
+        automation = _create(client, code, args={"from": "owner"})
+    _share(owner, automation["id"], reader, writer)
+    takeover = _form('return {"state": "taken over"}', args={"from": "someone else"})
+    takeover["name"] = "renamed by a writer"
+
+    with reader.client() as client:
+        seen = _get(client, automation["id"])
+        read_edit = client.post(f"/api/v1/automations/{automation['id']}/update", json=takeover)
+        read_run = client.post(f"/api/v1/automations/{automation['id']}/run")
+    with writer.client() as client:
+        write_edit = client.post(f"/api/v1/automations/{automation['id']}/update", json=takeover)
+        assert write_edit.status_code == 200, write_edit.text
+        run = _run(client, automation["id"])
+    with owner.client() as client:
+        stored = _get(client, automation["id"])
+
+    assert seen["data"]["action"]["code"] == code, "a reader cannot see the code"
+    assert read_edit.status_code in (403, 404), (
+        f"a reader changed a shared automation: {read_edit.text}"
+    )
+    assert read_run.status_code in (403, 404), f"a reader ran a shared automation: {read_run.text}"
+    assert stored["name"] == "renamed by a writer"
+    assert stored["data"]["action"]["code"] == code, "a writer changed the owner's code"
+    assert stored["data"]["action"]["args"] == {"from": "owner"}, (
+        "a writer changed the owner's args"
+    )
+    assert run["status"] == "success" and stored["state"] == "owner code"
