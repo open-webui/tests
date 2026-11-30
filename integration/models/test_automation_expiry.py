@@ -17,14 +17,20 @@ never happens.
 Bugs (dev eba8cf55a, from 55521ccd2): Run now still starts a run after the expiry
 (`test_run_now_after_the_expiry_starts_nothing`), and the upcoming runs and the Calendar keep
 listing a schedule's runs after the expiry (`test_the_upcoming_runs_stop_at_the_expiry`,
-`test_the_calendar_lists_no_run_after_the_expiry`, open-webui#35394).
+`test_the_calendar_lists_no_run_after_the_expiry`, open-webui#35394). Dev abdaa9d14: editing the
+schedule with the expiry left as it is and resuming a paused automation after its expiry leave a
+next run after the expiry on the page and in the model's answer
+(`test_editing_the_schedule_past_the_expiry_shows_no_run_after_it`,
+`test_resuming_after_the_expiry_shows_no_run_after_it`).
 
 Discriminates: every test fails on dev affe67b7d, before 55521ccd2 (the expiry is not stored, no
 refusal). In backend copies of eba8cf55a: dropping `check_automation_expiry` turned the past and
 before-first-run tests red, dropping the expiry check from the webhook route turned the webhook
 test red, dropping the cap in `update_state_by_id` turned the moved-run test red, the scheduler
 ignoring the expiry turned the scheduler test red, the update storing a writer's expiry turned the
-sharing test red, and the model tools ignoring `expires_at` turned the tool tests red.
+sharing test red, and the model tools ignoring `expires_at` turned the tool tests red. The edit
+and resume tests fail on dev abdaa9d14 and pass with the next run capped at the expiry on update
+and on resume.
 """
 
 from __future__ import annotations
@@ -393,6 +399,70 @@ def test_the_calendar_lists_no_run_after_the_expiry(owner):
     )
     after = [_when(run) for run in shown if run > expires]
     assert not after, f"the Calendar lists runs at {after}, after the expiry {_when(expires)}"
+
+
+def _after(run: int | None, expires: int) -> bool:
+    return run is not None and run > expires
+
+
+def _a_week_later_at_nine() -> str:
+    start = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=7)).strftime("%Y%m%d")
+    return f"DTSTART:{start}T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"
+
+
+def test_editing_the_schedule_past_the_expiry_shows_no_run_after_it(owner, upstream):
+    # The expiry stays as it is; only the schedule moves to start after it.
+    automation, expires = _scheduled_tomorrow_with_expiry(owner)
+    later = [auto.schedule(_a_week_later_at_nine())]
+
+    saved = _update(owner, automation, data={**automation["data"], "triggers": later})
+
+    assert saved.status_code == 200, saved.text
+    stored = _read(owner, automation["id"])
+    assert auto.rrules_of(stored) == [later[0]["rrule"]], "the new schedule was not saved"
+    assert stored["expires_at"] == expires
+    assert not _after(stored["next_run_at"], expires), (
+        f"after a Save the page shows the next run at {_when(stored['next_run_at'])}, after the "
+        f"expiry {_when(expires)}, so a run that never comes"
+    )
+    assert not _after(saved.json()["next_run_at"], expires), "the Save answered that run too"
+
+    asked, asked_expires = _scheduled_tomorrow_with_expiry(owner)
+    result = _tool(
+        owner, upstream, "update_automation", {"automation_id": asked["id"], "triggers": later}
+    )
+
+    assert result.get("status") == "success", f"the model's update failed: {result}"
+    assert not _after(result.get("next_run_at"), asked_expires), (
+        f"the model was told the next run is {_when(result.get('next_run_at'))}, after the "
+        f"expiry {_when(asked_expires)}"
+    )
+    stored = _read(owner, asked["id"])
+    assert not _after(stored["next_run_at"], asked_expires), (
+        f"after the model's update the page shows the next run at {_when(stored['next_run_at'])}, "
+        f"after the expiry {_when(asked_expires)}"
+    )
+
+
+def test_resuming_after_the_expiry_shows_no_run_after_it(owner):
+    # A daily schedule whose first run comes in a few seconds and is the last before the expiry.
+    first = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) + dt.timedelta(seconds=5)
+    rule = f"DTSTART:{first.strftime('%Y%m%dT%H%M%S')}\nRRULE:FREQ=DAILY"
+    expires = int(first.timestamp()) * SECOND_NS
+    automation = _create(owner, expires, rrule=rule, is_active=False)
+    _wait_until_past(expires)
+
+    with owner.client() as client:
+        resumed = client.post(f"/api/v1/automations/{automation['id']}/toggle")
+
+    assert resumed.status_code == 200, resumed.text
+    stored = _read(owner, automation["id"])
+    assert not _after(stored["next_run_at"], expires), (
+        f"resumed after its expiry {_when(expires)}, the page shows the next run at "
+        f"{_when(stored['next_run_at'])}, a run that never comes"
+    )
+    assert not _after(resumed.json()["next_run_at"], expires), "the resume answered that run too"
+    assert _runs(owner, automation["id"]) == [], "the paused automation ran"
 
 
 # --- who sets it -----------------------------------------------------------------------------
