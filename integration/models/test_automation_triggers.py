@@ -18,7 +18,7 @@ a webhook, or a schedule and a webhook together (docs: Automations > Webhooks).
 * Only the owner sees the token: a reader, a writer and an admin get the webhook without it, a
   writer's edit leaves the webhook as it was, and only the owner regenerates it.
 * The Calendar's Scheduled Tasks view lists the next runs of every schedule under the
-  automation's name and nothing for an automation without one.
+  automation's name and nothing for an automation without one or a paused one.
 
 Discriminates: passes on dev affe67b7d. In a backend copy, `hide_webhook_token` returning the data
 as it is turns the token test red, the webhook route ignoring `is_active` turns the paused test
@@ -484,6 +484,7 @@ def test_the_calendar_shows_every_schedule_and_nothing_for_an_automation_without
     )
     hook_only = _create(owner, [auto.webhook()])
     manual = _create(owner, [])
+    paused = _create(owner, [auto.schedule(HOURLY)], is_active=False)
 
     hourly_events = _scheduled_tasks(owner, hourly["id"])
     assert hourly_events, "a scheduled automation with a webhook is missing from the Calendar"
@@ -501,7 +502,7 @@ def test_the_calendar_shows_every_schedule_and_nothing_for_an_automation_without
     )
     assert {event["rrule"] for event in two_events} == {DAILY, HOURLY}
 
-    for silent, kind in ((hook_only, "webhook-only"), (manual, "manual-only")):
+    for silent, kind in ((hook_only, "webhook-only"), (manual, "manual-only"), (paused, "paused")):
         assert _scheduled_tasks(owner, silent["id"]) == [], (
             f"a {kind} automation is on the Calendar"
         )

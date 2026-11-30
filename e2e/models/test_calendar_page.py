@@ -15,6 +15,9 @@
 * Hiding a calendar in the sidebar hides its events; an event the model made with its calendar
   tool shows at the local time it was given; another account sees an event only once its
   calendar is shared with it.
+* A scheduled automation shows under Scheduled Tasks on the day and at the time of its next run,
+  and clicking it opens the automation; one started only by its webhook or only by hand does not
+  show. Since dev 00bc5c3dc an automation keeps its schedules among its triggers.
 * Saving a later occurrence of a repeating event moved the whole series to that day, issue
   #30970, fixed by PR #30971.
 * An event created from the header after 23:00 is saved ending a day late, issue
@@ -40,6 +43,8 @@ Both refusal tests are red on dev ca8f451cc, whose page shows the calendar
 (open-webui/open-webui#32834). The rename test passes on dev 485103cde and fails in a frontend build
 whose edit dialog creates a new calendar instead of saving the one it opened. The empty day test
 is red on dev c63565927, whose month view opened the editor on a clicked day instead of the day.
+The scheduled automation test passes on dev affe67b7d and fails in a backend copy whose calendar
+expands no schedule of an automation (no Backup on the calendar).
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations as auto
 from harness.actors import Actor
 from harness.calendar_api import (
     DAY_NS,
@@ -490,6 +496,44 @@ def test_another_account_sees_an_event_only_once_its_calendar_is_shared(page_for
 
     reader_page = page_for(reader, path="/calendar")
     expect(_chip(reader_page, title)).to_be_visible()
+
+
+def test_a_scheduled_automation_shows_under_scheduled_tasks_and_opens_its_page(
+    page_for, make_user, admin, preserve
+):
+    preserve("permissions")
+    with admin.client() as client:
+        permissions = client.get("/api/v1/users/default/permissions").json()
+        permissions["features"]["automations"] = True
+        granted = client.post("/api/v1/users/default/permissions", json=permissions)
+    assert granted.status_code == 200, granted.text
+    owner = make_user()
+    tomorrow = dt.datetime.now(TOKYO).date() + dt.timedelta(days=1)
+    once = f"DTSTART:{tomorrow:%Y%m%d}T101500\nRRULE:FREQ=DAILY;COUNT=1"
+    names = {kind: _title(kind) for kind in ("Backup", "Deploy hook", "Ad hoc")}
+    triggers = {
+        "Backup": [auto.schedule(once), auto.webhook()],
+        "Deploy hook": [auto.webhook()],
+        "Ad hoc": [],
+    }
+    with owner.client() as client:
+        set_timezone(client, "Asia/Tokyo")
+        made = {
+            kind: auto.create(
+                client, auto.form("Check the backups.", name=names[kind], triggers=triggers[kind])
+            )
+            for kind in names
+        }
+
+    page = page_for(owner, path="/calendar", **IN_TOKYO)
+
+    backup = _chip(page, names["Backup"])
+    expect(backup).to_have_text(re.compile(rf"^\s*10:15\W*AM\s*{names['Backup']}\s*$"))
+    assert _days_showing(page, names["Backup"]) == [tomorrow.day]
+    for kind in ("Deploy hook", "Ad hoc"):
+        expect(_chip(page, names[kind])).to_have_count(0)
+    backup.click()
+    expect(page).to_have_url(re.compile(rf"/automations/{made['Backup']['id']}$"))
 
 
 # ---------------------------------------------------------------- calendar not available
