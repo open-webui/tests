@@ -38,7 +38,7 @@ WAIT_SECONDS = 10.0
 FILTER_FAILURE = "the outlet filter broke"
 FAILING_OUTLET = f"""
 class Filter:
-    def outlet(self, body):
+    async def outlet(self, body):
         raise RuntimeError("{FILTER_FAILURE}")
 """
 # where Open WebUI logs a failing filter, through the standard library
