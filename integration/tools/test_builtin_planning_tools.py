@@ -8,6 +8,14 @@
   account without the feature is not offered the tools.
   Every example schedule in the tool's description is one the tool accepts (`9f25b1b1a`, PR
   #33732, issue #33730: the examples showed a literal backslash-n the schedule parser refused).
+* A prompt automation asked for in a chat (since dev 00bc5c3dc an action plus a list of
+  schedules) keeps its prompt, the chat's model, its schedule and folder. By default each run
+  starts a new chat in that folder; with `new_chat` false every run continues the chat it was
+  asked in and sees what was said there; asked for in a channel, its runs post into that channel.
+  An update changes only what the model names. The model is shown that a prompt starts a new chat
+  by default, and an action holding just what that schema requires is accepted. A missing prompt,
+  an unknown automation or another account's automation (update and list too) come back as
+  readable errors, and the tools go away with the admin's global switch.
 * `create_calendar_event` writes in the account's local time into its default calendar or a
   calendar shared with write access, never one shared read-only; `delete_calendar_event` deletes
   only events the account may write.
@@ -18,6 +26,13 @@
 The scripted model calls each tool and the test reads the result it was sent back and the rows
 it left.
 
+Bug (dev affe67b7d, from 00bc5c3dc): the schema marks the action's `type` optional, but an
+action without it is refused with a raw validation error
+(`test_a_prompt_automation_written_as_the_model_is_shown_is_accepted`, issue pending). Bug (same
+commit): switching an existing automation to continue this chat sends the next run to a new
+chat, as saving keeps the old, empty ongoing chat
+(`test_the_model_changes_only_what_it_names_in_an_update`, issue pending).
+
 Discriminates: in a backend copy, `update_task` dropping its not-found answer turned the task
 list test red; `toggle_automation` and `delete_automation` skipping the owner check turned the
 foreign automation test red; `create_calendar_event` checking read in place of write turned the
@@ -25,6 +40,13 @@ read-only calendar test red; `_dt_to_ns` reading times as UTC turned the local t
 `view_skill` skipping its grant check turned the private skill test red; and `_find_target`
 ignoring the default target turned the delivery test red. Reverting 9f25b1b1a on dev f659c0d12
 turned the schedule example test red (four of the six examples refused as an invalid RRULE).
+On dev affe67b7d, in a backend copy: `_automation_action` ignoring `new_chat` turned the continue
+this chat test red, and always continuing turned the new chat test red; the runner never
+continuing a chat turned the continue test red on its runs; ignoring a `channel:` chat turned the
+channel test red; dropping the owner check from `update_automation` and a default for `prompt`
+turned the foreign automation and refusal tests red; dropping the `ENABLE_AUTOMATIONS` gate on
+the tools turned the offered test red. The two bug tests pass in a copy that reads a missing
+action type as a prompt, and one that stores the asked-from chat after the update.
 """
 
 from __future__ import annotations
@@ -32,6 +54,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+import time
 import uuid
 
 import pytest
@@ -41,10 +64,13 @@ from harness import upstream as reply
 from harness.access import make_group
 from harness.actors import admin_of, create_user
 from harness.calendar_api import HOUR_NS, default_calendar_id, set_timezone, to_ns
+from harness.channel_chat import enable_channels, mention, model_reply
 from harness.chat import ask
 from harness.listener import json_answer
 from harness.tool_calls import offered_tool_specs, offered_tools, run_tool
+from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import LOCAL_WEB_FETCH
+from harness.workspace_search import create_folder
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -170,10 +196,23 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
 
     toggled = call(other, upstream, "toggle_automation", automation_id=created["id"])
     deleted = call(other, upstream, "delete_automation", automation_id=created["id"])
+    updated = call(
+        other,
+        upstream,
+        "update_automation",
+        automation_id=created["id"],
+        name="Theirs",
+        action={"type": "prompt", "prompt": "leak it"},
+    )
+    listed = call(other, upstream, "list_automations")
 
-    assert toggled == deleted == {"error": "Access denied"}
+    assert toggled == deleted == updated == {"error": "Access denied"}, (toggled, deleted, updated)
+    assert created["id"] not in [item["id"] for item in listed["automations"]], listed
     stored = stored_automation(owner, created["id"])
     assert stored.status_code == 200 and stored.json()["is_active"] is True
+    assert (stored.json()["name"], automations.action_of(stored.json())["prompt"]) == ("Mine", "p")
+    owners_list = call(owner, upstream, "list_automations")
+    assert created["id"] in [item["id"] for item in owners_list["automations"]], owners_list
 
     # since automations can be shared (e72b31f01), an admin may pause anyone's
     paused_by_admin = call(admin, upstream, "toggle_automation", automation_id=created["id"])
@@ -196,8 +235,24 @@ def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
         **automations.create_tool_arguments("x", "p", SCHEDULE, folder_id="not-my-folder"),
     )
 
+    no_prompt = call(
+        owner,
+        upstream,
+        "create_automation",
+        name="x",
+        action={"type": "prompt"},
+        triggers=[automations.schedule(SCHEDULE)],
+    )
+    unknown_id = call(owner, upstream, "toggle_automation", automation_id="no-such-automation")
+
     assert bad_rule["error"].startswith("Invalid schedule"), bad_rule
     assert bad_folder == {"error": "Folder not found"}
+    assert "prompt" in no_prompt.get("error", ""), (
+        f"a prompt automation without a prompt: {no_prompt}"
+    )
+    assert unknown_id == {"error": "Automation not found"}, unknown_id
+    listed = call(owner, upstream, "list_automations")
+    assert listed["total"] == 0, f"a refused automation was saved anyway: {listed}"
 
 
 def test_every_schedule_example_the_model_is_shown_is_accepted(make_user, upstream):
@@ -229,14 +284,285 @@ def test_every_schedule_example_the_model_is_shown_is_accepted(make_user, upstre
     assert len(results) == len(examples), results
 
 
-def test_automation_tools_are_offered_only_with_the_feature(make_user, upstream):
+RUN_WAIT = 60
+
+
+def run_now(owner, upstream, automation_id: str, prompt: str, runs: int) -> dict:
+    """Press Run now and return the newest recorded run once there are `runs` of them."""
+    upstream.queue(reply.text(f"run {runs} done", match=reply.answering(prompt)))
+    with owner.client() as client:
+        started = client.post(f"/api/v1/automations/{automation_id}/run")
+        assert started.status_code == 200, started.text
+        deadline = time.monotonic() + RUN_WAIT
+        recorded: list[dict] = []
+        while time.monotonic() < deadline:
+            recorded = client.get(f"/api/v1/automations/{automation_id}/runs").json()
+            if len(recorded) >= runs:
+                assert recorded[0]["status"] == "success", recorded[0]
+                return recorded[0]
+            time.sleep(0.2)
+    raise AssertionError(f"Run now recorded {len(recorded)} of {runs} runs: {recorded}")
+
+
+def chat_messages(owner, chat_id: str) -> list[dict]:
+    """A chat's messages along its current branch, oldest first."""
+    with owner.client() as client:
+        stored = client.get(f"/api/v1/chats/{chat_id}")
+    assert stored.status_code == 200, stored.text
+    history = stored.json()["chat"]["history"]
+    branch, message_id = [], history["currentId"]
+    while message_id:
+        message = history["messages"][message_id]
+        branch.append(message)
+        message_id = message.get("parentId")
+    return branch[::-1]
+
+
+def test_a_new_chat_automation_from_a_chat_starts_a_new_chat_in_its_folder_each_run(
+    make_user, upstream
+):
+    owner = make_user(role="admin")
+    with owner.client() as client:
+        folder_id = create_folder(client, f"Reports {uuid.uuid4().hex[:6]}")
+    prompt = f"sum up the harbour log {uuid.uuid4().hex[:6]}"
+
+    chat_id, [created] = call_in_turn(
+        owner,
+        upstream,
+        (
+            "create_automation",
+            automations.create_tool_arguments("Harbour", prompt, SCHEDULE, folder_id=folder_id),
+        ),
+    )
+    stored = stored_automation(owner, created["id"]).json()
+    action = automations.action_of(stored)
+
+    assert (stored["name"], stored["folder_id"], stored["is_active"]) == (
+        "Harbour",
+        folder_id,
+        True,
+    ), stored
+    assert (action["type"], action["prompt"], action["model_id"]) == (
+        "prompt",
+        prompt,
+        "mock-model",
+    ), action
+    assert (action.get("target") or {}).get("new_chat", True) is True, (
+        f"a new-chat automation was told to continue a chat: {action}"
+    )
+    assert automations.rrules_of(stored) == [SCHEDULE]
+
+    first = run_now(owner, upstream, created["id"], prompt, runs=1)
+    second = run_now(owner, upstream, created["id"], prompt, runs=2)
+
+    run_chats = [first["chat_id"], second["chat_id"]]
+    assert len(set(run_chats)) == 2 and chat_id not in run_chats, (
+        f"each run should start its own chat, apart from the chat it was made in {chat_id}: "
+        f"{run_chats}"
+    )
+    with owner.client() as client:
+        for run_chat in run_chats:
+            assert client.get(f"/api/v1/chats/{run_chat}").json()["folder_id"] == folder_id
+    for run_chat in run_chats:
+        assert [m["role"] for m in chat_messages(owner, run_chat)] == ["user", "assistant"]
+        assert chat_messages(owner, run_chat)[0]["content"] == prompt
+
+
+def test_a_continue_this_chat_automation_posts_its_runs_into_the_chat_it_was_made_in(
+    make_user, upstream
+):
+    owner = make_user(role="admin")
+    prompt = f"check the tide table {uuid.uuid4().hex[:6]}"
+    arguments = automations.create_tool_arguments("Tides", prompt, SCHEDULE)
+    arguments["action"]["new_chat"] = False
+
+    chat_id, [created] = call_in_turn(owner, upstream, ("create_automation", arguments))
+    stored = stored_automation(owner, created["id"]).json()
+    target = automations.action_of(stored).get("target") or {}
+
+    assert (target.get("new_chat"), target.get("chat_id")) == (False, chat_id), (
+        f"the automation does not continue the chat {chat_id} it was made in: {target}"
+    )
+    before = chat_messages(owner, chat_id)
+
+    first = run_now(owner, upstream, created["id"], prompt, runs=1)
+    second = run_now(owner, upstream, created["id"], prompt, runs=2)
+
+    assert first["chat_id"] == second["chat_id"] == chat_id, (
+        f"the runs went to {first['chat_id']} and {second['chat_id']}, not the chat {chat_id}"
+    )
+    after = chat_messages(owner, chat_id)
+    assert [m["id"] for m in after[: len(before)]] == [m["id"] for m in before], (
+        "the runs did not continue after the chat's last reply"
+    )
+    added = after[len(before) :]
+    assert [(m["role"], m["content"]) for m in added if m["role"] == "user"] == [
+        ("user", prompt),
+        ("user", prompt),
+    ], added
+    assert [m["role"] for m in added] == ["user", "assistant", "user", "assistant"], added
+    # a run in the same chat sees what was said there before it
+    last_run_request = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)][-1]
+    sent = json.dumps(last_run_request["messages"])
+    assert "plan it" in sent and "run 1 done" in sent, last_run_request["messages"]
+
+
+def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
+    owner = make_user(role="admin")
+    with owner.client() as client:
+        folder_id = create_folder(client, f"Ferries {uuid.uuid4().hex[:6]}")
+    created = call(
+        owner,
+        upstream,
+        "create_automation",
+        **automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE, folder_id=folder_id),
+    )
+    weekly = "DTSTART:20990105T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO"
+
+    renamed = call(owner, upstream, "update_automation", automation_id=created["id"], name="Bus")
+    after_rename = stored_automation(owner, created["id"]).json()
+    chat_id, [continued] = call_in_turn(
+        owner,
+        upstream,
+        (
+            "update_automation",
+            {
+                "automation_id": created["id"],
+                "action": {"type": "prompt", "prompt": "bus times", "new_chat": False},
+                "triggers": [automations.schedule(weekly)],
+                "folder_id": None,
+            },
+        ),
+    )
+    after_update = stored_automation(owner, created["id"]).json()
+
+    assert renamed.get("status") == "success", renamed
+    assert (
+        after_rename["name"],
+        automations.action_of(after_rename)["prompt"],
+        automations.rrules_of(after_rename),
+        after_rename["folder_id"],
+    ) == ("Bus", "ferry times", [SCHEDULE], folder_id), "a rename changed more than the name"
+    assert continued.get("status") == "success", continued
+    action = automations.action_of(after_update)
+    assert (action["prompt"], action["model_id"]) == ("bus times", "mock-model"), action
+    assert automations.rrules_of(after_update) == [weekly]
+    assert after_update["folder_id"] is None, "a folder cleared with null stayed"
+    assert (action.get("target") or {}).get("new_chat") is False, action
+    run = run_now(owner, upstream, created["id"], "bus times", runs=1)
+    assert run["chat_id"] == chat_id, (
+        f"switched to continue the chat {chat_id} it was asked in, the run went to "
+        f"{run['chat_id']} (stored destination {action['target']})"
+    )
+
+
+def test_an_automation_asked_for_in_a_channel_posts_its_runs_into_that_channel(
+    make_user, preserve, upstream
+):
+    preserve("admin_config")
+    owner = make_user(role="admin")
+    prompt = f"post the berth list {uuid.uuid4().hex[:6]}"
+    asked = f"post the berths every morning {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.tool_call(
+            "create_automation",
+            automations.create_tool_arguments("Berths", prompt, SCHEDULE),
+            match=reply.answering(asked),
+        ),
+        reply.text("Scheduled.", match=reply.answering(asked)),
+    )
+    with owner.client() as client:
+        enable_channels(client)
+        channel_id, _ = mention(client, MOCK_MODEL_ID, asked)
+        model_reply(client, channel_id)
+    sent_back = reply.conversation(
+        [r for r in upstream.chat_requests() if reply.answering(asked)(r)][-1]
+    )
+    [created] = [json.loads(entry["content"]) for entry in sent_back if entry["role"] == "tool"]
+    assert created.get("status") == "success", created
+
+    target = automations.action_of(stored_automation(owner, created["id"]).json()).get("target")
+    assert (target or {}).get("type") == "channel" and target.get("channel_id") == channel_id, (
+        f"an automation asked for in channel {channel_id} does not post there: {target}"
+    )
+
+    run = run_now(owner, upstream, created["id"], prompt, runs=1)
+    with owner.client() as client:
+        posted = client.get(f"/api/v1/channels/{channel_id}/messages").json()
+    assert prompt in [message["content"] for message in posted], (
+        f"the run {run} did not post its prompt into the channel: {posted}"
+    )
+
+
+def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user, upstream):
+    owner = make_user(role="admin")
+    with owner.client() as client:
+        parameters = offered_tool_specs(client, upstream)["create_automation"]["parameters"]
+    actions = parameters["properties"]["action"].get("anyOf") or parameters["properties"][
+        "action"
+    ].get("oneOf", [])
+    [prompt_form] = [
+        form for form in actions if form["properties"].get("type", {}).get("const") == "prompt"
+    ]
+    trigger_form = parameters["properties"]["triggers"]["items"]
+
+    assert {"name", "action"} <= set(parameters["required"]), parameters
+    assert prompt_form["properties"]["new_chat"]["type"] == "boolean", prompt_form
+    assert prompt_form["properties"]["new_chat"].get("default") is True, (
+        f"the model is not told a prompt automation starts a new chat by default: {prompt_form}"
+    )
+    assert "prompt" in prompt_form["required"] and "rrule" in trigger_form["required"]
+
+    # only what the schema marks required: the model may leave out every field with a default
+    minimal_action = {field: "check the ferry" for field in prompt_form["required"]}
+    minimal_trigger = {field: SCHEDULE for field in trigger_form["required"]}
+    created = call(
+        owner,
+        upstream,
+        "create_automation",
+        name="Minimal",
+        action=minimal_action,
+        triggers=[minimal_trigger],
+    )
+
+    assert created.get("status") == "success", (
+        f"an action holding every field the schema requires was refused: {minimal_action} -> "
+        f"{created}"
+    )
+    stored = stored_automation(owner, created["id"]).json()
+    assert automations.action_of(stored)["type"] == "prompt", stored
+    assert automations.rrules_of(stored) == [SCHEDULE], stored
+
+
+def test_automation_tools_are_offered_only_with_the_feature(admin, make_user, preserve, upstream):
+    granted, admin_account = make_user(), make_user(role="admin")
+    make_group(admin, [granted], AUTOMATIONS_GRANTED)
     with make_user().client() as client:
         for_a_user = offered_tools(client, upstream)
-    with make_user(role="admin").client() as client:
+    with granted.client() as client:
+        for_a_granted_user = offered_tools(client, upstream)
+    with admin_account.client() as client:
         for_an_admin = offered_tools(client, upstream)
 
     assert not AUTOMATION_TOOLS & for_a_user, f"a user without automations got {for_a_user}"
+    assert AUTOMATION_TOOLS <= for_a_granted_user, f"a granted user got {for_a_granted_user}"
     assert AUTOMATION_TOOLS <= for_an_admin
+
+    # the admin's global switch takes them from everyone, admins included
+    preserve("admin_config")
+    with admin.client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+        saved = client.post(
+            "/api/v1/auths/admin/config", json={**config, "ENABLE_AUTOMATIONS": False}
+        )
+        assert saved.status_code == 200, saved.text
+    with admin_account.client() as client:
+        switched_off = offered_tools(client, upstream)
+    with granted.client() as client:
+        switched_off_for_the_user = offered_tools(client, upstream)
+    assert not AUTOMATION_TOOLS & (switched_off | switched_off_for_the_user), (
+        f"automations are off, yet the model got {AUTOMATION_TOOLS & switched_off}"
+    )
 
 
 # --- calendar -----------------------------------------------------------------------------------
