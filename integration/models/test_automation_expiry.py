@@ -17,7 +17,7 @@ never happens.
 Bugs (dev eba8cf55a, from 55521ccd2): Run now still starts a run after the expiry
 (`test_run_now_after_the_expiry_starts_nothing`), and the upcoming runs and the Calendar keep
 listing a schedule's runs after the expiry (`test_the_upcoming_runs_stop_at_the_expiry`,
-`test_the_calendar_lists_no_run_after_the_expiry`).
+`test_the_calendar_lists_no_run_after_the_expiry`, open-webui#35394).
 
 Discriminates: every test fails on dev affe67b7d, before 55521ccd2 (the expiry is not stored, no
 refusal). In backend copies of eba8cf55a: dropping `check_automation_expiry` turned the past and
