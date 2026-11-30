@@ -81,7 +81,7 @@ CATEGORIES = {
 MEMORY_ON = {"features": {"memory": True}}
 
 GATE_FILTER = """class Filter:
-    def inlet(self, body: dict, __user__=None) -> dict:
+    async def inlet(self, body: dict, __user__=None) -> dict:
         body["messages"][-1]["content"] += " (checked at the harbour gate)"
         return body
 """
