@@ -158,7 +158,7 @@ def tool_results(request: dict) -> str:
     )
 
 
-def turn_on_tool(chat: Chat, tool_name: str) -> None:
+def turn_on_tool(chat: Chat, tool_name: str | re.Pattern) -> None:
     """Switch a workspace tool on for this chat from the Integrations menu."""
     menu = open_integrations_menu(chat)
     menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()

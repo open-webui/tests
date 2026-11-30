@@ -14,6 +14,11 @@ insert their text by their command, the shared tool runs, the admin's filter is 
 channel keeps its message, reaction and thread. Alice's old skill opens in the editor with its
 instructions and saves a new version on top of the one the skill history migration gave it,
 and Bob, who reads it through the group, mentions it in a new chat and the model gets it.
+A second tool and filter were saved with plain def methods, which since dev 2a01914ff (#35240)
+must be async def. The filter shows switched off and its editor names the method when a save
+is refused; the tool answers Alice's chat with the method to fix and shows switched off. Once the
+admin makes each async in its editor and switches it on, the filter's valves open again and the
+tool answers Alice.
 
 The chats v0.13.4 saved, after the move of chat messages into rows (`5e7a2c9d4b13`, PR
 open-webui/open-webui#34689), run on both v0.13.4 sets: each shows every question and answer of
@@ -45,6 +50,8 @@ The v0.13.4 chat tests pass on dev 893584700 on both v0.13.4 sets, and all but t
 delegation tests fail on the SQLite set (no steps to open).
 The automation test passes on dev affe67b7d; with `68fed817af47` of a backend copy skipping the
 webhook it fails (the list and the page show no webhook).
+The two plain def tests pass on dev affe67b7d on both data sets and fail in a backend copy of it
+whose async check lets every method through (the filter stays on, the tool answers).
 """
 
 from __future__ import annotations
@@ -68,7 +75,7 @@ from utils.notes_page import note_rows
 from utils.sidebar_chats import chat_menu, chat_row
 from utils.sidebar_folders import folder_row
 from utils.user_menu import open_settings
-from utils.workspace_list import item_row
+from utils.workspace_list import item_rows
 
 pytestmark = [
     pytest.mark.journey,
@@ -517,7 +524,7 @@ def test_the_knowledge_base_answers_a_new_chat_from_its_old_file(open_as, upgrad
 def test_the_shared_tool_runs_in_a_new_chat(open_as, upgraded, provider):
     tool = upgraded.manifest["tool"]
     page = open_as("alice")
-    turn_on_tool(page, tool["name"])
+    _turn_on_the_tool(page, tool)
     question = "What is the weather in Graz?"
     provider.queue(
         calling("get_weather", {"city": "Graz"}, match=_the_chat_asking(question)),
@@ -538,9 +545,105 @@ def test_the_filter_function_is_still_on(open_as, upgraded):
     function = upgraded.manifest["function"]
     page = open_as("admin", "/admin/functions")
 
-    row = item_row(page, function["name"])
+    row = _named_row(page, function["name"])
 
     expect(row.get_by_role("switch")).to_be_checked()
+
+
+def _made_async(upgraded: Upgraded, kind: str, plugin: dict) -> str:
+    """The plugin's stored source with its plain def method written as async def."""
+    stored = upgraded.get("admin", f"/api/v1/{kind}/id/{plugin['id']}")
+    assert stored.status_code == 200, stored.text
+    plain = f"    def {plugin['method']}("
+    assert plain in stored.json()["content"], f"the stored {kind} has no plain def method"
+    return stored.json()["content"].replace(plain, f"    async def {plugin['method']}(")
+
+
+def _named_row(page: Page, name: str) -> Locator:
+    """The row titled exactly `name`; the seeded plain def plugins' names hold the others'."""
+    return item_rows(page).filter(has=page.get_by_text(name, exact=True))
+
+
+def _replace_code(page: Page, source: str) -> None:
+    page.get_by_role("main").locator(".cm-content").click()
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.insert_text(source)
+
+
+def _switch_on(page: Page, switch: Locator) -> None:
+    # the switch flips before the server has stored it
+    with page.expect_response(lambda response: response.url.endswith("/toggle")) as toggled:
+        switch.click()
+    assert toggled.value.ok, toggled.value.text()
+    expect(switch).to_be_checked()
+
+
+def _save_edit(page: Page) -> None:
+    page.get_by_role("main").get_by_role("button", name="Save", exact=True).click()
+
+
+def test_the_plain_def_filter_is_switched_off_and_comes_back_once_made_async(open_as, upgraded):
+    function = upgraded.manifest["plain_function"]
+    page = open_as("admin", "/admin/functions")
+    expect(_named_row(page, function["name"]).get_by_role("switch")).not_to_be_checked()
+
+    page.goto(f"/admin/functions/edit?id={function['id']}")
+    editor = page.get_by_role("main")
+    expect(editor.locator(".cm-content")).to_contain_text("class Filter")
+    editor.get_by_role("textbox", name="Function Description").fill("Adds emphasis loudly")
+    _save_edit(page)
+    expect(page.get_by_text(re.compile(rf"async def\W+{function['method']}$"))).to_be_visible()
+
+    _replace_code(page, _made_async(upgraded, "functions", function))
+    _save_edit(page)
+    expect(page.get_by_text("Function updated successfully")).to_be_visible()
+
+    page.goto("/admin/functions")
+    row = _named_row(page, function["name"])
+    _switch_on(page, row.get_by_role("switch"))
+    row.get_by_role("button", name="Valves").click()
+    dialog = page.get_by_role("dialog").filter(has_text="Valves")
+    expect(dialog.get_by_role("textbox")).to_have_value(function["valves"]["suffix"])
+
+
+def _turn_on_the_tool(page: Page, tool: dict) -> None:
+    turn_on_tool(page, re.compile(rf"^{re.escape(tool['name'])}$"))
+
+
+def test_the_plain_def_tool_says_why_it_fails_is_switched_off_and_runs_again_once_made_async(
+    open_as, upgraded, provider
+):
+    tool = upgraded.manifest["plain_tool"]
+    page = open_as("alice")
+    _turn_on_the_tool(page, tool)
+    send(page, "What is the weather in Oslo?")
+    expect_reply(page, f"Methods must be defined with async def: {tool['method']}")
+
+    page = open_as("admin", "/workspace/tools")
+    expect(_named_row(page, tool["name"]).get_by_role("switch")).not_to_be_checked()
+    page.goto(f"/workspace/tools/edit?id={tool['id']}")
+    expect(page.get_by_role("main").locator(".cm-content")).to_contain_text("class Tools")
+    _replace_code(page, _made_async(upgraded, "tools", tool))
+    _save_edit(page)
+    expect(page.get_by_text("Tool updated successfully")).to_be_visible()
+    page.goto("/workspace/tools")
+    _switch_on(page, _named_row(page, tool["name"]).get_by_role("switch"))
+
+    page = open_as("alice")
+    _turn_on_the_tool(page, tool)
+    question = "What is the weather in Graz?"
+    provider.queue(
+        calling(tool["method"], {"city": "Graz"}, match=_the_chat_asking(question)),
+        reply.text("Pack sunglasses for Graz.", match=_after_a_tool_result),
+    )
+    send(page, question)
+
+    expect_reply(page, "Pack sunglasses for Graz.")
+    [answered] = [body for body in provider.chat_requests() if _after_a_tool_result(body)]
+    results = [
+        entry["content"] for entry in reply.conversation(answered) if entry["role"] == "tool"
+    ]
+    assert any("Sunny in Graz" in str(result) for result in results), results
 
 
 def test_the_channel_keeps_its_message_reaction_and_thread(open_as, upgraded):
