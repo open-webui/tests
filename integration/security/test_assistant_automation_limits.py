@@ -9,9 +9,14 @@ refusal back to the model as an error.
 
 Twin of unit/security/test_assistant_automation_limits.py.
 
+Bug (dev affe67b7d, from 00bc5c3dc, issue pending): since automations take a list of triggers the
+model's create checks the count only with its first schedule, so an automation with no schedule
+is never counted (`test_the_model_cannot_create_past_the_max_count_without_a_schedule`).
+
 Discriminates: passes on dev bbfa876af; with the two `check_automation_limits` calls removed
 from tools/builtin.py the model's create and reschedule go through and the tool results report
-success.
+success. The no-schedule test is red on dev affe67b7d and passes in a backend copy that checks
+the count when the model gives no schedule.
 """
 
 from __future__ import annotations
@@ -92,6 +97,26 @@ def test_the_model_cannot_create_past_the_max_count(limits, make_user, upstream)
         assert "error" in result and str(MAX_COUNT) in result["error"], (
             f"the assistant created automation number {MAX_COUNT + 1} for a user at the "
             f"automations.max_count limit (#27121): {result}"
+        )
+        assert len(_automations(client)) == MAX_COUNT
+
+
+def test_the_model_cannot_create_past_the_max_count_without_a_schedule(limits, make_user, upstream):
+    # the cap counts automations, whatever starts them; one run by hand still counts
+    with make_user().client() as client:
+        for _ in range(MAX_COUNT):
+            _create_over_http(client)
+
+        result = _model_calls(
+            client,
+            upstream,
+            "create_automation",
+            automations.create_tool_arguments("on demand briefing", "summarise my inbox"),
+        )
+
+        assert "error" in result and str(MAX_COUNT) in result["error"], (
+            f"the assistant created automation number {MAX_COUNT + 1} without a schedule for a "
+            f"user at the automations.max_count limit: {result}"
         )
         assert len(_automations(client)) == MAX_COUNT
 
