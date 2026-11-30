@@ -104,6 +104,16 @@ def form(
     return body
 
 
+def create_tool_arguments(name: str, prompt: str, rrule: str | None = None, **fields: Any) -> dict:
+    """What the model passes to its builtin `create_automation` tool for a prompt automation."""
+    return {
+        "name": name,
+        "action": {"type": "prompt", "prompt": prompt},
+        "triggers": [schedule(rrule)] if rrule else [],
+        **fields,
+    }
+
+
 def create(client: httpx.Client, body: dict) -> dict:
     created = client.post("/api/v1/automations/create", json=body)
     assert created.status_code == 200, created.text

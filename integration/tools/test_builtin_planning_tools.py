@@ -36,6 +36,7 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.access import make_group
 from harness.actors import admin_of, create_user
@@ -135,21 +136,24 @@ def test_an_automation_is_created_paused_resumed_and_deleted(make_user, upstream
     owner = make_user(role="admin")
 
     created = call(
-        owner, upstream, "create_automation", name="Digest", prompt="sum up", rrule=SCHEDULE
+        owner,
+        upstream,
+        "create_automation",
+        **automations.create_tool_arguments("Digest", "sum up", SCHEDULE),
     )
     paused = call(owner, upstream, "toggle_automation", automation_id=created["id"])
     resumed = call(owner, upstream, "toggle_automation", automation_id=created["id"])
     stored = stored_automation(owner, created["id"]).json()
     deleted = call(owner, upstream, "delete_automation", automation_id=created["id"])
 
-    assert (created["model_id"], created["is_active"]) == ("mock-model", True), created
+    assert (created["action"]["model_id"], created["is_active"]) == ("mock-model", True), created
     assert created["next_runs"], "the schedule produced no upcoming runs"
     assert (paused["is_active"], resumed["is_active"]) == (False, True)
-    assert (stored["name"], stored["data"]["prompt"], stored["data"]["rrule"]) == (
-        "Digest",
-        "sum up",
-        SCHEDULE,
-    )
+    assert (
+        stored["name"],
+        automations.action_of(stored)["prompt"],
+        automations.rrules_of(stored),
+    ) == ("Digest", "sum up", [SCHEDULE])
     assert deleted == {"status": "success", "message": 'Automation "Digest" deleted'}
     assert stored_automation(owner, created["id"]).status_code == 404
 
@@ -157,7 +161,12 @@ def test_an_automation_is_created_paused_resumed_and_deleted(make_user, upstream
 def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
     owner, other = make_user(role="admin"), make_user()
     make_group(admin, [other], AUTOMATIONS_GRANTED)
-    created = call(owner, upstream, "create_automation", name="Mine", prompt="p", rrule=SCHEDULE)
+    created = call(
+        owner,
+        upstream,
+        "create_automation",
+        **automations.create_tool_arguments("Mine", "p", SCHEDULE),
+    )
 
     toggled = call(other, upstream, "toggle_automation", automation_id=created["id"])
     deleted = call(other, upstream, "delete_automation", automation_id=created["id"])
@@ -174,15 +183,17 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
 def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
     owner = make_user(role="admin")
 
-    bad_rule = call(owner, upstream, "create_automation", name="x", prompt="p", rrule="whenever")
+    bad_rule = call(
+        owner,
+        upstream,
+        "create_automation",
+        **automations.create_tool_arguments("x", "p", "whenever"),
+    )
     bad_folder = call(
         owner,
         upstream,
         "create_automation",
-        name="x",
-        prompt="p",
-        rrule=SCHEDULE,
-        folder_id="not-my-folder",
+        **automations.create_tool_arguments("x", "p", SCHEDULE, folder_id="not-my-folder"),
     )
 
     assert bad_rule["error"].startswith("Invalid schedule"), bad_rule
@@ -200,7 +211,7 @@ def test_every_schedule_example_the_model_is_shown_is_accepted(make_user, upstre
     # the examples start in the past, which a one-time schedule refuses; a model picks its own date
     schedules = [re.sub(r"DTSTART:\d{4}", "DTSTART:2099", example) for example in examples]
     calls = [
-        ("create_automation", {"name": f"Example {index}", "prompt": "p", "rrule": schedule})
+        ("create_automation", automations.create_tool_arguments(f"Example {index}", "p", schedule))
         for index, schedule in enumerate(schedules)
     ]
     _, results = call_in_turn(owner, upstream, *calls)

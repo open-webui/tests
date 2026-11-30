@@ -39,6 +39,7 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.channel_quotes import enable_channels
 from harness.python_tools import python_tool
@@ -53,7 +54,7 @@ RUN_WAIT = 30.0
 
 FORECAST_TOOL = '''
 class Tools:
-    def get_forecast(self, city: str) -> str:
+    async def get_forecast(self, city: str) -> str:
         """
         Tomorrow's weather for a city.
 
@@ -105,14 +106,16 @@ def _empty_model_cache(admin, preserve) -> None:
 
 
 def _run_now(owner, model_id: str, prompt: str, target: dict | None = None) -> None:
-    data = {"prompt": prompt, "model_id": model_id, "rrule": SCHEDULE}
-    if target:
-        data["target"] = target
+    form = automations.form(
+        prompt,
+        name=f"forecast {uuid.uuid4().hex[:6]}",
+        is_active=False,
+        model_id=model_id,
+        rrule=SCHEDULE,
+        target=target,
+    )
     with owner.client() as client:
-        created = client.post(
-            "/api/v1/automations/create",
-            json={"name": f"forecast {uuid.uuid4().hex[:6]}", "is_active": False, "data": data},
-        )
+        created = client.post("/api/v1/automations/create", json=form)
         assert created.status_code == 200, created.text
         started = client.post(f"/api/v1/automations/{created.json()['id']}/run")
         assert started.status_code == 200, started.text

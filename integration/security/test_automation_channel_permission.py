@@ -20,11 +20,11 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.access import make_group
 from harness.actors import Actor
 from harness.channel_quotes import enable_channels
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -72,12 +72,9 @@ def _create_channel_automation(owner: Actor, channel_id: str, prompt: str) -> st
     form = {
         "name": f"post {uuid.uuid4().hex[:8]}",
         "is_active": False,
-        "data": {
-            "prompt": prompt,
-            "model_id": MOCK_MODEL_ID,
-            "rrule": DAILY,
-            "target": {"type": "channel", "channel_id": channel_id},
-        },
+        "data": automations.data(
+            prompt, rrule=DAILY, target={"type": "channel", "channel_id": channel_id}
+        ),
     }
     with owner.client() as client:
         created = client.post("/api/v1/automations/create", json=form)

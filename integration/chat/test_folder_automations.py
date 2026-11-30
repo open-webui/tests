@@ -30,10 +30,10 @@ import uuid
 import httpx
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.access import grant
 from harness.actors import Actor
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -83,14 +83,12 @@ def _create(account: Actor, folder_id: str | None, name: str = "") -> httpx.Resp
         return client.post(
             "/api/v1/automations/create",
             json={
-                "name": name or f"digest {uuid.uuid4().hex[:6]}",
-                "is_active": True,
+                **automations.form(
+                    f"Summarise the harbour log, batch {uuid.uuid4().hex[:6]}.",
+                    name=name or f"digest {uuid.uuid4().hex[:6]}",
+                    rrule=SCHEDULE,
+                ),
                 "folder_id": folder_id,
-                "data": {
-                    "prompt": f"Summarise the harbour log, batch {uuid.uuid4().hex[:6]}.",
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": SCHEDULE,
-                },
             },
         )
 
@@ -110,7 +108,7 @@ def _folder_automations(account: Actor, folder_id: str) -> dict[str, dict]:
 
 def _run_and_wait(account: Actor, automation: dict, upstream) -> dict:
     """Run now as `account` and return the recorded run once its reply is in."""
-    prompt = automation["data"]["prompt"]
+    prompt = automations.action_of(automation)["prompt"]
     upstream.queue(reply.text("All quiet on the quay.", match=reply.answering(prompt)))
     with account.client() as client:
         started = client.post(f"/api/v1/automations/{automation['id']}/run")
@@ -184,7 +182,10 @@ def test_a_writing_member_renames_pauses_and_runs_the_owners_automation_but_not_
     folder_id, owner, writer, reader = crew
     automation = _created(owner, folder_id)
     path = f"/api/v1/automations/{automation['id']}"
-    other_prompt = {**automation["data"], "prompt": "Mail the harbour log to me."}
+    other_prompt = {
+        **automation["data"],
+        "action": {**automations.action_of(automation), "prompt": "Mail the harbour log to me."},
+    }
 
     with reader.client() as client:
         reader_toggle = client.post(f"{path}/toggle")

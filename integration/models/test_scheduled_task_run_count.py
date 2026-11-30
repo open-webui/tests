@@ -25,8 +25,8 @@ import datetime as dt
 import httpx
 import pytest
 
+from harness import automations
 from harness.calendar_api import DAY_NS, SECOND_NS, events_between, set_timezone, to_ns
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -52,7 +52,7 @@ def scheduler(make_user, preserve, admin):
             json={
                 "name": "Report",
                 "is_active": True,
-                "data": {"prompt": "write the report", "model_id": MOCK_MODEL_ID, "rrule": rule},
+                "data": automations.data("write the report", rrule=rule),
             },
         )
         assert response.status_code == 200, response.text
@@ -81,7 +81,9 @@ def _listed_runs(client: httpx.Client, automation_id: str, days: int) -> list[dt
     return [
         dt.datetime.fromtimestamp(event["start_at"] // SECOND_NS, dt.timezone.utc)
         for event in listed
-        if event["id"] == f"auto_{automation_id}"
+        # an upcoming run names its automation; a past run also names the run
+        if (event.get("meta") or {}).get("automation_id") == automation_id
+        and "run_id" not in event["meta"]
     ]
 
 

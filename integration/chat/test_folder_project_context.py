@@ -26,10 +26,10 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.access import make_group
 from harness.chat import ask
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -167,12 +167,11 @@ def test_an_automation_filed_in_a_folder_runs_under_its_prompt(make_user, upstre
                 "name": "Harbour log",
                 "folder_id": folder_id,
                 "is_active": False,
-                "data": {
-                    "prompt": prompt,
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": "DTSTART:20990101T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
-                    "target": {"type": "chat"},
-                },
+                "data": automations.data(
+                    prompt,
+                    rrule="DTSTART:20990101T090000\nRRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+                    target={"type": "chat"},
+                ),
             },
         )
         assert created.status_code == 200, created.text

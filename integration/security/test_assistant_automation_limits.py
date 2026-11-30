@@ -20,6 +20,7 @@ import json
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.chat import ask
 
@@ -52,7 +53,7 @@ def limits(admin, preserve):
 def _create_over_http(client, rrule: str = HOURLY) -> dict:
     form = {
         "name": "weekly report",
-        "data": {"prompt": "summarise the week", "model_id": "mock-model", "rrule": rrule},
+        "data": automations.data("summarise the week", rrule=rrule),
         "is_active": False,
     }
     created = client.post("/api/v1/automations/create", json=form)
@@ -77,7 +78,7 @@ def _model_calls(client, upstream, tool: str, arguments: dict) -> dict:
 
 
 def _create_from_chat(client, upstream, rrule: str = HOURLY) -> dict:
-    arguments = {"name": "morning briefing", "prompt": "summarise my inbox", "rrule": rrule}
+    arguments = automations.create_tool_arguments("morning briefing", "summarise my inbox", rrule)
     return _model_calls(client, upstream, "create_automation", arguments)
 
 
@@ -114,7 +115,10 @@ def test_the_model_cannot_reschedule_below_the_min_interval(limits, make_user, u
             client,
             upstream,
             "update_automation",
-            {"automation_id": existing["id"], "rrule": EVERY_30_MINUTES},
+            {
+                "automation_id": existing["id"],
+                "triggers": [automations.schedule(EVERY_30_MINUTES)],
+            },
         )
 
         assert "error" in result and str(MIN_INTERVAL) in result["error"], (
@@ -122,7 +126,7 @@ def test_the_model_cannot_reschedule_below_the_min_interval(limits, make_user, u
             f"(#27121): {result}"
         )
         stored = client.get(f"/api/v1/automations/{existing['id']}").json()
-        assert stored["data"]["rrule"] == HOURLY
+        assert automations.rrules_of(stored) == [HOURLY]
 
 
 def test_the_http_create_refuses_the_same_automation(limits, make_user):
@@ -133,7 +137,7 @@ def test_the_http_create_refuses_the_same_automation(limits, make_user):
             "/api/v1/automations/create",
             json={
                 "name": "one too many",
-                "data": {"prompt": "p", "model_id": "mock-model", "rrule": HOURLY},
+                "data": automations.data("p", rrule=HOURLY),
             },
         )
 
