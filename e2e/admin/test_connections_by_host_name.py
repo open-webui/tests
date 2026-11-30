@@ -7,7 +7,8 @@ connection in Admin Settings > Connections by a host name (`localhost`, a hosts-
 alone and a hosts-file name for another local address), verifies it and saves it, then picks its
 model and gets its reply in a chat; an Ollama connection is added and verified by name the same
 way. A connection whose host name does not resolve shows the same error toast, as quickly, under
-both resolvers. Twin of integration/resolver/test_model_providers.py, which runs every name form
+both resolvers: the server's connection error, shown since 36522bbbb (#35346) in place of
+"Network Problem". Twin of integration/resolver/test_model_providers.py, which runs every name form
 for both providers; here the OpenAI test runs `localhost` and the `::1`-only name, and the Ollama
 test runs `localhost` only, under each resolver (the hosts-file name stays in the twin).
 
@@ -42,6 +43,7 @@ OPENAI_FORMS = [pytest.param(label, id=label) for label in ("localhost", "ipv6-o
 OLLAMA_FORMS = [pytest.param("localhost", id="localhost")]
 NAMED_MODEL = "named-model"
 REPLY = "answered by its host name"
+CONNECTION_FAILED = "Open WebUI: Server Connection Error"
 
 
 def open_admin_connections(page: Page) -> Locator:
@@ -129,10 +131,14 @@ def test_a_host_name_that_does_not_resolve_shows_the_same_error_at_once(page_for
     form = add_connection_dialog(page, settings)
     form.get_by_label("URL", exact=True).fill(f"http://{UNRESOLVABLE}:8000/v1")
     form.get_by_role("button", name="Verify Connection").click()
-    expect(page.get_by_text("OpenAI: Network Problem")).to_be_visible(timeout=FAILS_WITHIN * 1000)
+    expect(page.get_by_text(f"OpenAI: {CONNECTION_FAILED}")).to_be_visible(
+        timeout=FAILS_WITHIN * 1000
+    )
 
     settings = open_admin_connections(page)
     ollama_form = add_connection_dialog(page, ollama_section(page, settings))
     ollama_form.get_by_label("URL", exact=True).fill(f"http://{UNRESOLVABLE}:11434")
     ollama_form.get_by_role("button", name="Verify Connection").click()
-    expect(page.get_by_text("Ollama: Network Problem")).to_be_visible(timeout=FAILS_WITHIN * 1000)
+    expect(page.get_by_text(f"Ollama: {CONNECTION_FAILED}")).to_be_visible(
+        timeout=FAILS_WITHIN * 1000
+    )
