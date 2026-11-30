@@ -74,13 +74,20 @@ from typing import Iterator
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations
 from harness import upstream as reply
 from harness.actors import Actor
 from harness.backends import wait_until
 from harness.chat import send_message
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.upstream import MOCK_MODEL_ID
-from utils.automations_page import automation_page, run_entries, wait_until_loaded
+from utils.automations_page import (
+    automation_page,
+    expect_no_runs,
+    run_entries,
+    show_run_history,
+    wait_until_loaded,
+)
 from utils.chat_surface import open_sidebar, start_on_folder_page
 from utils.chat_ui import expect_reply
 from utils.folder_page import folder_chat, folder_page
@@ -361,11 +368,9 @@ def _automation(owner: Actor, folder_id: str, name: str) -> Iterator[dict]:
                 "name": name,
                 "is_active": True,
                 "folder_id": folder_id,
-                "data": {
-                    "prompt": f"Count the boats, batch {uuid.uuid4().hex[:6]}.",
-                    "model_id": MOCK_MODEL_ID,
-                    "rrule": SCHEDULE,
-                },
+                "data": automations.data(
+                    f"Count the boats, batch {uuid.uuid4().hex[:6]}.", rrule=SCHEDULE
+                ),
             },
         )
         assert created.status_code == 200, created.text
@@ -424,7 +429,10 @@ def test_a_chat_made_by_an_automation_is_marked_in_the_folders_list(
 
     with _automation(owner, folder_id, name) as automation:
         upstream.queue(
-            reply.text("Low water at six.", match=reply.answering(automation["data"]["prompt"]))
+            reply.text(
+                "Low water at six.",
+                match=reply.answering(automations.action_of(automation)["prompt"]),
+            )
         )
         with owner.client() as client:
             started = client.post(f"/api/v1/automations/{automation['id']}/run")
@@ -1053,7 +1061,7 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     row = folder_page(page).get_by_role("list", name="Automations").get_by_role("listitem")
     expect(row.filter(has_text=name)).to_contain_text("Not run yet")
     stored = created.value.json()
-    assert (stored["folder_id"], stored["data"]["prompt"]) == (folder_id, prompt), (
+    assert (stored["folder_id"], automations.action_of(stored)["prompt"]) == (folder_id, prompt), (
         f"the automation made on the folder page did not land in the folder: {stored}"
     )
     owners_page = page_for(owner, path=f"/folders/{folder_id}")
@@ -1072,20 +1080,24 @@ def test_a_writing_member_runs_the_folders_automation_and_a_reader_sees_the_run(
 
     with _automation(owner, folder_id, name) as automation:
         upstream.queue(
-            reply.text("Four ferries.", match=reply.answering(automation["data"]["prompt"]))
+            reply.text(
+                "Four ferries.", match=reply.answering(automations.action_of(automation)["prompt"])
+            )
         )
         page = page_for(writer, path=f"/folders/{folder_id}")
         opened = _open_from_section(page, name)
-        expect(run_entries(page)).to_have_count(0)
+        expect_no_runs(page)
         opened.get_by_role("button", name="Run now", exact=True).click()
         expect(page.get_by_text("Automation triggered")).to_be_visible()
         _wait_for_run(writer, automation["id"])
         page.reload()
+        show_run_history(page)
         expect(run_entries(page)).to_have_count(1)
         expect(run_entries(page)).to_contain_text("Ran")
 
         readers_page = page_for(reader, path=f"/folders/{folder_id}")
         readers_view = _open_from_section(readers_page, name)
+        show_run_history(readers_page)
         expect(run_entries(readers_page)).to_have_count(1)
         expect(run_entries(readers_page)).to_contain_text("Ran")
         expect(readers_view.get_by_role("button", name="Run now")).to_have_count(0)

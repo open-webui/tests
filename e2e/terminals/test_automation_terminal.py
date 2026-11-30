@@ -31,6 +31,7 @@ from typing import Iterator
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import automations
 from harness.coding_agent import FAST, connect_agent_terminal, model_id
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
@@ -96,10 +97,11 @@ def _connect(admin, server: FakeTerminalServer, *people) -> dict:
 
 
 def _stored(owner, automation_id: str) -> dict:
+    """What the automation does: its prompt, model and machine."""
     with owner.client() as client:
         read = client.get(f"/api/v1/automations/{automation_id}")
     assert read.status_code == 200, read.text
-    return read.json()["data"]
+    return automations.action_of(read.json())
 
 
 def _open_create_dialog(page: Page) -> Locator:
@@ -196,20 +198,19 @@ def test_picking_the_picked_terminal_again_takes_it_and_its_working_directory_of
     form = {
         "name": f"Watch {uuid.uuid4().hex[:6]}",
         "is_active": False,
-        "data": {
-            "prompt": f"count the nets {uuid.uuid4().hex[:6]}",
-            "model_id": MOCK_MODEL_ID,
-            "rrule": SCHEDULE,
-            "machine": {"server_id": connection["id"], "cwd": DIRECTORY},
-            "target": {"type": "chat"},
-        },
+        "data": automations.data(
+            f"count the nets {uuid.uuid4().hex[:6]}",
+            rrule=SCHEDULE,
+            machine={"server_id": connection["id"], "cwd": DIRECTORY},
+            target={"type": "chat"},
+        ),
     }
     with scheduler.client() as client:
         created = client.post("/api/v1/automations/create", json=form)
     assert created.status_code == 200, created.text
     automation_id = created.json()["id"]
     page = page_for(scheduler, path=f"/automations/{automation_id}")
-    expect_instructions(page, form["data"]["prompt"])
+    expect_instructions(page, automations.action_of(form)["prompt"])
 
     editing = automation_page(page)
     menu = open_terminal_menu(page, editing, name)
