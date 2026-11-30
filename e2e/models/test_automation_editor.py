@@ -24,9 +24,9 @@ editor's own "Invalid value: Custom schedule" error, so the automation never run
 `test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing` (its last step),
 issue open-webui/open-webui#35386.
 
-Discriminates: passes on dev affe67b7d apart from the bug above. Frontend copies of affe67b7d
-turned each test red at its own step: the dialog clearing the prompt on switching to Code
-(switching test), not asking for a model (refused test, at its first step), keeping the last
+Discriminates: passes on dev affe67b7d and 97e758972 apart from the bug above. Frontend copies
+of affe67b7d turned each test red at its own step: the dialog clearing the prompt on switching
+to Code (switching test), not asking for a model (refused test, at its first step), keeping the last
 title for a new automation (Cancel and Escape test), a menu opened from the keyboard not taking
 the focus (keyboard test and the continue-one-chat test), the dialog always saving Reply in
 thread (channel test), the page saving the stored model (edits test), the page counting an
@@ -268,10 +268,10 @@ def test_cancel_and_escape_close_the_dialog_without_saving(page_for, scheduler):
 
 
 def tab_to(
-    page: Page, scope: Locator, target: Locator, key: str = "Tab", presses: int = 20
+    page: Page, scope: Locator, target: Locator, key: str = "Tab", presses: int = 50
 ) -> None:
     """Press Tab (or Shift+Tab) until `target` has focus, as a keyboard user does; the focus
-    must stay in `scope` on the way."""
+    must stay in `scope` on the way. A date and time field takes one press per part."""
     for _ in range(presses):
         if target.evaluate("element => element === document.activeElement"):
             return
@@ -279,7 +279,7 @@ def tab_to(
         assert scope.evaluate("scope => scope.contains(document.activeElement)"), (
             f"{key} moved the focus out of {scope}"
         )
-    raise AssertionError(f"{target} is not reached with Tab")
+    raise AssertionError(f"{target} is not reached in {presses} presses of {key}")
 
 
 def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
