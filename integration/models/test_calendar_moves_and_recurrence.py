@@ -29,6 +29,7 @@ import time
 
 import pytest
 
+from harness import automations
 from harness.calendar_api import (
     DAY_NS,
     HOUR_NS,
@@ -300,7 +301,7 @@ def _create_automation(actor, created: list[tuple], rrule: str):
             "/api/v1/automations/create",
             json={
                 "name": "Yearly report",
-                "data": {"prompt": "write the report", "model_id": "mock-model", "rrule": rrule},
+                "data": automations.data("write the report", rrule=rrule),
                 "is_active": False,
             },
         )

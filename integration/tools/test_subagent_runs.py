@@ -42,14 +42,13 @@ import uuid
 
 import pytest
 
-from harness import backends
+from harness import automations, backends
 from harness import upstream as reply
 from harness.actors import create_user
 from harness.chat import ask
 from harness.second_provider import OPENAI_CONFIG
 from harness.subagents import delegated, wait_for_report
 from harness.tool_calls import without_hidden_calls
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -286,7 +285,7 @@ def _create_automation(client, prompt: str) -> str:
         json={
             "name": unique("nightly split"),
             "is_active": True,
-            "data": {"prompt": prompt, "model_id": MOCK_MODEL_ID, "rrule": SCHEDULE},
+            "data": automations.data(prompt, rrule=SCHEDULE),
         },
     )
     assert created.status_code == 200, created.text

@@ -24,8 +24,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from harness import automations
 from harness.actors import create_user
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [
     pytest.mark.regression,
@@ -62,7 +62,7 @@ def create(automations_instance):
                 json={
                     "name": "schedule",
                     "is_active": False,
-                    "data": {"prompt": "ping", "model_id": MOCK_MODEL_ID, "rrule": rule},
+                    "data": automations.data("ping", rrule=rule),
                 },
             )
 

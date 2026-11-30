@@ -4,7 +4,8 @@
   and `list_automations` passes `folder_id=""` when the model names no folder, so the query
   became `folder_id IS NULL` and every automation in a folder vanished from the listing.
 * `90bb94abf9` (`update_automation`): a blank `folder_id` or `model_id` the model filled in was
-  written through, moving the automation out of its folder and clearing its model.
+  written through, moving the automation out of its folder and clearing its model. Since
+  00bc5c3dc the tool takes no model at all, so a named folder is applied and the model stays.
 * `1deeaf71d` (PR #27777, `update_calendar_event`): the update form was built with every field,
   so each one the model did not mention was written as None over the stored value.
 * `9550731cc1` (issue #27717, `search_calendar_events`): the open-ended upper bound was about
@@ -31,6 +32,7 @@ import json
 
 import pytest
 
+from harness import automations as automation_payloads
 from harness.actors import create_user
 from harness.calendar_api import MINUTE_NS, create_event, default_calendar_id, to_ns
 from harness.knowledge_bases import add_text_file, knowledge_base, model_with_knowledge
@@ -91,7 +93,7 @@ def automations(automation_owner, folders):
             form = {
                 "name": name,
                 "folder_id": folder_id,
-                "data": {"prompt": "summarise", "model_id": "mock-model", "rrule": SCHEDULE},
+                "data": automation_payloads.data("summarise", rrule=SCHEDULE),
                 "is_active": active,
             }
             response = client.post("/api/v1/automations/create", json=form)
@@ -151,7 +153,7 @@ def test_a_blank_model_keeps_the_automations_model(automation_owner, automations
     )
 
     stored = _stored_automation(automation_owner, automations["in_folder"])
-    assert stored["data"]["model_id"] == "mock-model", (
+    assert automation_payloads.action_of(stored)["model_id"] == "mock-model", (
         f"a blank model_id from the model replaced the automation's model: {stored['data']}"
     )
 
@@ -176,19 +178,23 @@ def test_listing_paused_automations_spans_folders(automation_owner, automations,
     assert _listed_ids(result) == {automations["paused"]}
 
 
-def test_a_named_folder_and_model_are_applied(automation_owner, automations, folders, upstream):
+def test_a_named_folder_is_applied_and_the_model_stays(
+    automation_owner, automations, folders, upstream
+):
     archive = folders[1]
     call(
         automation_owner,
         upstream,
         "update_automation",
         automation_id=automations["loose"],
-        model_id="other-model",
         folder_id=archive,
     )
 
     stored = _stored_automation(automation_owner, automations["loose"])
-    assert (stored["folder_id"], stored["data"]["model_id"]) == (archive, "other-model")
+    assert (stored["folder_id"], automation_payloads.action_of(stored)["model_id"]) == (
+        archive,
+        "mock-model",
+    )
 
 
 def test_a_rename_keeps_the_prompt_and_schedule(automation_owner, automations, upstream):
@@ -202,7 +208,10 @@ def test_a_rename_keeps_the_prompt_and_schedule(automation_owner, automations, u
 
     stored = _stored_automation(automation_owner, automations["loose"])
     assert stored["name"] == "Renamed"
-    assert (stored["data"]["prompt"], stored["data"]["rrule"]) == ("summarise", SCHEDULE)
+    assert (
+        automation_payloads.action_of(stored)["prompt"],
+        automation_payloads.rrule_of(stored),
+    ) == ("summarise", SCHEDULE)
 
 
 # --- calendar: 1deeaf71d and 9550731cc1 -------------------------------------------------

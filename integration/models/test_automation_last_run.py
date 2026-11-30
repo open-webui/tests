@@ -30,6 +30,7 @@ import uuid
 import httpx
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.upstream import MOCK_MODEL_ID
 
@@ -52,15 +53,12 @@ def scheduler(make_user):
 def _create(client: httpx.Client, model_id: str = MOCK_MODEL_ID) -> dict:
     created = client.post(
         "/api/v1/automations/create",
-        json={
-            "name": f"digest {uuid.uuid4().hex[:6]}",
-            "is_active": True,
-            "data": {
-                "prompt": f"Summarise the day, batch {uuid.uuid4().hex[:6]}.",
-                "model_id": model_id,
-                "rrule": SCHEDULE,
-            },
-        },
+        json=automations.form(
+            f"Summarise the day, batch {uuid.uuid4().hex[:6]}.",
+            name=f"digest {uuid.uuid4().hex[:6]}",
+            model_id=model_id,
+            rrule=SCHEDULE,
+        ),
     )
     assert created.status_code == 200, created.text
     return created.json()
@@ -81,7 +79,7 @@ def _run_and_wait(client: httpx.Client, automation_id: str) -> dict:
 def test_a_run_is_recorded_as_a_success_with_its_chat(scheduler, upstream):
     with scheduler.client() as client:
         automation = _create(client)
-        prompt = automation["data"]["prompt"]
+        prompt = automations.action_of(automation)["prompt"]
         upstream.queue(reply.text("All quiet.", match=reply.answering(prompt)))
         run = _run_and_wait(client, automation["id"])
         chat = client.get(f"/api/v1/chats/{run['chat_id']}")
@@ -94,7 +92,7 @@ def test_a_run_is_recorded_as_a_success_with_its_chat(scheduler, upstream):
 def test_a_run_whose_model_is_gone_is_recorded_as_an_error(scheduler):
     with scheduler.client() as client:
         automation = _create(client, model_id=f"retired-{uuid.uuid4().hex[:6]}")
-        prompt = automation["data"]["prompt"]
+        prompt = automations.action_of(automation)["prompt"]
         run = _run_and_wait(client, automation["id"])
         chat = client.get(f"/api/v1/chats/{run['chat_id']}")
 
@@ -113,7 +111,7 @@ def test_a_run_now_run_sets_the_last_run_time(scheduler, upstream):
     with scheduler.client() as client:
         automation = _create(client)
         assert automation["last_run_at"] is None
-        prompt = automation["data"]["prompt"]
+        prompt = automations.action_of(automation)["prompt"]
         upstream.queue(reply.text("All quiet.", match=reply.answering(prompt)))
         run = _run_and_wait(client, automation["id"])
         stored = client.get(f"/api/v1/automations/{automation['id']}").json()

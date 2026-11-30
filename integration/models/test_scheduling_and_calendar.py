@@ -38,6 +38,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from harness import automations
 from harness.calendar_api import (
     DAY_NS,
     HOUR_NS,
@@ -48,7 +49,6 @@ from harness.calendar_api import (
     set_timezone,
     update_event,
 )
-from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -203,7 +203,7 @@ def scheduler(make_user, preserve, admin):
             json={
                 "name": "schedule",
                 "is_active": False,
-                "data": {"prompt": "ping", "model_id": MOCK_MODEL_ID, "rrule": rule},
+                "data": automations.data("ping", rrule=rule),
             },
         )
         if response.status_code == 200:

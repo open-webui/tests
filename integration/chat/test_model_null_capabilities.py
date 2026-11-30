@@ -26,6 +26,7 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness import upstream as reply
 from harness.chat import ask, send_message, wait_for_reply
 from harness.upstream import MOCK_MODEL_ID
@@ -102,7 +103,7 @@ def test_an_automation_on_the_model_runs(admin, upstream, model_id):
     upstream.queue(reply.text("automated answer"))
     form = {
         "name": "Daily report",
-        "data": {"prompt": "write the report", "model_id": model_id, "rrule": "FREQ=DAILY"},
+        "data": automations.data("write the report", model_id=model_id, rrule="FREQ=DAILY"),
         "is_active": False,
     }
     with admin.client() as client:

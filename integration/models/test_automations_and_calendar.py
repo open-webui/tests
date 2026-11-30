@@ -55,6 +55,7 @@ import httpx
 import pytest
 import sqlalchemy
 
+from harness import automations as automation_payloads
 from harness import backends
 from harness import upstream as reply
 from harness.actors import create_user
@@ -180,11 +181,7 @@ def automations(admin):
     def create(rrule: str, prompt: str = "write the report") -> httpx.Response:
         response = client.post(
             "/api/v1/automations/create",
-            json={
-                "name": "Report",
-                "data": {"prompt": prompt, "model_id": "mock-model", "rrule": rrule},
-                "is_active": False,
-            },
+            json=automation_payloads.form(prompt, name="Report", is_active=False, rrule=rrule),
         )
         if response.status_code == 200:
             created.append(response.json()["id"])
@@ -377,15 +374,12 @@ def _respell(instance, spelling: str, table: str, column: str, row_id: str) -> N
 def test_automation_search_finds_a_non_ascii_prompt(instance, admin_client, spelling):
     created = admin_client.post(
         "/api/v1/automations/create",
-        json={
-            "name": f"forecast {uuid.uuid4().hex[:6]}",
-            "data": {
-                "prompt": f"{CJK} report",
-                "model_id": "mock-model",
-                "rrule": "RRULE:FREQ=DAILY",
-            },
-            "is_active": False,
-        },
+        json=automation_payloads.form(
+            f"{CJK} report",
+            name=f"forecast {uuid.uuid4().hex[:6]}",
+            is_active=False,
+            rrule="RRULE:FREQ=DAILY",
+        ),
     )
     assert created.status_code == 200, created.text
     automation_id = created.json()["id"]
