@@ -34,7 +34,8 @@ retargeted for ac12b04aa (#32979), which hides the Access button from users with
 permission; it passes on dev 72d86c6b1 and fails on ac12b04aa^ (the button is there and opens a
 dialog that can change nothing). The "switched back off" test was retargeted for da850248d, whose
 workspace tab tells the user they have no permission in place of sending them home; it passes on
-dev 99e7b89be.
+dev 99e7b89be. The tool the sharing tests create was made async for 2a01914ff (#35240), which
+refuses to save tools written with plain def; they pass on dev affe67b7d.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ from utils.access_control import visibility_choices
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
-TOOL_SOURCE = "class Tools:\n    def ping(self) -> str:\n        return 'pong'\n"
+TOOL_SOURCE = "class Tools:\n    async def ping(self) -> str:\n        return 'pong'\n"
 
 # section: the switch that opens it
 SECTION_ACCESS = {
