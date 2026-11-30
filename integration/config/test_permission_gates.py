@@ -21,6 +21,9 @@ open-webui 0.11.1 and 0.11.2 fixes, each pinned where a user or the provider see
   could still create an item shared with a group or share an existing one over the API. The
   server now drops such grants on create, and the access route refuses them outright with a 403
   and leaves the stored grants as they were.
+* Automation sharing (e72b31f01, v0.13.5): `sharing.automations` had no field on
+  `SharingPermissions`, so the admin's default Automations Sharing switch was dropped on save
+  and read back off, and every user's share of an automation got a 403. Fix pending.
 
 The router-level half of `ad8c79f686` (#27766, a partial settings save serialized every default)
 is no longer visible on its own: the settings store now patches `ui` field by field, so a
@@ -40,6 +43,8 @@ private tests pass on both. On dev 302b8cfd5 the access route refuses the share 
 it through there fails all 7 "cannot share" tests. Since 70e4b9a52 the first message's folder is
 looked up for its terminal defaults before anything else, and a missing or foreign folder is
 refused there with a 403; the folder tests pass on dev da9bca0fc.
+The automation sharing test fails on dev b47fc1d57 (the switch reads back without the flag) and
+passes with an `automations` field added to `SharingPermissions`.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ import uuid
 
 import pytest
 
+from harness import automations
 from harness.access import grant, make_group
 from harness.channel_chat import serve_openai_images
 from harness.channel_quotes import enable_channels, group_channel, post_message
@@ -119,6 +125,41 @@ def test_enabled_open_sharing_survives_a_save(admin, permissions, make_user):
         "open_chats field (#27609)"
     )
     assert _session_permissions(make_user())["sharing"]["open_chats"] is True
+
+
+def test_enabled_automation_sharing_survives_a_save_and_lets_users_share(
+    admin, permissions, make_user
+):
+    features = {**permissions["features"], "automations": True}
+    sharing = {**permissions["sharing"], "automations": True}
+
+    stored = _save_permissions(admin, {**permissions, "features": features, "sharing": sharing})
+
+    assert stored["sharing"].get("automations") is True, (
+        "the admin enabled automation sharing and the save dropped it, because the schema had no "
+        "automations field"
+    )
+    owner, reader = make_user(), make_user()
+    assert _session_permissions(owner)["sharing"].get("automations") is True
+    with owner.client() as client:
+        created = client.post(
+            "/api/v1/automations/create",
+            json=automations.form("summarise the day", is_active=False),
+        )
+        assert created.status_code == 200, created.text
+        automation_id = created.json()["id"]
+        shared = client.post(
+            f"/api/v1/automations/{automation_id}/access/update",
+            json={"access_grants": [grant("user", reader.id, "read")]},
+        )
+    assert shared.status_code == 200, (
+        f"a user could not share an automation although the admin enabled it for everyone: "
+        f"{shared.text}"
+    )
+    with reader.client() as client:
+        opened = client.get(f"/api/v1/automations/{automation_id}")
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["name"] == created.json()["name"]
 
 
 def test_every_sharing_flag_saved_off_stays_off(admin, permissions):
