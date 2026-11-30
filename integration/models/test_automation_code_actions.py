@@ -26,8 +26,7 @@ check turned the args, syntax, failed run, admin limits, model tool and permissi
 sandbox test has no mutation of its own, only the commit before.
 
 `test_the_calendar_shows_a_moved_next_run` is red on dev affe67b7d: the Calendar's scheduled tasks
-only list a schedule's own times, so a run the code moved never shows (issue to be filed;
-the test names it once filed).
+only list a schedule's own times, so a run the code moved never shows (open-webui#35377).
 """
 
 from __future__ import annotations

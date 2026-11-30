@@ -13,7 +13,7 @@ The integration twin, integration/models/test_automation_code_actions.py, pins w
 the API; these tests pin what the pages show and let a person do.
 
 `test_the_page_shows_a_moved_next_run` is red on dev affe67b7d: Next run shows the schedule's own
-next time, not the run the code moved (issue to be filed).
+next time, not the run the code moved (open-webui#35377).
 
 Discriminates: passes on dev affe67b7d (except the test above). One backend copy of affe67b7d
 turned all five other tests red: every run saving its state as None (the journey test), runs
