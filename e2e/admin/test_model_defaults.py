@@ -179,7 +179,7 @@ def test_a_default_capability_switched_off_refuses_an_image(
 # --------------------------------------------------------------------------- default tools
 
 TIDE_TOOL = '''class Tools:
-    def tide_times(self, harbour: str) -> str:
+    async def tide_times(self, harbour: str) -> str:
         """Tell the tide times of a harbour.
 
         :param harbour: Name of the harbour
@@ -188,7 +188,7 @@ TIDE_TOOL = '''class Tools:
 '''
 
 LOG_TOOL = '''class Tools:
-    def read_harbour_log(self) -> str:
+    async def read_harbour_log(self) -> str:
         """Read the harbour master's log."""
         return "all quiet"
 '''
