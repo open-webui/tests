@@ -48,7 +48,7 @@ from utils.model_selector import select_model
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 LOCKER_TOOL = """class Tools:
-    def lookup_locker(self, number: int) -> str:
+    async def lookup_locker(self, number: int) -> str:
         \"\"\"Look up who holds a locker.
 
         :param number: the locker number
@@ -57,7 +57,7 @@ LOCKER_TOOL = """class Tools:
 """
 
 GATE_FILTER = """class Filter:
-    def inlet(self, body: dict, __user__=None) -> dict:
+    async def inlet(self, body: dict, __user__=None) -> dict:
         body["messages"][-1]["content"] += " (checked at the harbour gate)"
         return body
 """

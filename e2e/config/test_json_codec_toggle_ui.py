@@ -53,7 +53,7 @@ SWITCHES = [(writer, reader) for writer, reader in CROSSINGS if writer != reader
 SWITCH_IDS = [f"{writer}-then-{reader}" for writer, reader in SWITCHES]
 
 TOOL_SOURCE = '''class Tools:
-    def look_up_greeting(self, topic: str) -> dict:
+    async def look_up_greeting(self, topic: str) -> dict:
         """Look up the greeting for a topic.
 
         :param topic: what the greeting is about

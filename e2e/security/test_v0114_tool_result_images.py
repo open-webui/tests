@@ -35,7 +35,7 @@ PNG = (
 
 TOOL_SOURCE = f'''
 class Tools:
-    def render_chart(self) -> dict:
+    async def render_chart(self) -> dict:
         """Render the sales chart."""
         return {{"chart": {PNG!r}, "summary": "chart of sales"}}
 '''

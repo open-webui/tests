@@ -60,7 +60,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 DEVICES = "Your devices"
 WORKSPACE_TOOL = '''
 class Tools:
-    def jot(self, note: str) -> str:
+    async def jot(self, note: str) -> str:
         """Keep a note."""
         return note
 '''

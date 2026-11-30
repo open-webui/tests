@@ -470,7 +470,7 @@ from fastapi.responses import HTMLResponse
 
 
 class Tools:
-    def show_asker(self, prompt: str) -> HTMLResponse:
+    async def show_asker(self, prompt: str) -> HTMLResponse:
         """Show a page that asks the chat a question."""
         message = json.dumps({"type": "input:prompt:submit", "text": prompt})
         page = (
