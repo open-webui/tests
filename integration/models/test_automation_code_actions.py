@@ -10,6 +10,9 @@ Code calls tools with `await call_tool("namespace.name", {...})`; the server wor
 the code may call when it is saved, so a client never sets them, and the webhook token stays the
 server's as well. AUTOMATION_CODE_TIMEOUT (Admin Settings > General, default 30 s) bounds the
 compute of one run, not time spent waiting on a tool.
+The run history, which the page's Run history tab searches and filters since dev 52cda2507, takes
+a `query` matched without regard to case against what a run printed and its error, as plain text,
+and a `status` of `success` or `error`; both combine and page with `skip`, `limit` and `direction`.
 
 These tests drive all of it over the API as the owner, a person it is shared with and an admin
 would, with the scripted provider as the model. The browser twin is
@@ -23,7 +26,10 @@ replacing the action turned the state, done, next run, prompt, tools, timeout an
 red; dropping `args` on save, skipping the syntax check, dropping a failed run's output, no
 minimum interval floor for a moved run, accepting unknown tools and no automations permission
 check turned the args, syntax, failed run, admin limits, model tool and permission tests red. The
-sandbox test has no mutation of its own, only the commit before.
+sandbox test has no mutation of its own, only the commit before. In backend copies of dev
+eba8cf55a, the run history ignoring `status` turned the search test red (both status filters
+list every run), and a `query` matched only against the output and read as a LIKE pattern turned
+it red as well (the error text is not found, and `%` matches every run).
 
 `test_the_calendar_shows_a_moved_next_run` is red on dev affe67b7d: the Calendar's scheduled tasks
 only list a schedule's own times, so a run the code moved never shows (open-webui#35377).
@@ -239,6 +245,42 @@ def test_a_run_whose_code_raises_shows_the_error_and_what_it_printed(owner):
         f"what the code printed before failing is lost: {run}"
     )
     assert stored["is_active"] is True and stored["state"] is None
+
+
+def test_the_run_history_is_searched_by_what_runs_said_and_filtered_by_status(owner):
+    with owner.client() as client:
+        automation = _create(client, COUNTER)
+        first = _run(client, automation["id"])
+        second = _run(client, automation["id"])
+        failing = _form('print("checking the harbour feed")\nraise ValueError("the feed is down")')
+        failing["name"] = automation["name"]
+        updated = client.post(f"/api/v1/automations/{automation['id']}/update", json=failing)
+        assert updated.status_code == 200, updated.text
+        failed = _run(client, automation["id"])
+        assert [run["status"] for run in (first, second, failed)] == ["success", "success", "error"]
+
+        def found(**params) -> list[str]:
+            listed = client.get(f"/api/v1/automations/{automation['id']}/runs", params=params)
+            assert listed.status_code == 200, listed.text
+            return [run["id"] for run in listed.json()]
+
+        searches = {
+            "printed text": (found(query="run 2"), [second["id"]]),
+            "error in other case": (found(query="FEED IS DOWN"), [failed["id"]]),
+            "printed before failing": (found(query="harbour"), [failed["id"]]),
+            "failed only": (found(status="error"), [failed["id"]]),
+            "succeeded, newest first": (found(status="success"), [second["id"], first["id"]]),
+            "succeeded and text": (found(status="success", query="run 1"), [first["id"]]),
+            "failed and text": (found(status="error", query="run 1"), []),
+            "second page, oldest first": (
+                found(query="run", direction="asc", limit=1, skip=1),
+                [second["id"]],
+            ),
+            "a percent sign is plain text": (found(query="%"), []),
+        }
+
+    wrong = {name: got for name, (got, expected) in searches.items() if got != expected}
+    assert not wrong, f"the run history search or status filter listed the wrong runs: {wrong}"
 
 
 def test_the_state_carries_from_run_to_run_and_returning_nothing_keeps_it(owner):
