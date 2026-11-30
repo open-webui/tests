@@ -14,6 +14,12 @@ fit the screen, their Download choices too. Every control is tapped only after i
 the screen with nothing covering it. The buttons under earlier messages and a question's Edit show
 on hover, which the emulated touch screen never sets, so they are left out.
 
+The expanded message box is a sheet rising from the bottom of the screen. A slow drag down on its
+title past a third of the screen or a quick flick closes it, a short drag springs it back and the
+draft can still be typed in, and a drag after a long press leaves it in place. In a long draft
+scrolled down, a drag on its title scrolls the draft back up and leaves it open; only once the
+draft is at its top does the same drag close it.
+
 Discriminates: passes on the ebc6add67 build apart from the two Download choices tests (red, see
 below). In frontend builds of ebc6add67: with the swipe panel ignoring touch the swipe test goes
 red, with a vertical drag taken for a sideways swipe the vertical drag test, with the drawer's Close
@@ -25,6 +31,13 @@ line). In a frontend build whose phone layout is 480 pixels wide (wider than the
 on the right fall off it), the sign-in, streaming, reply button, Try Again, Edit and header menu
 tests go red. In a backend copy whose model create drops `params` the model selector test goes red,
 and in one that leaves the chat's files out of the request the file test.
+The four expanded message box tests pass on the 26fc1ae6f build. In a frontend build of dev
+b1c40acbb, which closes the sheet only with its button, the closing and scrolling tests go red at
+the drag that has to close it; the short drag and long press tests pass there, as nothing moves.
+The flick, scrolled content and long press guards were not undone in builds of their own. Each
+test pins its guard by construction instead: the flick is short of the closing distance, so only
+its speed can close the sheet, and the drags over scrolled content and after a long press go past
+that distance, so without the guard they would close it.
 
 The dimmed chat test was retargeted for 3cda94d40, which widens the drawer to the screen less 40
 pixels: it taps the middle of that strip.
@@ -50,6 +63,7 @@ import uuid
 
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from conftest import AppConfig
 from harness import upstream as reply
@@ -62,6 +76,7 @@ from utils.model_selector import model_search
 from utils.phone import (
     PHONE,
     SCREEN,
+    SETTLE_MS,
     expect_off_screen,
     expect_on_screen,
     send_button,
@@ -74,6 +89,16 @@ from utils.user_menu import user_menu_trigger
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 CUT_OFF = "the Download choices open past the edge of the screen (open-webui/open-webui#32015)"
+
+SHORT_DRAFT = ["a draft", "over three", "lines"]
+LONG_DRAFT = [f"draft line {number}" for number in range(1, 46)]
+# a finger on the box's left margin, beside the text, where a drag only scrolls
+MARGIN_X = 8
+
+OPENED = (
+    "(dialog) => dialog.getAnimations().every((animation) => animation.playState === 'finished')"
+)
+BACK_IN_PLACE = "([title, top]) => Math.abs(title.getBoundingClientRect().top - top) < 1"
 
 # a 2x2 red PNG
 RED_PNG = base64.b64decode(
@@ -236,6 +261,111 @@ def test_picking_a_chat_in_the_drawer_opens_it_and_shuts_the_drawer(page_for, ma
     expect_reply(page, "They hover in the wind.")
     expect_sidebar_closed(page)
     expect_on_screen(conversation(page).get_by_text("They hover in the wind."))
+
+
+# ---------------------------------------------------------------- the expanded message box
+
+
+def type_draft(page: Page, lines: list[str]) -> None:
+    tap_on_screen(chat_input(page))
+    for index, line in enumerate(lines):
+        if index:
+            page.keyboard.press("Enter")
+        page.keyboard.type(line)
+
+
+def open_expanded_input(page: Page) -> Locator:
+    tap_on_screen(page.get_by_role("button", name="Expand input"))
+    sheet = page.get_by_role("dialog", name="Input")
+    expect(sheet).to_be_visible()
+    # a drag during the sheet's rise is not handled
+    page.wait_for_function(OPENED, arg=sheet.element_handle(), timeout=SETTLE_MS)
+    return sheet
+
+
+def sheet_title(sheet: Locator) -> Locator:
+    return sheet.get_by_text("Input", exact=True)
+
+
+def drag_down(
+    page: Page,
+    start: Locator | tuple[float, float],
+    distance: float,
+    seconds: float,
+    hold: float = 0.0,
+) -> None:
+    if isinstance(start, Locator):
+        box = start.bounding_box()
+        start = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    # the browser holds back a drag's first 36 pixels, and a start slower than 200ms is a long press
+    swipe(page, start, (start[0], start[1] + distance), steps=20, seconds=seconds, hold=hold)
+
+
+def test_a_drag_down_or_a_flick_closes_the_expanded_message_box(phone):
+    type_draft(phone, SHORT_DRAFT)
+    sheet = open_expanded_input(phone)
+
+    drag_down(phone, sheet_title(sheet), SCREEN["height"] / 2, seconds=1.2)
+    expect(sheet, "a slow drag down past half the screen left the box open").to_have_count(0)
+
+    sheet = open_expanded_input(phone)
+    # short of a third of the screen, so only its speed closes it
+    drag_down(phone, sheet_title(sheet), 120, seconds=0.1)
+    expect(sheet, "a quick flick down left the box open").to_have_count(0)
+
+
+def test_a_short_drag_springs_the_expanded_message_box_back(phone):
+    type_draft(phone, SHORT_DRAFT)
+    sheet = open_expanded_input(phone)
+    title = sheet_title(sheet)
+    top = title.bounding_box()["y"]
+
+    drag_down(phone, title, 80, seconds=0.25)
+    try:
+        phone.wait_for_function(BACK_IN_PLACE, arg=[title.element_handle(), top], timeout=SETTLE_MS)
+    except PlaywrightTimeoutError:
+        raise AssertionError(
+            f"a short drag left the box moved: its title is at {title.bounding_box()}, was at {top}"
+        ) from None
+    expect(sheet).to_be_visible()
+
+    sheet.get_by_text(SHORT_DRAFT[-1], exact=True).tap()
+    phone.keyboard.press("End")
+    phone.keyboard.type(" still typing")
+    expect(sheet).to_contain_text(f"{SHORT_DRAFT[-1]} still typing")
+
+
+def test_a_drag_down_scrolls_a_scrolled_expanded_message_box_back_before_closing_it(phone):
+    type_draft(phone, LONG_DRAFT)
+    sheet = open_expanded_input(phone)
+    first_line = sheet.get_by_text(LONG_DRAFT[0], exact=True)
+
+    swipe(phone, (MARGIN_X, SCREEN["height"] - 100), (MARGIN_X, 150), seconds=0.5)
+    expect_off_screen(first_line, "a drag up did not scroll the draft")
+    # longer than the drag up, so the draft is back at its top whatever it showed at first
+    drag_down(phone, sheet_title(sheet), SCREEN["height"] - 60, seconds=1.2)
+    expect_on_screen(first_line, "a drag down on the title did not scroll the draft back up")
+    # bounded: a sheet taken along by the drag would close within a fraction of this
+    phone.wait_for_timeout(500)
+    expect(sheet, "a drag down on the title of a scrolled draft closed the box").to_be_visible()
+
+    drag_down(phone, sheet_title(sheet), SCREEN["height"] / 2, seconds=1.2)
+    expect(sheet, "a drag down on the title at the draft's top left the box open").to_have_count(0)
+
+
+def test_a_long_press_then_a_drag_leaves_the_expanded_message_box_in_place(phone):
+    type_draft(phone, SHORT_DRAFT)
+    sheet = open_expanded_input(phone)
+    title = sheet_title(sheet)
+    top = title.bounding_box()["y"]
+
+    # held past the sheet's 200ms long press, short of the browser's own, which selects a word
+    drag_down(phone, title, 400, seconds=0.8, hold=0.3)
+    # bounded: a sheet taken along by the drag would close within a fraction of this
+    phone.wait_for_timeout(500)
+    expect(sheet, "a drag after a long press closed the box").to_be_visible()
+    moved = title.bounding_box()["y"] - top
+    assert abs(moved) < 1, f"a drag after a long press moved the box by {moved}px"
 
 
 # --------------------------------------------------------------------------- chatting

@@ -6,12 +6,14 @@ line. `expect_on_screen` asserts an element lies inside the screen and a tap on 
 it, with nothing scrolled first (a tall area only needs its top on the screen). `expect_reachable`
 scrolls it into view first, the way a finger scrolls a list or a tab strip, and fails when that
 took scrolling a box a finger cannot scroll. `expect_off_screen` asserts it is hidden or pushed
-off the screen. `swipe` drags one finger across the screen and `send_by_tapping` types a message
-and taps send. `drawer_page` is where a phone shows Notes, the workspace and the other pages: a page
-tab in the Tabs drawer, over the chat.
+off the screen. `swipe` drags one finger across the screen, at a finger's pace when given the
+`seconds` it takes, and `send_by_tapping` types a message and taps send. `drawer_page` is where a
+phone shows Notes, the workspace and the other pages: a page tab in the Tabs drawer, over the chat.
 """
 
 from __future__ import annotations
+
+import time
 
 from playwright.sync_api import Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -106,22 +108,33 @@ def tap_on_screen(locator: Locator) -> None:
 
 
 def swipe(
-    page: Page, start: tuple[float, float], end: tuple[float, float], steps: int = 10
+    page: Page,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    steps: int = 10,
+    seconds: float | None = None,
+    hold: float = 0.0,
 ) -> None:
-    """One finger pressed at `start`, dragged to `end` and lifted."""
+    """One finger pressed at `start`, dragged to `end` and lifted, taking `seconds` when given,
+    after resting `hold` seconds on `start`."""
     session = page.context.new_cdp_session(page)
+    began = time.time()
+
+    def touch(kind: str, points: list[dict], step: int) -> None:
+        event = {"type": kind, "touchPoints": points}
+        if seconds is not None:
+            # the page reads the drag's speed from these times, so a slow runner cannot change it
+            event["timestamp"] = began + (hold + seconds * step / steps if step else 0.0)
+            time.sleep(max(0.0, event["timestamp"] - time.time()))
+        session.send("Input.dispatchTouchEvent", event)
+
     try:
-        session.send(
-            "Input.dispatchTouchEvent",
-            {"type": "touchStart", "touchPoints": [{"x": start[0], "y": start[1]}]},
-        )
+        touch("touchStart", [{"x": start[0], "y": start[1]}], 0)
         for step in range(1, steps + 1):
             x = start[0] + (end[0] - start[0]) * step / steps
             y = start[1] + (end[1] - start[1]) * step / steps
-            session.send(
-                "Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y}]}
-            )
-        session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            touch("touchMove", [{"x": x, "y": y}], step)
+        touch("touchEnd", [], steps)
     finally:
         session.detach()
 
