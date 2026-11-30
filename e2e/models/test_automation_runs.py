@@ -6,6 +6,8 @@ page's Activity, and its chat holds the prompt and the model's answer. Every fur
 the Activity with its own chat, and a run whose model no longer exists is listed with the error it
 failed on, next to the chat it started (since dev de446952c a failed run keeps its chat). Since dev
 9723b3a6a the page is the automation's editor and lists runs as Ran or Failed with their time.
+Since dev 52cda2507 the Sort menu sits above the runs in the Run history tab: Oldest first puts
+the Automation created entry and then the first run on top.
 
 Bug, open-webui/open-webui#31580, fixed by PR #31583: a Run now run never set the automation's last
 run time, so after it the page still said "Last run Never" above the run it listed and the list
@@ -22,7 +24,8 @@ Discriminates: passes on dev 2fdf4ce6b; a backend copy whose Run now no longer r
 run time (PR #31583 undone) turns the last run test red. On dev ac00d40e3, in a backend copy, with
 `POST /api/v1/automations/{id}/run` answering without starting the run no run is ever listed. On
 dev 2fdf4ce6b a frontend copy keeping only the newest run turns the history test red, and one
-hiding a run's error turns the failed run test red.
+hiding a run's error turns the failed run test red. The Sort step passes on dev eba8cf55a; a
+backend copy whose run history ignores the asked direction turns it red (the newest run opens).
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from playwright.sync_api import Page, expect
 from harness import automations
 from harness import upstream as reply
 from utils.automations_page import (
+    automation_page,
     automation_row,
     expect_instructions,
     expect_no_runs,
@@ -99,8 +103,19 @@ def test_the_run_history_lists_every_run_with_its_chat(
     run_now(page, scheduler, automation["id"], runs=1)
     run_now(page, scheduler, automation["id"], runs=2)
 
-    # newest first
-    open_run(page, run_entries(page).last)
+    # newest first; the Sort menu above the runs turns it around, the creation then on top
+    expect(run_entries(page).first).to_be_visible()
+    created = automation_page(page).get_by_text("Automation created")
+    assert run_entries(page).first.bounding_box()["y"] < created.bounding_box()["y"]
+    automation_page(page).get_by_role("button", name="Sort", exact=True).click()
+    with page.expect_response(lambda response: "direction=asc" in response.url) as listed:
+        page.get_by_role("menuitem", name="Oldest first", exact=True).click()
+    assert listed.value.ok, listed.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    assert created.bounding_box()["y"] < run_entries(page).first.bounding_box()["y"], (
+        "with Oldest first the Automation created entry is not on top"
+    )
+    open_run(page, run_entries(page).first)
     expect_reply(page, "First report.")
 
 

@@ -8,6 +8,11 @@ Failed with its error. A run that returns `done` leaves the automation Paused, a
 returns `next_run_at` moves the time under Next run. Someone the automation is shared with for
 reading sees the code but cannot change it. Admin Settings > General holds the Automation Code
 Timeout (default 30 seconds); an empty field keeps the saved value.
+Since dev 96f291864 a nested value in the State row reads indented over several lines. Since dev
+52cda2507 the Run history has a Search runs box that finds runs by what they printed or failed
+with (Escape or Clear search empties it) and a Filter menu for All, Succeeded or Failed runs; the
+two narrow together, "No results found" shows when nothing matches, and the Automation created
+entry shows only while neither is set.
 
 The integration twin, integration/models/test_automation_code_actions.py, pins what runs do over
 the API; these tests pin what the pages show and let a person do.
@@ -15,7 +20,11 @@ the API; these tests pin what the pages show and let a person do.
 `test_the_page_shows_a_moved_next_run` is red on dev affe67b7d: Next run shows the schedule's own
 next time, not the run the code moved (open-webui#35377).
 
-Discriminates: passes on dev affe67b7d (except the test above). One backend copy of affe67b7d
+The search test and the nested state step are red on dev affe67b7d (no Search runs box; the
+nested value shows on one line as `{"news":2,...}`) and pass on dev eba8cf55a; a backend copy of
+eba8cf55a whose run history ignores the status filter turns the search test red at Failed.
+
+Discriminates: passes on dev affe67b7d (except the tests above). One backend copy of affe67b7d
 turned all five other tests red: every run saving its state as None (the journey test), runs
 ignoring `done` (the paused test), a failed run dropping what the code printed (the failed run
 test), an empty timeout field clearing the saved value (the admin test), and the API naming the
@@ -25,6 +34,7 @@ viewer as the owner, which hands a reader the owner's editor (the reader test).
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import uuid
 
@@ -107,7 +117,7 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
     code = (
         'count = (state or {}).get("count", 0) + 1\n'
         'print("checked the feed")\n'
-        'return {"state": {"count": count}}'
+        'return {"state": {"count": count, "seen": {"news": count, "ids": [1, 2]}}}'
     )
     page = page_for(scheduler, path="/automations")
     new_automation_button(page).click()
@@ -149,6 +159,13 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
 
     page.reload()
     expect(property_row(page, "State")).to_contain_text(re.compile(r"count\s*2"))
+    # a nested value reads indented over several lines, as JSON.stringify(value, null, 2) writes it
+    nested = property_row(page, "State").get_by_text('"news": 2')
+    expect(nested).to_be_visible()
+    shown = nested.inner_text().strip()
+    assert shown == json.dumps({"news": 2, "ids": [1, 2]}, indent=2), (
+        f"the nested state value is not shown indented: {shown!r}"
+    )
     show_run_history(page)
     entries = run_entries(page)
     expect(entries).to_have_count(2)
@@ -157,7 +174,7 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
     expect(entries.first).to_have_attribute("aria-expanded", "true")
     output = automation_page(page).get_by_text("checked the feed")
     expect(output).to_be_visible()
-    expect(output).to_contain_text('{"state": {"count": 2}}')
+    expect(output).to_contain_text('{"state": {"count": 2, "seen": {"news": 2, "ids": [1, 2]}}}')
 
 
 def test_a_failed_run_shows_its_error_and_what_the_code_printed(page_for, scheduler):
@@ -176,6 +193,100 @@ def test_a_failed_run_shows_its_error_and_what_the_code_printed(page_for, schedu
     expect(entries.first).to_contain_text("ValueError: the feed is empty")
     entries.first.click()
     expect(automation_page(page).get_by_text("fetched 2 items")).to_be_visible()
+
+
+def _run_by_api(owner: Actor, automation_id: str, runs: int) -> None:
+    with owner.client() as client:
+        started = client.post(f"/api/v1/automations/{automation_id}/run")
+        assert started.status_code == 200, started.text
+        assert wait_until(
+            lambda: len(client.get(f"/api/v1/automations/{automation_id}/runs").json()) >= runs,
+            RUN_WAIT,
+        ), f"run {runs} was never recorded"
+
+
+def _set_run_status_filter(page: Page, status: str) -> None:
+    automation_page(page).get_by_role("button", name="Filter", exact=True).click()
+    choice = page.get_by_role("menuitemradio", name=status, exact=True)
+    choice.click()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+
+def test_the_run_history_is_searched_and_filtered_by_status(page_for, scheduler):
+    counter = (
+        'count = (state or {}).get("count", 0) + 1\n'
+        'print("batch", count)\n'
+        'return {"state": {"count": count}}'
+    )
+    automation = _create(scheduler, counter)
+    _run_by_api(scheduler, automation["id"], runs=1)
+    _run_by_api(scheduler, automation["id"], runs=2)
+    failing = form(
+        name=automation["name"],
+        action=code_action('print("checking the harbour feed")\nraise ValueError("feed down")'),
+        rrule=FUTURE_DAILY,
+    )
+    with scheduler.client() as client:
+        updated = client.post(f"/api/v1/automations/{automation['id']}/update", json=failing)
+    assert updated.status_code == 200, updated.text
+    _run_by_api(scheduler, automation["id"], runs=3)
+
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    show_run_history(page)
+    entries = run_entries(page)
+    created = automation_page(page).get_by_text("Automation created")
+    search = automation_page(page).get_by_role("textbox", name="Search runs")
+    nothing_found = automation_page(page).get_by_text("No results found")
+    expect(entries).to_have_count(3)
+    expect(created).to_be_visible()
+
+    # what a failed run printed finds it
+    search.fill("harbour")
+    expect(entries).to_have_count(1)
+    expect(entries).to_contain_text("Failed")
+    expect(entries).to_contain_text("feed down")
+    expect(created).to_be_hidden()
+    search.press("Escape")
+    expect(search).to_have_value("")
+    expect(entries).to_have_count(3)
+    expect(created).to_be_visible()
+
+    search.fill("batch 2")
+    expect(entries).to_have_count(1)
+    expect(entries).to_contain_text("Checked")
+    entries.click()
+    expect(automation_page(page).get_by_text("batch 2")).to_be_visible()
+    automation_page(page).get_by_role("button", name="Clear search", exact=True).click()
+    expect(search).to_have_value("")
+    expect(entries).to_have_count(3)
+
+    search.fill("nothing printed this")
+    expect(nothing_found).to_be_visible()
+    expect(entries).to_have_count(0)
+    expect(created).to_be_hidden()
+    search.press("Escape")
+    expect(entries).to_have_count(3)
+
+    _set_run_status_filter(page, "Failed")
+    expect(entries).to_have_count(1)
+    expect(entries).to_contain_text("Failed")
+    expect(created).to_be_hidden()
+    _set_run_status_filter(page, "Succeeded")
+    expect(entries).to_have_count(2)
+    for index in range(2):
+        expect(entries.nth(index)).to_contain_text("Checked")
+    # the status filter and the search narrow together
+    search.fill("batch 1")
+    expect(entries).to_have_count(1)
+    expect(entries).to_contain_text("Checked")
+    search.fill("harbour")
+    expect(nothing_found).to_be_visible()
+    expect(entries).to_have_count(0)
+    search.press("Escape")
+    _set_run_status_filter(page, "All")
+    expect(entries).to_have_count(3)
+    expect(created).to_be_visible()
 
 
 def test_a_run_that_returns_done_leaves_the_automation_paused(page_for, scheduler):
