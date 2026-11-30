@@ -12,7 +12,9 @@
   schedules) keeps its prompt, the chat's model, its schedule and folder. By default each run
   starts a new chat in that folder; with `new_chat` false every run continues the chat it was
   asked in and sees what was said there; asked for in a channel, its runs post into that channel.
-  An update changes only what the model names. The model is shown that a prompt starts a new chat
+  An update changes only what the model names: a new prompt asked for in another chat leaves the
+  runs in the chat they continue, and only an update naming `new_chat` moves them (to the chat it
+  was asked in, or back to a new chat per run). The model is shown that a prompt starts a new chat
   by default, and an action holding just what that schema requires is accepted. A missing prompt,
   an unknown automation or another account's automation (update and list too) come back as
   readable errors, and the tools go away with the admin's global switch.
@@ -31,7 +33,7 @@ action without it is refused with a raw validation error
 (`test_a_prompt_automation_written_as_the_model_is_shown_is_accepted`, open-webui#35379). Bug (same
 commit): switching an existing automation to continue this chat sends the next run to a new
 chat, as saving keeps the old, empty ongoing chat
-(`test_the_model_changes_only_what_it_names_in_an_update`, open-webui#35380).
+(`test_the_model_changes_only_what_it_names_in_an_update`, open-webui#35380, fixed by 2e648b7e5).
 
 Discriminates: in a backend copy, `update_task` dropping its not-found answer turned the task
 list test red; `toggle_automation` and `delete_automation` skipping the owner check turned the
@@ -46,7 +48,9 @@ continuing a chat turned the continue test red on its runs; ignoring a `channel:
 channel test red; dropping the owner check from `update_automation` and a default for `prompt`
 turned the foreign automation and refusal tests red; dropping the `ENABLE_AUTOMATIONS` gate on
 the tools turned the offered test red. The two bug tests pass in a copy that reads a missing
-action type as a prompt, and one that stores the asked-from chat after the update.
+action type as a prompt, and one that stores the asked-from chat after the update. On dev
+affe67b7d, before 2e648b7e5, the test that moves the continued chat is red where the model asks to
+continue a third chat (the run goes to the chat continued before); on dev eba8cf55a it passes.
 """
 
 from __future__ import annotations
@@ -454,6 +458,50 @@ def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
         f"switched to continue the chat {chat_id} it was asked in, the run went to "
         f"{run['chat_id']} (stored destination {action['target']})"
     )
+
+
+def test_the_chat_an_automation_continues_moves_only_when_the_model_names_new_chat(
+    make_user, upstream
+):
+    owner = make_user(role="admin")
+    prompt = f"check the lock levels {uuid.uuid4().hex[:6]}"
+    arguments = automations.create_tool_arguments("Locks", prompt, SCHEDULE)
+    arguments["action"]["new_chat"] = False
+    first_chat, [created] = call_in_turn(owner, upstream, ("create_automation", arguments))
+    assert run_now(owner, upstream, created["id"], prompt, runs=1)["chat_id"] == first_chat
+
+    def update_from_a_new_chat(action: dict) -> str:
+        chat_id, [updated] = call_in_turn(
+            owner,
+            upstream,
+            ("update_automation", {"automation_id": created["id"], "action": action}),
+        )
+        assert updated.get("status") == "success", updated
+        return chat_id
+
+    # a new prompt asked for in another chat leaves the runs where they were
+    prompt = f"check the lock levels twice {uuid.uuid4().hex[:6]}"
+    other_chat = update_from_a_new_chat({"type": "prompt", "prompt": prompt})
+    second = run_now(owner, upstream, created["id"], prompt, runs=2)
+    assert second["chat_id"] == first_chat, (
+        f"a prompt change asked for in chat {other_chat} moved the runs out of the chat "
+        f"{first_chat} they continue, to {second['chat_id']}"
+    )
+
+    # asked again to continue this chat, from a third one: the runs follow to that chat
+    third_chat = update_from_a_new_chat({"type": "prompt", "prompt": prompt, "new_chat": False})
+    third = run_now(owner, upstream, created["id"], prompt, runs=3)
+    assert third["chat_id"] == third_chat, (
+        f"asked in chat {third_chat} to continue it, the run went to {third['chat_id']}"
+    )
+
+    # switched back to a new chat for each run
+    fourth_chat = update_from_a_new_chat({"type": "prompt", "prompt": prompt, "new_chat": True})
+    fourth = run_now(owner, upstream, created["id"], prompt, runs=4)
+    assert fourth["chat_id"] not in {first_chat, third_chat, fourth_chat}, (
+        f"switched to a new chat per run, the run still went to {fourth['chat_id']}"
+    )
+    assert [m["role"] for m in chat_messages(owner, fourth["chat_id"])] == ["user", "assistant"]
 
 
 def test_an_automation_asked_for_in_a_channel_posts_its_runs_into_that_channel(
