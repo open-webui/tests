@@ -1,22 +1,22 @@
-"""Journey: an automation with an expiry never runs after it, whatever starts it.
+"""Journey: an automation with an expiry never runs on its own after it.
 
 Since dev 55521ccd2 an automation can carry an expiry (`expires_at`, epoch nanoseconds), set
 in the Expires field of its page or by the model's `create_automation` and `update_automation`
 tools ("8h", "in 2 hours" or an RFC 3339 time with a timezone; an empty string removes it). After
-it the automation never runs again: no scheduled run, no webhook call and no Run now. The server
-refuses an expiry in the past ("The expiry time is in the past.") and one before the first
-scheduled run ("The automation expires before it first runs."); a webhook call after the expiry
-answers 409 "Automation has expired". An expiry that already passed and is sent back unchanged
-does not block other edits. Runs use the owner's account, so only the owner sets or changes the
-expiry: a writer's or the admin's edit keeps it as the owner set it.
+it nothing starts the automation on its own: no scheduled run and no webhook call, which answers
+409 "Automation has expired". Run now is a manual override and still runs it, as it runs a paused
+one; the maintainer confirmed this is intended. The server refuses an expiry in the past ("The
+expiry time is in the past.") and one before the first scheduled run ("The automation expires
+before it first runs."). An expiry that already passed and is sent back unchanged does not block
+other edits. Runs use the owner's account, so only the owner sets or changes the expiry: a
+writer's or the admin's edit keeps it as the owner set it.
 
 What a person sees follows from that: the upcoming runs the page and the model are given and the
 Calendar's Scheduled Tasks stop at the expiry, and a run a code action moves past the expiry
 never happens.
 
-Bugs (dev eba8cf55a, from 55521ccd2): Run now still starts a run after the expiry
-(`test_run_now_after_the_expiry_starts_nothing`), and the upcoming runs and the Calendar keep
-listing a schedule's runs after the expiry (`test_the_upcoming_runs_stop_at_the_expiry`,
+Bugs (dev eba8cf55a, from 55521ccd2): the upcoming runs and the Calendar keep listing a
+schedule's runs after the expiry (`test_the_upcoming_runs_stop_at_the_expiry`,
 `test_the_calendar_lists_no_run_after_the_expiry`, open-webui#35394). Dev abdaa9d14: editing the
 schedule with the expiry left as it is and resuming a paused automation after its expiry leave a
 next run after the expiry on the page and in the model's answer
@@ -30,7 +30,8 @@ test red, dropping the cap in `update_state_by_id` turned the moved-run test red
 ignoring the expiry turned the scheduler test red, the update storing a writer's expiry turned the
 sharing test red, and the model tools ignoring `expires_at` turned the tool tests red. The edit
 and resume tests fail on dev abdaa9d14 and pass with the next run capped at the expiry on update
-and on resume.
+and on resume. The Run now test passes on dev fc0f0701c and fails in copies of it where the
+webhook route drops its expiry check or Run now refuses an expired automation.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ EXPIRED = "Automation has expired"
 # 2099-01-01 09:00 UTC, the first run of auto.FUTURE_DAILY for an owner in UTC
 FIRST_FUTURE_RUN = int(dt.datetime(2099, 1, 1, 9, tzinfo=dt.timezone.utc).timestamp()) * SECOND_NS
 RESCHEDULE_SOON = 'return {"state": {"ran_on": trigger["type"]}, "next_run_at": "1s"}'
+TELL_TRIGGER = 'return {"state": {"ran_on": trigger["type"]}}'
 
 
 @pytest.fixture
@@ -298,19 +300,30 @@ def test_a_webhook_call_after_the_expiry_starts_nothing(owner):
     assert len(_runs(owner, automation["id"])) == ran, "the call after the expiry started a run"
 
 
-def test_run_now_after_the_expiry_starts_nothing(owner):
-    expires = _now_ns() + 2 * SECOND_NS
-    automation = _create(owner, expires)
+def test_run_now_still_runs_after_the_expiry_while_the_webhook_is_refused(owner):
+    expires = _now_ns() + 3 * SECOND_NS
+    action = auto.code_action(TELL_TRIGGER)
+    automation = _create(owner, expires, action=action, hook=auto.webhook())
+    before = _call_hook(owner, automation)
+    assert before.status_code == 202, f"a call before the expiry answered {before.text}"
+    _wait_for_runs(owner, automation["id"], 1)
     _wait_until_past(expires)
+
+    hooked = _call_hook(owner, automation)
+    assert hooked.status_code == 409, f"a call after the expiry answered {hooked.status_code}"
+    assert hooked.json()["detail"] == EXPIRED
+    assert len(_runs(owner, automation["id"])) == 1, "the call after the expiry started a run"
 
     with owner.client() as client:
         started = client.post(f"/api/v1/automations/{automation['id']}/run")
-
-    assert started.status_code == 409, (
+    assert started.status_code == 200, (
         f"Run now on an expired automation answered {started.status_code}: {started.text}"
     )
-    assert started.json()["detail"] == EXPIRED
-    assert _runs(owner, automation["id"]) == [], "Run now ran the expired automation"
+    runs = _wait_for_runs(owner, automation["id"], 2)
+    assert len(runs) == 2, f"expected the webhook run and the Run now run, got {runs}"
+    assert all(run["status"] == "success" for run in runs), runs
+    ran_on = _read(owner, automation["id"])["state"]
+    assert ran_on == {"ran_on": "manual"}, f"the last run was not the Run now run: {ran_on}"
 
 
 def test_a_run_moved_past_the_expiry_never_comes(owner):

@@ -1,12 +1,13 @@
 """Journey: a person sets, clears and keeps an automation's expiry on its page.
 
 Since dev 55521ccd2 an automation's page has an Expires date and time among its Triggers. After
-that moment the automation never runs again. A person picks the time in their own clock, Save
-stores it and a reload shows it again; the field's Clear button removes it. A time in the past
-or before the first scheduled run is refused with the server's reason ("The expiry time is in
-the past.", "The automation expires before it first runs.") and nothing is saved. An expiry the
-model set (to the second, "in 2 hours") stays as it is when the person edits something else on
-the page, also once it has passed.
+that moment the schedule and the webhook no longer run it; Run now still does, as a manual
+override. A person picks the time in their own clock, Save stores it and a reload shows it
+again; the field's Clear button removes it. A time in the past or before the first scheduled run
+is refused with the server's reason ("The expiry time is in the past.", "The automation expires
+before it first runs.") and nothing is saved. An expiry the model set (to the second, "in 2
+hours") stays as it is when the person edits something else on the page, also once it has
+passed.
 
 The server's rules, the runs it refuses after the expiry, the model's tools and who may change
 the expiry are pinned by integration/models/test_automation_expiry.py.
