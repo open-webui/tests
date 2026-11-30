@@ -25,7 +25,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 TOOL_BUILDER = {"workspace": {"tools": True}}
 SOURCE = '''class Tools:
-    def echo(self, text: str) -> str:
+    async def echo(self, text: str) -> str:
         """Say the text back.
 
         :param text: what to say

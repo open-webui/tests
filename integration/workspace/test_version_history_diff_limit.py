@@ -31,7 +31,7 @@ LIMIT = 5000
 TOOL = textwrap.dedent(
     '''\
     class Tools:
-        def shout(self, text: str) -> str:
+        async def shout(self, text: str) -> str:
             """Say the text back.
 
             :param text: what to say
@@ -42,7 +42,7 @@ TOOL = textwrap.dedent(
 PIPE = textwrap.dedent(
     """\
     class Pipe:
-        def pipe(self, body):
+        async def pipe(self, body):
             return "answered"
     """
 )

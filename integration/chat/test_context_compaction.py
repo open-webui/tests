@@ -443,7 +443,7 @@ def test_one_long_exchange_is_summarized_before_the_follow_up(
 
 PASS_THROUGH_FILTER = """
 class Filter:
-    def inlet(self, body: dict) -> dict:
+    async def inlet(self, body: dict) -> dict:
         return body
 """
 SAVED_CALL_PAGE = "harbour-page-7"

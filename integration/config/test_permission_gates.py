@@ -132,7 +132,7 @@ def test_every_sharing_flag_saved_off_stays_off(admin, permissions):
 # sharing permissions: the server holds each kind's sharing switch, not only the Access button
 
 SHARED_KINDS = ["models", "knowledge", "prompts", "tools", "skills", "notes", "folders"]
-TOOL_SOURCE = 'class Tools:\n    def ping(self) -> str:\n        return "pong"\n'
+TOOL_SOURCE = 'class Tools:\n    async def ping(self) -> str:\n        return "pong"\n'
 
 
 def _create_body(kind: str, tag: str) -> tuple[str, dict]:

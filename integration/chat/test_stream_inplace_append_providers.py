@@ -210,7 +210,7 @@ RESPONSES_MODEL = responses_api.RESPONSES_MODEL
 
 PLAN_ROUTE = '''
 class Tools:
-    def plan_route(self, origin: str, stops: int) -> str:
+    async def plan_route(self, origin: str, stops: int) -> str:
         """Plan a route.
         :param origin: Where the route starts
         :param stops: How many stops it makes
@@ -345,7 +345,7 @@ def test_responses_function_call_arguments_are_coalesced_for_a_python_tool(respo
 
 NOTE_TOOL = '''
 class Tools:
-    def compose_note(self, title: str, lines: int, shout: bool = False) -> str:
+    async def compose_note(self, title: str, lines: int, shout: bool = False) -> str:
         """Compose a note.
         :param title: The note's title
         :param lines: How many lines it has

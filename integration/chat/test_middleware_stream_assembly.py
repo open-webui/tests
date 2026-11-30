@@ -78,28 +78,28 @@ def _answer_with(listener, *events) -> None:
 
 APPEND_TO_OUTPUT = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         body["messages"][-1]["output"][-1]["content"][0]["text"] += " [reviewed]"
         return body
 """
 
 REDACT_OUTPUT = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         body["messages"][-1]["output"][-1]["content"][0]["text"] = "REDACTED"
         return body
 """
 
 REWRITE_CONTENT = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         body["messages"][-1]["content"] = "rewritten"
         return body
 """
 
 CHANGE_NOTHING = """
 class Filter:
-    def outlet(self, body: dict) -> dict:
+    async def outlet(self, body: dict) -> dict:
         return body
 """
 

@@ -30,7 +30,7 @@ SOURCE = f'''API_KEY = "{SECRET}"
 
 
 class Tools:
-    def get_weather(self, city: str) -> str:
+    async def get_weather(self, city: str) -> str:
         """Look up the weather in a city.
 
         :param city: the city to look up
