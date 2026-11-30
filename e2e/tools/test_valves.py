@@ -96,7 +96,7 @@ FRONT_DESK_TOOL = source(
         def __init__(self):
             self.valves = self.Valves()
 
-        def desk_settings(self) -> str:
+        async def desk_settings(self) -> str:
             \"\"\"Report how the front desk is set up.\"\"\"
             return json.dumps(self.valves.model_dump(), sort_keys=True)
     """
@@ -110,7 +110,7 @@ NAMING_TOOL = source(
         class UserValves(BaseModel):
             nickname: str = Field("guest", description="What the tool calls you")
 
-        def whoami(self, __user__: dict) -> str:
+        async def whoami(self, __user__: dict) -> str:
             \"\"\"Say what the tool calls the user.\"\"\"
             return f"calling you {__user__['valves'].nickname}"
     """
@@ -130,7 +130,7 @@ BOOKING_TOOL = source(
             reminders: Optional[bool] = Field(None, description="Remind you before a booking")
             desk_note: Optional[str] = Field("ring twice", description="A note for the desk")
 
-        def booking(self, __user__: dict) -> str:
+        async def booking(self, __user__: dict) -> str:
             \"\"\"Say what the user may book.\"\"\"
             valves = __user__["valves"]
             return json.dumps({"nickname": valves.nickname, "rooms": valves.rooms})
@@ -150,7 +150,7 @@ GREETING_PIPE = source(
         def __init__(self):
             self.valves = self.Valves()
 
-        def pipe(self, body):
+        async def pipe(self, body):
             state = "open" if self.valves.open else "closed"
             return f"{self.valves.greeting}, {self.valves.rooms} rooms, {state}"
     """
@@ -353,7 +353,7 @@ def naming_tool(admin, make_user):
     name = f"Name tag {uuid.uuid4().hex[:6]}"
     grants = [grant("user", first.id, "read"), grant("user", second.id, "read")]
     tool_id = _create_tool(admin, name, NAMING_TOOL, grants)
-    yield name, first, second
+    yield name, tool_id, first, second
     with admin.client() as client:
         client.delete(f"/api/v1/tools/id/{tool_id}/delete")
 
@@ -377,7 +377,7 @@ def set_nickname_from_integrations(chat: Chat, tool_name: str, nickname: str) ->
 def test_each_user_sets_their_own_user_valves_from_the_integrations_menu(
     chat_for, naming_tool, upstream
 ):
-    name, first, second = naming_tool
+    name, _, first, second = naming_tool
     first_chat, second_chat = chat_for(first), chat_for(second)
     set_nickname_from_integrations(first_chat, name, "Captain")
     set_nickname_from_integrations(second_chat, name, "Doc")
@@ -399,16 +399,19 @@ def open_chat_controls_valves(chat: Chat, tool_name: str) -> Locator:
 
 
 def test_user_valves_set_in_the_chat_controls_replace_the_default(chat_for, naming_tool, upstream):
-    name, first, _ = naming_tool
+    name, tool_id, first, _ = naming_tool
     chat = chat_for(first)
     ask_tool(chat, upstream, name, "whoami", "who am I to you?")
 
     panel = open_chat_controls_valves(chat, name)
     nickname_valve = valve(panel, "Nickname", "What the tool calls you")
     customise(nickname_valve)
+    # switching to Custom saves the default and puts it back with this notice
+    expect(chat.page.get_by_text("Valves updated", exact=True)).to_be_visible()
     nickname_valve.get_by_role("textbox").fill("Skipper")
     nickname_valve.get_by_role("textbox").press("Tab")
-    expect(chat.page.get_by_text("Valves updated", exact=True)).to_be_visible()
+    saved = saved_user_valves(first, tool_id, {"nickname": "Skipper"})
+    assert saved == {"nickname": "Skipper"}, f"the typed nickname was not saved: {saved}"
 
     ask_tool(chat, upstream, name, "whoami", "who am I to you now?")
     assert tool_results(upstream, "who am I to you?") == ["calling you guest"]
