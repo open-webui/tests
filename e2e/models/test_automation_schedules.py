@@ -14,7 +14,9 @@ name shows on its page tab, which since dev da850248d carries the automation's t
 9723b3a6a the page is the automation's editor: its Schedule row is the Schedule menu, which names
 only the kind, and Save in its header replaces the Edit dialog. The renames share a page: each
 group of rules is saved as automations over the API and renamed one after the other in one
-signed-in page, and a failure names the rule that was rewritten.
+signed-in page, and a failure names the rule that was rewritten. Since dev 344491461 the page
+writes each schedule out on its trigger card (its kind, unit, days, day of the month and time),
+and the kind test reads all of it there.
 
 Since 7d205a86d the list words a schedule with weekdays as the Schedule menu names them ("Mo, Th
 at 8:15 AM", "Monthly 15 at 6:00 PM").
@@ -75,6 +77,7 @@ from utils.automations_page import (
     automation_page,
     automation_row,
     expect_instructions,
+    expect_trigger,
     name_box,
     new_automation_button,
     property_row,
@@ -175,30 +178,47 @@ SCHEDULE_KINDS = {
         set_once,
         f"DTSTART:{NEXT_YEAR}0303T104500\nRRULE:FREQ=DAILY;COUNT=1",
         "Once · Mar 3 10:45 AM",
+        ("Once", {"Date": f"{NEXT_YEAR}-03-03", "Time": "10:45"}),
     ),
-    "Hourly": (lambda page: None, "RRULE:FREQ=HOURLY;BYMINUTE=0", "Hourly"),
-    "Daily": (set_daily, "RRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=30", "Daily at 7:30 AM"),
+    "Hourly": (
+        lambda page: None,
+        "RRULE:FREQ=HOURLY;BYMINUTE=0",
+        "Hourly",
+        ("Schedule", {"Interval": "1", "Repeat": "hour"}),
+    ),
+    "Daily": (
+        set_daily,
+        "RRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=30",
+        "Daily at 7:30 AM",
+        ("Schedule", {"Interval": "1", "Repeat": "day", "Days": "all days", "Time": "07:30"}),
+    ),
     "Weekly": (
         set_weekly,
         "RRULE:FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=8;BYMINUTE=15",
         "Mo, Th at 8:15 AM",
+        ("Schedule", {"Interval": "1", "Repeat": "week", "Days": "Mo, Th", "Time": "08:15"}),
     ),
     "Monthly": (
         set_monthly,
         "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYHOUR=18;BYMINUTE=0",
         "Monthly 15 at 6:00 PM",
+        ("Schedule", {"Interval": "1", "Repeat": "month", "Day": "15", "Time": "18:00"}),
     ),
     "Custom": (
         set_custom,
         "RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
         "RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0",
+        (
+            "Custom",
+            {"Custom schedule": "RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0"},
+        ),
     ),
 }
 
 
 @pytest.mark.parametrize("kind", list(SCHEDULE_KINDS))
 def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler, kind):
-    fill, rule, described = SCHEDULE_KINDS[kind]
+    fill, rule, described, (shown_kind, shown_fields) = SCHEDULE_KINDS[kind]
     title = unique(f"{kind} report")
     page = page_for(scheduler, **IN_ZONE)
     dialog = open_create_dialog(page)
@@ -210,8 +230,8 @@ def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler
     automation_id = finish(page, dialog, f"Write the {kind.lower()} report.", title)
 
     assert automations.rrule_of(stored(scheduler, automation_id)) == rule
-    # the page names the kind; the list words the whole schedule
-    expect(property_row(page, "Schedule")).to_contain_text(kind)
+    # the page lays the schedule out in its fields; the list words it
+    expect_trigger(page, shown_kind, shown_fields)
     page.goto("/automations")
     page.get_by_role("textbox", name="Search Automations").fill(title)
     row = automation_row(page, title)

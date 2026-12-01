@@ -13,7 +13,10 @@ differs from the saved automation (also for one the model made in a chat), and t
 menu decides whether runs start a new chat each time or continue one chat, which is undone by
 switching new chats back on. A channel destination keeps its thread options. Someone the
 automation is shared with for reading sees it read-only; someone with write access renames,
-reschedules, pauses and runs it but cannot change what it does (docs, Sharing).
+reschedules, pauses and runs it but cannot change what it does (docs, Sharing). Since dev
+344491461 a schedule is a trigger card with its fields written out: the reader can neither open
+its kind or days menus, focus its unit nor remove it, and the writer's new unit keeps the start
+date the card shows.
 
 Schedules by kind, the folder chosen in the dialog, the machine, code actions and the runs
 themselves have their own modules (test_automation_schedules.py, test_automation_code_actions.py,
@@ -56,6 +59,7 @@ from harness.workspace_search import create_folder
 from utils.automations_page import (
     automation_page,
     expect_instructions,
+    expect_schedule,
     instructions,
     name_box,
     new_automation_button,
@@ -63,6 +67,8 @@ from utils.automations_page import (
     property_row,
     run_now,
     save_changes,
+    trigger_card,
+    trigger_kinds,
     wait_until_loaded,
 )
 
@@ -561,7 +567,7 @@ def test_an_automation_the_model_made_opens_with_nothing_to_save(page_for, sched
     page = page_for(scheduler, path=f"/automations/{created['id']}")
     expect_instructions(page, prompt)
     expect(destination_value(page)).to_have_text("Ongoing chat")
-    expect(property_row(page, "Schedule")).to_contain_text("Daily")
+    expect_schedule(page, "day", at="09:00")
     save = automation_page(page).get_by_role("button", name="Save", exact=True)
     expect(save, "the page offers Save for an automation nobody changed").to_have_count(0)
 
@@ -617,7 +623,17 @@ def test_a_reader_sees_the_editor_read_only(page_for, scheduler, make_automation
     expect(instructions(page)).not_to_be_editable()
     expect(panel.get_by_role("switch", name="Active")).to_be_disabled()
     expect(panel.get_by_role("button", name="Run now", exact=True)).to_have_count(0)
-    for label in ("Schedule", "Model", "Destination"):
+    expect_schedule(page, "day", at="09:00")
+    schedule = trigger_card(page)
+    expect_no_menu_from(page, trigger_kinds(page).first)
+    expect_no_menu_from(page, schedule.get_by_role("button", name="Days", exact=True))
+    repeat = schedule.get_by_role("combobox", name="Repeat")
+    repeat.focus()
+    expect(repeat, "the reader can pick how often it repeats").not_to_be_focused()
+    schedule.get_by_role("button", name="Remove trigger").click(force=True)
+    expect(trigger_kinds(page)).to_have_count(1)
+    expect(panel.get_by_role("button", name="Add trigger")).to_have_count(0)
+    for label in ("Model", "Destination"):
         expect_no_menu_from(page, property_row(page, label).get_by_role("button").first)
     panel.get_by_role("button", name="More", exact=True).click()
     more = page.get_by_role("menu")
@@ -647,22 +663,23 @@ def test_a_writer_renames_reschedules_pauses_and_runs_but_cannot_change_what_it_
         expect_no_menu_from(page, property_row(page, label).get_by_role("button").first)
     renamed = f"{automation['name']} for the team"
     name_box(page).fill(renamed)
-    panel.get_by_role("button", name="Daily", exact=True).click()
-    page.get_by_role("combobox", name="Schedule").select_option(label="Hourly")
-    close_menu(page)
+    expect_schedule(page, "day", at="09:00")
+    trigger_card(page).get_by_role("combobox", name="Repeat").select_option(label="hour")
     save_changes(page)
     panel.get_by_role("switch", name="Active").click()
     expect(property_row(page, "Status")).to_contain_text("Paused")
 
     page.reload()
     expect(name_box(page)).to_have_value(renamed)
-    expect(property_row(page, "Schedule")).to_contain_text("Hourly")
+    expect_schedule(page, "hour")
+    expect(trigger_card(page).get_by_label("Start date", exact=True)).to_have_value("2099-01-01")
     expect(property_row(page, "Status")).to_contain_text("Paused")
     run_now(page, writer, automation["id"])
     saved = stored(scheduler, automation["id"])
     assert (saved["name"], automations.rrule_of(saved), saved["is_active"]) == (
         renamed,
-        "RRULE:FREQ=HOURLY;BYMINUTE=0",
+        # still from the start date the page shows; hourly runs count from its midnight
+        "DTSTART:20990101T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
         False,
     ), f"the writer's rename, schedule or pause was not saved: {saved}"
     assert what_it_does(saved) == before, (

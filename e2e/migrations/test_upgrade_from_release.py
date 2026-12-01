@@ -70,7 +70,7 @@ from harness.file_context import file_context_ticked
 from harness.instance import resolve_backend, resolve_frontend_build
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 from harness.upstream import MOCK_MODEL_ID
-from utils.automations_page import automation_page, automation_row, schedule_values, webhook_value
+from utils.automations_page import automation_page, automation_row, expect_schedule, webhook_url
 from utils.cached_chat import attach_from_menu, calling, turn_on_tool
 from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, replies, send
 from utils.citations_files import expect_marked, file_panel
@@ -730,8 +730,8 @@ def test_automations_from_v0_13_5_show_their_schedule_webhook_and_runs(open_as, 
     page.goto(f"/automations/{digest['id']}")
     token = digest["data"]["webhook"]["token"]
     old_url = page.evaluate("location.origin") + f"/api/v1/automations/hooks/{digest['id']}/{token}"
-    expect(schedule_values(page)).to_have_text(["Daily"])
-    expect(webhook_value(page)).to_have_text(old_url)
+    expect_schedule(page, "day", at="09:00")
+    expect(webhook_url(page)).to_have_text(old_url)
     expect(automation_page(page).get_by_text("Reports", exact=True)).to_be_visible()
     automation_page(page).get_by_role("tab", name="Run history").click()
     ran = automation_page(page).get_by_role("button", name=re.compile(r"^Succeeded\s+Ran\b"))

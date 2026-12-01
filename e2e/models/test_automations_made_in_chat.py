@@ -29,6 +29,7 @@ from utils.automations_page import (
     automation_page,
     automation_row,
     expect_instructions,
+    expect_schedule,
     property_row,
     run_entries,
     run_now,
@@ -73,7 +74,7 @@ def test_an_automation_made_in_a_chat_is_listed_opens_unchanged_and_runs_into_th
 
     expect(page).to_have_url(re.compile(f"/automations/{automation['id']}$"))
     expect_instructions(page, prompt)
-    expect(property_row(page, "Schedule")).to_contain_text("Daily")
+    expect_schedule(page, "day", at="09:00")
     expect(property_row(page, "Destination")).to_contain_text("Ongoing chat")
     expect(property_row(page, "Status")).to_contain_text("Active")
     expect(

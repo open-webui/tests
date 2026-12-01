@@ -14,7 +14,9 @@ The page's More menu, header and instructions (v0.13.4): Duplicate makes a new a
 same instructions, model and schedule, whose own edits leave the original as it was; Copy link
 copies an address that opens the automation for its owner and is refused to an account without
 access to it; instructions longer than the preview open collapsed and Expand shows all of them
-(the Show more and Show less toggle became Expand and Collapse in dev 00bc5c3dc).
+(the Show more and Show less toggle became Expand and Collapse in dev 00bc5c3dc). Since dev
+344491461 the page writes a schedule out on its trigger card (every 1 day at 09:00), and the
+schedule is edited by picking its unit there.
 
 Bug, open-webui/open-webui#34427: the page rebuilds a stored schedule in its own form and compared
 that with the stored text, so an automation the model's tool saved with a start date opened with
@@ -55,12 +57,14 @@ from utils.automations_page import (
     edit_instructions,
     expect_instructions,
     expect_no_runs,
+    expect_schedule,
     instructions,
     name_box,
     open_automation,
     open_page_menu_entry,
     property_row,
     save_changes,
+    trigger_card,
     wait_until_loaded,
 )
 from utils.clipboard import copied, loopback_clipboard
@@ -93,7 +97,7 @@ def test_an_automation_is_listed_with_its_schedule_and_opens_from_the_list(
 
     expect(page).to_have_url(re.compile(f"/automations/{automation['id']}$"))
     expect_instructions(page, automations.action_of(automation)["prompt"])
-    expect(property_row(page, "Schedule")).to_contain_text("Daily")
+    expect_schedule(page, "day", at="09:00")
     expect(property_row(page, "Next run")).to_contain_text(re.compile(r"9:00\s?AM"))
     expect(property_row(page, "Status")).to_contain_text("Active")
 
@@ -109,15 +113,15 @@ def test_an_edit_to_title_prompt_and_schedule_survives_a_reload(
 
     name_box(page).fill(new_title)
     edit_instructions(page, automations.action_of(automation)["prompt"]).fill(new_prompt)
-    automation_page(page).get_by_role("button", name="Daily", exact=True).click()
-    page.get_by_role("combobox").select_option(label="Hourly")
-    automation_page(page).get_by_role("button", name="Hourly", exact=True).click()
+    expect_schedule(page, "day", at="09:00")
+    trigger_card(page).get_by_role("combobox", name="Repeat").select_option(label="hour")
     save_changes(page)
 
     page.reload()
     expect_instructions(page, new_prompt)
     expect(name_box(page)).to_have_value(new_title)
-    expect(property_row(page, "Schedule")).to_contain_text("Hourly")
+    expect_schedule(page, "hour")
+    expect(trigger_card(page).get_by_label("Time", exact=True)).to_have_count(0)
     tabs = page.get_by_role("tablist", name="Tabs")
     expect(tabs.get_by_role("tab", name=new_title, exact=True)).to_be_visible()
 
@@ -280,7 +284,7 @@ def test_duplicate_makes_a_copy_that_is_edited_on_its_own(page_for, scheduler, m
     expect(page).to_have_url(re.compile(f"/automations/{copy_id}$"))
     expect_instructions(page, automations.action_of(original)["prompt"])
     expect(name_box(page)).to_have_value(f"{original['name']} (Copy)")
-    expect(property_row(page, "Schedule")).to_contain_text("Daily")
+    expect_schedule(page, "day", at="09:00")
     expect(
         property_row(page, "Next run"),
         "the copy runs on other dates than the original (open-webui/open-webui#35044)",

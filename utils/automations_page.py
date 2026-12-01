@@ -5,7 +5,7 @@ Active switch and the Automation Menu. The row's former `Open automation` label 
 markup; the title is a link inside the row now.
 
 An automation's page is its editor since dev 9723b3a6a: the Name and Instructions boxes, then
-Properties whose values (Schedule, Model, Destination, Terminal) are the dropdowns of the Create
+Properties whose values (Model, Destination, Terminal) are the dropdowns of the Create
 dialog shown as plain values, then the Activity list of its runs. A Save button shows in the
 page's header while a field differs from the saved automation; Delete moved into its More menu.
 Since dev 00bc5c3dc the page opens on its Overview tab (Action, Triggers, Properties) and lists
@@ -16,7 +16,11 @@ than the five-line preview collapses; a shorter one shows in the open Instructio
 
 The list's header opens the Create dialog with its New automation button (since dev db884d2c3).
 
-The page's Triggers section (since dev 00bc5c3dc): `schedule_values` and `webhook_value`.
+The page's Triggers section: since dev 344491461 one card per trigger, whose kind menu reads
+Schedule, Once, Custom or Webhook, with the schedule's fields (Starting, every, on, at) or the
+webhook's URL, Regenerate and Allow GET written out beside it, Remove trigger on hover and Add
+trigger below. `trigger_kinds`, `trigger_card`, `repeat_units`, `expect_trigger` and
+`expect_schedule` read it, `webhook_card` and `webhook_url` its webhook.
 
 The Create dialog's and the page's Terminal dropdown: `terminal_button`, `open_terminal_menu`,
 `toggle_terminal`, `close_terminal_menu` and `working_directory`.
@@ -163,29 +167,53 @@ def open_page_menu_entry(page: Page, name: str) -> None:
     ).click()
 
 
-def _trigger_rows(page: Page) -> Locator:
-    """The rows of the page's Triggers section: each Schedule row, then the Webhook row."""
-    section = (
-        automation_page(page)
-        .get_by_text("Triggers", exact=True)
-        .locator("xpath=following-sibling::div[1]")
-    )
-    return section.locator("xpath=./div")
+def trigger_kinds(page: Page) -> Locator:
+    """Each trigger's kind (Schedule, Once, Custom or Webhook) in order; each opens its menu."""
+    return automation_page(page).get_by_role("button", name="Trigger", exact=True)
 
 
-def schedule_values(page: Page) -> Locator:
-    """The value of every Schedule row, in order (None for no schedule); each opens its menu.
-    Add schedule and Remove schedule beside them are the labelled buttons."""
-    return (
-        _trigger_rows(page)
-        .filter(has_not=page.get_by_role("button", name="Webhook"))
-        .locator("button:not([aria-label])")
-    )
+def _card_of(kind: Locator) -> Locator:
+    return kind.locator("xpath=ancestor::div[.//button[@aria-label='Remove trigger']][1]")
 
 
-def webhook_value(page: Page) -> Locator:
-    """The Webhook row's value: Off, On, or the URL once saved for its owner; opens its menu."""
-    return automation_page(page).get_by_role("button", name="Webhook", exact=True)
+def trigger_card(page: Page, index: int = 0) -> Locator:
+    """The card of the trigger at `index`: its kind, its fields and Remove trigger."""
+    return _card_of(trigger_kinds(page).nth(index))
+
+
+def webhook_card(page: Page) -> Locator:
+    return _card_of(trigger_kinds(page).filter(has_text="Webhook"))
+
+
+def webhook_url(page: Page) -> Locator:
+    """The webhook's URL, shown once saved and only to its owner; a click copies it."""
+    return webhook_card(page).get_by_title("Copy", exact=True)
+
+
+def repeat_units(page: Page) -> Locator:
+    """The unit each Schedule trigger repeats in (hour, day, week, month), in order."""
+    return automation_page(page).get_by_role("combobox", name="Repeat").locator("option:checked")
+
+
+def expect_trigger(page: Page, kind: str, fields: dict[str, str], index: int = 0) -> None:
+    """The trigger at `index` is of `kind` and shows each field (by its label) as given: the
+    picked unit of Repeat, the text of Days, the value of every field typed into."""
+    expect(trigger_kinds(page).nth(index)).to_have_text(kind)
+    card = trigger_card(page, index)
+    for label, value in fields.items():
+        field = card.get_by_label(label, exact=True)
+        if label == "Repeat":
+            expect(field.locator("option:checked")).to_have_text(value)
+        elif label == "Days":
+            expect(field).to_have_text(value)
+        else:
+            expect(field).to_have_value(value)
+
+
+def expect_schedule(page: Page, unit: str, at: str | None = None, index: int = 0) -> None:
+    """The trigger at `index` is a Schedule running every one `unit`, at `at` when given."""
+    fields = {"Interval": "1", "Repeat": unit} | ({"Time": at} if at else {})
+    expect_trigger(page, "Schedule", fields, index)
 
 
 def terminal_button(scope: Locator, shown: str = "Machine") -> Locator:
