@@ -6,7 +6,9 @@ open sees the answer arrive, and the channel itself only shows the parent's repl
 the model's answer with "Reply" asks it again without mentioning it. An answer the provider streams
 slowly shows its first words to another member before it is finished. An answer that finishes
 while its thread is still loading shows in full once the thread opens; that test is red on dev
-until open-webui/open-webui#33347 merges (#33346).
+until open-webui/open-webui#33347 merges (#33346). A member watching a long answer in the channel
+sees all of it and receives about one copy of it, not the whole message again at every update;
+that test is red on dev until open-webui/open-webui#35477 merges (#35447).
 
 Discriminates: passes on dev ebc6add67 except the streaming test, which is red there (see its
 docstring); in a backend copy, answering a thread mention outside the thread turns the thread
@@ -17,6 +19,7 @@ green.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -26,6 +29,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.channel_chat import enable_channels as enable_channels_with_reply_mode
+from harness.channel_chat import model_reply
 from harness.channel_quotes import group_channel, post_message
 from harness.upstream import MOCK_MODEL_ID
 from utils.channel_messages import message_action
@@ -224,3 +228,62 @@ def test_an_answer_finished_while_its_thread_loads_shows_in_full(people, page_fo
 
     expect(_thread_input(page)).to_be_visible()
     expect(_in_thread(page, asked, "High tide, 2.4 metres")).to_contain_text(MOCK_MODEL_ID)
+
+
+def _frames_until_done(page: Page, frames: list, message_id: str) -> list[str]:
+    """The frames about the message once the one marking it done has arrived."""
+    deadline = time.monotonic() + 15
+    while True:
+        about = [str(frame) for frame in frames if json.dumps(message_id) in str(frame)]
+        if any('"done":true' in frame.replace(" ", "") for frame in about):
+            return about
+        assert time.monotonic() < deadline, (
+            "the member's page never got the finished answer; it had received "
+            f"{sum(len(frame.encode()) for frame in about) / 1e6:.2f} MB in {len(about)} frames"
+        )
+        page.wait_for_timeout(100)
+
+
+@pytest.mark.regression
+def test_a_member_watching_a_long_answer_sees_it_all_and_receives_it_about_once(
+    admin, people, page_for, upstream
+):
+    """Red on dev f28453104: every update of a model's answer in a channel sent each member the
+    whole message so far, about seven times a second (open-webui/open-webui#35447, fix PR #35477
+    open, which sends what is new). The member's page reads every frame its socket receives.
+    """
+    asker, member, channel_id = people
+    _reply_mode(admin, "channel")
+    question = f"tell the river story {uuid.uuid4().hex[:6]}"
+    filler = "the river rises in spring and the ferry waits on the far bank. " * 15
+    pieces = [f"[piece {index:02}] {filler}" for index in range(60)]
+    # about three seconds of pieces, so a whole copy per update adds up to many copies
+    upstream.queue(reply.text(pieces, chunk_delay=0.05, match=reply.answering(question)))
+    member_page = _open_channel(page_for, member, channel_id)
+    frames: list[str] = []
+    member_page.on(
+        "websocket", lambda socket: socket.on("framereceived", lambda frame: frames.append(frame))
+    )
+    # the page opened its socket while loading; a reload opens one the listener sees
+    member_page.reload()
+    expect(chat_input(member_page)).to_be_visible()
+    connected_deadline = time.monotonic() + 15
+    while not any(str(frame).startswith("40") for frame in frames):
+        assert time.monotonic() < connected_deadline, "the member's page never connected its socket"
+        member_page.wait_for_timeout(100)
+
+    post_message(asker, channel_id, f"<@M:{MOCK_MODEL_ID}|{MOCK_MODEL_ID}> {question}")
+
+    with asker.client() as client:
+        answer = model_reply(client, channel_id, timeout=60)
+    about_answer = _frames_until_done(member_page, frames, answer["id"])
+    shown = _in_channel(member_page, answer["id"])
+    expect(shown).to_contain_text("[piece 00]")
+    expect(shown).to_contain_text("[piece 59]")
+    received = sum(len(frame.encode()) for frame in about_answer)
+    answer_size = len(answer["content"].encode())
+    assert received <= 5 * answer_size, (
+        f"the member's page received {received / 1e6:.2f} MB in {len(about_answer)} frames for a "
+        f"{answer_size / 1e3:.0f} KB answer, {received / answer_size:.0f} times the answer "
+        "(open-webui/open-webui#35447)"
+    )
