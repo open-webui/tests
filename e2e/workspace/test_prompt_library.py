@@ -22,6 +22,7 @@ draft test passes on dev 206bf9723.
 
 from __future__ import annotations
 
+import re
 import uuid
 
 import pytest
@@ -104,7 +105,7 @@ def test_an_edit_saved_as_a_draft_goes_live_only_when_set_as_production(page_for
 
     content = page.get_by_role("textbox", name="Prompt Content")
     expect(content).to_have_value("Summarise this.")
-    picker = page.get_by_label("History", exact=True)
+    picker = page.get_by_role("button", name=re.compile(r"History$"))
     picker.click()
     page.get_by_role("menuitemradio", name=first["commit_message"]).click()
     page.get_by_role("button", name="Edit as new version").click()
@@ -112,7 +113,7 @@ def test_an_edit_saved_as_a_draft_goes_live_only_when_set_as_production(page_for
     page.get_by_role("textbox", name="Commit Message").fill("Shorter summary")
     expect(page.get_by_role("checkbox", name="Set as Production")).not_to_be_checked()
     page.get_by_role("button", name="Save", exact=True).click()
-    expect(picker).to_have_text("Shorter summary")
+    expect(picker).to_have_accessible_name("Shorter summary History")
 
     expect(_inserted_text(page, command)).to_have_text("Summarise this.")
 
@@ -122,7 +123,7 @@ def test_an_edit_saved_as_a_draft_goes_live_only_when_set_as_production(page_for
     page.get_by_role("menuitemradio", name="Shorter summary").click()
     page.get_by_role("button", name="Set as Production", exact=True).click()
     expect(page.get_by_text("Production version updated")).to_be_visible()
-    expect(picker).to_have_text("Live")
+    expect(picker).to_have_accessible_name("Live History")
     expect(content).to_have_value("Summarise this in one line.")
 
     expect(_inserted_text(page, command)).to_have_text("Summarise this in one line.")

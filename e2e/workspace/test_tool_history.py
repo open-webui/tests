@@ -16,6 +16,9 @@ code is written without one. With both changes the module passes on dev 0401b752
 Pyodide packages built in (3 of 3), and the message and delete tests fail in a build of it whose
 save sends no commit message.
 
+On dev f28453104 the version dropdown lost its aria-label and is named by the version it
+shows and then Select version, so the tests find it by its role and check that whole name.
+
 Discriminates: passes on the dev 206bf9723 build; one frontend build with these edits turns every
 test red: the editor's restore no longer copying the restored code in (the restore tests keep the
 new code), the save sending no commit message (the dropdown lists the short id, not the message),
@@ -83,10 +86,15 @@ def _history(owner: Actor, tool_id: str) -> list[dict]:
         return client.get(f"/api/v1/tools/id/{tool_id}/history").json()
 
 
+def _version_picker(page: Page):
+    """The header's version dropdown, named by the version it shows and then Select version."""
+    return page.get_by_role("button", name=re.compile(r"Select version$"))
+
+
 def _open_editor(page: Page, tool_id: str) -> None:
     page.goto(f"/workspace/tools/edit?id={tool_id}")
     expect(page.get_by_role("main").locator(".cm-content")).to_contain_text("class Tools")
-    expect(page.get_by_label("Select version")).to_have_text("Production")
+    expect(_version_picker(page)).to_have_accessible_name("Production Select version")
 
 
 def _replace_code(page: Page, source: str) -> None:
@@ -102,7 +110,7 @@ def _save(page: Page, message: str) -> None:
 
 
 def _version_menu(page: Page) -> None:
-    page.get_by_label("Select version").click()
+    _version_picker(page).click()
 
 
 def _version(page: Page, label: str):
@@ -161,7 +169,7 @@ def test_set_as_production_puts_the_older_code_back_in_the_editor_and_the_tool(p
     page.get_by_role("button", name="Set as Production").click()
 
     expect(page.get_by_text("Production version updated")).to_be_visible()
-    expect(page.get_by_label("Select version")).to_have_text("Production")
+    expect(_version_picker(page)).to_have_accessible_name("Production Select version")
     code = page.get_by_role("main").locator(".cm-content")
     expect(code).to_contain_text('return "pong"')
     expect(code).not_to_contain_text("ping back")
@@ -242,4 +250,4 @@ def test_a_user_who_may_only_read_the_tool_is_sent_away_from_its_editor(
 
     expect(page.get_by_text("You do not have permission to edit this tool")).to_be_visible()
     expect(page).to_have_url(re.compile(r"/workspace/tools$"))
-    expect(page.get_by_label("Select version")).to_have_count(0)
+    expect(_version_picker(page)).to_have_count(0)

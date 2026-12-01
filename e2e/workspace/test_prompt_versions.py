@@ -96,7 +96,7 @@ def _content(page: Page) -> Locator:
 
 
 def _pick_version(page: Page, label: str) -> None:
-    page.get_by_label("History", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"History$")).click()
     page.get_by_role("menuitemradio", name=label).click()
 
 
@@ -166,13 +166,15 @@ def test_edit_as_new_version_saves_a_version_that_is_not_production(page_for, wr
 
     _pick_version(page, "First draft")
     page.get_by_role("button", name="Edit as new version").click()
-    expect(page.get_by_label("History", exact=True)).to_contain_text("Editing")
+    expect(page.get_by_role("button", name=re.compile(r"History$"))).to_contain_text("Editing")
     expect(page.get_by_role("checkbox", name="Set as Production")).not_to_be_checked()
     _content(page).fill("Summarise this in two lines.")
     page.get_by_role("textbox", name="Commit Message").fill("Middle ground")
     page.get_by_role("button", name="Save", exact=True).click()
 
-    expect(page.get_by_label("History", exact=True)).to_have_text("Middle ground")
+    expect(page.get_by_role("button", name=re.compile(r"History$"))).to_have_accessible_name(
+        "Middle ground History"
+    )
     expect(_content(page)).to_have_value("Summarise this in two lines.")
     expect(_content(page)).not_to_be_editable()
     stored = _get(writer, f"/api/v1/prompts/id/{first['id']}")

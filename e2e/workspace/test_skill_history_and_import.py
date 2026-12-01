@@ -101,7 +101,7 @@ def _edited_twice(owner) -> tuple[dict, dict]:
 
 
 def _pick_version(page: Page, label: str) -> None:
-    page.get_by_label("Select version", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"Select version$")).click()
     page.get_by_role("menuitemradio", name=label).click()
 
 
@@ -301,7 +301,7 @@ def test_an_old_version_is_deleted_from_the_version_picker(page_for, owner):
     page = page_for(owner, path=f"/workspace/skills/edit?id={first['id']}")
     expect(code_editor(page)).to_contain_text("Ignore the tides.")
 
-    page.get_by_label("Select version", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"Select version$")).click()
     current_row = page.get_by_role("menuitemradio", name="Current").locator("xpath=..")
     expect(current_row.get_by_label("More Options")).to_have_count(0)
     old_row = page.get_by_role("menuitemradio", name="First draft").locator("xpath=..")
@@ -311,5 +311,5 @@ def test_an_old_version_is_deleted_from_the_version_picker(page_for, owner):
     expect(page.get_by_text("Version deleted")).to_be_visible()
 
     assert [entry["id"] for entry in history(owner, first["id"])] == [latest["version_id"]]
-    page.get_by_label("Select version", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"Select version$")).click()
     expect(page.get_by_role("menuitemradio", name="First draft")).to_have_count(0)

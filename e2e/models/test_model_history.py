@@ -103,7 +103,7 @@ def _open_editor(page: Page, model: dict) -> Locator:
 
 
 def _version_menu(page: Page) -> Locator:
-    page.get_by_label("Select version", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"Select version$")).click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitemradio", name="Production")).to_be_visible()
     return menu
