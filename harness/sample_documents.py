@@ -81,7 +81,8 @@ def stl(name: str = "wedge") -> bytes:
 
 
 def pdf(pages: list[str], note: Note | None = None) -> bytes:
-    """A PDF with one line of text on each page; `note` is pinned beside the first page's line."""
+    """A PDF with a page per entry, each line of it a line down the page; `note` is pinned beside
+    the first page's first line."""
 
     def text(value: str) -> str:
         return "(" + value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
@@ -92,10 +93,11 @@ def pdf(pages: list[str], note: Note | None = None) -> bytes:
     }
     kids = []
     number = 4
-    for index, line in enumerate(pages):
+    for index, entry in enumerate(pages):
         page_number, content_number = number, number + 1
         number += 2
-        stream = f"BT /F1 24 Tf 72 700 Td {text(line)} Tj ET".encode()
+        shown = " T* ".join(f"{text(part)} Tj" for part in entry.split("\n"))
+        stream = f"BT /F1 24 Tf 28 TL 72 700 Td {shown} ET".encode()
         objects[content_number] = (
             b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"
         )

@@ -25,6 +25,13 @@ The card keeps the terminal it found when the chat was opened until a reload (fi
 without a reload is red on dev c15f28649 and on 0.13.3, and passes in a frontend copy whose
 card follows the picked terminal.
 
+Scrolling through a PDF shown inline restyles little more than the lines its pages draw
+(open-webui#35444, fix PR #35452, bde927869): a style rule meant for the settings pages made the
+browser restyle the whole chat around the card for every line a PDF page drew, which froze the
+page for seconds while a person scrolled inside the preview. Over eight pages of 24 lines it fails
+on bde927869's parent b645d6a9c (about 1480 restyled elements per line) and passes on dev
+344491461, which has the fix (about 35 per line), against a limit of 150.
+
 Discriminates: the other tests pass on the dev c15f28649 build. Each turns red in a frontend
 copy that breaks what it reads: a name that does not fold the preview, an Open that does
 nothing, a refused preview or download without its message, an Open button on an Open WebUI
@@ -44,6 +51,8 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import sample_documents as samples
+from harness import slow_machine
 from harness import upstream as reply
 from harness.listener import json_answer
 from harness.terminal_server import (
@@ -66,6 +75,7 @@ CHART_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
 UNAVAILABLE = "Machine unavailable"
+CONTENT_TYPES = {"png": "image/png", "pdf": "application/pdf"}
 
 
 def _operation(operation_id: str, **properties: dict) -> dict:
@@ -117,7 +127,7 @@ def _serve_files(server, files: dict[str, bytes]) -> None:
         path = _asked_path(request)
         if server.refuses_downloads or path not in files:
             return json_answer({"detail": "The disk is not answering"}, status=500)
-        content_type = "image/png" if path.endswith(".png") else "text/plain"
+        content_type = CONTENT_TYPES.get(path.rsplit(".", 1)[-1], "text/plain")
         return 200, {"Content-Type": content_type}, files[path]
 
     def display(request):
@@ -441,3 +451,103 @@ def test_a_file_the_model_rewrites_is_read_again_and_unsaved_edits_are_kept(
 
     expect(files.get_by_text(second)).to_be_visible()
     expect(notice).to_have_count(0)
+
+
+LEDGER = "/home/user/tide-ledger.pdf"
+LEDGER_PAGES = 8
+LEDGER_LINES = 24
+# pdf.js is fetched and started on first use
+VIEWER_LOAD_TIMEOUT_MS = slow_machine.scaled(5_000)
+# drawing a line restyles that line and a few around it; before the fix it restyled about 1500
+RESTYLES_PER_DRAWN_LINE = 150
+LINE_IN_VIEW = """(viewer, text) => {
+    const line = [...viewer.querySelectorAll('span')].find(span => span.textContent === text);
+    if (!line) return false;
+    const shown = viewer.getBoundingClientRect(), at = line.getBoundingClientRect();
+    return at.top >= shown.top && at.bottom <= shown.bottom;
+}"""
+
+
+def _ledger_line(page: int, line: int) -> str:
+    return f"Page {page} tide {line} at the north quay"
+
+
+def _ledger() -> bytes:
+    return samples.pdf(
+        [
+            "\n".join(_ledger_line(number, line) for line in range(1, LEDGER_LINES + 1))
+            for number in range(1, LEDGER_PAGES + 1)
+        ]
+    )
+
+
+def _scroll_to(viewer: Locator, text: str, step: int) -> None:
+    """Turn the wheel over `viewer`, a notch at a time, until the line reading `text` shows."""
+    page = viewer.page
+    viewer.hover()
+    for _ in range(200):
+        if viewer.evaluate(LINE_IN_VIEW, text):
+            return
+        before = viewer.evaluate("viewer => viewer.scrollTop")
+        page.mouse.wheel(0, step)
+        page.wait_for_function(
+            "([viewer, before]) => viewer.scrollTop !== before",
+            arg=[viewer.element_handle(), before],
+        )
+    raise AssertionError(f"{text!r} never scrolled into the PDF preview")
+
+
+def _restyled_elements(page: Page, action) -> int:
+    """How many elements the browser restyled while `action` ran, read from its own timeline."""
+    session = page.context.new_cdp_session(page)
+    events: list[dict] = []
+    finished: list[bool] = []
+    session.on("Tracing.dataCollected", lambda data: events.extend(data["value"]))
+    session.on("Tracing.tracingComplete", lambda _: finished.append(True))
+    session.send(
+        "Tracing.start", {"categories": "devtools.timeline", "transferMode": "ReportEvents"}
+    )
+    try:
+        action()
+    finally:
+        session.send("Tracing.end")
+        for _ in range(100):
+            if finished:
+                break
+            # Playwright hands over the timeline only while it waits
+            page.wait_for_timeout(50)
+        session.detach()
+    assert finished, "the browser never handed over its timeline"
+    restyles = [event for event in events if event.get("name") == "UpdateLayoutTree"]
+    assert restyles, "the timeline holds no restyle at all while the PDF drew its pages"
+    return sum(event["args"].get("elementCount", 0) for event in restyles)
+
+
+@pytest.mark.regression
+def test_scrolling_inside_a_pdf_shown_inline_restyles_only_what_it_draws(
+    page_for, person, terminal, upstream
+):
+    """open-webui#35444: scrolling inside an inline PDF froze the chat for seconds at a time.
+
+    Each line a PDF page drew restyled the whole chat around the card, so a page coming into
+    view stalled the page. The count of restyled elements is a measure of that work that does not
+    depend on how fast the machine is.
+    """
+    terminal.files[LEDGER] = _ledger()
+    page = page_for(person)
+    choose_terminal(page, terminal.name)
+    shown = _show(page, upstream, LEDGER, inline=True)
+    viewer = shown.get_by_role("application", name="Page viewer")
+    expect(viewer.get_by_text(_ledger_line(1, 1))).to_be_visible(timeout=VIEWER_LOAD_TIMEOUT_MS)
+
+    def down_and_back_up():
+        _scroll_to(viewer, _ledger_line(LEDGER_PAGES, LEDGER_LINES), 300)
+        _scroll_to(viewer, _ledger_line(1, 1), -300)
+
+    restyled = _restyled_elements(page, down_and_back_up)
+
+    drawn = LEDGER_PAGES * LEDGER_LINES
+    assert restyled < RESTYLES_PER_DRAWN_LINE * drawn, (
+        f"scrolling through {drawn} lines of an inline PDF made the browser restyle {restyled} "
+        f"elements ({restyled // drawn} per line), which freezes the chat while it scrolls"
+    )
