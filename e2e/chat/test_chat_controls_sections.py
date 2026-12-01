@@ -153,7 +153,10 @@ def test_a_file_opened_under_files_stays_open_when_clicked_inside(chat_for, make
 
 
 def test_a_file_removed_under_files_stays_removed_after_a_reload(chat_with_a_file, upstream):
-    """Red in a side chat on dev c15f28649: no Files section in its Controls (no filed issue)."""
+    """Red in a side chat on dev c15f28649: no Files section in its Controls (no filed issue).
+
+    Red on dev f28453104: open-webui/open-webui#35495.
+    """
     chat = chat_with_a_file
     page = chat.page
     panel = open_chat_controls(chat)

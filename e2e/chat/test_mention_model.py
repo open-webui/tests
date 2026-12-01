@@ -169,7 +169,10 @@ def test_a_model_picked_in_the_selector_of_an_open_chat_stays_after_a_reload(
 def test_a_model_picked_in_the_selector_of_a_chat_started_on_the_home_page_stays_after_a_reload(
     chat_for, harbour_master, upstream
 ):
-    """In a side chat: red on dev, no issue filed (fix PR open-webui/open-webui#34064)."""
+    """In a side chat: red on dev, no issue filed (fix PR open-webui/open-webui#34064).
+
+    Red on dev f28453104: open-webui/open-webui#35495.
+    """
     account, name, model_id = harbour_master
     chat = chat_for(account)
     question = f"ahoy {uuid.uuid4().hex[:6]}"
