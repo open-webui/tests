@@ -14,7 +14,9 @@ sends the next reply to the new one, a removed target leaves the list and is not
 Make Default moves the model's `notify` tool to that target. A target for failed chats is called
 when a reply fails, as the notifications docs promise; on dev a provider error that ends a reply
 announces nothing, so that test stays red until the failure is published
-(open-webui/open-webui#32003, fixed by 0a5095409).
+(open-webui/open-webui#32003, fixed by 0a5095409). Since dev 1c59e41e5 the events are named
+`chat.response_completed` and `chat.response_failed` (`chat.finished` and `chat.failed` before),
+and Chat finished saves the new name.
 
 The finished reply tests also run in a side chat (`utils/chat_surface.py`), opened on the
 fetching instance with side chats allowed there; the other tests are about the address, the
@@ -119,7 +121,12 @@ def event_webhooks(fetching_instance, hook):
 
 
 def _add_target(account: Actor, target_id: str, url: str, **options) -> None:
-    body = {"id": target_id, "config": {"url": url}, "events": ["chat.finished"], **options}
+    body = {
+        "id": target_id,
+        "config": {"url": url},
+        "events": ["chat.response_completed"],
+        **options,
+    }
     with account.client() as client:
         created = client.post(TARGETS, json=body)
     assert created.status_code == 200, created.text
@@ -179,7 +186,7 @@ def test_a_user_saves_a_target_and_sees_it_listed_with_a_masked_url(
     [stored] = _stored_targets(account)
     assert (stored["id"], stored["events"], stored["delivery"]) == (
         "ops",
-        ["chat.finished"],
+        ["chat.response_completed"],
         "always",
     )
     assert stored["enabled"] is True and "url" not in stored["config"]
@@ -414,7 +421,11 @@ def test_a_target_for_failed_chats_hears_of_a_reply_that_failed(
 ):
     account = create_user(fetching_instance)
     _add_target(
-        account, "failures", f"{hook.base_url}/hook", events=["chat.failed"], delivery="always"
+        account,
+        "failures",
+        f"{hook.base_url}/hook",
+        events=["chat.response_failed"],
+        delivery="always",
     )
     _add_target(account, "always", f"{hook.base_url}/always", delivery="always")
     page = page_for(account)
