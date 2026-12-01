@@ -29,6 +29,11 @@ connection grows the same paragraph of the reply (Tim's 8366e2872); it passes on
 and on a backend copy with 8366e2872 reverted, and fails on a copy that keeps the continued text
 as an output item of its own.
 
+After Continue Response on an agent reply the page got the whole reply again at every step of
+every tool call (open-webui/open-webui#35448, fix PR open-webui/open-webui#35472). The traffic
+test fails on dev f28453104 (21 times the reply's size) and passes on the fix PR's 45bf2d3a6 (2.7
+times); it runs in the main chat only, as the cost is the server's.
+
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`), and the tests of
 Regenerate, the version switch, Continue Response, Edit, Delete and several models answering in
 every way a side chat starts and every state it can be in. A side chat reply had none of these
@@ -46,6 +51,7 @@ fourfold slow mode, past the default wait.
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -53,6 +59,7 @@ from playwright.sync_api import Locator, expect
 
 from harness import responses_provider as responses_api
 from harness import upstream as reply
+from harness.backends import wait_until
 from harness.python_tools import EVERYONE_READS
 from harness.second_provider import OPENAI_CONFIG
 from harness.upstream import MOCK_MODEL_ID
@@ -64,9 +71,10 @@ from utils.chat_surface import (
     TEMPORARY_SIDE,
     ChatSurface,
 )
-from utils.chat_ui import conversation, expect_reply, last_reply, replies, send
+from utils.chat_ui import REPLY_TIMEOUT_MS, conversation, expect_reply, last_reply, replies, send
 from utils.model_selector import model_search, select_model
 from utils.search_dialog import open_search, results, search, search_dialog
+from utils.socket_traffic import COUNT_RECEIVED, received
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -229,6 +237,67 @@ def test_continue_response_appends_to_the_same_reply(chat, upstream):
     chat = chat.reload()
     expect_reply(chat, "and then it ends.")
     expect(last_reply(chat)).to_contain_text("The story begins")
+
+
+@pytest.mark.regression
+def test_continuing_an_agent_reply_sends_the_page_only_what_is_new(page_for, make_user, upstream):
+    """open-webui#35448: after Continue every step of a tool call resent the whole reply."""
+    account = make_user()
+    page = page_for(account, init_script=COUNT_RECEIVED)
+    prompt = f"summarise the report {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    pieces = [f"[{index}] " + "lorem ipsum " * 40 for index in range(40)]
+    upstream.queue(reply.text([*pieces, "Shall I check the clock?"], match=answering))
+    send(page, prompt)
+    expect_reply(page, "Shall I check the clock?")
+
+    checks = 8
+    upstream.queue(
+        *[
+            reply.Reply(
+                content=[f" Check {check}."],
+                tool_calls=[_clock_call(f"call_{check}")],
+                match=answering,
+            )
+            for check in range(1, checks + 1)
+        ],
+        reply.text(" The clock agrees.", match=answering),
+    )
+    before = received(page)
+    _reply_buttons(page).get_by_role("button", name="Continue Response").click()
+    expect_reply(page, "The clock agrees.")
+    message = _stored_reply(account, page, "The clock agrees.")
+    got = received(page) - before
+
+    calls = [item for item in message["output"] if item.get("type") == "function_call_output"]
+    assert len(calls) == checks, f"the continued reply ran {len(calls)} of {checks} tool calls"
+    size = len(json.dumps(message["output"])) + len(message["content"])
+    # the new text and tool results, then a few whole copies at the end
+    assert got <= 4 * size, (
+        f"after Continue the page received {got} characters for a {size} character reply, "
+        f"{got / size:.1f} times its size, over {checks} tool calls (#35448)"
+    )
+
+
+def _clock_call(call_id: str) -> dict:
+    function = {"name": "get_current_timestamp", "arguments": "{}"}
+    return {"id": call_id, "type": "function", "function": function}
+
+
+def _stored_reply(account, page, ending: str) -> dict:
+    """The page's last reply as the server stored it, once it is done and ends in `ending`."""
+    chat_id = page.url.rsplit("/c/", 1)[1]
+    message: dict = {}
+
+    def stored() -> bool:
+        nonlocal message
+        with account.client() as client:
+            history = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]
+        message = history["messages"][history["currentId"]]
+        return bool(message.get("done")) and ending in json.dumps(message.get("output"))
+
+    assert wait_until(stored, timeout=REPLY_TIMEOUT_MS / 1000), f"never stored: {message}"
+    return message
 
 
 @pytest.fixture

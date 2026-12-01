@@ -33,6 +33,11 @@ engine. The side
 chat test is red on f659c0d12, a real bug: the server pauses the side chat's call, but the side
 chat shows no Allow or Deny, so it stays on "Preparing" for good (open-webui/open-webui#33873,
 side chats saved since 3b1a95383).
+
+Each Allow resent the whole reply to the page several times (open-webui/open-webui#35450). The
+traffic test fails on dev f28453104 (50 times the reply's size over six approvals) and stays red
+on PR open-webui/open-webui#35472's 45bf2d3a6 (35 times), which fixes only part of it, until the
+rest of the issue is fixed.
 """
 
 from __future__ import annotations
@@ -61,6 +66,7 @@ from utils.chat_ui import (
     set_tool_approval_mode,
     side_chat_panel,
 )
+from utils.socket_traffic import COUNT_RECEIVED, received
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -461,3 +467,71 @@ def test_a_side_chat_asks_before_a_tool_call_like_its_chat(
     results = _tool_results(upstream, aside)
     assert results[:-1] == context_results, results
     assert results[-1] != REJECTED
+
+
+@pytest.mark.regression
+def test_each_allow_sends_the_page_only_what_is_new(
+    tool_approval_on, page_for, make_user, upstream
+):
+    """open-webui#35450: every Allow resent the whole reply several times."""
+    page = page_for(make_user(), init_script=COUNT_RECEIVED)
+    set_tool_approval_mode(page, "Ask for approval")
+    question = f"check the clock again and again {uuid.uuid4().hex[:6]}"
+    answering = reply.answering(question)
+    checks = 6
+    pieces = [f"[{index}] " + "lorem ipsum " * 100 for index in range(40)]
+    upstream.queue(
+        reply.Reply(content=pieces, tool_calls=[_clock_call("call_1")], match=answering),
+        *[
+            reply.Reply(
+                content=[f" Check {check}."],
+                tool_calls=[_clock_call(f"call_{check}")],
+                match=answering,
+            )
+            for check in range(2, checks + 1)
+        ],
+        reply.text(" The clock agrees.", match=answering),
+    )
+    before = received(page)
+    send(page, question)
+    expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
+    for check in range(1, checks + 1):
+        assert wait_until(lambda: _call_status(page, check) == "pending", timeout=30), (
+            f"call {check} never waited for approval"
+        )
+        _approval_button(page, "Allow").click()
+        assert wait_until(lambda: _call_status(page, check) not in (None, "pending"), timeout=30), (
+            f"Allow left call {check} waiting"
+        )
+    expect_reply(page, "The clock agrees.")
+    got = received(page) - before
+
+    results = _tool_results(upstream, question)
+    assert len(results) == checks and REJECTED not in results, f"the calls returned {results}"
+    size = len("".join(pieces))
+    # the new text and tool results, then a few whole copies at the end
+    assert got <= 4 * size, (
+        f"over {checks} approvals the page received {got} characters for a reply of about "
+        f"{size} characters, {got / size:.1f} times its size (#35450)"
+    )
+
+
+def _call_status(page: Page, check: int) -> str | None:
+    """What the server stored for the `check`th call of the page's open reply."""
+    chat_id = page.url.rsplit("/c/", 1)[1]
+    stored = page.request.get(
+        loopback_url(page.url, f"/api/v1/chats/{chat_id}"),
+        headers={"Authorization": f"Bearer {page.evaluate('localStorage.token')}"},
+    ).json()["chat"]["history"]
+    output = stored["messages"][stored["currentId"]].get("output") or []
+    statuses = {
+        item.get("call_id"): item.get("status")
+        for item in output
+        if item.get("type") == "function_call"
+    }
+    return statuses.get(f"call_{check}")
+
+
+def _clock_call(call_id: str) -> dict:
+    function = {"name": "get_current_timestamp", "arguments": "{}"}
+    return {"id": call_id, "type": "function", "function": function}
