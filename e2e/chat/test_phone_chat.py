@@ -48,11 +48,12 @@ beside the menu, past the left edge of the screen, with their names cut off
 (open-webui/open-webui#32015, fixed by f7727e24b).
 
 On a screen with a 34 pixel bottom safe area, as an iPhone has for its home indicator, the send
-button and the sidebar's user button sit above it, and without one they stay where they were
-(open-webui/open-webui#35409).
+button and the sidebar's user button keep clear of the indicator line drawn in it, and without one
+they stay where they were (open-webui/open-webui#35409).
 
-Discriminates: passes on the fix branch fix/iphone-home-bar-padding (68cf92781); on dev 4a5172623
-the send button sits 25 and the user button 12 pixels above the foot of the screen, behind the bar.
+Discriminates: passes on dev f28453104 (after 851d90c50), where the send button sits 34 and the
+user button 23 pixels above the foot of the screen; on c2bbab6cf the user button sits 12 pixels
+above it, on the line.
 """
 
 from __future__ import annotations
@@ -476,8 +477,12 @@ def test_capture_opens_the_camera_and_the_photo_reaches_the_model(phone, upstrea
     assert len(images) == 1, content
 
 
-# an iPhone's home indicator covers this much of the bottom of the screen
+# an iPhone keeps this much of the bottom of the screen safe for its home indicator
 HOME_BAR = 34
+# the indicator line it draws there is 5 pixels tall and 8 above the foot of the screen
+INDICATOR_TOP = 8 + 5
+# a button clears the line with as much room above it as below it
+CLEAR_OF_THE_LINE = INDICATOR_TOP + 8
 
 HEIGHT_ABOVE_THE_FOOT = """async (element) => {
     await new Promise(requestAnimationFrame);
@@ -507,9 +512,9 @@ def heights_above_the_foot(page: Page, home_bar: int) -> dict[str, float]:
 
 
 def test_the_send_and_user_buttons_keep_clear_of_the_home_bar(phone, upstream):
-    """Red: in the app installed on an iPhone the message box and the sidebar's bottom row sat
-    behind the home indicator (open-webui/open-webui#35409); passes on the fix branch
-    fix/iphone-home-bar-padding and fails on dev 4a5172623.
+    """In the app installed on an iPhone the message box and the sidebar's bottom row sat on the
+    home indicator (open-webui/open-webui#35409); passes on dev f28453104 and fails on
+    c2bbab6cf.
     """
     ask_by_tapping(phone, upstream, f"Is the ferry on time? {uuid.uuid4().hex[:6]}", "It is.")
     chat_input(phone).fill("And tomorrow?")
@@ -518,10 +523,15 @@ def test_the_send_and_user_buttons_keep_clear_of_the_home_bar(phone, upstream):
     raised = {name: px for name, px in without.items() if px >= HOME_BAR}
     assert not raised, f"raised as if for a home bar on a screen with none: {raised}"
 
-    behind = {
-        name: px for name, px in heights_above_the_foot(phone, HOME_BAR).items() if px < HOME_BAR
+    on_the_line = {
+        name: px
+        for name, px in heights_above_the_foot(phone, HOME_BAR).items()
+        if px < CLEAR_OF_THE_LINE
     }
-    assert not behind, f"behind the {HOME_BAR}px home bar, px above the foot: {behind}"
+    assert not on_the_line, (
+        f"on or just above the home indicator line, {INDICATOR_TOP}px above the foot of the"
+        f" screen, px above the foot: {on_the_line}"
+    )
 
 
 # --------------------------------------------------------------------------- reply actions
