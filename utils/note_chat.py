@@ -6,9 +6,12 @@ f80331e08 the box floats at the bottom of every open note, with no Chat button t
 an Expand button that grows the conversation above it; sending a message expands it too.
 Since dev 6db63cddb the note records audio from the box's + menu (More), where Capture opens
 Record and Capture Audio; in a note the recording goes into the note.
+Since dev 4799c6ccc the Expand button is named by the chat title it shows, then Expand.
 """
 
 from __future__ import annotations
+
+import re
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -24,13 +27,17 @@ def open_note_chat(page: Page) -> Locator:
 def expand_note_chat(page: Page) -> Locator:
     """Grow the note chat with its Expand button, which shows its suggested prompts; its box."""
     box = open_note_chat(page)
-    expand = page.get_by_role("main").get_by_role("button", name="Expand", exact=True)
+    expand = note_chat_expand(page)
     expect(expand).to_have_attribute("aria-expanded", "false")
     expand.click()
     expect(
         page.get_by_role("main").get_by_role("button", name="Collapse", exact=True)
     ).to_be_visible()
     return box
+
+
+def note_chat_expand(page: Page) -> Locator:
+    return page.get_by_role("main").get_by_role("button", name=re.compile(r"\bExpand$"))
 
 
 def note_chat_input(page: Page) -> Locator:

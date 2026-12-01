@@ -79,7 +79,8 @@ def folder_region(page: Page) -> Locator:
 
 
 def section_switch(page: Page) -> Locator:
-    return folder_region(page).get_by_role("button", name="Switch section", exact=True)
+    # since dev 4799c6ccc its name starts with the section it shows
+    return folder_region(page).get_by_role("button", name=re.compile(r"\bSwitch section$"))
 
 
 def section_item(page: Page, section: str) -> Locator:

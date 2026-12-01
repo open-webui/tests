@@ -44,7 +44,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.actors import Actor
-from utils.note_chat import note_chat_input
+from utils.note_chat import note_chat_expand, note_chat_input
 from utils.note_menu import open_note_menu
 from utils.notes_page import create_note
 from utils.tooltips import tooltip_button
@@ -307,7 +307,7 @@ def test_collapsing_the_note_chat_gives_the_focus_back_to_its_expand_button(page
     page = page_for(make_user())
     _new_note(page)
     main = page.get_by_role("main")
-    expand = main.get_by_role("button", name="Expand", exact=True)
+    expand = note_chat_expand(page)
     expect(expand).to_have_attribute("aria-expanded", "false")
     expand.focus()
     page.keyboard.press("Enter")
