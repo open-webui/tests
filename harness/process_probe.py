@@ -8,6 +8,11 @@ so a registry upstream moves or renames is still measured.
 
 `probing(admin)` installs the probe for the length of a test; `probe.containers()` and
 `probe.strings_containing(marker)` ask it, and `grown(before, after)` names what got bigger.
+
+The process size also keeps memory the server has already let go of, so it cannot show how much
+one request held at once. `heap_probing(admin)` installs a second pipe that traces the Python
+heap: `with heap.peak() as peak:` runs a block and then holds in `peak.bytes` the most memory the
+server's Python objects took at once during it, counted from the start of the block.
 """
 
 from __future__ import annotations
@@ -81,6 +86,24 @@ class Pipe:
 """
 
 
+HEAP_PROBE = """
+import json
+import tracemalloc
+
+
+class Pipe:
+    async def pipe(self, body: dict) -> str:
+        if body["messages"][-1]["content"] == "start":
+            if tracemalloc.is_tracing():
+                tracemalloc.stop()
+            tracemalloc.start()
+            return json.dumps({"tracing": True})
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        return json.dumps({"peak": peak})
+"""
+
+
 @dataclass
 class Probe:
     admin: Actor
@@ -120,3 +143,28 @@ def probing(admin: Actor) -> Iterator[Probe]:
         with admin.client() as client:
             client.get("/api/models").raise_for_status()  # registers the pipe as a model
         yield Probe(admin, function_id)
+
+
+@dataclass
+class HeapPeak:
+    bytes: int = 0
+
+
+class HeapProbe(Probe):
+    @contextmanager
+    def peak(self) -> Iterator[HeapPeak]:
+        """The most the server's Python heap held at once while the block ran."""
+        measured = HeapPeak()
+        self._ask("start")
+        try:
+            yield measured
+        finally:
+            measured.bytes = self._ask("stop")["peak"]
+
+
+@contextmanager
+def heap_probing(admin: Actor) -> Iterator[HeapProbe]:
+    with installed_function(admin, HEAP_PROBE) as function_id:
+        with admin.client() as client:
+            client.get("/api/models").raise_for_status()  # registers the pipe as a model
+        yield HeapProbe(admin, function_id)
