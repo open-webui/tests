@@ -295,9 +295,10 @@ def show_the_folders_chat(page: Page, folder_name: str, directory: str | None = 
         timeout=REPLY_TIMEOUT_MS
     )
     if directory is not None:
-        # the folder page reads the folder and its machine before it shows Files, a cold load
-        expect(folder.get_by_role("button", name="Switch section")).to_have_text(
-            "Files", timeout=REPLY_TIMEOUT_MS
+        # the folder page reads the folder and its machine before it shows Files, a cold load;
+        # the switch is named by the section it shows, then "Switch section" (4799c6ccc)
+        expect(folder.get_by_role("button", name="Files Switch section", exact=True)).to_be_visible(
+            timeout=REPLY_TIMEOUT_MS
         )
         path = folder.get_by_role("region", name="File browser").get_by_role("textbox", name="Path")
         shown = directory.rstrip("/").rsplit("/", 1)[-1] or "Home"
