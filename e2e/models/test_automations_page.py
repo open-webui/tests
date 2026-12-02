@@ -54,6 +54,7 @@ from utils.automations_page import (
     automation_page,
     automation_row,
     collapsed_instructions,
+    dialog_name_box,
     edit_instructions,
     expect_instructions,
     expect_no_runs,
@@ -267,9 +268,7 @@ def test_duplicate_makes_a_copy_that_is_edited_on_its_own(page_for, scheduler, m
     open_page_menu_entry(page, "Duplicate")
     dialog = page.get_by_role("dialog")
     wait_until_loaded(dialog)
-    expect(dialog.get_by_role("textbox", name="Automation title")).to_have_value(
-        f"{original['name']} (Copy)"
-    )
+    expect(dialog_name_box(dialog)).to_have_value(f"{original['name']} (Copy)")
     expect(dialog.get_by_role("textbox", name="Instructions")).to_have_value(
         automations.action_of(original)["prompt"]
     )

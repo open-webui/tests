@@ -13,6 +13,8 @@ the desktop test stays green.
 Retargeted for dev 834c47ee0, which moved the integrations into the + (More) menu: that menu hands
 the focus back to the message box on a phone too, so the phone test is red on dev f659c0d12 until
 the + menu skips it on a narrow screen as the Integrations menu did (open-webui/open-webui#33881).
+Since dev 792dcb2ff the automation dialog has no Schedule menu; the dropdown opened is its trigger's
+kind menu, and its title box is called Name.
 """
 
 from __future__ import annotations
@@ -20,7 +22,12 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
-from utils.automations_page import new_automation_button
+from utils.automations_page import (
+    dialog_name_box,
+    dialog_trigger_kind,
+    new_automation_button,
+    wait_until_loaded,
+)
 from utils.chat_ui import chat_input, open_integrations_menu
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -98,11 +105,15 @@ def test_opening_a_dropdown_in_the_automation_dialog_on_a_phone_focuses_no_text_
     page = on_a_phone(page_for(make_user(role="admin")))
     page.goto("/automations")
     new_automation_button(page).click()
-    creating = page.get_by_role("dialog")
-    expect(creating.get_by_role("textbox", name="Automation title")).to_be_visible()
+    # on a phone the open Tabs are a dialog too
+    creating = page.get_by_role("dialog", name="Automation", exact=True)
+    wait_until_loaded(creating)
+    expect(dialog_name_box(creating)).to_be_visible()
     dismiss_the_keyboard(page)
 
-    creating.get_by_role("button", name="Daily").first.click()
+    dialog_trigger_kind(creating).click()
 
-    expect(page.get_by_role("combobox")).to_be_visible()
+    expect(
+        page.get_by_role("menu").get_by_role("menuitem", name="Once", exact=True)
+    ).to_be_visible()
     assert focused_text_field(page) is None, "opening the dropdown focused a text field (#31657)"

@@ -13,6 +13,7 @@ Since dev 96f291864 a nested value in the State row reads indented over several 
 with (Escape or Clear search empties it) and a Filter menu for All, Succeeded or Failed runs; the
 two narrow together, "No results found" shows when nothing matches, and the Automation created
 entry shows only while neither is set.
+Since dev 792dcb2ff the Create dialog picks Code from its Action menu and calls its title box Name.
 
 The integration twin, integration/models/test_automation_code_actions.py, pins what runs do over
 the API; these tests pin what the pages show and let a person do.
@@ -48,12 +49,15 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.admin_settings import save
 from utils.automations_page import (
     automation_page,
+    dialog_name_box,
     name_box,
     new_automation_button,
+    pick_action,
     property_row,
     run_entries,
     save_changes,
     show_run_history,
+    wait_until_loaded,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -122,15 +126,16 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
     page = page_for(scheduler, path="/automations")
     new_automation_button(page).click()
     creating = page.get_by_role("dialog")
-    creating.get_by_role("button", name="Code", exact=True).click()
-    creating.get_by_role("textbox", name="Code Editor").click()
+    # a field filled before the dialog finished loading is cleared again
+    wait_until_loaded(creating)
+    dialog_name_box(creating).fill(title)
+    pick_action(page, creating, "Code")
+    creating.get_by_role("textbox", name="Code", exact=True).click()
     page.keyboard.insert_text(first_code)
     creating.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
     picker.get_by_role("menuitem", name=MOCK_MODEL_ID).click()
-    # the dialog clears the title once its folders and channels load, so it goes in last
-    creating.get_by_role("textbox", name="Automation title").fill(title)
     creating.get_by_role("button", name="Create", exact=True).click()
 
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))

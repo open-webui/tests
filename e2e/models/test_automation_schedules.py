@@ -16,7 +16,9 @@ only the kind, and Save in its header replaces the Edit dialog. The renames shar
 group of rules is saved as automations over the API and renamed one after the other in one
 signed-in page, and a failure names the rule that was rewritten. Since dev 344491461 the page
 writes each schedule out on its trigger card (its kind, unit, days, day of the month and time),
-and the kind test reads all of it there.
+and the kind test reads all of it there. Since dev 792dcb2ff the Create dialog lays the schedule out
+on the same card and stores each repeating rule with its start date, so the kind test picks a
+fixed start (a Monday) and reads it back on the page.
 
 Since 7d205a86d the list words a schedule with weekdays as the Schedule menu names them ("Mo, Th
 at 8:15 AM", "Monthly 15 at 6:00 PM").
@@ -76,10 +78,13 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import (
     automation_page,
     automation_row,
+    dialog_name_box,
+    dialog_trigger_kind,
     expect_instructions,
     expect_trigger,
     name_box,
     new_automation_button,
+    pick_trigger_kind,
     property_row,
     run_entries,
     run_now,
@@ -95,6 +100,11 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ZONE = "Asia/Tokyo"
 IN_ZONE = {"timezone_id": ZONE, "locale": "en-US"}
 NEXT_YEAR = dt.date.today().year + 1
+MARCH_FIRST = dt.date(NEXT_YEAR, 3, 1)
+# a Monday, so a weekly rule's own weekday is one of the days picked
+START = MARCH_FIRST + dt.timedelta(days=(7 - MARCH_FIRST.weekday()) % 7)
+DTSTART = f"DTSTART:{START:%Y%m%d}"
+UNITS = {"Hourly": "hour", "Daily": "day", "Weekly": "week", "Monthly": "month"}
 HARBOUR_PROMPT = "Answer as the harbour master of Port Ellen."
 
 
@@ -119,21 +129,22 @@ def pick_model(page: Page, dialog: Locator, name: str) -> None:
     picker.get_by_role("menuitem", name=name).click()
 
 
-def choose_schedule(page: Page, dialog: Locator, current: str, kind: str) -> None:
-    dialog.get_by_role("button", name=current, exact=True).first.click()
-    page.get_by_role("combobox").filter(
-        has=page.get_by_role("option", name="Custom")
-    ).select_option(label=kind)
-
-
-def close_schedule(dialog: Locator, kind: str) -> None:
-    dialog.get_by_role("button", name=kind, exact=True).first.click()
+def choose_schedule(page: Page, dialog: Locator, kind: str) -> None:
+    """Make the dialog's trigger `kind`: Once or Custom from its kind menu, else a Schedule
+    repeating every hour, day, week or month."""
+    if kind not in UNITS:
+        pick_trigger_kind(page, dialog, kind)
+        return
+    expect(dialog_trigger_kind(dialog)).to_have_text("Schedule")
+    repeat = dialog.get_by_role("combobox", name="Repeat")
+    repeat.select_option(label=UNITS[kind])
+    expect(repeat.locator("option:checked")).to_have_text(UNITS[kind])
 
 
 def finish(page: Page, dialog: Locator, prompt: str, title: str) -> str:
-    """Fill the prompt and title, press Create and return the new automation's id."""
+    """Fill the prompt and name, press Create and return the new automation's id."""
     dialog.get_by_role("textbox", name="Instructions").fill(prompt)
-    dialog.get_by_role("textbox", name="Automation title").fill(title)
+    dialog_name_box(dialog).fill(title)
     dialog.get_by_role("button", name="Create", exact=True).click()
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
     expect_instructions(page, prompt)
@@ -147,30 +158,47 @@ def stored(owner, automation_id: str) -> dict:
     return found.json()
 
 
-def set_daily(page: Page) -> None:
-    page.locator('input[type="time"]').fill("07:30")
+def set_start(page: Page, dialog: Locator) -> None:
+    dialog.get_by_label("Start date", exact=True).fill(START.isoformat())
 
 
-def set_weekly(page: Page) -> None:
-    page.locator('input[type="time"]').fill("08:15")
-    late_menu_entry(page, "Mo", exact=True).click()
-    late_menu_entry(page, "Th", exact=True).click()
+def set_daily(page: Page, dialog: Locator) -> None:
+    dialog.get_by_label("Time", exact=True).fill("07:30")
 
 
-def set_monthly(page: Page) -> None:
-    page.locator('input[type="time"]').fill("18:00")
-    page.locator('input[type="number"]').fill("15")
+def set_daily_from_start(page: Page, dialog: Locator) -> None:
+    set_start(page, dialog)
+    set_daily(page, dialog)
 
 
-def set_custom(page: Page) -> None:
-    page.get_by_placeholder("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0").fill(
+def set_weekly(page: Page, dialog: Locator) -> None:
+    set_start(page, dialog)
+    dialog.get_by_label("Time", exact=True).fill("08:15")
+    # the start's Monday is picked already
+    days = dialog.get_by_role("button", name="Days", exact=True)
+    expect(days).to_have_text("Mo")
+    days.click()
+    late_menu_entry(page.get_by_role("menu"), "Thursday", exact=True).click()
+    expect(days).to_have_text("Mo, Th")
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+
+def set_monthly(page: Page, dialog: Locator) -> None:
+    set_start(page, dialog)
+    dialog.get_by_label("Time", exact=True).fill("18:00")
+    dialog.get_by_label("Day", exact=True).fill("15")
+
+
+def set_custom(page: Page, dialog: Locator) -> None:
+    dialog.get_by_label("Custom schedule", exact=True).fill(
         "RRULE:FREQ=YEARLY;BYMONTH=6;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0"
     )
 
 
-def set_once(page: Page) -> None:
-    page.locator('input[type="date"]').fill(f"{NEXT_YEAR}-03-03")
-    page.locator('input[type="time"]').fill("10:45")
+def set_once(page: Page, dialog: Locator) -> None:
+    dialog.get_by_label("Date", exact=True).fill(f"{NEXT_YEAR}-03-03")
+    dialog.get_by_label("Time", exact=True).fill("10:45")
 
 
 SCHEDULE_KINDS = {
@@ -181,28 +209,55 @@ SCHEDULE_KINDS = {
         ("Once", {"Date": f"{NEXT_YEAR}-03-03", "Time": "10:45"}),
     ),
     "Hourly": (
-        lambda page: None,
-        "RRULE:FREQ=HOURLY;BYMINUTE=0",
+        set_start,
+        f"{DTSTART}T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
         "Hourly",
-        ("Schedule", {"Interval": "1", "Repeat": "hour"}),
+        ("Schedule", {"Start date": START.isoformat(), "Interval": "1", "Repeat": "hour"}),
     ),
     "Daily": (
-        set_daily,
-        "RRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=30",
+        set_daily_from_start,
+        f"{DTSTART}T073000\nRRULE:FREQ=DAILY;BYHOUR=7;BYMINUTE=30",
         "Daily at 7:30 AM",
-        ("Schedule", {"Interval": "1", "Repeat": "day", "Days": "all days", "Time": "07:30"}),
+        (
+            "Schedule",
+            {
+                "Start date": START.isoformat(),
+                "Interval": "1",
+                "Repeat": "day",
+                "Days": "all days",
+                "Time": "07:30",
+            },
+        ),
     ),
     "Weekly": (
         set_weekly,
-        "RRULE:FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=8;BYMINUTE=15",
+        f"{DTSTART}T081500\nRRULE:FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=8;BYMINUTE=15",
         "Mo, Th at 8:15 AM",
-        ("Schedule", {"Interval": "1", "Repeat": "week", "Days": "Mo, Th", "Time": "08:15"}),
+        (
+            "Schedule",
+            {
+                "Start date": START.isoformat(),
+                "Interval": "1",
+                "Repeat": "week",
+                "Days": "Mo, Th",
+                "Time": "08:15",
+            },
+        ),
     ),
     "Monthly": (
         set_monthly,
-        "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYHOUR=18;BYMINUTE=0",
+        f"{DTSTART}T180000\nRRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYHOUR=18;BYMINUTE=0",
         "Monthly 15 at 6:00 PM",
-        ("Schedule", {"Interval": "1", "Repeat": "month", "Day": "15", "Time": "18:00"}),
+        (
+            "Schedule",
+            {
+                "Start date": START.isoformat(),
+                "Interval": "1",
+                "Repeat": "month",
+                "Day": "15",
+                "Time": "18:00",
+            },
+        ),
     ),
     "Custom": (
         set_custom,
@@ -224,9 +279,8 @@ def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
 
-    choose_schedule(page, dialog, "Daily", kind)
-    fill(page)
-    close_schedule(dialog, kind)
+    choose_schedule(page, dialog, kind)
+    fill(page, dialog)
     automation_id = finish(page, dialog, f"Write the {kind.lower()} report.", title)
 
     assert automations.rrule_of(stored(scheduler, automation_id)) == rule
@@ -242,9 +296,8 @@ def test_a_daily_run_is_due_at_the_chosen_time_in_the_browsers_zone(page_for, sc
     page = page_for(scheduler, **IN_ZONE)
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
-    choose_schedule(page, dialog, "Daily", "Daily")
-    set_daily(page)
-    close_schedule(dialog, "Daily")
+    choose_schedule(page, dialog, "Daily")
+    set_daily(page, dialog)
     automation_id = finish(page, dialog, "Read the morning tides.", unique("Tides"))
 
     next_run_ns = stored(scheduler, automation_id)["next_run_at"]
@@ -266,10 +319,10 @@ def test_the_once_schedule_starts_on_the_browsers_own_day(page_for, scheduler):
     page = page_for(scheduler, timezone_id=zone, locale="en-US")
     dialog = open_create_dialog(page)
 
-    choose_schedule(page, dialog, "Daily", "Once")
+    choose_schedule(page, dialog, "Once")
 
     expect(
-        page.locator('input[type="date"]'),
+        dialog.get_by_label("Date", exact=True),
         "the Once date starts on today's date in UTC, not the browser's own day "
         "(open-webui/open-webui#31999)",
     ).to_have_value(local_today.isoformat())

@@ -7,17 +7,15 @@ token (docs: starting-with-anthropic). The host name counts anywhere in the URL,
 of that name stands in. An Azure OpenAI connection (Provider under Advanced) is verified against
 `/openai/models` with the `api-key` header and the API version, refuses to save without a
 deployment name, and sends a chat to that deployment's URL with the API version (docs:
-starting-with-openai-compatible, Azure OpenAI). A connection added as OpenAI-Compatible
-(Responses) sends a user's chat to the provider's Responses API, and with its API Type set back to
-Chat Completions, to its chat endpoint; the row's badge names the API type it uses. An Ollama
+starting-with-openai-compatible, Azure OpenAI). The API Type switch sends a user's chat to the
+provider's Responses API, and switched back to Chat Completions, to its chat endpoint. An Ollama
 model listed under its prefix answers a user's chat, and the Ollama server gets the bare name.
 
 Discriminates: passes on the dev ebc6add67 build; in a backend copy, the Anthropic listing
 reading only the first page turns the Anthropic test red (the second page's model is missing),
 the Azure deployment URL left unrewritten turns the Azure test red, the chat ignoring `api_type`
 turns the API type test red and the Ollama prefix kept on the name sent upstream turns the Ollama
-test red. Retargeted for 792dcb2ff, which adds a connection through a menu of kinds and picks
-the API type from a list.
+test red.
 """
 
 from __future__ import annotations
@@ -27,16 +25,11 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from conftest import AppConfig
-from e2e.conftest import APP_LOADED
 from harness import responses_provider as responses_api
 from harness.listener import ReceivedRequest, json_answer
 from harness.ollama_provider import OLLAMA_CONFIG, chat_stream, connect_ollama, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, sse
 from utils.admin_connections import (
-    add_connection,
-    admin_connections,
-    connection_address,
     connection_dialog,
     connection_row,
     is_openai_save,
@@ -54,8 +47,6 @@ ANTHROPIC_PATH = "/api.anthropic.com/v1"
 ANTHROPIC_KEY = "sk-ant-harbor"
 AZURE_KEY = "azure-harbor-key"
 AZURE_VERSION = "2024-10-21"
-CONNECTIONS = "/admin/settings/connections"
-CHAT_COMPLETIONS = "OpenAI-Compatible (Chat Completions)"
 
 
 def publish(admin, *model_ids: str) -> None:
@@ -72,21 +63,16 @@ def publish(admin, *model_ids: str) -> None:
             assert shared.status_code == 200, shared.text
 
 
-def add_dialog(page: Page, kind: str, url: str, key: str) -> Locator:
-    """The Add Connection dialog of `kind`, from the menu of a page opened on Connections."""
-    form = add_connection(admin_connections(page), kind)
+def add_dialog(page: Page, url: str, key: str) -> Locator:
+    tooltip_button(open_admin_connections(page), "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(url)
     form.get_by_role("textbox", name="API Key").fill(key)
     return form
 
 
-def chosen_api_type(form: Locator) -> Locator:
-    return form.get_by_role("combobox", name="API Type").locator("option:checked")
-
-
 def ask(page: Page, model_name: str, answer: str) -> None:
     page.goto("/")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     expect(chat_input(page)).to_be_visible()
     select_model(page, model_name)
     send(page, f"Who answers, {uuid.uuid4().hex[:6]}?")
@@ -118,8 +104,8 @@ def test_an_anthropic_connection_lists_every_page_by_name_and_answers_a_users_ch
     listener.route(
         "POST", f"{ANTHROPIC_PATH}/chat/completions", sse({"content": "Claude from the harbor"})
     )
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    form = add_dialog(page, CHAT_COMPLETIONS, f"{listener.base_url}{ANTHROPIC_PATH}", ANTHROPIC_KEY)
+    page = page_for(make_user(role="admin"))
+    form = add_dialog(page, f"{listener.base_url}{ANTHROPIC_PATH}", ANTHROPIC_KEY)
 
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text("Server connection verified")).to_be_visible()
@@ -154,8 +140,8 @@ def test_an_azure_connection_needs_a_deployment_and_answers_through_it(
         f"/openai/deployments/{deployment}/chat/completions",
         sse({"content": "Azure answers from the harbor"}),
     )
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    form = add_dialog(page, CHAT_COMPLETIONS, listener.base_url, AZURE_KEY)
+    page = page_for(make_user(role="admin"))
+    form = add_dialog(page, listener.base_url, AZURE_KEY)
     form.get_by_role("button", name="Advanced").click()
     form.get_by_role("combobox", name="Provider").select_option(label="Azure OpenAI")
     form.get_by_role("textbox", name="API Version").fill(AZURE_VERSION)
@@ -223,15 +209,15 @@ def test_the_api_type_decides_whether_a_users_chat_goes_to_responses_or_chat_com
         ),
     )
     listener.route("POST", "/v1/chat/completions", sse({"content": "answered through Chat"}))
-    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    form = add_dialog(admin_page, "OpenAI-Compatible (Responses)", url, "sk-responses")
-    expect(chosen_api_type(form)).to_have_text("Responses")
+    admin_page = page_for(make_user(role="admin"))
+    form = add_dialog(admin_page, url, "sk-responses")
+    form.get_by_role("button", name="API Type").click()
+    expect(form.get_by_role("button", name="API Type")).to_have_text("Responses")
     form.get_by_role("button", name="Advanced").click()
     form.get_by_role("textbox", name="Prefix ID").fill(prefix)
     with admin_page.expect_response(is_openai_save):
         form.get_by_role("button", name="Save").click()
     expect(form).to_be_hidden()
-    expect(connection_address(admin_page, url)).to_contain_text("Responses")
     publish(admin, f"{prefix}.keeper")
     page = page_for(make_user())
 
@@ -243,13 +229,12 @@ def test_the_api_type_decides_whether_a_users_chat_goes_to_responses_or_chat_com
     settings = open_admin_connections(admin_page)
     tooltip_button(connection_row(settings, url), "Configure").click()
     editing = connection_dialog(admin_page, "Edit Connection")
-    expect(chosen_api_type(editing)).to_have_text("Responses")
-    editing.get_by_role("combobox", name="API Type").select_option(label="Chat Completions")
-    expect(chosen_api_type(editing)).to_have_text("Chat Completions")
+    expect(editing.get_by_role("button", name="API Type")).to_have_text("Responses")
+    editing.get_by_role("button", name="API Type").click()
+    expect(editing.get_by_role("button", name="API Type")).to_have_text("Chat Completions")
     with admin_page.expect_response(is_openai_save):
         editing.get_by_role("button", name="Save").click()
     expect(editing).to_be_hidden()
-    expect(connection_address(admin_page, url)).to_contain_text("Chat Completions")
 
     ask(page, f"{prefix}.keeper", "answered through Chat")
     assert len(listener.requests_to("/v1/responses")) == 1

@@ -83,6 +83,7 @@ from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import (
     automation_page,
+    dialog_name_box,
     expect_no_runs,
     run_entries,
     show_run_history,
@@ -1047,8 +1048,8 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
     picker.get_by_role("menuitem", name=MOCK_MODEL_ID).click()
+    dialog_name_box(creating).fill(name)
     creating.get_by_role("textbox", name="Instructions").fill(prompt)
-    creating.get_by_role("textbox", name="Automation title").fill(name)
     with page.expect_response(
         lambda response: (
             response.request.method == "POST" and response.url.endswith("/automations/create")

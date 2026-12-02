@@ -58,6 +58,31 @@ def dialog_name_box(dialog: Locator) -> Locator:
     return dialog.get_by_role("textbox", name="Name", exact=True)
 
 
+def action_button(dialog: Locator) -> Locator:
+    """The Action value, reading Prompt or Code; it opens the menu that switches between them."""
+    return dialog.get_by_role("button", name="Action", exact=True)
+
+
+def pick_action(page: Page, dialog: Locator, kind: str) -> None:
+    action_button(dialog).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(action_button(dialog)).to_have_text(kind)
+
+
+def dialog_trigger_kind(dialog: Locator) -> Locator:
+    """The kind of the Create dialog's one trigger (Schedule, Once, Custom); it opens the kind
+    menu. Since dev 792dcb2ff the dialog lays its schedule out on a trigger card like the page."""
+    return dialog.get_by_role("button", name="Trigger", exact=True)
+
+
+def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
+    dialog_trigger_kind(dialog).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(dialog_trigger_kind(dialog)).to_have_text(kind)
+
+
 def automation_page(page: Page) -> Locator:
     """The open automation's page: the page tab panel holding its Name box."""
     return page.get_by_role("tabpanel").filter(has=page.get_by_placeholder("Automation name"))

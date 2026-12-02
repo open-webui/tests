@@ -8,8 +8,7 @@ Admin Settings > Models > Advanced since dev 9efb093fe (in Connections before).
 
 Discriminates: passes on the dev ebc6add67 build; in a backend copy, the verify passing on an
 OpenAI-compatible refusal as a bare error turns the refusal test red, and the model list ignoring
-`refresh` while the cache is on turns the refresh test red. Retargeted for 792dcb2ff, which adds a
-connection through a menu of kinds.
+`refresh` while the cache is on turns the refresh test red.
 """
 
 from __future__ import annotations
@@ -17,17 +16,27 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from harness.listener import json_answer
 from harness.second_provider import OPENAI_CONFIG, attach
-from utils.admin_connections import add_connection, admin_connections
+from utils.admin_connections import connection_dialog, open_admin_connections
 from utils.chat_ui import chat_input
 from utils.model_selector import model_options
+from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 CONNECTIONS_CONFIG = ("/api/v1/configs/connections", "/api/v1/configs/connections")
+
+
+def add_dialog(page: Page, section: Locator, url: str, key: str = "") -> Locator:
+    tooltip_button(section, "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
+    form.get_by_label("URL", exact=True).fill(url)
+    if key:
+        form.get_by_role("textbox", name="API Key").fill(key)
+    return form
 
 
 def open_chat(page: Page) -> None:
@@ -44,10 +53,8 @@ def test_a_refused_key_shows_the_openai_compatible_providers_reason(
     preserve(OPENAI_CONFIG)
     refusal = {"error": {"message": "Incorrect API key provided: sk-wro***"}}
     listener.route("GET", "/v1/models", json_answer(refusal, status=401))
-    page = page_for(make_user(role="admin"), path="/admin/settings/connections")
-    form = add_connection(admin_connections(page), "OpenAI-Compatible (Chat Completions)")
-    form.get_by_label("URL", exact=True).fill(f"{listener.base_url}/v1")
-    form.get_by_role("textbox", name="API Key").fill("sk-wrong")
+    page = page_for(make_user(role="admin"))
+    form = add_dialog(page, open_admin_connections(page), f"{listener.base_url}/v1", "sk-wrong")
 
     form.get_by_role("button", name="Verify Connection").click()
 

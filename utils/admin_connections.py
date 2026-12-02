@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from playwright.sync_api import Locator, Page, expect
 
-from conftest import AppConfig
-from e2e.conftest import APP_LOADED
-
 
 def is_openai_save(response) -> bool:
     return "/openai/config/update" in response.url
@@ -17,9 +14,7 @@ def is_ollama_save(response) -> bool:
 
 
 def open_admin_connections(page: Page) -> Locator:
-    """Opens the Connections page in a page already in use; a new page opens it with `page_for`."""
     page.goto("/admin/settings/connections")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     return admin_connections(page)
 
 
@@ -31,13 +26,16 @@ def admin_connections(page: Page) -> Locator:
     return settings
 
 
-def api_switch(settings: Locator, name: str) -> Locator:
-    """The "OpenAI-Compatible" or "Ollama" switch for all such connections, under Advanced."""
-    advanced = settings.get_by_role("button", name="Advanced", exact=True)
-    if advanced.get_attribute("aria-expanded") == "false":
-        advanced.click()
-    expect(advanced).to_have_attribute("aria-expanded", "true")
-    return settings.get_by_role("switch", name=name, exact=True)
+def ollama_switch(settings: Locator) -> Locator:
+    return settings.get_by_role("switch", name="Ollama", exact=True)
+
+
+def ollama_row(settings: Locator) -> Locator:
+    """The Ollama row of the page, which holds its Add Connection button while switched on."""
+    page = settings.page
+    add = page.get_by_role("button", name="Add Connection")
+    switch = page.get_by_role("switch", name="Ollama", exact=True)
+    return settings.locator("div").filter(has=switch).filter(has=add).last
 
 
 def add_connection(settings: Locator, kind: str) -> Locator:

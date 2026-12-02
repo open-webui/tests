@@ -1,14 +1,14 @@
 """Journey: an admin manages the instance's model connections in Admin Settings > Connections.
 
-The admin adds an OpenAI-compatible connection through the Add Connection menu and dialog (URL, key,
+The admin adds an OpenAI-compatible connection through the Add Connection dialog (URL, key,
 connection type, prefix, a model allowlist and a tag), verifies it and saves; its allowed models
 then show in the chat's model selector under the prefix, and nothing else it serves does. A
 connection switched off in its row, or deleted from its settings, takes its models out of the
 selector; a new key saved in its settings is the one the provider gets on the next chat. Once a
 connection is verified, the allowlist's model field suggests the models the provider served that
 are not yet on the list, and Enter in that field does not save the dialog. An Ollama
-connection added the same way lists its models under its prefix. The OpenAI-Compatible switch under
-Advanced takes every OpenAI-compatible model out of a user's selector and brings them back. Every
+connection added the same way lists its models under its prefix. The OpenAI-Compatible switch at the
+top takes every OpenAI-compatible model out of a user's selector and brings them back. Every
 provider is a local stand-in, and every test puts the connection settings back afterwards.
 
 Twin of integration/models/test_admin_connection_settings.py.
@@ -26,8 +26,6 @@ Ollama add dropping the dialog's settings turns the Ollama test red (its model s
 prefix). In a frontend build without the verified models' suggestions and the Enter guard, the two
 allowlist tests go red (no suggestions; the dialog saves on Enter). In a frontend build of dev
 30f3f6a8f whose OpenAI API switch saves the stored state, the switch test goes red.
-Retargeted for 792dcb2ff, which adds a connection through a menu of kinds and moves the
-OpenAI-Compatible and Ollama switches under Advanced.
 """
 
 from __future__ import annotations
@@ -37,20 +35,17 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from conftest import AppConfig
-from e2e.conftest import APP_LOADED
 from harness import upstream as reply
 from harness.listener import Listener, json_answer
 from harness.ollama_provider import OLLAMA_CONFIG, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, attach, sse
 from utils.admin_connections import (
-    add_connection,
-    admin_connections,
-    api_switch,
     connection_dialog,
     connection_row,
     is_ollama_save,
     is_openai_save,
+    ollama_row,
+    ollama_switch,
     open_admin_connections,
 )
 from utils.chat_ui import chat_input, expect_reply, send
@@ -60,15 +55,12 @@ from utils.tooltips import tooltip_button
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 SERVED_MODELS = ("alpha", "beta", "gamma")
-CONNECTIONS = "/admin/settings/connections"
-CHAT_COMPLETIONS = "OpenAI-Compatible (Chat Completions)"
 # refused at once, so the switched-on Ollama API does not wait on a real server
 UNREACHABLE_OLLAMA = "http://127.0.0.1:9"
 
 
 def open_chat(page: Page) -> None:
     page.goto("/")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     expect(chat_input(page)).to_be_visible()
     # the instance's own model shows the list has loaded
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
@@ -113,10 +105,11 @@ def test_an_added_connection_lists_only_its_allowed_models_under_the_prefix(
     listener.route("GET", "/v1/models", json_answer({"object": "list", "data": served}))
     url = f"{listener.base_url}/v1"
     tag = f"team-{prefix}"
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    settings = admin_connections(page)
+    page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(page)
 
-    form = add_connection(settings, CHAT_COMPLETIONS)
+    tooltip_button(settings, "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(url)
     form.get_by_role("textbox", name="API Key").fill("sk-admin-added")
     form.get_by_role("button", name="External", exact=True).click()
@@ -181,8 +174,8 @@ def test_an_edited_key_is_the_one_the_provider_gets_on_the_next_chat(
 ):
     serve_chat(listener, "answered with the new key")
     url = f"{listener.base_url}/v1"
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    settings = admin_connections(page)
+    page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(page)
 
     tooltip_button(connection_row(settings, url), "Configure").click()
     editing = connection_dialog(page, "Edit Connection")
@@ -209,8 +202,8 @@ def test_deleting_a_connection_removes_it_and_its_models(
     page_for, make_user, admin, listener, attached
 ):
     url = f"{listener.base_url}/v1"
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    settings = admin_connections(page)
+    page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(page)
 
     tooltip_button(connection_row(settings, url), "Configure").click()
     editing = connection_dialog(page, "Edit Connection")
@@ -241,14 +234,13 @@ def test_an_added_ollama_connection_lists_its_models_under_the_prefix(
             "OLLAMA_API_CONFIGS": {},
         }
         client.post(OLLAMA_CONFIG[1], json=switched_off).raise_for_status()
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    settings = admin_connections(page)
+    page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(page)
 
-    switch = api_switch(settings, "Ollama")
     with page.expect_response(is_ollama_save):
-        switch.click()
-    expect(switch).to_be_checked()
-    form = add_connection(settings, "Ollama")
+        ollama_switch(settings).click()
+    tooltip_button(ollama_row(settings), "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(listener.base_url)
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text("Server connection verified")).to_be_visible()
@@ -269,7 +261,9 @@ def test_an_added_ollama_connection_lists_its_models_under_the_prefix(
 
 def verified_dialog(page: Page, listener: Listener, url: str) -> Locator:
     """The Add Connection dialog with `url` verified and its Advanced section open."""
-    form = add_connection(admin_connections(page), CHAT_COMPLETIONS)
+    settings = open_admin_connections(page)
+    tooltip_button(settings, "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(url)
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text("Server connection verified")).to_be_visible()
@@ -288,8 +282,10 @@ def test_the_verified_models_are_suggested_for_the_allowlist(
     preserve(OPENAI_CONFIG)
     served = [{"id": name, "object": "model"} for name in SERVED_MODELS]
     listener.route("GET", "/v1/models", json_answer({"object": "list", "data": served}))
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    form = add_connection(admin_connections(page), CHAT_COMPLETIONS)
+    page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(page)
+    tooltip_button(settings, "Add Connection").click()
+    form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(f"{listener.base_url}/v1")
     form.get_by_role("button", name="Advanced").click()
     assert suggested_models(form) == [], "models were suggested before the connection was verified"
@@ -310,7 +306,7 @@ def test_enter_in_the_model_field_does_not_save_the_connection(
     preserve(OPENAI_CONFIG)
     url = f"{listener.base_url}/v1"
     listener.route("GET", "/v1/models", json_answer({"object": "list", "data": [{"id": "alpha"}]}))
-    page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    page = page_for(make_user(role="admin"))
     form = verified_dialog(page, listener, url)
 
     form.get_by_placeholder("Add a model ID").fill("alpha")
@@ -324,8 +320,9 @@ def test_the_openai_api_switch_takes_every_openai_model_away_and_back(
     page_for, make_user, preserve
 ):
     preserve(OPENAI_CONFIG)
-    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
-    switch = api_switch(admin_connections(admin_page), "OpenAI-Compatible")
+    admin_page = page_for(make_user(role="admin"))
+    settings = open_admin_connections(admin_page)
+    switch = settings.get_by_role("switch", name="OpenAI-Compatible")
     expect(switch).to_be_checked()
     with admin_page.expect_response(is_openai_save):
         switch.click()
@@ -335,10 +332,9 @@ def test_the_openai_api_switch_takes_every_openai_model_away_and_back(
     expect(chat_input(page)).to_be_visible()
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(0)
 
-    switch = api_switch(open_admin_connections(admin_page), "OpenAI-Compatible")
-    expect(switch).not_to_be_checked()
+    settings = open_admin_connections(admin_page)
     with admin_page.expect_response(is_openai_save):
-        switch.click()
+        settings.get_by_role("switch", name="OpenAI-Compatible").click()
     page.reload()
     expect(chat_input(page)).to_be_visible()
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
