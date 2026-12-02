@@ -87,7 +87,7 @@ from utils.cached_chat import (
     tool_results,
     turn_on_tool,
 )
-from utils.chat_controls import control_button, open_chat_controls, open_section
+from utils.chat_controls import open_chat_controls, open_section
 from utils.chat_surface import side_chat_titled, start_on_folder_page
 from utils.chat_ui import (
     chat_input,
@@ -98,6 +98,7 @@ from utils.chat_ui import (
     split_screen,
     start_from_link,
 )
+from utils.model_params import set_number
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -446,8 +447,7 @@ def test_a_temperature_and_model_description_change_mid_chat_only_append(
     ask(chat, upstream, "good morning", reply.text("Morning."))
 
     panel = open_section(open_chat_controls(chat), "Advanced Params")
-    control_button(panel, "Temperature").click()
-    panel.get_by_role("spinbutton", name="Temperature").fill("0.2")
+    set_number(panel, "Temperature", "0.2")
     close_menu(chat)
     with admin.client() as client:
         stored = client.get("/api/v1/models/model", params={"id": cached_setup.id}).json()

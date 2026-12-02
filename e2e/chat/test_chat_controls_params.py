@@ -1,21 +1,20 @@
 """Journey: parameters set in a chat's Controls reach the model and stay with that chat only.
 
-Under Controls (in the chat input's Model controls menu), Advanced Params switches a parameter from
-Default to a value of the chat's own: a temperature and a seed set there are sent to the provider
-with the next message and with the messages after a reload, and so are top_p, max_tokens, min_p, the
-two penalties, the stop sequences (comma separated, `\\n` read as a line break, a `%` kept as
-typed), the reasoning effort and the logit bias (`token:bias` pairs sent as a map). A custom
-parameter an admin adds there is sent under its name, its value read as JSON when it is JSON and
-kept as text when it is not. The chat's own system prompt is sent in place of none, again after a
-reload. A new chat starts from the defaults again, and going back and forth between two chats in the
-sidebar keeps each chat's values to itself (one test walks both). Two tabs open on one chat that
-each change a different setting keep both, and the chat opened again shows and sends both
-(#32755, b4a58be19).
+Under Controls (in the chat input's Model controls menu), Advanced Params adds a parameter from its
+Add parameter list and gives it a value of the chat's own: a temperature and a seed set there are
+sent to the provider with the next message and with the messages after a reload, and so are top_p,
+max_tokens, min_p, the two penalties, the stop sequences (comma separated, `\\n` read as a line
+break, a `%` kept as typed), the reasoning effort and the logit bias (`token:bias` pairs sent as a
+map). A custom parameter an admin adds there is sent under its name, its value read as JSON when it
+is JSON and kept as text when it is not. The chat's own system prompt is sent in place of none,
+again after a reload. A new chat starts from the defaults again, and going back and forth between
+two chats in the sidebar keeps each chat's values to itself (one test walks both). Two tabs open on
+one chat that each change a different setting keep both, and the chat opened again shows and sends
+both (#32755, b4a58be19).
 
 The parameters an account saves under Settings > General > Advanced Parameters are sent with
 every chat that sets none of its own; a value set in the chat's Controls wins over them, and a
-chat value switched back to Default leaves the account's value in force, as on a chat that never
-changed it.
+chat value removed again leaves the account's value in force, as on a chat that never changed it.
 
 The switched-back test is red on dev ebc6add67: Default stores the chat's value as null, and that
 null replaces the account's value in the request, so no temperature is sent at all
@@ -43,6 +42,10 @@ The sidebar and system prompt tests go to another chat through the sidebar and t
 tabs test opens the chat in two browser tabs, so they stay in the main chat. On dev c15f28649 a
 side chat sent its own parameters only in part and the account's over them (no filed issue; the
 system prompt part is open-webui/open-webui#34027); every variant passes on dev e791cbdde.
+
+Retargeted for 187d2ed3e, whose Advanced Params list only the parameters that are set (picked from
+Add parameter, a Remove button for back to the default, an admin's own name typed there) and
+3572930d3, which moves the account's parameters to Settings > Profile > Advanced.
 """
 
 from __future__ import annotations
@@ -58,10 +61,10 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.actors import Actor
 from harness.chat import ask
-from utils.chat_controls import control_button, open_chat_controls, open_section
+from utils.chat_controls import open_chat_controls, open_section
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import REPLY_TIMEOUT_MS, close_menu, conversation, expect_reply, send
-from utils.setting_rows import setting_button
+from utils.model_params import add_custom_param, add_param, remove_button, remove_param, set_number
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -70,18 +73,21 @@ CHAT_PROMPT = "You answer like a lighthouse keeper."
 
 def _advanced_params(page: Page | ChatSurface) -> Locator:
     panel = open_section(open_chat_controls(page), "Advanced Params")
-    expect(panel.get_by_text("Temperature", exact=True)).to_be_visible()
+    expect(panel.get_by_role("combobox", name="Add parameter", exact=True)).to_be_visible()
     return panel
 
 
-def _set(panel: Locator, label: str, value: str) -> None:
-    control_button(panel, label).click()
-    panel.get_by_role("spinbutton", name=label).fill(value)
-
-
 def _set_text(panel: Locator, label: str, value: str) -> None:
-    control_button(panel, label).click()
-    panel.get_by_role("textbox", name=label).fill(value)
+    add_param(panel, label)
+    panel.get_by_role("textbox", name=label, exact=True).fill(value)
+
+
+def _set_custom(panel: Locator, name: str, value: str) -> None:
+    add_custom_param(panel, name)
+    field = panel.get_by_placeholder("Custom Parameter Value").last
+    field.fill(value)
+    # A name with suggested values keeps what was typed once the field loses focus.
+    field.blur()
 
 
 def _ask(page: Page | ChatSurface, upstream, topic: str = "how cold is the sea today?") -> dict:
@@ -108,8 +114,8 @@ def test_a_temperature_and_seed_set_in_the_chat_are_sent_and_kept(chat_for, make
     chat = chat_for(make_user())
     page = chat.page
     panel = _advanced_params(chat)
-    _set(panel, "Temperature", "0.3")
-    _set(panel, "Seed", "4242")
+    set_number(panel, "Temperature", "0.3")
+    set_number(panel, "Seed", "4242")
     close_menu(chat)
 
     first = _ask(chat, upstream)
@@ -128,13 +134,16 @@ def test_every_sampling_parameter_set_in_the_chat_reaches_the_provider(
     """Red in a side chat on dev c15f28649, which ignored its Controls (no filed issue)."""
     chat = chat_for(make_user())
     panel = _advanced_params(chat)
-    _set(panel, "top_p", "0.4")
-    _set(panel, "max_tokens", "321")
-    _set(panel, "min_p", "0.05")
-    _set(panel, "frequency_penalty", "0.5")
-    _set(panel, "presence_penalty", "0.25")
+    set_number(panel, "top_p", "0.4")
+    set_number(panel, "max_tokens", "321")
+    set_number(panel, "min_p", "0.05")
+    set_number(panel, "frequency_penalty", "0.5")
+    set_number(panel, "presence_penalty", "0.25")
     _set_text(panel, "Stop Sequence", "END,HALT,\\n")
-    _set_text(panel, "Reasoning Effort", "high")
+    add_param(panel, "Reasoning Effort")
+    panel.get_by_placeholder("Enter reasoning effort").fill("high")
+    chat.page.get_by_role("option", name="high", exact=True).click()
+    expect(panel.get_by_placeholder("Enter reasoning effort")).to_have_value("high")
     _set_text(panel, "logit_bias", "5432:100, 413:-100")
     close_menu(chat)
 
@@ -171,27 +180,18 @@ def test_a_stop_sequence_with_a_percent_sign_is_sent_as_typed(chat_for, make_use
 
 def test_an_admins_custom_parameter_is_sent_under_its_name(chat_for, make_user, upstream):
     chat = chat_for(make_user(role="admin"))
-    panel = _advanced_params(chat)
-    control_button(panel, "Add Custom Parameter").click()
-    panel.get_by_placeholder("Custom Parameter Name").fill("top_k")
-    panel.get_by_placeholder("Custom Parameter Value").fill("7")
+    _set_custom(_advanced_params(chat), "repetition_penalty", "1.15")
     close_menu(chat)
 
     request = _ask(chat, upstream)
-    assert request.get("top_k") == 7
+    assert request.get("repetition_penalty") == 1.15
 
 
 def test_custom_parameters_are_sent_as_json_or_as_text(chat_for, make_user, upstream):
     chat = chat_for(make_user(role="admin"))
     panel = _advanced_params(chat)
-    control_button(panel, "Add Custom Parameter").click()
-    panel.get_by_placeholder("Custom Parameter Name").last.fill("chat_template_kwargs")
-    panel.get_by_placeholder("Custom Parameter Value").last.fill(
-        '{"enable_thinking": false, "levels": [1, 2]}'
-    )
-    control_button(panel, "Add Custom Parameter").click()
-    panel.get_by_placeholder("Custom Parameter Name").last.fill("verbosity")
-    panel.get_by_placeholder("Custom Parameter Value").last.fill("low and slow")
+    _set_custom(panel, "chat_template_kwargs", '{"enable_thinking": false, "levels": [1, 2]}')
+    _set_custom(panel, "verbosity", "low and slow")
     close_menu(chat)
 
     request = _ask(chat, upstream)
@@ -205,7 +205,7 @@ def test_each_chat_keeps_its_own_values_when_switching_in_the_sidebar(
 ):
     page = page_for(make_user())
     panel = _advanced_params(page)
-    _set(panel, "Temperature", "0.3")
+    set_number(panel, "Temperature", "0.3")
     close_menu(page)
     assert _ask(page, upstream, "tuned chat").get("temperature") == 0.3
 
@@ -216,7 +216,7 @@ def test_each_chat_keeps_its_own_values_when_switching_in_the_sidebar(
     _sidebar_chat(page, "tuned chat").click()
     expect(conversation(page).get_by_text("tuned chat")).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     panel = _advanced_params(page)
-    expect(control_button(panel, "Temperature")).to_have_text("Custom")
+    expect(remove_button(panel, "Temperature")).to_be_visible()
     expect(panel.get_by_role("spinbutton", name="Temperature")).to_have_value("0.3")
     close_menu(page)
     assert _ask(page, upstream, "tuned again").get("temperature") == 0.3
@@ -224,7 +224,7 @@ def test_each_chat_keeps_its_own_values_when_switching_in_the_sidebar(
     _sidebar_chat(page, "plain chat").click()
     expect(conversation(page).get_by_text("plain chat")).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     panel = _advanced_params(page)
-    expect(control_button(panel, "Temperature")).to_have_text("Default")
+    expect(remove_button(panel, "Temperature")).to_have_count(0)
     close_menu(page)
     assert "temperature" not in _ask(page, upstream, "plain again")
 
@@ -276,7 +276,7 @@ def test_two_tabs_changing_different_settings_keep_both(page_for, make_user, ups
         prompt_box.blur()
     panel = _advanced_params(second)
     with _saved_setting(second):
-        control_button(panel, "Temperature").click()
+        add_param(panel, "Temperature")
 
     with account.client() as client:
         stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"].get("params", {})
@@ -299,13 +299,21 @@ def test_two_tabs_changing_different_settings_keep_both(page_for, make_user, ups
 # --------------------------------------------------------------------------- account defaults
 
 
-def _save_account_parameters(page: Page, values: dict[str, str]) -> None:
-    """Sets each spinbutton parameter under Settings > General and saves."""
-    page.goto("/?settings=general")
+def _account_parameters(page: Page) -> Locator:
+    """Settings > Profile with its Advanced Parameters open."""
+    page.goto("/?settings=account")
     settings = page.get_by_role("dialog")
-    setting_button(settings, "Model parameters").click()
+    settings.get_by_text("Advanced", exact=True).click()
+    settings.get_by_text("Advanced Parameters", exact=True).click()
+    expect(settings.get_by_role("combobox", name="Add parameter", exact=True)).to_be_visible()
+    return settings
+
+
+def _save_account_parameters(page: Page, values: dict[str, str]) -> None:
+    """Sets each spinbutton parameter under Settings > Profile > Advanced and saves."""
+    settings = _account_parameters(page)
     for label, value in values.items():
-        _set(settings, label, value)
+        set_number(settings, label, value)
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         settings.get_by_role("button", name="Save", exact=True).click()
     page.goto("/")
@@ -333,20 +341,18 @@ def test_a_decimal_typed_into_a_whole_number_parameter_is_refused(
 ):
     """#34416: num_ctx typed as 32.767 was saved and sent to the model as is."""
     page = page_for(tuned_account)
-    page.goto("/?settings=general")
-    settings = page.get_by_role("dialog")
-    setting_button(settings, "Model parameters").click()
+    settings = _account_parameters(page)
     decimals = {"num_ctx (Ollama)": "32.767", "max_tokens": "200.4", "Seed": "41.6"}
     kept = {}
     for label, decimal in decimals.items():
-        control_button(settings, label).click()
-        field = settings.get_by_role("spinbutton", name=label)
+        add_param(settings, label)
+        field = settings.get_by_role("spinbutton", name=label, exact=True)
         expect(field).to_have_value(re.compile(r"^\d+$"))
         kept[label] = field.input_value()
         field.fill(decimal)
         field.blur()
         expect(field, f"{label} kept the decimal {decimal} (#34416)").to_have_value(kept[label])
-    _set(settings, "Temperature", "0.65")
+    set_number(settings, "Temperature", "0.65")
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         settings.get_by_role("button", name="Save", exact=True).click()
     page.goto("/")
@@ -367,7 +373,7 @@ def test_a_chat_value_wins_over_the_accounts_saved_one(page_for, chat_for, tuned
     page = page_for(tuned_account)
     _save_account_parameters(page, {"Temperature": "0.6", "max_tokens": "200"})
     chat = chat_for(tuned_account)
-    _set(_advanced_params(chat), "Temperature", "0.2")
+    set_number(_advanced_params(chat), "Temperature", "0.2")
     close_menu(chat)
 
     request = _ask(chat, upstream)
@@ -383,14 +389,13 @@ def test_a_chat_value_switched_back_to_default_leaves_the_accounts_one(
     _save_account_parameters(page, {"Temperature": "0.6"})
     chat = chat_for(tuned_account)
     panel = _advanced_params(chat)
-    _set(panel, "Temperature", "0.2")
-    control_button(panel, "Temperature").click()
-    expect(control_button(panel, "Temperature")).to_have_text("Default")
+    set_number(panel, "Temperature", "0.2")
+    remove_param(panel, "Temperature")
     close_menu(chat)
 
     request = _ask(chat, upstream)
 
     assert request.get("temperature") == 0.6, (
-        "Temperature reads Default in the chat's Controls, yet the account's saved 0.6 was not "
+        "Temperature was removed from the chat's Controls, yet the account's saved 0.6 was not "
         "sent (open-webui/open-webui#32013)"
     )

@@ -25,6 +25,7 @@ The default terminal tests pass on the dev de68d0ce4 build, which added the Defa
 Model Defaults, and fail on the dev c82ceaf1f build, whose Model Defaults has no Default terminal
 and whose new model starts with none; the test with no default terminal passes on both.
 Retargeted for 0ba0a4d7e (#34433), which renames the editor's Capabilities section to Features.
+Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
 """
 
 from __future__ import annotations
@@ -48,8 +49,8 @@ from utils.model_editor import (
     section,
     selector_row,
 )
+from utils.model_params import set_number
 from utils.model_selector import model_search
-from utils.setting_rows import setting_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -126,8 +127,7 @@ def test_a_default_parameter_reaches_the_provider(
     admin_page = page_for(admin)
     settings = open_model_defaults(admin_page)
     open_section(settings, "Model Parameters")
-    setting_button(settings, "Temperature").click()
-    settings.get_by_role("spinbutton", name="Temperature").fill("0.3")
+    set_number(settings, "Temperature", "0.3")
     save(admin_page, settings)
 
     page = page_for(make_user())

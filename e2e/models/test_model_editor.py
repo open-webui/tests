@@ -44,6 +44,7 @@ that makes every new model readable by everyone.
 Retargeted for 0ba0a4d7e (#34433), which renames the editor's Capabilities section to Features.
 Retargeted for 67863f310, which moves the default features into Features under the caption "Start
 enabled in new chats", with the names of their capabilities.
+Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
 """
 
 from __future__ import annotations
@@ -72,8 +73,8 @@ from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_sea
 from utils.chat_ui import chat_input, expect_reply, open_integrations_menu, send
 from utils.member_picker import pick_member
 from utils.model_editor import pick, section, selector_row, set_checkbox, set_default_feature
+from utils.model_params import set_number
 from utils.model_selector import model_search
-from utils.setting_rows import setting_button
 from utils.speech_audio import silent_wav
 from utils.tooltips import tooltip_button
 
@@ -282,10 +283,8 @@ def test_advanced_params_reach_the_provider(page_for, builder, preset, upstream)
     page = page_for(builder)
     editor = open_editor(page, preset)
     editor.get_by_role("button", name="Advanced Params").click()
-    for label in ("Temperature", "Seed"):
-        setting_button(editor, label).click()
-    editor.get_by_role("spinbutton", name="Temperature").fill("0.3")
-    editor.get_by_role("spinbutton", name="Seed").fill("4242")
+    set_number(editor, "Temperature", "0.3")
+    set_number(editor, "Seed", "4242")
     save(editor)
 
     open_chat_on(page, preset)

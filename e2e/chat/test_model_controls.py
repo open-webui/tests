@@ -13,14 +13,15 @@ last entry of the same menu) set. A user without the Chat Controls or Advanced P
 still picks, keeps and sends the controls, while the permission still hides the Controls or their
 Advanced Params.
 
-Four red tests pin picks the user can no longer see or clear. Saving Settings > General throws
-every pick away (open-webui/open-webui#31997, fixed by 1be0d3412). A pick of a control the admin
-later removed fails every message on that model ("Model control thinking: the selected option is no
-longer available."), and the menu no longer lists the control to reset it
-(open-webui/open-webui#31996, fixed by aaea99005). A pick made before the admin withdrew Chat
-Controls or Advanced Params gets every message to any model refused ("You cannot change model
-parameters."): the button is gone and the server drops the account's parameter settings, so the pick
-cannot be cleared (open-webui/open-webui#31995, fixed by 9b3d599c7).
+Four red tests pin picks the user can no longer see or clear. Saving Settings > Profile (General
+before 3572930d3, which moved the account's parameters there) throws every pick away
+(open-webui/open-webui#31997, fixed by 1be0d3412). A pick of a control the admin later removed fails
+every message on that model ("Model control thinking: the selected option is no longer available."),
+and the menu no longer lists the control to reset it (open-webui/open-webui#31996, fixed by
+aaea99005). A pick made before the admin withdrew Chat Controls or Advanced Params gets every
+message to any model refused ("You cannot change model parameters."): the button is gone and the
+server drops the account's parameter settings, so the pick cannot be cleared
+(open-webui/open-webui#31995, fixed by 9b3d599c7).
 
 Every test but the phone one runs in the main chat and in a side chat (`utils/chat_surface.py`),
 which picks its models in its own selector in place of a link. The phone test stays on the page: it
@@ -41,6 +42,7 @@ button), in a backend copy with its chat route check back (the default is sent) 
 its settings check back (the pick is gone after the reload).
 Retargeted for 2d7cf5ec9, which moved the chat's Controls into this menu, so a model without
 controls shows the button too: passes on dev 3bd0cdd0f.
+Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
 """
 
 from __future__ import annotations
@@ -68,6 +70,7 @@ from utils.chat_ui import (
     start_from_link,
 )
 from utils.menus import late_menu_entry
+from utils.model_params import set_number
 from utils.user_menu import open_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -265,8 +268,7 @@ def test_the_chats_own_controls_are_sent_with_the_pick(chat_for, make_user, tune
     _open_chat(chat, tuned["id"])
     _choose(chat, "Thinking", "Low")
     panel = open_section(open_chat_controls(chat), "Advanced Params")
-    control_button(panel, "Temperature").click()
-    panel.get_by_role("spinbutton", name="Temperature").fill("0.3")
+    set_number(panel, "Temperature", "0.3")
     close_menu(chat)
 
     sent = _ask(chat, upstream)
@@ -401,20 +403,21 @@ def test_without_the_permissions_the_controls_are_still_picked_and_sent(
 # --------------------------------------------------------------------------- picks left behind
 
 
-def _open_general_settings(page: Page) -> Locator:
+def _open_profile_settings(page: Page) -> Locator:
+    """Settings > Profile, which saves the account's parameters since 3572930d3."""
     open_settings(page)
-    page.get_by_role("tab", name="General").click()
+    page.get_by_role("tab", name="Profile", exact=True).click()
     return page.get_by_role("dialog")
 
 
-def test_saving_general_settings_keeps_the_picks(chat_for, make_user, tuned, upstream):
+def test_saving_the_profile_settings_keeps_the_picks(chat_for, make_user, tuned, upstream):
     """In a side chat on dev: no pick is sent (no issue filed; fix open-webui/open-webui#34064)."""
     account = make_user()
     chat = chat_for(account)
     _open_chat(chat, tuned["id"])
     _choose(chat, "Thinking", "High")
 
-    settings = _open_general_settings(chat.page)
+    settings = _open_profile_settings(chat.page)
     with chat.page.expect_response(re.compile(r"/api/v1/users/user/settings/update")):
         settings.get_by_role("button", name="Save", exact=True).click()
     chat.page.keyboard.press("Escape")
@@ -423,7 +426,7 @@ def test_saving_general_settings_keeps_the_picks(chat_for, make_user, tuned, ups
         stored = client.get("/api/v1/users/user/settings").json()
     picks = stored["ui"].get("params", {}).get("model_controls")
     assert picks == {tuned["id"]: {"thinking": "high"}}, (
-        "saving Settings > General threw away the account's model control picks "
+        "saving Settings > Profile threw away the account's model control picks "
         "(open-webui/open-webui#31997)"
     )
     assert _ask(chat, upstream).get("reasoning_effort") == "high"
