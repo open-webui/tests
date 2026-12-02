@@ -14,8 +14,10 @@ server and the statement, and SQLAlchemy's traces the synchronous engine. The me
 counts requests by route template, observable gauges count the accounts, and the system metrics
 instrumentor reports the server's own memory and CPU time as psutil reads them. Every log line is
 exported carrying the trace of the request that wrote it, and the server log prints that trace id
-beside the line. The default gRPC exporters send all three signals to a gRPC collector with the
-configured basic auth; that instance keeps its state in Redis and its vectors on a Chroma server.
+beside the line. The log tests use the info line an admin's knowledge base deletion writes, since a
+failed sign-in logs at debug only since #35538. The default gRPC exporters send all three signals
+to a gRPC collector with the configured basic auth; that instance keeps its state in Redis and its
+vectors on a Chroma server.
 
 Each log line reaches the collector once, with traces and logs both on or with logs alone (issue
 #31524, fixed in PR #31528). Open WebUI hands each record to its OTLP log handler, and the logging
@@ -75,6 +77,7 @@ REQUESTS_SCOPE = "opentelemetry.instrumentation.requests"
 HTTPX_SCOPE = "opentelemetry.instrumentation.httpx"
 MCP_SDK_SCOPE = "mcp-python-sdk"
 REDIS_SCOPE = "opentelemetry.instrumentation.redis"
+KNOWLEDGE_DELETE_ROUTE = "/api/v1/knowledge/{id}/delete"
 RETRIEVAL_CONFIG = ("/api/v1/retrieval/config", "/api/v1/retrieval/config/update")
 SQLALCHEMY_SCOPE = "opentelemetry.instrumentation.sqlalchemy"
 STATUS_ERROR = 2
@@ -301,33 +304,46 @@ def _failed_sign_in(instance) -> str:
     return email
 
 
-def _log_lines_naming(collector, email: str) -> list:
-    return [record for record in collector.log_records() if email in str(record.body)]
+def _delete_named_knowledge_base(instance) -> str:
+    """Deletes a fresh knowledge base, an admin action logged at info; returns its unique name."""
+    name = f"logged-{uuid.uuid4().hex[:8]}"
+    with admin_of(instance).client() as client:
+        created = client.post(
+            "/api/v1/knowledge/create", json={"name": name, "description": "", "access_grants": []}
+        )
+        assert created.status_code == 200, created.text
+        deleted = client.delete(f"/api/v1/knowledge/{created.json()['id']}/delete")
+    assert deleted.status_code == 200, deleted.text
+    return name
+
+
+def _log_lines_naming(collector, text: str) -> list:
+    return [record for record in collector.log_records() if text in str(record.body)]
 
 
 def test_a_log_line_carries_the_trace_of_the_request_that_wrote_it(exporting, collector):
     offset = exporting.log_size()
-    email = _failed_sign_in(exporting)
+    name = _delete_named_knowledge_base(exporting)
 
-    record = collector.wait_for(lambda: _log_lines_naming(collector, email), "the log line")[0]
+    record = collector.wait_for(lambda: _log_lines_naming(collector, name), "the log line")[0]
 
-    def sign_in_span():
-        spans = _server_spans(collector, "/api/v1/auths/signin")
+    def delete_span():
+        spans = _server_spans(collector, KNOWLEDGE_DELETE_ROUTE)
         return [span for span in spans if span.trace_id == record.trace_id]
 
-    [span] = collector.wait_for(sign_in_span, "a sign-in span on the log line's trace")
-    assert span.attributes["http.status_code"] == 400
-    [server_line] = [line for line in exporting.log_since(offset).splitlines() if email in line]
+    [span] = collector.wait_for(delete_span, "a delete span on the log line's trace")
+    assert span.attributes["http.status_code"] == 200
+    [server_line] = [line for line in exporting.log_since(offset).splitlines() if name in line]
     assert f'"trace_id":"{record.trace_id}"' in server_line.replace('": "', '":"'), server_line
 
 
 def _assert_exported_once(instance, collector) -> None:
-    email = _failed_sign_in(instance)
+    name = _delete_named_knowledge_base(instance)
 
-    collector.wait_for(lambda: _log_lines_naming(collector, email), "the log line")
+    collector.wait_for(lambda: _log_lines_naming(collector, name), "the log line")
     time.sleep(2)  # ten batch intervals for a second copy to follow
 
-    copies = _log_lines_naming(collector, email)
+    copies = _log_lines_naming(collector, name)
     assert len(copies) == 1, (
         f"the log line reached the collector {len(copies)} times: Open WebUI's log handler and "
         "the one the logging instrumentor adds to the root logger both export it"
