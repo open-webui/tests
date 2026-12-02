@@ -504,7 +504,8 @@ def test_a_stalled_decisions_api_is_given_up_on_within_seconds(
     finally:
         release.set()
     expect_answered_by(answer, general, targets, "the Decisions API never answered")
-    assert waited < 15, f"the reply waited {waited:.0f}s on a Decisions API that never answered"
+    # Since dev 0b7f8b249 the call ends at the Decisions API's own 15 second limit.
+    assert waited < 25, f"the reply waited {waited:.0f}s on a Decisions API that never answered"
     assert len(decider.requests()) == 1, "the stalled Decisions API was asked more than once"
 
 
