@@ -181,7 +181,8 @@ def _open_live_chat(page: Page, chat_id: str) -> None:
 
 def test_the_link_opens_the_owners_live_chat_straight_away(page_for, make_user, upstream):
     """Red on dev b5a20423e: the link sends the account home (open-webui/open-webui#32062, fixed by
-    917f2fd1d)."""
+    917f2fd1d). Red again now and then on dev 0540fd80d (1 of 16 at `OWUI_TEST_SLOW=2`): the
+    owner's chat shows, then the page goes home (open-webui/open-webui#35562)."""
     owner, member = _accounts(make_user)
     chat_id = _start_chat(page_for(owner), upstream)
     share_path = _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
