@@ -25,6 +25,7 @@ from harness import upstream as reply
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -40,7 +41,7 @@ def chat_page(chat_for, make_user, upstream):
 
 def _open_direction_button(page: Page) -> Locator:
     open_settings(page)
-    page.get_by_role("tab", name="Interface").click()
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
     return page.get_by_role("button", name="Chat direction")
 
 

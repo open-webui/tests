@@ -24,6 +24,7 @@ from harness import upstream as reply
 from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.admin_settings import save
 from utils.chat_ui import chat_input, expect_reply, send
+from utils.user_settings import open_interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -65,8 +66,7 @@ def test_a_persons_image_compression_shrinks_the_image_sent(page_for, make_user,
     page = page_for(make_user())
     assert attach_and_ask(page, upstream) == (96, 64)
 
-    page.goto("/?settings=interface")
-    tab = page.locator("#tab-interface")
+    tab = open_interface_settings(page)
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         tab.get_by_role("switch", name="Image Compression", exact=True).click()
     tab.get_by_role("button", name="Open Modal To Manage Image Compression").click()

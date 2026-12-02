@@ -45,7 +45,7 @@ MEMORY_FIELD = "Memory"
 def _personalization(page: Page) -> Locator:
     page.goto("/?settings=personalization")
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("heading", name="Personalization")).to_be_visible()
+    expect(settings.get_by_role("tab", name="Personalization", selected=True)).to_be_visible()
     return settings
 
 

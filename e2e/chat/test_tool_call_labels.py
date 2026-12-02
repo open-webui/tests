@@ -1,7 +1,7 @@
 """Journey: an admin turns Tool Call Labels on and replies name each tool call in plain words.
 
 New in 0.13.1 (2416b1fc0, renamed in e8c0ad85e, both titled `refac`). The Tool Call Labels
-switch in Admin Settings > Interface is off by default; switched on and saved it stays on after
+switch in Admin Settings > Features is off by default; switched on and saved it stays on after
 a reload. A tool call the model labelled then shows its completed label where the reply would
 say "View Result from <tool>", also after the chat is opened again, and the tool name stays on the
 label as its hover text. Two labelled calls in a row show their labels, joined by a comma, in the
@@ -109,7 +109,7 @@ def test_an_admin_switches_tool_call_labels_on_and_it_is_kept(
     labels_switch, page_for, admin, make_user, upstream
 ):
     labels_switch(False)
-    page = page_for(admin, path="/admin/settings/interface")
+    page = page_for(admin, path="/admin/settings/features")
     settings = page.get_by_role("dialog")
     switch = settings.get_by_role("switch", name="Tool Call Labels")
     expect(switch).not_to_be_checked()
@@ -117,7 +117,7 @@ def test_an_admin_switches_tool_call_labels_on_and_it_is_kept(
     expect(switch).to_be_checked()
     save(settings)
 
-    reopened = page_for(admin, path="/admin/settings/interface").get_by_role("dialog")
+    reopened = page_for(admin, path="/admin/settings/features").get_by_role("dialog")
     expect(reopened.get_by_role("switch", name="Tool Call Labels")).to_be_checked()
 
     question = f"which tools are there? {uuid.uuid4().hex[:6]}"

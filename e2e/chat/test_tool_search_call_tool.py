@@ -27,12 +27,12 @@ in the group summary, joined by a comma, as for direct calls, also on a fresh lo
 Discriminates: passes on dev b6534c58f; a backend copy that drops the labels from a dispatched call
 fails it (the summary names the tools).
 
-Since dev 0f3bd0a7e Admin Settings > Interface offers a search engine for Tool Search: picking
-the Decisions API shows its address, key, model, relevance threshold and prompt fields (the
-prompt showing the default until one is typed); they are saved, shown again on a fresh load and
-used by the next search. A decisions address with credentials is refused with the server's
-message and nothing is saved. Picking Embeddings names the Documents embedding model with a link
-to its settings and is kept.
+Since dev 0f3bd0a7e Admin Settings offers a search engine for Tool Search (under Features since
+3572930d3): picking the Decisions API shows its address, key, model, relevance threshold and prompt
+fields (the prompt showing the default until one is typed); they are saved, shown again on a fresh
+load and used by the next search. A decisions address with credentials is refused with the server's
+message and nothing is saved. Picking Embeddings names the Documents embedding model with a link to
+its settings and is kept.
 
 Discriminates: passes on dev 6276e81ce; in a backend copy without the streaming handler's unwrap
 the display and approval tests fail (the reply shows call_tool), without the replay of the
@@ -858,7 +858,7 @@ def test_labels_of_a_batch_show_in_the_group_summary_also_after_the_chat_is_open
     expect(last_reply(reopened).get_by_text(summary, exact=True)).to_be_visible()
 
 
-# --- the search engine in Admin Settings > Interface -------------------------------------------
+# --- the search engine in Admin Settings > Features -------------------------------------------
 
 DECISIONS_PROMPT = "Rate how well this tool fits the request."
 DECISIONS_FIELDS = [
@@ -872,18 +872,18 @@ DECISIONS_FIELDS = [
 
 
 @pytest.fixture
-def interface_settings(admin, tool_search_on, page_for) -> Locator:
-    """Admin Settings > Interface open, Tool Search on with BM25 and no auto permissions."""
+def feature_settings(admin, tool_search_on, page_for) -> Locator:
+    """Admin Settings > Features open, Tool Search on with BM25 and no auto permissions."""
     with admin.client() as client:
         current = client.get(CHAT_CONFIG[0]).json()
         client.post(
             CHAT_CONFIG[1],
             json={**current, "TOOL_SEARCH_ENGINE": "bm25", "ENABLE_TOOL_PERMISSIONS_AUTO": False},
         ).raise_for_status()
-    return open_interface_settings(page_for(admin, path="/admin/settings/interface"))
+    return open_feature_settings(page_for(admin, path="/admin/settings/features"))
 
 
-def open_interface_settings(page: Page) -> Locator:
+def open_feature_settings(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     # the settings load their models before they show, which takes a few seconds on a busy runner
     settings.get_by_label("Search engine").wait_for()
@@ -905,7 +905,7 @@ def decisions_field(settings: Locator, label: str) -> Locator:
 
 
 def test_an_admin_picks_the_decisions_engine_and_it_is_kept_and_used(
-    interface_settings, page_for, admin, make_user, upstream, listener
+    feature_settings, page_for, admin, make_user, upstream, listener
 ):
     listener.route(
         "POST",
@@ -919,7 +919,7 @@ def test_an_admin_picks_the_decisions_engine_and_it_is_kept_and_used(
             }
         ),
     )
-    settings = interface_settings
+    settings = feature_settings
     engine = settings.get_by_label("Search engine")
     expect(engine).to_have_value("bm25")
     expect(decisions_field(settings, "API Base URL")).to_have_count(0)
@@ -944,7 +944,7 @@ def test_an_admin_picks_the_decisions_engine_and_it_is_kept_and_used(
         "TOOL_SEARCH_DECISIONS_PROMPT": DECISIONS_PROMPT,
     }
 
-    settings = open_interface_settings(page_for(admin, path="/admin/settings/interface"))
+    settings = open_feature_settings(page_for(admin, path="/admin/settings/features"))
     expect(settings.get_by_label("Search engine")).to_have_value("decisions")
     expect(decisions_field(settings, "API Base URL")).to_have_value(f"{listener.base_url}/v1")
     expect(decisions_field(settings, "Model")).to_have_value("judge-2")
@@ -968,8 +968,8 @@ def test_an_admin_picks_the_decisions_engine_and_it_is_kept_and_used(
     assert body["questions"][0]["instructions"].startswith(DECISIONS_PROMPT)
 
 
-def test_a_decisions_address_with_credentials_is_refused_with_a_message(interface_settings, admin):
-    settings = interface_settings
+def test_a_decisions_address_with_credentials_is_refused_with_a_message(feature_settings, admin):
+    settings = feature_settings
     settings.get_by_label("Search engine").select_option(label="Decisions API")
     decisions_field(settings, "API Base URL").fill("https://user:secret@decide.test/v1")
     decisions_field(settings, "Model").fill("judge-2")
@@ -986,12 +986,12 @@ def test_a_decisions_address_with_credentials_is_refused_with_a_message(interfac
 
 
 def test_the_embeddings_engine_names_the_documents_embedding_model_and_is_kept(
-    interface_settings, page_for, admin
+    feature_settings, page_for, admin
 ):
     with admin.client() as client:
         model = client.get("/api/v1/retrieval/embedding").json()["RAG_EMBEDDING_MODEL"]
     assert model, "the instance has no embedding model to name"
-    settings = interface_settings
+    settings = feature_settings
     settings.get_by_label("Search engine").select_option(label="Embeddings")
     expect(settings).to_contain_text(f"Uses the Documents embedding model: {model}.")
     link = settings.get_by_role("link", name="Configure in Documents settings")
@@ -999,7 +999,7 @@ def test_the_embeddings_engine_names_the_documents_embedding_model_and_is_kept(
     save(settings)
     assert stored_chat_config(admin)["TOOL_SEARCH_ENGINE"] == "embeddings"
 
-    reopened = open_interface_settings(page_for(admin, path="/admin/settings/interface"))
+    reopened = open_feature_settings(page_for(admin, path="/admin/settings/features"))
     expect(reopened.get_by_label("Search engine")).to_have_value("embeddings")
 
 

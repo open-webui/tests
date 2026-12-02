@@ -33,6 +33,7 @@ from harness.host_names import FAILS_WITHIN, RESOLVERS, UNRESOLVABLE, serving_by
 from harness.listener import json_answer
 from harness.ollama_provider import OLLAMA_CONFIG, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, sse
+from utils.admin_connections import ollama_row, ollama_switch, open_admin_connections
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_selector import select_model
 from utils.tooltips import tooltip_button
@@ -46,14 +47,6 @@ REPLY = "answered by its host name"
 CONNECTION_FAILED = "Open WebUI: Server Connection Error"
 
 
-def open_admin_connections(page: Page) -> Locator:
-    page.goto("/admin/settings/connections")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("heading", name="Connections", exact=True)).to_be_visible()
-    expect(settings.get_by_role("switch", name="OpenAI API")).to_be_visible()
-    return settings
-
-
 def add_connection_dialog(page: Page, section: Locator) -> Locator:
     tooltip_button(section, "Add Connection").click()
     heading = page.get_by_role("heading", name="Add Connection")
@@ -64,11 +57,11 @@ def add_connection_dialog(page: Page, section: Locator) -> Locator:
 
 def ollama_section(page: Page, settings: Locator) -> Locator:
     """The Ollama part of the page, switched on."""
-    switch = settings.get_by_role("switch", name="Ollama API")
+    switch = ollama_switch(settings)
     if not switch.is_checked():
         with page.expect_response(lambda response: "/ollama/config/update" in response.url):
             switch.click()
-    return settings.get_by_text("Manage Ollama API Connections").locator("xpath=..")
+    return ollama_row(settings)
 
 
 @pytest.fixture(params=list(RESOLVERS))

@@ -1,6 +1,6 @@
 """Journey: an admin's banners reach users on the new-chat screen and users can close them.
 
-The admin adds a banner in the General settings (type, content, remembered dismissal), saves and
+The admin adds a banner in the Interface settings (type, content, remembered dismissal), saves and
 removes it again; a user sees its type label and rendered content on a new chat and not in an
 open one. Every banner has a close button (the docs still say otherwise). A dismissible one
 stays closed after a reload (the browser remembers its id), one saved without "Remember
@@ -75,8 +75,8 @@ def admin_page(make_user, page_for) -> Page:
     return page_for(make_user(role="admin"))
 
 
-def _open_general_settings(page: Page):
-    page.goto("/admin/settings/general")
+def _open_interface_settings(page: Page):
+    page.goto("/admin/settings/interface")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("button", name="Add banner")).to_be_visible()
     return settings
@@ -90,7 +90,7 @@ def test_an_admin_adds_a_banner_and_a_user_sees_its_type_and_text(
     admin_page, page_for, make_user, admin, no_banners
 ):
     text = f"Maintenance tonight {uuid.uuid4().hex[:6]}"
-    settings = _open_general_settings(admin_page)
+    settings = _open_interface_settings(admin_page)
     settings.get_by_role("button", name="Add banner").click()
     settings.get_by_label("Type").select_option("Warning")
     settings.get_by_label("Content").fill(text)
@@ -129,7 +129,7 @@ def test_banner_content_is_rendered_as_markdown_and_sanitized(
 
 
 def test_an_admin_can_save_a_banner_without_remembered_dismissal(admin_page, admin, no_banners):
-    settings = _open_general_settings(admin_page)
+    settings = _open_interface_settings(admin_page)
     settings.get_by_role("button", name="Add banner").click()
     settings.get_by_label("Type").select_option("Error")
     settings.get_by_label("Content").fill("Outage in progress")
@@ -224,7 +224,7 @@ def test_an_admin_removes_a_banner_and_users_stop_seeing_it(
     user_page = page_for(make_user())
     expect(user_page.get_by_text("About to be removed")).to_be_visible()
 
-    settings = _open_general_settings(admin_page)
+    settings = _open_interface_settings(admin_page)
     settings.get_by_role("button", name="Delete").first.click()
     save(settings)
 

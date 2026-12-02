@@ -1,6 +1,7 @@
 """Journey: programmatic tool calling in the admin settings and in a chat.
 
-Admin Settings > Interface shows Programmatic Tool Calling (dev 076f6fb33) as a switch with an
+Admin Settings > Features (Interface until dev 3572930d3) shows Programmatic Tool Calling (dev
+076f6fb33) as a switch with an
 Experimental badge, off by default, and only while it is on a Program Timeout (seconds) field,
 30 by default. Both survive a save and a reload, and the form refuses a timeout under one second.
 In a chat the model's `run_program` call shows as "Running program" while the program runs and
@@ -93,8 +94,8 @@ def stored_settings(admin) -> dict:
         return client.get(CHAT_CONFIG[0]).json()
 
 
-def open_interface_settings(page_for, admin) -> Locator:
-    page = page_for(admin, path="/admin/settings/interface")
+def open_feature_settings(page_for, admin) -> Locator:
+    page = page_for(admin, path="/admin/settings/features")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name=SWITCH)).to_be_visible()
     return settings
@@ -108,7 +109,7 @@ def test_an_admin_switches_programs_on_with_a_timeout_and_it_is_kept(
     page_for, admin, chat_settings
 ):
     chat_settings(ENABLE_PROGRAMMATIC_TOOL_CALLING=False, PROGRAMMATIC_TOOL_CALLING_TIMEOUT=30)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_feature_settings(page_for, admin)
     switch = settings.get_by_role("switch", name=SWITCH)
     expect(switch).to_have_attribute("aria-checked", "false")
     expect(settings.get_by_label(TIMEOUT_FIELD)).to_have_count(0)
@@ -124,7 +125,7 @@ def test_an_admin_switches_programs_on_with_a_timeout_and_it_is_kept(
         stored_settings(admin)["PROGRAMMATIC_TOOL_CALLING_TIMEOUT"],
     ) == (True, 5)
 
-    reopened = open_interface_settings(page_for, admin)
+    reopened = open_feature_settings(page_for, admin)
     expect(reopened.get_by_role("switch", name=SWITCH)).to_have_attribute("aria-checked", "true")
     expect(reopened.get_by_label(TIMEOUT_FIELD)).to_have_value("5")
 
@@ -136,13 +137,13 @@ def test_an_admin_switches_programs_on_with_a_timeout_and_it_is_kept(
     stored = stored_settings(admin)["PROGRAMMATIC_TOOL_CALLING_TIMEOUT"]
     assert stored == 5, f"a timeout of 0 seconds was saved as {stored}"
 
-    after_zero = open_interface_settings(page_for, admin)
+    after_zero = open_feature_settings(page_for, admin)
     after_zero.get_by_role("switch", name=SWITCH).click()
     expect(after_zero.get_by_label(TIMEOUT_FIELD)).to_have_count(0)
     save(after_zero)
     assert stored_settings(admin)["ENABLE_PROGRAMMATIC_TOOL_CALLING"] is False
 
-    switched_off = open_interface_settings(page_for, admin)
+    switched_off = open_feature_settings(page_for, admin)
     expect(switched_off.get_by_role("switch", name=SWITCH)).to_have_attribute(
         "aria-checked", "false"
     )

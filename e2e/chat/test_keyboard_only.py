@@ -276,11 +276,11 @@ def open_settings_from_the_user_menu(page: Page) -> Locator:
 def test_settings_open_from_the_user_menu_and_keep_the_focus_inside(keyboard_page):
     settings = open_settings_from_the_user_menu(keyboard_page)
 
-    interface = settings.get_by_role("tab", name="Interface", exact=True)
-    press_until_focused(keyboard_page, "Tab", interface, limit=10)
+    keyboard = settings.get_by_role("tab", name="Keyboard", exact=True)
+    press_until_focused(keyboard_page, "Tab", keyboard, limit=10)
     keyboard_page.keyboard.press("Enter")
-    expect(interface).to_have_attribute("aria-selected", "true")
-    expect(keyboard_page.locator("#tab-interface")).to_be_visible()
+    expect(keyboard).to_have_attribute("aria-selected", "true")
+    expect(keyboard_page.locator("#tab-shortcuts")).to_be_visible()
 
     for _ in range(TAB_PRESSES):
         keyboard_page.keyboard.press("Tab")

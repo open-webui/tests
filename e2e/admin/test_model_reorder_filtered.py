@@ -21,6 +21,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor
+from utils.filter_menu import choose_filter
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -163,8 +164,7 @@ def test_a_model_in_a_tag_moves_and_the_untagged_models_stay_in_the_order(
 
     page = page_for(make_user(role="admin"))
     settings = _open_models_page(page)
-    settings.get_by_role("button", name="Tag", exact=True).click()
-    page.get_by_role("button", name=tag, exact=True).click()
+    choose_filter(settings, "Tags", tag)
     listed = _listed_names(settings, prefix)
     expect(listed).to_have_text([f"{prefix} A", f"{prefix} B", f"{prefix} C"])
 

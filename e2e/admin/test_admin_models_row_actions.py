@@ -44,6 +44,7 @@ from harness.router_models import (
     default_routes,
     save_router_model,
 )
+from utils.filter_menu import choose_filter, expect_filter
 from utils.model_selector import SELECTOR_BUTTON, model_options
 from utils.tooltips import tooltip_button
 
@@ -116,10 +117,8 @@ def _offered_to(page: Page, name: str) -> Locator:
     return model_options(page, name)
 
 
-def _choose_view(page: Page, current: str, view: str) -> None:
-    page.get_by_role("dialog").get_by_role("button", name=current, exact=True).click()
-    # the Router Models panel's toggle shares a name with its view; the views are the pressable ones
-    page.get_by_role("button", name=view, exact=True).and_(page.locator("[aria-pressed]")).click()
+def _choose_view(page: Page, view: str) -> None:
+    choose_filter(_settings(page), "View", view)
 
 
 def test_a_cloned_model_is_a_second_model_users_can_pick(models_page, page_for, make_user, presets):
@@ -148,19 +147,19 @@ def test_the_view_filter_lists_only_the_matching_models(models_page, presets):
     expect(rows.filter(has_text=shown["name"])).to_have_count(1)
     mine = rows.filter(has_text=re.compile(f"{shown['name']}|{hidden['name']}"))
 
-    _choose_view(admin_page, "Available", "Hidden")
+    _choose_view(admin_page, "Hidden")
     expect(rows.filter(has_text=hidden["name"])).to_have_count(1)
     expect(rows.filter(has_text=shown["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Hidden", "Visible")
+    _choose_view(admin_page, "Visible")
     expect(rows.filter(has_text=shown["name"])).to_have_count(1)
     expect(rows.filter(has_text=hidden["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Visible", "Base Models")
+    _choose_view(admin_page, "Base Models")
     expect(rows.first).to_be_visible()
     expect(mine).to_have_count(0)
 
-    _choose_view(admin_page, "Base Models", "Workspace Models")
+    _choose_view(admin_page, "Workspace Models")
     expect(mine).to_have_count(2)
     expect(rows.filter(has_text="mock-model")).to_have_count(0)
 
@@ -188,7 +187,7 @@ def test_the_router_models_view_lists_only_the_router_models(models_page, preset
     rows = admin_page.get_by_role("dialog").locator("#model-list > div")
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
 
-    _choose_view(admin_page, "Available", "Router Models")
+    _choose_view(admin_page, "Router Models")
 
     expect(rows.filter(has_text=router_model)).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(0)
@@ -200,7 +199,7 @@ def test_a_router_model_switched_off_in_its_row_leaves_the_users_selector(
 ):
     expect(_offered_to(page_for(make_user()), router_model)).to_have_count(1)
     admin_page = models_page()
-    _choose_view(admin_page, "Available", "Router Models")
+    _choose_view(admin_page, "Router Models")
     switch = _model_row(admin_page, router_model).get_by_role("switch")
 
     with admin_page.expect_response(lambda response: "/models/model/toggle" in response.url):
@@ -218,17 +217,17 @@ def test_the_list_opens_on_available_models_and_keeps_unavailable_ones_apart(mod
     settings = admin_page.get_by_role("dialog")
     rows = settings.locator("#model-list > div")
 
-    expect(settings.get_by_role("button", name="Available", exact=True)).to_be_visible()
+    expect_filter(settings, "View", "Available")
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
     expect(rows.filter(has_text="mock-model").first).to_be_visible()
     expect(rows.filter(has_text=retired["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Available", "Unavailable")
+    _choose_view(admin_page, "Unavailable")
     expect(rows.filter(has_text=retired["name"])).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(0)
     expect(rows.filter(has_text="mock-model")).to_have_count(0)
 
-    _choose_view(admin_page, "Unavailable", "All")
+    _choose_view(admin_page, "All")
     expect(rows.filter(has_text=retired["name"])).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
 
@@ -284,7 +283,7 @@ def test_reset_on_an_available_base_model_clears_its_settings_and_keeps_it_liste
     settings = _settings(admin_page)
     rows = settings.locator("#model-list > div")
     settings.get_by_role("textbox", name="Search Models").fill(served_model["id"])
-    expect(settings.get_by_role("button", name="Available", exact=True)).to_be_visible()
+    expect_filter(settings, "View", "Available")
     expect(rows.filter(has_text=served_model["id"])).to_have_count(1)
     expect(rows.filter(has_text=served_model["name"])).to_have_count(0)
 
@@ -295,7 +294,7 @@ def test_delete_on_an_unavailable_model_removes_it_from_unavailable(models_page,
     admin_page = models_page()
     settings = _settings(admin_page)
     rows = settings.locator("#model-list > div")
-    _choose_view(admin_page, "Available", "Unavailable")
+    _choose_view(admin_page, "Unavailable")
     row = rows.filter(has_text=retired["name"])
     expect(row).to_have_count(1)
 
@@ -304,7 +303,7 @@ def test_delete_on_an_unavailable_model_removes_it_from_unavailable(models_page,
 
     expect(admin_page.get_by_text(f"Deleted {retired['name']}")).to_be_visible()
     assert _saved_settings_status(admin, retired["id"]) == 404, "the leftover settings are kept"
-    expect(settings.get_by_role("button", name="Unavailable", exact=True)).to_be_visible()
+    expect_filter(settings, "View", "Unavailable")
     expect(rows.filter(has_text=kept["name"])).to_have_count(1)
     expect(rows.filter(has_text=retired["name"])).to_have_count(0)
 

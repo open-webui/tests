@@ -78,6 +78,7 @@ from utils.notes_page import note_rows
 from utils.sidebar_chats import chat_menu, chat_row
 from utils.sidebar_folders import folder_row
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 from utils.workspace_list import item_rows
 
 pytestmark = [
@@ -460,7 +461,7 @@ def test_new_chats_open_on_the_default_model_picked_before_the_upgrade(open_as, 
 
 
 def test_an_interface_setting_saved_before_the_upgrade_is_still_off(open_as):
-    settings = _open_settings_tab(open_as("alice"), "Interface")
+    settings = _open_settings_tab(open_as("alice"), PREFERENCES_TAB)
 
     switch = settings.get_by_role("switch", name="Chat Bubble UI")
 

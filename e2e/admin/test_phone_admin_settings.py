@@ -2,7 +2,7 @@
 
 On a 390 by 844 touch screen the admin settings open in the settings dialog. Its tab strip scrolls
 sideways, so each admin tab can be brought onto the screen and tapped, and opens its own panel
-within the screen's width. A switch flipped on General and saved with the Save button on the
+within the screen's width. A switch flipped on Features and saved with the Save button on the
 screen, and since f2a30994c (#34534) with the Save of the Unsaved changes dialog it opens, is
 stored. In the user list the row's buttons sit past the screen's edge in a table that
 scrolls sideways; scrolled into view, Edit User opens a dialog that fits the screen and saves.
@@ -17,7 +17,6 @@ merges Images and Videos and puts Code Execution and Pipelines behind a Legacy r
 
 from __future__ import annotations
 
-import re
 import uuid
 
 import pytest
@@ -32,19 +31,21 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ADMIN_TABS = [
     "General",
     "Authentication",
+    "Features",
+    "Tasks",
     "Interface",
+    "Analytics",
+    "Database",
     "Connections",
     "Models",
     "Sub-agents",
     "Integrations",
-    "Documents",
-    "Audio",
-    "Images & Videos",
     "Web Search",
+    "Documents",
+    "Images & Videos",
+    "Audio",
     "Code Execution",
     "Pipelines",
-    "Analytics",
-    "Database",
 ]
 LEGACY_TABS = ("Code Execution", "Pipelines")
 
@@ -58,9 +59,9 @@ def phone(page_for, make_user) -> Page:
 
 
 def admin_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/general")
+    page.goto("/admin/settings/features")
     settings = page.get_by_role("dialog")
-    expect_on_screen(settings.get_by_role("tab", name="General", selected=True))
+    expect_on_screen(settings.get_by_role("tab", name="Features", selected=True))
     return settings
 
 
@@ -85,14 +86,15 @@ def test_every_admin_tab_can_be_scrolled_onto_the_screen_and_opens_its_panel(pho
     for name in ADMIN_TABS:
         if name in LEGACY_TABS:
             open_legacy_tabs(settings)
-        # General, Interface and Audio are personal tabs too; the admin's come after them
+        # Audio is a personal tab too; the admin's comes after it
         tab = settings.get_by_role("tab", name=name, exact=True).last
         expect_reachable(tab)
         tab.tap()
         expect(tab).to_have_attribute("aria-selected", "true")
-        panel = settings.locator("nav + div")
-        expect_within_the_width(panel)
-        expect_on_screen(panel.get_by_text(re.compile(rf"^{re.escape(name)}")).first)
+        # the panel's name shows only in the breadcrumb above it since dev 54b8e3c06
+        breadcrumb = settings.get_by_role("navigation", name="Breadcrumb")
+        expect_within_the_width(breadcrumb.locator("xpath=following-sibling::div[1]"))
+        expect_on_screen(breadcrumb.locator("[aria-current=page]").get_by_text(name, exact=True))
 
 
 def test_a_switch_saved_on_a_phone_is_stored(phone, admin, preserve):

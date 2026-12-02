@@ -21,6 +21,7 @@ from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_ui import chat_input
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB, interface_settings
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -57,9 +58,9 @@ def account_with(make_user, **ui):
 def save_interface_tab(page: Page) -> None:
     expect(chat_input(page)).to_be_visible()
     open_settings(page)
-    page.get_by_role("tab", name="Interface").click()
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
-        page.locator("#tab-interface").get_by_role("button", name="Save").click()
+        interface_settings(page).get_by_role("button", name="Save").click()
 
 
 def saved_ui(account) -> dict:

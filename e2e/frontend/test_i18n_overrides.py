@@ -1,6 +1,6 @@
 """An admin's UI translation override relabels the interface, and removing it restores the label.
 
-Admin Settings > General > UI Translations stores per-language overrides of interface strings in
+Admin Settings > Interface > UI Translations stores per-language overrides of interface strings in
 the `I18N` admin config. Saving applies them to the running page at once, removing one brings the
 bundled string back without a reload, and every page loaded afterwards starts with them. Delete
 removes only the shown language's translation and keeps the row while another language has one.
@@ -33,7 +33,7 @@ def sidebar_entry(page: Page, name: str):
 
 def test_saving_and_removing_an_override_relabels_the_open_page(page_for, make_user, preserve):
     preserve("admin_config")
-    page = page_for(make_user(role="admin"), path="/admin/settings/general")
+    page = page_for(make_user(role="admin"), path="/admin/settings/interface")
 
     page.get_by_role("button", name="Add translation").click()
     page.get_by_role("textbox", name="Key").fill(ORIGINAL)
@@ -68,7 +68,7 @@ def test_deleting_one_languages_translation_keeps_the_others(admin, page_for, ma
         current = client.get(ADMIN_CONFIG).json()
         overrides = {"en-US": {ORIGINAL: OVERRIDE}, "de-DE": {ORIGINAL: "Etwas Neues"}}
         client.post(ADMIN_CONFIG, json={**current, "I18N": overrides}).raise_for_status()
-    page = page_for(make_user(role="admin"), path="/admin/settings/general")
+    page = page_for(make_user(role="admin"), path="/admin/settings/interface")
     expect(page.get_by_role("textbox", name="Value")).to_have_value(OVERRIDE)
 
     page.get_by_role("button", name="Delete").click()

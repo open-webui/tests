@@ -51,6 +51,7 @@ from utils.chat_surface import EMPTY_SIDE_CONDITIONS, MAIN_CHAT, TEMPORARY_SIDE
 from utils.chat_ui import chat_input, conversation, expect_reply, send, turn_temporary
 from utils.search_dialog import no_matches, open_search_from_sidebar, search
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -274,7 +275,7 @@ def test_temporary_chat_by_default_starts_new_chats_temporary(page_for, make_use
 
     open_settings(page)
     settings = page.get_by_role("dialog")
-    settings.get_by_role("tab", name="Interface").click()
+    settings.get_by_role("tab", name=PREFERENCES_TAB).click()
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         settings.get_by_role("switch", name="Temporary Chat by Default").click()
     page.keyboard.press("Escape")

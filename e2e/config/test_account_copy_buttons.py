@@ -18,6 +18,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.actors import Actor
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
+from utils.user_settings import PROFILE_TAB
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -41,7 +42,7 @@ def account_owner(admin, make_user, preserve) -> Actor:
 
 def _account_settings(page: Page) -> Locator:
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name=PROFILE_TAB).click()
     return page.get_by_role("dialog")
 
 

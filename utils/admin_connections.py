@@ -17,8 +17,20 @@ def open_admin_connections(page: Page) -> Locator:
     page.goto("/admin/settings/connections")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("heading", name="Connections", exact=True)).to_be_visible()
-    expect(settings.get_by_role("switch", name="OpenAI API")).to_be_visible()
+    expect(settings.get_by_role("switch", name="OpenAI-Compatible")).to_be_visible()
     return settings
+
+
+def ollama_switch(settings: Locator) -> Locator:
+    return settings.get_by_role("switch", name="Ollama", exact=True)
+
+
+def ollama_row(settings: Locator) -> Locator:
+    """The Ollama row of the page, which holds its Add Connection button while switched on."""
+    page = settings.page
+    add = page.get_by_role("button", name="Add Connection")
+    switch = page.get_by_role("switch", name="Ollama", exact=True)
+    return settings.locator("div").filter(has=switch).filter(has=add).last
 
 
 def connection_row(settings: Locator, url: str) -> Locator:

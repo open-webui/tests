@@ -1,18 +1,18 @@
 """Journey: an admin sets a router model up and a user is answered by the model each rule picks.
 
 Admin Settings > Models > Router Models > Add Router Model fills the Model ID from the name, warns
-until there is a default model, offers only real models as targets, shows the Decisions API (with
-its default address, model, threshold and the Prompt box) once there is a condition, and is
-private until the admin makes it public. Saved, it is listed under Router Models; reopened, every
-field reads as saved, the API key masked, and an edit is kept after a reload. A user picks it in
-the model selector; a message a condition fits goes to that condition's model, a message nothing
-fits to the default model, and a message matching a pattern to that pattern's model without a
-Decisions API call. Each reply names the router and the model that answered. The dialog refuses
-an invalid pattern and a threshold above 1 and says why, and shows Strategy
-once there are two default models. A router deleted in its dialog leaves the user's selector; its
-chat still opens with its history, and the selector there shows the model that answers the next
-message, as for any chat whose model is gone. A name translated in the dialog's Editing language
-is what a user of that language sees in the selector.
+until there is a default model, offers only real models as targets, shows Condition Scoring (named
+Decisions API until dev 0b7f8b249) on the Decisions API engine (with its default address, model,
+threshold and the Prompt box) once there is a condition, and is private until the admin makes it
+public. Saved, it is listed under Router Models; reopened, every field reads as saved, the API key
+masked, and an edit is kept after a reload. A user picks it in the model selector; a message a
+condition fits goes to that condition's model, a message nothing fits to the default model, and a
+message matching a pattern to that pattern's model without a Decisions API call. Each reply names
+the router and the model that answered. The dialog refuses an invalid pattern and a threshold above
+1 and says why, and shows Strategy once there are two default models. A router deleted in its dialog
+leaves the user's selector; its chat still opens with its history, and the selector there shows the
+model that answers the next message, as for any chat whose model is gone. A name translated in the
+dialog's Editing language is what a user of that language sees in the selector.
 Behaviour from docs/features/administration/router-models.md and the dev dialog.
 
 The docs branch `docs-sync-router-automations` drops the Prompt box; this checks the box the dev
@@ -92,7 +92,7 @@ def open_router_dialog(page: Page) -> Locator:
 
 
 def open_section(dialog: Locator, label: str) -> None:
-    """Open a closed section of the dialog (Patterns, Conditions, Default, Decisions API)."""
+    """Open a closed section of the dialog (Patterns, Conditions, Default, Condition Scoring)."""
     section = dialog.locator("details").filter(
         has=dialog.page.locator("summary", has_text=re.compile(rf"^{re.escape(label)}"))
     )
@@ -167,7 +167,8 @@ def test_an_admin_sets_up_a_router_in_its_dialog_and_a_user_gets_the_model_each_
     model_selects(dialog).last.select_option(label=general.name)
     expect(dialog.get_by_text(NO_DEFAULT_WARNING)).to_have_count(0)
 
-    open_section(dialog, "Decisions API")
+    open_section(dialog, "Condition Scoring")
+    expect(dialog.get_by_role("combobox", name="Engine")).to_have_value("decisions")
     base_url = dialog.get_by_role("textbox", name="API Base URL")
     expect(base_url).to_have_value("https://api.openai.com/v1")
     expect(dialog.get_by_role("textbox", name="Model", exact=True)).to_have_value("gpt-6-luna")
@@ -202,7 +203,7 @@ def test_an_admin_sets_up_a_router_in_its_dialog_and_a_user_gets_the_model_each_
     open_section(edit, "Patterns")
     open_section(edit, "Conditions")
     open_section(edit, "Default")
-    open_section(edit, "Decisions API")
+    open_section(edit, "Condition Scoring")
     expect(edit.get_by_role("textbox", name="Regular expression")).to_have_value("```")
     expect(model_selects(edit)).to_have_count(3)
     for select, target in zip(model_selects(edit).all(), targets):
@@ -306,7 +307,7 @@ def test_the_dialog_refuses_a_threshold_above_one_and_offers_strategy_for_two_de
     dialog.get_by_role("button", name="Add condition").click()
     model_selects(dialog).nth(1).select_option(label=general.name)
     dialog.get_by_role("textbox", name="Condition").fill(LEGAL)
-    open_section(dialog, "Decisions API")
+    open_section(dialog, "Condition Scoring")
     threshold = dialog.get_by_role("spinbutton", name="Threshold")
     threshold.fill("1.5")
     save_button(dialog).click()

@@ -1,19 +1,22 @@
-"""Journey: the default permission Interface Settings Access decides who sees the Interface tab.
+"""Journey: the default permission Interface Settings Access decides who sees Interface settings.
 
 Admin Panel > Users > Groups > Default permissions holds Interface Settings Access. With it off an
-account's Settings dialog lists no Interface tab, while an admin's still does.
+account's Settings dialog shows no Interface settings, while an admin's still does. Since dev
+3572930d3 those settings sit in Preferences under Theme and Language, with no tab of their own.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend copy, reading the permission as always
-granted for the Interface tab turns the test red (the account still gets the tab).
+granted for the Interface tab turns the test red (the account still gets the tab). Retargeted for
+3572930d3 and passes on dev 149d7289d.
 """
 
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from utils.chat_ui import chat_input
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB, interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -30,28 +33,30 @@ def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
     expect(page.get_by_text("Default permissions updated successfully")).to_be_visible()
 
 
-def open_settings_dialog(page: Page) -> Page:
+def open_preferences(page: Page) -> Locator:
+    """The Preferences tab, once its Theme choice shows, so a missing setting is really missing."""
     page.goto("/")
     expect(chat_input(page)).to_be_visible()
     open_settings(page)
-    expect(page.get_by_role("tab", name="General", exact=True).first).to_be_visible()
-    return page
+    expect(page.get_by_role("tab", name=PREFERENCES_TAB, exact=True)).to_be_visible()
+    preferences = interface_settings(page)
+    expect(preferences.get_by_role("combobox", name="Theme")).to_be_visible()
+    return preferences
 
 
-def interface_tabs(page: Page):
-    return page.get_by_role("tab", name="Interface", exact=True)
+def chat_bubble_switch(preferences: Locator) -> Locator:
+    return preferences.get_by_role("switch", name="Chat Bubble UI", exact=True)
 
 
-def test_switching_interface_settings_access_off_removes_the_tab_for_accounts_only(
+def test_switching_interface_settings_access_off_hides_the_interface_settings_for_accounts_only(
     page_for, admin, make_user, preserve
 ):
     preserve("permissions")
     admin_page = page_for(admin)
     save_default_permission(admin_page, "Interface Settings Access", turn_on=False)
 
-    account_page = open_settings_dialog(page_for(make_user()))
-    expect(account_page.get_by_role("tab", name="General", exact=True).first).to_be_visible()
-    expect(interface_tabs(account_page)).to_have_count(0)
+    account_preferences = open_preferences(page_for(make_user()))
+    expect(chat_bubble_switch(account_preferences)).to_have_count(0)
 
-    open_settings_dialog(admin_page)
-    expect(interface_tabs(admin_page).first).to_be_visible()
+    admin_preferences = open_preferences(admin_page)
+    expect(chat_bubble_switch(admin_preferences)).to_be_visible()

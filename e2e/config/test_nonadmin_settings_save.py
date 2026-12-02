@@ -17,13 +17,14 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
 def _widescreen_switch(page: Page):
     open_settings(page)
-    page.get_by_role("tab", name="Interface").click()
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
     return page.get_by_role("switch", name="Widescreen Mode")
 
 

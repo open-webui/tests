@@ -61,6 +61,7 @@ from utils.chat_ui import chat_input
 from utils.clipboard import write_text
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
+from utils.user_settings import PROFILE_TAB
 
 pytestmark = [
     pytest.mark.journey,
@@ -248,7 +249,7 @@ def test_an_sso_sign_in_sets_up_an_authenticator_and_asks_for_it_next_time(secur
 def open_account_settings(page: Page) -> None:
     expect(chat_input(page)).to_be_visible()
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name=PROFILE_TAB).click()
 
 
 def manage_with_code(page: Page, account: MfaAccount, action: str) -> None:

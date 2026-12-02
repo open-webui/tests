@@ -3,7 +3,7 @@
 On a 390 by 844 touch screen, Settings opens from the user menu at the foot of the sidebar drawer
 and fills the screen without scrolling sideways, with Back, the search button opening the search
 field and the tab strip on it. The tab strip scrolls sideways, so every tab can be brought onto
-the screen and opens its own panel. A switch flipped in Interface on the phone is saved and
+the screen and opens its own panel. A switch flipped in Preferences on the phone is saved and
 changes the chat, and Back closes the dialog onto the chat again.
 
 Discriminates: passes on the ebc6add67 build. In frontend builds of ebc6add67: with the tab strip
@@ -30,20 +30,20 @@ from utils.phone import (
     tap_on_screen,
 )
 from utils.user_menu import settings_item, user_menu_trigger
+from utils.user_settings import PREFERENCES_TAB, interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TABS = [
-    "General",
-    "Interface",
-    "Notifications",
+    "Preferences",
     "Keyboard",
-    "Personalization",
     "Audio",
+    "Profile",
+    "Personalization",
+    "Notifications",
+    "Archived Chats",
     "Data Controls",
     "Usage",
-    "Archived Chats",
-    "Account",
     "About",
 ]
 
@@ -60,7 +60,7 @@ def open_settings(page: Page) -> Locator:
     tap_on_screen(user_menu_trigger(page))
     tap_on_screen(settings_item(page))
     settings = page.get_by_role("dialog")
-    expect_on_screen(settings.get_by_role("tab", name="General"))
+    expect_on_screen(settings.get_by_role("tab", name=PREFERENCES_TAB))
     return settings
 
 
@@ -96,18 +96,19 @@ def test_every_tab_can_be_scrolled_onto_the_screen_and_opens_its_panel(phone):
         expect_reachable(tab)
         tab.tap()
         expect(tab).to_have_attribute("aria-selected", "true")
-        panel = settings.locator("nav + div")
-        expect_within_the_width(panel)
-        expect_on_screen(panel.get_by_text(re.compile(rf"^{name}")).first)
+        # the panel's name shows only in the breadcrumb above it since dev 54b8e3c06
+        breadcrumb = settings.get_by_role("navigation", name="Breadcrumb")
+        expect_within_the_width(breadcrumb.locator("xpath=following-sibling::div[1]"))
+        expect_on_screen(breadcrumb.locator("[aria-current=page]").get_by_text(name, exact=True))
         expect_no_sideways_scroll(phone)
 
 
 def test_a_switch_flipped_on_a_phone_changes_the_chat(phone, upstream):
     settings = open_settings(phone)
-    interface = settings.get_by_role("tab", name="Interface", exact=True)
-    expect_reachable(interface)
-    interface.tap()
-    switch = phone.locator("#tab-interface").get_by_role("switch", name="Chat Bubble UI")
+    preferences = settings.get_by_role("tab", name=PREFERENCES_TAB, exact=True)
+    expect_reachable(preferences)
+    preferences.tap()
+    switch = interface_settings(phone).get_by_role("switch", name="Chat Bubble UI")
     expect_reachable(switch)
     with phone.expect_response(lambda response: "/user/settings/update" in response.url):
         switch.tap()
@@ -124,7 +125,7 @@ def test_a_switch_flipped_on_a_phone_changes_the_chat(phone, upstream):
 
 def test_back_closes_settings_onto_the_chat(phone):
     settings = open_settings(phone)
-    tap_on_screen(settings.get_by_role("tab", name="General", exact=True))
+    tap_on_screen(settings.get_by_role("tab", name=PREFERENCES_TAB, exact=True))
 
     tap_on_screen(settings.get_by_role("button", name="Back", exact=True))
 

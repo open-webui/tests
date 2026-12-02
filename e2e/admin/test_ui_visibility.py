@@ -33,6 +33,7 @@ from utils.chat_ui import chat_input, conversation, open_add_context, open_input
 from utils.setting_rows import setting_button
 from utils.sidebar_chats import chat_menu, chat_row
 from utils.user_menu import open_settings
+from utils.user_settings import INTERFACE_SETTINGS_PATH, interface_settings, open_interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -168,13 +169,13 @@ def test_hiding_every_add_context_entry_takes_the_entry_from_users(
 
 
 def test_hiding_every_artifact_setting_takes_the_heading_from_users(page_for, make_user, hide):
-    page = page_for(make_user(), path="/?settings=interface")
-    interface = page.locator("#tab-interface")
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
+    interface = interface_settings(page)
     heading = interface.get_by_text("Artifacts", exact=True)
     expect(heading).to_be_visible()
 
     hide(*ARTIFACT_SETTINGS)
-    page.goto("/?settings=interface")
+    page.goto(INTERFACE_SETTINGS_PATH)
 
     expect(interface.get_by_role("switch", name="Widescreen Mode", exact=True)).to_be_visible()
     expect(
@@ -241,7 +242,6 @@ def test_a_hidden_setting_keeps_the_value_the_user_saved(page_for, make_user, hi
     own_label = conversation(page).locator(".user-message").get_by_text("You", exact=True)
     expect(own_label).to_be_visible()
 
-    page.goto("/?settings=interface")
-    interface = page.locator("#tab-interface")
+    interface = open_interface_settings(page)
     expect(interface.get_by_role("switch", name="Widescreen Mode", exact=True)).to_be_visible()
     expect(interface.get_by_role("switch", name="Chat Bubble UI", exact=True)).to_have_count(0)

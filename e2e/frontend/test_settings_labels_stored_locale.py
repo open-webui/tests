@@ -15,6 +15,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from utils.user_settings import PREFERENCES_TAB, PROFILE_TAB
+
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
@@ -40,8 +42,8 @@ def test_a_stored_language_without_a_bundle_still_shows_the_settings_labels(
 
     settings = open_settings(page)
 
-    expect(settings.get_by_role("tab", name="General", exact=True)).to_be_visible()
-    expect(settings.get_by_role("tab", name="Interface", exact=True)).to_be_visible()
+    expect(settings.get_by_role("tab", name=PREFERENCES_TAB, exact=True)).to_be_visible()
+    expect(settings.get_by_role("tab", name=PROFILE_TAB, exact=True)).to_be_visible()
     expect(settings.get_by_text("settings.personal.")).to_have_count(0)
 
 
@@ -52,7 +54,7 @@ def test_a_stored_english_language_shows_the_settings_labels(page_for, make_user
 
     settings = open_settings(page)
 
-    expect(settings.get_by_role("tab", name="General", exact=True)).to_be_visible()
+    expect(settings.get_by_role("tab", name=PREFERENCES_TAB, exact=True)).to_be_visible()
     expect(settings.get_by_text("settings.personal.")).to_have_count(0)
 
 
@@ -62,5 +64,5 @@ def test_a_stored_language_with_a_bundle_keeps_its_own_labels(page_for, make_use
 
     settings = open_settings(page, "Benutzermenü", "Einstellungen")
 
-    expect(settings.get_by_role("tab", name="Allgemein", exact=True)).to_be_visible()
+    expect(settings.get_by_role("tab", name="Präferenzen", exact=True)).to_be_visible()
     expect(settings.get_by_text("settings.personal.")).to_have_count(0)

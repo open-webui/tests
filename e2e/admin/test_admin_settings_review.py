@@ -4,12 +4,12 @@ Since 0.13.4 (f2a30994c, #34534) a settings page shows next to Save how many set
 what was loaded or last saved, and clicking that count or Save lists every changed setting with its
 old and new value to confirm, with passwords and API keys kept hidden. Cancelling saves nothing and
 keeps the edits on the page; confirming saves exactly the listed changes and the count goes away.
-Web Search walks it with Save, a number, a list and an API key; General walks it with the count,
-a switch turned back and a text field.
+Web Search walks it with Save, a number, a list and an API key; Features (part of General until
+dev 3572930d3) walks it with the count, a switch turned back and a text field.
 
 Discriminates: passes on dev f80a4f782 (5 of 5); in a frontend build of it whose Web Search page
 marks no field as sensitive the Web Search test fails (both keys show in plain text), and in one
-whose General page keeps the loaded values as the baseline after a save the General test fails
+whose General page keeps the loaded values as the baseline after a save the Features test fails
 (the count stays after saving).
 """
 
@@ -143,7 +143,7 @@ def test_web_search_lists_each_change_hides_the_key_and_saves_only_on_confirm(
     assert not differing, f"saving stored other values than the reviewed ones: {differing}"
 
 
-def test_general_counts_a_reverted_switch_out_and_saves_only_the_listed_change(
+def test_features_counts_a_reverted_switch_out_and_saves_only_the_listed_change(
     page_for, admin, make_user, preserve
 ):
     preserve("admin_config")
@@ -154,7 +154,7 @@ def test_general_counts_a_reverted_switch_out_and_saves_only_the_listed_change(
         )
     assert reset.status_code == 200, reset.text
     before = stored_admin_config(admin)
-    page = page_for(make_user(role="admin"), path="/admin/settings/general")
+    page = page_for(make_user(role="admin"), path="/admin/settings/features")
     settings = page.get_by_role("dialog")
     rating = settings.get_by_role("switch", name="Message Rating", exact=True)
     expect(rating).to_be_checked()

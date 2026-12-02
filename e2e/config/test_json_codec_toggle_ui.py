@@ -41,8 +41,10 @@ from harness.python_tools import python_tool
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import turn_on_tool
 from utils.chat_ui import conversation, expect_reply, send
+from utils.filter_menu import choose_filter
 from utils.notes_page import note_row
 from utils.user_menu import open_settings
+from utils.user_settings import PROFILE_TAB, profile_part
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -239,8 +241,7 @@ def test_a_preset_with_a_non_ascii_name_and_tag_is_listed_and_found_by_its_tag(
     expect(listing.get_by_text(tagged, exact=True)).to_be_visible()
     expect(listing.get_by_text(plain, exact=True)).to_be_visible()
 
-    listing.get_by_role("button", name="Tag", exact=True).click()
-    page.get_by_role("button", name=tag, exact=True).click()
+    choose_filter(listing, "Tags", tag)
     # the untagged preset leaving shows the filtered list has arrived
     expect(listing.get_by_text(plain, exact=True)).to_have_count(0)
     expect(
@@ -278,11 +279,12 @@ def test_long_non_ascii_user_variables_save_from_the_account_settings(page_for, 
     person = create_user(pair[codec])
     page = page_for(person)
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name=PROFILE_TAB).click()
     settings = page.get_by_role("dialog").first
+    variables = profile_part(page, "User Variables")
 
     for key in ("style_guide", "contract"):
-        settings.get_by_role("button", name="Add", exact=True).click()
+        variables.get_by_role("button", name="Add", exact=True).click()
         page.get_by_label("Variable key").fill(key)
         page.get_by_label("Variable value").fill(LONG_RUSSIAN)
         page.get_by_role("button", name="Done", exact=True).click()

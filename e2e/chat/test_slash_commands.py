@@ -48,6 +48,7 @@ from utils.chat_surface import (
 )
 from utils.chat_ui import chat_input, expect_reply, replies, send
 from utils.model_selector import model_search
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -200,7 +201,7 @@ def test_settings_in_the_menu_opens_the_settings(chat_for, make_user):
     menu = _command_menu(chat, "settings")
     menu.get_by_role("button", name=re.compile(r"^Settings")).click()
 
-    expect(chat.page.get_by_role("dialog").get_by_role("tab", name="General")).to_be_visible()
+    expect(chat.page.get_by_role("dialog").get_by_role("tab", name=PREFERENCES_TAB)).to_be_visible()
 
 
 def test_compare_text_in_the_menu_opens_the_compare_view(chat_for, make_user):

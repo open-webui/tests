@@ -1,19 +1,20 @@
-"""Journey: the settings dialog groups an admin's tabs under System, AI, Tools, Quality and Data.
+"""Journey: the settings dialog groups an admin's tabs under System, AI and Capabilities.
 
-An admin opens Settings from the chat and finds, in the tab list named Admin, the admin tabs in five
-named groups, in this order:
-System (General, Authentication, Interface), AI (Connections, Models, Sub-agents), Tools
-(Integrations, Documents, Web Search, Audio, Images & Videos, then Code Execution and Pipelines
-behind a Legacy row that opens on a click, since dev aae047766), Quality (Analytics, alone since
-dev 67863f310 removed Evaluations) and Data (Database). A person without the admin role gets no
-Admin section and none of its tabs. Since dev 7ed2cb56a (open-webui/open-webui#33064) the
-personal and the admin tabs sit apart, Personal and Admin. Since dev 5b7e1255c
-(open-webui/open-webui#35436) the Admin section is a group holding one tab list per heading, each
-named by its heading, and the legacy tabs a list of their own named by the Legacy row.
+An admin opens Settings from the chat and finds, in the tab list named Admin, the admin tabs in
+three named groups, in this order, since dev 3572930d3: System (General, Authentication,
+Features, Tasks, Interface, Analytics, Database), AI (Connections, Models, Sub-agents) and
+Capabilities (Integrations, Web Search, Documents, Images & Videos, Audio, then Code Execution and
+Pipelines behind a Legacy row that opens on a click, since dev aae047766). A person without the
+admin role gets no Admin section and none of its tabs. Since dev 7ed2cb56a
+(open-webui/open-webui#33064) the personal and the admin tabs sit apart, Personal and Admin. Since
+dev 5b7e1255c (open-webui/open-webui#35436) the Admin section is a group holding one tab list per
+heading, each named by its heading, and the legacy tabs a list of their own named by the Legacy
+row.
 
 Discriminates: in a frontend build with the group map back to the earlier grouping (Interface,
 Audio and Images under an Experience heading, Integrations and Documents among the system tabs),
-the admin test goes red on the headings and their order.
+the admin test goes red on the headings and their order. Retargeted for 3572930d3 and passes on
+dev 149d7289d.
 """
 
 from __future__ import annotations
@@ -30,30 +31,36 @@ ADMIN_NAVIGATION = [
     "System",
     "General",
     "Authentication",
+    "Features",
+    "Tasks",
     "Interface",
+    "Analytics",
+    "Database",
     "AI",
     "Connections",
     "Models",
     "Sub-agents",
-    "Tools",
+    "Capabilities",
     "Integrations",
-    "Documents",
     "Web Search",
-    "Audio",
+    "Documents",
     "Images & Videos",
+    "Audio",
     "Legacy",
-    "Quality",
-    "Analytics",
-    "Data",
-    "Database",
 ]
 LEGACY_TABS = ["Code Execution", "Pipelines"]
 ADMIN_TAB_LISTS = {
-    "System": ["General", "Authentication", "Interface"],
+    "System": [
+        "General",
+        "Authentication",
+        "Features",
+        "Tasks",
+        "Interface",
+        "Analytics",
+        "Database",
+    ],
     "AI": ["Connections", "Models", "Sub-agents"],
-    "Tools": ["Integrations", "Documents", "Web Search", "Audio", "Images & Videos"],
-    "Quality": ["Analytics"],
-    "Data": ["Database"],
+    "Capabilities": ["Integrations", "Web Search", "Documents", "Images & Videos", "Audio"],
 }
 
 

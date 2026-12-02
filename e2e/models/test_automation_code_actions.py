@@ -6,7 +6,7 @@ edits and saves, a State row with what the code kept, and a Run history where a 
 no prompt reads Checked and opens what the code printed and returned, and a failed run reads
 Failed with its error. A run that returns `done` leaves the automation Paused, and one that
 returns `next_run_at` moves the time under Next run. Someone the automation is shared with for
-reading sees the code but cannot change it. Admin Settings > General holds the Automation Code
+reading sees the code but cannot change it. Admin Settings > Features holds the Automation Code
 Timeout (default 30 seconds); an empty field keeps the saved value.
 Since dev 96f291864 a nested value in the State row reads indented over several lines. Since dev
 52cda2507 the Run history has a Search runs box that finds runs by what they printed or failed
@@ -106,8 +106,8 @@ def run_now_in_place(page: Page, owner: Actor, automation_id: str, runs: int) ->
 
 
 def code_timeout(page_for, account: Actor) -> tuple[Page, Locator]:
-    """Admin Settings > General in a newly loaded page, and its Automation Code Timeout field."""
-    page = page_for(account, path="/admin/settings/general")
+    """Admin Settings > Features in a newly loaded page, and its Automation Code Timeout field."""
+    page = page_for(account, path="/admin/settings/features")
     return page, page.get_by_role("dialog").get_by_label("Automation Code Timeout")
 
 

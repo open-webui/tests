@@ -1,16 +1,16 @@
-"""Journey: what an admin saves in Admin Settings > General changes what every user gets.
+"""Journey: what an admin saves in Admin Settings > Features changes what every user gets.
 
 The Features switches there decide whether Notes and Calendar are in a user's menu, whether the
-sidebar has Channels and Folders and whether Settings has the Personalization tab of Memories;
-the two tests switch all five on and all five off at once and walk them on one page.
-Default Interface Settings sets the interface every account starts from, while an account's own
-choice still wins. Memory System Context switched off keeps a person's saved memories out of what
-the model is sent. A Response Watermark is appended to every reply a user copies. The Model
-Response Mode picked for channels decides whether a model mentioned there answers in a thread or in
-the channel itself. A Folder Max File Count refuses, in a folder's edit dialog, a folder given more
-files than it allows, with the limit named, while a folder within it saves its files. A Chat Read
-Limit (0.13.1, #33695) typed there is saved and shown again after a reload, and clearing it saves
-no limit.
+sidebar has Channels and Folders and whether Settings has the Personalization tab of Memories; the
+two tests switch all five on and all five off at once and walk them on one page. Default Interface
+Settings, in Admin Settings > Interface, sets the interface every account starts from, while an
+account's own choice still wins. Memory System Context switched off keeps a person's saved memories
+out of what the model is sent. A Response Watermark is appended to every reply a user copies. The
+Model Response Mode picked for channels decides whether a model mentioned there answers in a thread
+or in the channel itself. A Folder Max File Count refuses, in a folder's edit dialog, a folder given
+more files than it allows, with the limit named, while a folder within it saves its files. A Chat
+Read Limit (0.13.1, #33695) typed there is saved and shown again after a reload, and clearing it
+saves no limit.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose General form sends the stored
 settings back in place of the edited ones, every test but the "own setting" one fails; in a backend
@@ -20,6 +20,9 @@ folder refusal test fails. The folder tests were retargeted for 8d0ff76f2, whose
 dialog uploads files from its Knowledge picker: they pass on dev 76ad6f97c (3 of 3), and the
 refusal test fails in a build of it whose folder dialog skips the file count check. The Chat
 Read Limit test passes on dev e8c0ad85e and fails in a backend copy that never saves the limit.
+All were retargeted for 3572930d3, which splits General into General, Features and Interface.
+The Model Response Mode tests are red on dev 149d7289d, where every model reply in a channel fails
+(open-webui/open-webui#35543).
 """
 
 from __future__ import annotations
@@ -47,10 +50,18 @@ QUESTION = "Is the harbour light on?"
 ANSWER = "The harbour light is on."
 
 
-def open_general_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/general")
+def open_feature_settings(page: Page) -> Locator:
+    page.goto("/admin/settings/features")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Community Sharing")).to_be_visible()
+    return settings
+
+
+def open_interface_defaults(page: Page) -> Locator:
+    page.goto("/admin/settings/interface")
+    settings = page.get_by_role("dialog")
+    settings.get_by_role("button", name="Default Interface Settings").click()
+    expect(settings.get_by_text("settings configured")).to_be_visible()
     return settings
 
 
@@ -124,7 +135,7 @@ def expect_every_feature(page: Page, offered: bool) -> None:
 def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
     set_features(admin, **{setting: False for setting, _ in FEATURES.values()})
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=True)
     save(settings)
@@ -137,7 +148,7 @@ def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_us
 def test_every_feature_switched_off_is_withdrawn_from_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
     set_features(admin, **{setting: True for setting, _ in FEATURES.values()})
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=False)
     save(settings)
@@ -158,8 +169,7 @@ def chat_once(page: Page, upstream) -> None:
 
 
 def save_bubble_default(admin_page: Page, turn_on: bool) -> None:
-    settings = open_general_settings(admin_page)
-    settings.get_by_role("button", name="Default Interface Settings").click()
+    settings = open_interface_defaults(admin_page)
     set_switch(settings, "Chat Bubble UI", turn_on=turn_on)
     expect(settings.get_by_text("1 settings configured")).to_be_visible()
     save(settings)
@@ -199,7 +209,7 @@ def test_a_response_watermark_is_appended_to_a_copied_reply(
 ):
     preserve("admin_config")
     watermark = "Checked by the harbour office."
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     settings.get_by_placeholder("Enter a watermark for the response. Leave empty for none.").fill(
         watermark
     )
@@ -225,7 +235,7 @@ def test_the_model_response_mode_decides_where_a_model_answers_in_a_channel(
     preserve("admin_config")
     with admin.client() as client:
         enable_channels(client, reply_mode=other)
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     settings.get_by_role("combobox", name="Model Response Mode").select_option(label=mode)
     save(settings)
     question = "How far is it to the island?"
@@ -254,7 +264,7 @@ def test_memory_system_context_switched_off_keeps_memories_out_of_the_chat(
     sent = next(filter(reply.answering(QUESTION), upstream.chat_requests()))
     assert memory in json.dumps(sent["messages"])
 
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     set_switch(settings, "Memory System Context", turn_on=False)
     save(settings)
     upstream.reset()
@@ -296,7 +306,7 @@ def edit_folder_with_files(page: Page, folder_name: str, *names: str) -> Locator
 
 
 def save_folder_max_file_count(admin_page: Page, count: str) -> None:
-    settings = open_general_settings(admin_page)
+    settings = open_feature_settings(admin_page)
     set_switch(settings, "Folders", turn_on=True)
     settings.get_by_text("Folder Max File Count", exact=True).locator(
         "xpath=following-sibling::div//input"
@@ -352,7 +362,7 @@ def test_a_folder_within_the_max_file_count_saves_its_files(page_for, admin, mak
 def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, admin, preserve):
     preserve("admin_config")
     set_features(admin, VIEW_CHAT_MAX_CHARS=None)
-    settings = open_general_settings(page_for(admin))
+    settings = open_feature_settings(page_for(admin))
     limit = settings.get_by_label("Chat Read Limit")
     expect(limit).to_have_value("")
     limit.fill("4000")
@@ -360,7 +370,7 @@ def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, ad
     with admin.client() as client:
         assert client.get(ADMIN_CONFIG).json()["VIEW_CHAT_MAX_CHARS"] == 4000
 
-    reopened = open_general_settings(page_for(admin))
+    reopened = open_feature_settings(page_for(admin))
     limit = reopened.get_by_label("Chat Read Limit")
     expect(limit).to_have_value("4000")
     limit.fill("")

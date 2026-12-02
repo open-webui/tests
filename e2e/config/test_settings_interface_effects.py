@@ -60,6 +60,7 @@ from utils.chat_ui import (
     send,
 )
 from utils.clipboard import on_clipboard, read_text, write_text
+from utils.user_settings import open_interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -68,8 +69,7 @@ TITLE_TASK = "Generate a concise title"
 
 
 def interface_switch(page: Page, name: str) -> Locator:
-    page.goto("/?settings=interface")
-    switch = page.locator("#tab-interface").get_by_role("switch", name=name, exact=True)
+    switch = open_interface_settings(page).get_by_role("switch", name=name, exact=True)
     expect(switch).to_be_visible()
     return switch
 
@@ -619,8 +619,7 @@ def test_landing_page_mode_chat_shows_the_conversation_pane_on_a_new_chat(page_f
     expect(chat_input(page)).to_be_visible()
     expect(page.locator("#messages-container")).to_have_count(0)
 
-    page.goto("/?settings=interface")
-    mode = page.locator("#tab-interface").get_by_role("button", name="Landing Page Mode")
+    mode = open_interface_settings(page).get_by_role("button", name="Landing Page Mode")
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         mode.click()
     expect(mode).to_contain_text("Chat")

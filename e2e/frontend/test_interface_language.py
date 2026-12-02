@@ -67,7 +67,7 @@ def test_the_sidebar_input_and_settings_turn_german_without_a_reload(page_for, m
     pick_language(page, "de-DE")
 
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("tab", name="Benutzeroberfläche", exact=True)).to_be_visible()
+    expect(settings.get_by_role("tab", name="Präferenzen", exact=True)).to_be_visible()
     close_settings(page)
     expect(sidebar(page, "Chatverlauf").get_by_role("link", name="Neuer Chat")).to_be_visible()
     expect(sidebar(page, "Chatverlauf").get_by_label("Suchen", exact=True)).to_be_visible()

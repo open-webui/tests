@@ -166,6 +166,7 @@ from utils.git_panel import expand_git_panel
 from utils.phone import PHONE
 from utils.sidebar_chats import chat_row
 from utils.tooltips import tooltip_button
+from utils.user_settings import PREFERENCES_TAB
 from utils.user_terminals import listed_terminal
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -684,7 +685,7 @@ def test_workspace_shortcuts_do_nothing_while_a_menu_or_a_dialog_is_open(termina
 
     page.keyboard.press("Control+Period")
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("tab", name="General")).to_be_visible()
+    expect(settings.get_by_role("tab", name=PREFERENCES_TAB)).to_be_visible()
     page.keyboard.press("Control+Alt+N")
     page.keyboard.press("Control+W")
     page.keyboard.press("Escape")

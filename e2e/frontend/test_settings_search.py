@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from utils.chat_ui import chat_input
+from utils.user_settings import PREFERENCES_TAB, PROFILE_TAB, interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -43,9 +44,9 @@ def test_a_setting_narrows_the_tabs_and_enter_opens_its_tab(page_for, make_user)
     search(dialog, "widescreen")
 
     expect(dialog.get_by_role("tab")).to_have_count(1)
-    expect(dialog.get_by_role("tab")).to_have_text("Interface")
+    expect(dialog.get_by_role("tab")).to_have_text(PREFERENCES_TAB)
     dialog.get_by_role("textbox", name="Search").press("Enter")
-    expect(dialog.locator("#tab-interface").get_by_text("Widescreen Mode")).to_be_visible()
+    expect(interface_settings(dialog.page).get_by_text("Widescreen Mode")).to_be_visible()
 
     dialog.get_by_role("textbox", name="Search").press("Escape")
     expect(dialog.get_by_role("textbox", name="Search")).to_have_value("")
@@ -69,7 +70,7 @@ def test_the_system_prompt_is_not_found_without_the_permission(
 ):
     dialog = open_settings(page_for(make_user()))
     search(dialog, "System Prompt")
-    expect(dialog.get_by_role("tab")).to_have_text(["General"])
+    expect(dialog.get_by_role("tab")).to_have_text([PROFILE_TAB])
 
     preserve("permissions")
     with admin.client() as client:

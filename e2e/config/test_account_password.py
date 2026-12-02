@@ -25,6 +25,7 @@ from harness.actors import Actor
 from utils.chat_ui import chat_input
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
+from utils.user_settings import PROFILE_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -35,7 +36,7 @@ INVALID_CREDENTIALS = "The email or password provided is incorrect."
 def _password_form(page: Page) -> Locator:
     expect(chat_input(page)).to_be_visible()
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name=PROFILE_TAB).click()
     form = page.locator("form").filter(has_text="Change Password")
     setting_button(form, "Change Password").click()
     return form

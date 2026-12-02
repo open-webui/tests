@@ -31,10 +31,10 @@ NO_USAGE = "No usage data found"
 SETTINGS_OPEN_TIMEOUT_MS = slow_machine.scaled(5_000)
 
 
-def settings_tab(page: Page, tab_id: str, heading: str) -> Locator:
+def settings_tab(page: Page, tab_id: str, tab_name: str) -> Locator:
     page.goto(f"/?settings={tab_id}")
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("heading", name=heading, exact=True)).to_be_visible(
+    expect(settings.get_by_role("tab", name=tab_name, exact=True, selected=True)).to_be_visible(
         timeout=SETTINGS_OPEN_TIMEOUT_MS
     )
     return settings

@@ -48,6 +48,7 @@ from utils.chat_surface import EVERYWHERE, ChatSurface
 from utils.chat_ui import chat_input, start_from_link
 from utils.model_editor import open_chat_on, open_editor, save, sent_request
 from utils.user_menu import open_settings
+from utils.user_settings import PROFILE_TAB, profile_part
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -162,12 +163,12 @@ def test_the_groups_of_the_person_chatting_fill_the_system_prompt(
 
 
 def save_user_variable(page: Page, key: str, value: str) -> None:
-    """Add a user variable under Settings > Account and save the tab."""
+    """Add a user variable under Settings > Profile > Advanced and save the tab."""
     expect(chat_input(page)).to_be_visible()
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name=PROFILE_TAB).click()
     settings = page.get_by_role("dialog").first
-    settings.get_by_role("button", name="Add", exact=True).click()
+    profile_part(page, "User Variables").get_by_role("button", name="Add", exact=True).click()
     page.get_by_label("Variable key").fill(key)
     page.get_by_label("Variable value").fill(value)
     page.get_by_role("button", name="Done", exact=True).click()

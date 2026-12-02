@@ -55,6 +55,7 @@ from utils.chat_ui import (
     stop_button,
 )
 from utils.clipboard import wait_for_text
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -201,7 +202,7 @@ def test_ctrl_shift_m_opens_the_model_selector(answered):
 
 def test_ctrl_period_opens_the_settings(answered):
     answered.keyboard.press("Control+.")
-    expect(answered.get_by_role("dialog").get_by_role("tab", name="General")).to_be_visible()
+    expect(answered.get_by_role("dialog").get_by_role("tab", name=PREFERENCES_TAB)).to_be_visible()
 
 
 def test_ctrl_slash_opens_the_shortcut_list(answered):

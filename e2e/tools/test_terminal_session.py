@@ -53,6 +53,7 @@ from utils.terminal_connections import (
 )
 from utils.tooltips import tooltip_button
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB, interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -145,16 +146,16 @@ def test_a_saved_show_files_choice_is_gone_from_settings_and_a_terminal_still_ge
     expect(page.get_by_role("main").get_by_role("button", name=NAME, exact=True)).to_be_visible()
 
     open_settings(page)
-    page.get_by_role("tab", name="Interface").click()
-    interface = page.locator("#tab-interface")
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
+    interface = interface_settings(page)
     expect(interface.get_by_role("button", name="Machine File Display")).to_be_visible()
     expect(interface.get_by_role("switch", name=REMOVED_SETTING)).to_have_count(0)
 
 
 def _interface_settings(page: Page) -> Locator:
     open_settings(page)
-    page.get_by_role("tab", name="Interface").click()
-    interface = page.locator("#tab-interface")
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
+    interface = interface_settings(page)
     expect(interface.get_by_role("switch").first).to_be_visible()
     return interface
 

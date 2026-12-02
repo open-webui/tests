@@ -9,7 +9,7 @@ approval marks its chat in the sidebar and still waits, with Allow on screen, af
 opened again. With the admin's Auto permissions on (0.13.1), Auto is the default and only a call
 the review finds risky stops for Allow or Deny: with the default engine (since e8c0ad85e) the chat
 model marks each call itself, with the Decisions engine a reviewer model rates it. In Admin
-Settings > Interface, Auto permissions shows an Engine choice set to Default, and picking Decisions
+Settings > Features, Auto permissions shows an Engine choice set to Default, and picking Decisions
 API shows its address, model and threshold, saved with the approval policy and shown again after
 a reload. A side chat asks before a tool call the same way its chat does.
 
@@ -383,7 +383,7 @@ def test_auto_with_the_chat_models_review_runs_a_call_it_marks_safe_and_asks_for
 def test_an_admin_picks_the_auto_review_engine_and_its_settings_are_kept(
     tool_approval_on, page_for, admin, listener
 ):
-    page = page_for(admin, path="/admin/settings/interface")
+    page = page_for(admin, path="/admin/settings/features")
     settings = page.get_by_role("dialog")
     auto = settings.get_by_role("switch", name="Auto permissions")
     expect(auto).not_to_be_checked()
@@ -413,7 +413,7 @@ def test_an_admin_picks_the_auto_review_engine_and_its_settings_are_kept(
         "TOOL_PERMISSIONS_AUTO_DECISIONS_THRESHOLD": 0.4,
         "TOOL_PERMISSIONS_AUTO_PROMPT": "Ask before anything that leaves the harbour.",
     }
-    reopened = page_for(admin, path="/admin/settings/interface").get_by_role("dialog")
+    reopened = page_for(admin, path="/admin/settings/features").get_by_role("dialog")
     expect(reopened.get_by_label("Engine", exact=True)).to_have_value("decisions")
     expect(reopened.get_by_label("Approval threshold")).to_have_value("0.4")
 

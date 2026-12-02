@@ -3,7 +3,8 @@
 The Verify Connection button in the admin's connection dialog asks the provider for its models
 through the server and says what came back: an OpenAI-compatible provider refusing the key has
 its own reason shown. With Cache Base Model List on, a model the provider adds stays out of
-everyone's selector until the admin presses Refresh next to the switch.
+everyone's selector until the admin presses Refresh next to the switch, which sits under
+Admin Settings > Models > Advanced since dev 9efb093fe (in Connections before).
 
 Discriminates: passes on the dev ebc6add67 build; in a backend copy, the verify passing on an
 OpenAI-compatible refusal as a bare error turns the refusal test red, and the model list ignoring
@@ -72,8 +73,11 @@ def test_the_refresh_button_brings_a_new_provider_model_into_a_cached_list(
     prefix = f"cache{uuid.uuid4().hex[:6]}"
     with admin.client() as client:
         attach(client, listener, "early", prefix_id=prefix)
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_admin_connections(admin_page)
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/models")
+    settings = admin_page.get_by_role("dialog")
+    advanced = settings.get_by_role("button", name="Advanced", exact=True)
+    advanced.click()
+    expect(advanced).to_have_attribute("aria-expanded", "true")
     cache_switch = settings.get_by_role("switch", name="Cache Base Model List")
     expect(cache_switch).not_to_be_checked()
     with admin_page.expect_response(lambda response: "/configs/connections" in response.url):

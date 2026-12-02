@@ -1,4 +1,4 @@
-"""Journey: the generation tasks an admin sets in Admin Settings > Interface shape the next chat.
+"""Journey: the generation tasks an admin sets in Admin Settings > Tasks shape the next chat.
 
 A model picked as the External Task Model is the one that writes the title, its own system prompt
 included, and the Task Model Parameters reach that title request while the chat itself keeps its
@@ -12,17 +12,22 @@ person who turns Prompt Autocompletion on in their own settings see the model's 
 what they type, and Tab takes it into the message. Retrieval Query Generation switched on asks the
 model, with the admin's Query Generation Prompt, what to search a file attached to the chat for:
 the status under the reply shows its queries and they are what the file is searched with; switched
-off, the file is searched with the question as typed and no queries show. Context Compaction
-switched on, with a low token threshold and a prompt of the admin's own, summarises a long chat on
-its next turn with that prompt, tells the person the context was compacted and sends the model the
-summary in place of the older turns; switched off, the whole chat is sent. Tool Permissions
-switched on offers Ask for approval in the chat input menu, switched off takes it away. Web Search
+off, the file is searched with the question as typed and no queries show. In Admin Settings >
+Features, Context Compaction switched on, with a low token threshold and a prompt of the admin's
+own, summarises a long chat on its next turn with that prompt, tells the person the context was
+compacted and sends the model the summary in place of the older turns; switched off, the whole
+chat is sent. Tool Permissions switched on there offers Ask for approval in the chat input menu,
+switched off takes it away. Web Search
 Query Generation and the image and tool calling prompts only act under legacy function calling,
 which this suite leaves out.
 
+Since dev 3572930d3 these settings sit in the Tasks and Features tabs, no longer in Interface,
+and the user's own Interface settings are part of General.
+
 Discriminates: passes on dev ebc6add67; in a frontend build whose Interface form sends the stored
 task settings back in place of the edited ones, every generation test fails, and in one whose
-form sends the stored chat settings back, the compaction and tool permission tests fail. In a
+form sends the stored chat settings back, the compaction and tool permission tests fail. The
+tests were retargeted for 3572930d3 and pass on dev 149d7289d. In a
 backend copy, with the task parameters left out of task requests the parameters test fails, with
 the generated queries thrown away the switched on retrieval test fails (no queries show), with the
 retrieval switch ignored the switched off one fails (the model's queries show) and with the
@@ -44,8 +49,9 @@ from harness.chat_history import seed_chat
 from utils.admin_settings import save
 from utils.cached_chat import attach
 from utils.chat_ui import chat_input, conversation, expect_reply, open_input_menu, send
-from utils.setting_rows import setting_button
+from utils.model_params import set_number
 from utils.tag_picker import open_tag_picker, tag_entry
+from utils.user_settings import INTERFACE_SETTINGS_PATH, interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -71,12 +77,20 @@ def tasks_restored(preserve):
     preserve("tasks", CHAT_CONFIG)
 
 
-def open_interface_settings(page_for, admin: Actor) -> Locator:
+def open_admin_settings(page_for, admin: Actor, tab: str, ready_switch: str) -> Locator:
     # opened directly, so the cold load is waited out before the form's own wait starts
-    page = page_for(admin, path="/admin/settings/interface")
+    page = page_for(admin, path=f"/admin/settings/{tab}")
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("switch", name="Title Generation")).to_be_visible()
+    expect(settings.get_by_role("switch", name=ready_switch)).to_be_visible()
     return settings
+
+
+def open_task_settings(page_for, admin: Actor) -> Locator:
+    return open_admin_settings(page_for, admin, "tasks", "Title Generation")
+
+
+def open_feature_settings(page_for, admin: Actor) -> Locator:
+    return open_admin_settings(page_for, admin, "features", "Context Compaction")
 
 
 def set_switch(settings: Locator, name: str, turn_on: bool) -> None:
@@ -111,7 +125,7 @@ def requests_with(upstream, marker: str) -> list[dict]:
 def test_a_switched_on_title_generation_titles_the_chat_with_the_admins_prompt(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Title Generation", turn_on=True)
     prompt_field(settings, "Title Generation Prompt").fill(TITLE_PROMPT)
     save(settings)
@@ -134,7 +148,7 @@ def test_a_switched_off_title_generation_keeps_the_question_as_the_title(
 ):
     with admin.client() as client:
         set_title_generation(client, turn_on=True)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Title Generation", turn_on=False)
     save(settings)
     page = page_for(make_user())
@@ -153,7 +167,7 @@ def test_a_switched_off_title_generation_keeps_the_question_as_the_title(
 def test_a_switched_on_follow_up_generation_offers_questions_that_ask_when_pressed(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Follow Up Generation", turn_on=True)
     prompt_field(settings, "Follow Up Generation Prompt").fill(FOLLOW_UP_PROMPT)
     save(settings)
@@ -176,11 +190,11 @@ def test_a_switched_on_follow_up_generation_offers_questions_that_ask_when_press
 def test_a_switched_on_autocomplete_suggests_a_continuation_that_tab_accepts(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Autocomplete Generation", turn_on=True)
     save(settings)
-    page = page_for(make_user(), path="/?settings=interface")
-    personal = page.locator("#tab-interface").get_by_role("switch", name="Prompt Autocompletion")
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
+    personal = interface_settings(page).get_by_role("switch", name="Prompt Autocompletion")
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         personal.click()
     upstream.queue(
@@ -205,7 +219,7 @@ def test_a_switched_on_autocomplete_suggests_a_continuation_that_tab_accepts(
 def test_a_switched_on_tags_generation_files_the_chat_under_the_models_tags(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Tags Generation", turn_on=True)
     prompt_field(settings, "Tags Generation Prompt").fill(TAGS_PROMPT)
     save(settings)
@@ -253,7 +267,7 @@ def test_the_external_task_model_writes_the_title(
 ):
     with admin.client() as client:
         set_title_generation(client, turn_on=True)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     task_model = settings.get_by_text("External Task Model", exact=True)
     task_model.locator("xpath=following-sibling::div//select").select_option(label=scribe["name"])
     save(settings)
@@ -278,10 +292,9 @@ def test_task_model_parameters_reach_the_title_request_and_not_the_chat(
 ):
     with admin.client() as client:
         set_title_generation(client, turn_on=True)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     settings.get_by_role("button", name="Task Model Parameters").click()
-    setting_button(settings, "Temperature").click()
-    settings.get_by_role("spinbutton", name="Temperature").fill("0.15")
+    set_number(settings, "Temperature", "0.15")
     save(settings)
     page = page_for(make_user())
     upstream.queue(
@@ -315,7 +328,7 @@ def ask_about_the_upload(page: Page) -> None:
 def test_a_switched_on_retrieval_query_generation_searches_the_upload_with_the_models_queries(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Retrieval Query Generation", turn_on=True)
     prompt_field(settings, "Query Generation Prompt").fill(
         f"{QUERY_MARKER}: {{{{MESSAGES:END:2}}}}"
@@ -345,7 +358,7 @@ def test_a_switched_off_retrieval_query_generation_searches_the_upload_with_the_
             "/api/v1/tasks/config/update",
             json={**current, "ENABLE_RETRIEVAL_QUERY_GENERATION": True},
         ).raise_for_status()
-    settings = open_interface_settings(page_for, admin)
+    settings = open_task_settings(page_for, admin)
     set_switch(settings, "Retrieval Query Generation", turn_on=False)
     save(settings)
     page = page_for(make_user())
@@ -402,7 +415,7 @@ def streamed_requests(upstream) -> list[dict]:
 def test_a_switched_on_context_compaction_summarises_a_long_chat_with_the_admins_prompt(
     page_for, admin, make_user, upstream, tasks_restored
 ):
-    settings = open_interface_settings(page_for, admin)
+    settings = open_feature_settings(page_for, admin)
     set_switch(settings, "Context Compaction", turn_on=True)
     number_field(settings, "Token Threshold").fill("50")
     number_field(settings, "Token Cap").fill("50")
@@ -432,7 +445,7 @@ def test_a_switched_off_context_compaction_sends_the_whole_long_chat(
 ):
     with admin.client() as client:
         set_compaction(client, turn_on=True)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_feature_settings(page_for, admin)
     set_switch(settings, "Context Compaction", turn_on=False)
     save(settings)
     page = open_long_chat(page_for, make_user())
@@ -458,7 +471,7 @@ def test_switching_tool_permissions_on_offers_approval_in_the_chat_input_menu(
     page_for, admin, make_user, tasks_restored
 ):
     expect(tool_permissions_offered(page_for, make_user())).to_have_count(0)
-    settings = open_interface_settings(page_for, admin)
+    settings = open_feature_settings(page_for, admin)
     set_switch(settings, "Tool Permissions", turn_on=True)
     save(settings)
 
@@ -477,7 +490,7 @@ def test_switching_tool_permissions_off_takes_approval_out_of_the_chat_input_men
             CHAT_CONFIG[1], json={**current, "ENABLE_TOOL_PERMISSIONS": True}
         ).raise_for_status()
     expect(tool_permissions_offered(page_for, make_user())).to_be_visible()
-    settings = open_interface_settings(page_for, admin)
+    settings = open_feature_settings(page_for, admin)
     set_switch(settings, "Tool Permissions", turn_on=False)
     save(settings)
 

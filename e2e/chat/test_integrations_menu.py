@@ -59,6 +59,7 @@ from utils.chat_ui import (
     start_from_link,
 )
 from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -314,7 +315,7 @@ def test_picks_show_beside_the_plus_button_once_show_input_selections_is_on(chat
 
     open_settings(page)
     settings = page.get_by_role("dialog")
-    settings.get_by_label("Personal").get_by_role("tab", name="Interface", exact=True).click()
+    settings.get_by_label("Personal").get_by_role("tab", name=PREFERENCES_TAB, exact=True).click()
     switch = settings.get_by_role("switch", name="Show Input Selections")
     expect(switch).to_have_attribute("aria-checked", "false")
     switch.click()

@@ -7,9 +7,9 @@ connection switched off in its row, or deleted from its settings, takes its mode
 selector; a new key saved in its settings is the one the provider gets on the next chat. Once a
 connection is verified, the allowlist's model field suggests the models the provider served that
 are not yet on the list, and Enter in that field does not save the dialog. An Ollama
-connection added the same way lists its models under its prefix. The OpenAI API switch at the top
-takes every OpenAI-compatible model out of a user's selector and brings them back. Every provider
-is a local stand-in, and every test puts the connection settings back afterwards.
+connection added the same way lists its models under its prefix. The OpenAI-Compatible switch at the
+top takes every OpenAI-compatible model out of a user's selector and brings them back. Every
+provider is a local stand-in, and every test puts the connection settings back afterwards.
 
 Twin of integration/models/test_admin_connection_settings.py.
 
@@ -44,6 +44,8 @@ from utils.admin_connections import (
     connection_row,
     is_ollama_save,
     is_openai_save,
+    ollama_row,
+    ollama_switch,
     open_admin_connections,
 )
 from utils.chat_ui import chat_input, expect_reply, send
@@ -236,9 +238,8 @@ def test_an_added_ollama_connection_lists_its_models_under_the_prefix(
     settings = open_admin_connections(page)
 
     with page.expect_response(is_ollama_save):
-        settings.get_by_role("switch", name="Ollama API").click()
-    ollama_section = settings.get_by_text("Manage Ollama API Connections").locator("xpath=..")
-    tooltip_button(ollama_section, "Add Connection").click()
+        ollama_switch(settings).click()
+    tooltip_button(ollama_row(settings), "Add Connection").click()
     form = connection_dialog(page, "Add Connection")
     form.get_by_label("URL", exact=True).fill(listener.base_url)
     form.get_by_role("button", name="Verify Connection").click()
@@ -321,7 +322,7 @@ def test_the_openai_api_switch_takes_every_openai_model_away_and_back(
     preserve(OPENAI_CONFIG)
     admin_page = page_for(make_user(role="admin"))
     settings = open_admin_connections(admin_page)
-    switch = settings.get_by_role("switch", name="OpenAI API")
+    switch = settings.get_by_role("switch", name="OpenAI-Compatible")
     expect(switch).to_be_checked()
     with admin_page.expect_response(is_openai_save):
         switch.click()
@@ -333,7 +334,7 @@ def test_the_openai_api_switch_takes_every_openai_model_away_and_back(
 
     settings = open_admin_connections(admin_page)
     with admin_page.expect_response(is_openai_save):
-        settings.get_by_role("switch", name="OpenAI API").click()
+        settings.get_by_role("switch", name="OpenAI-Compatible").click()
     page.reload()
     expect(chat_input(page)).to_be_visible()
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
