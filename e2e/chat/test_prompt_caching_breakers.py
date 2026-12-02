@@ -302,7 +302,10 @@ def test_citations_on_only_append(model_with, chat_for, make_user, upstream):
 def add_memory_in_settings(page: Page, text: str) -> None:
     page.goto("/?settings=personalization")
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("heading", name="Personalization")).to_be_visible()
+    expect(settings.get_by_role("tab", name="Personalization")).to_have_attribute(
+        "aria-selected", "true"
+    )
+    expect(settings.get_by_role("heading", name="Memory")).to_be_visible()
     settings.get_by_role("button", name="Actions").first.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Add Memory").click()
     adding = page.get_by_role("dialog").filter(has_text="Add Memory")
