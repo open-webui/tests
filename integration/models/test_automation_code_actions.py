@@ -14,6 +14,11 @@ The run history, which the page's Run history tab searches and filters since dev
 a `query` matched without regard to case against what a run printed and its error, as plain text,
 and a `status` of `success` or `error`; both combine and page with `skip`, `limit` and `direction`.
 
+AUTOMATION_MAX_CONCURRENT (0.13.5) caps how many runs execute at once: a run past the limit
+waits for a free slot and then runs, a value of 0 or less is refused, and with no limit runs do
+not wait. The docs say a changed value takes effect after a restart, so the limit is set on an
+instance of its own.
+
 These tests drive all of it over the API as the owner, a person it is shared with and an admin
 would, with the scripted provider as the model. The browser twin is
 e2e/models/test_automation_code_actions.py.
@@ -33,12 +38,17 @@ it red as well (the error text is not found, and `%` matches every run).
 
 `test_the_calendar_shows_a_moved_next_run` is red on dev affe67b7d: the Calendar's scheduled tasks
 only list a schedule's own times, so a run the code moved never shows (open-webui#35377).
+
+The concurrent run tests pass on dev 0540fd80d; in a backend copy, running every automation
+without the limit turned the waiting test red (the second run reached the model at once), and
+dropping the `gt=0` bound on the admin config field turned the admin limits test red (0 saved).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import threading
 import time
 import uuid
 
@@ -46,7 +56,7 @@ import httpx
 import pytest
 
 from harness import upstream as reply
-from harness.actors import Actor
+from harness.actors import Actor, admin_of, create_user
 from harness.automations import FUTURE_DAILY, code_action, create, form, schedule
 from harness.channel_quotes import enable_channels
 from harness.chat import ask
@@ -724,6 +734,13 @@ def test_the_admin_limits_apply_to_code_automations(automations_for_users, admin
         config = client.get("/api/v1/auths/admin/config").json()
         limited = {**config, "AUTOMATION_MAX_COUNT": 1, "AUTOMATION_MIN_INTERVAL": 3600}
         client.post("/api/v1/auths/admin/config", json=limited).raise_for_status()
+        refused_limits = {
+            value: client.post(
+                "/api/v1/auths/admin/config", json={**limited, "AUTOMATION_MAX_CONCURRENT": value}
+            ).status_code
+            for value in (0, -1)
+        }
+        kept_limit = client.get("/api/v1/auths/admin/config").json()["AUTOMATION_MAX_CONCURRENT"]
     user = make_user()
     with user.client() as client:
         too_often = client.post(
@@ -750,6 +767,90 @@ def test_the_admin_limits_apply_to_code_automations(automations_for_users, admin
     assert stored["next_run_at"] >= _ns(before + dt.timedelta(seconds=3600)) - MINUTE_NS, (
         "the code moved the next run closer than the minimum interval"
     )
+    for value, status in refused_limits.items():
+        assert 400 <= status < 500, f"a concurrent run limit of {value} was saved: HTTP {status}"
+    assert kept_limit == config["AUTOMATION_MAX_CONCURRENT"], (
+        f"a refused concurrent run limit changed the saved one to {kept_limit!r}"
+    )
+
+
+def _run_two_while_the_first_is_held(owner: Actor, upstream) -> tuple[bool, dict, dict]:
+    """Start two runs whose replies the model holds for the first; returns whether the second
+    reached the model while the first still held its reply, and both recorded runs."""
+    tag = uuid.uuid4().hex[:6]
+    first_prompt, second_prompt = f"first {tag}", f"second {tag}"
+    release = threading.Event()
+    upstream.queue(
+        reply.text(f"first done {tag}", hold=release, match=reply.answering(first_prompt)),
+        reply.text(f"second done {tag}", match=reply.answering(second_prompt)),
+    )
+
+    def asked(prompt: str) -> bool:
+        return any(reply.answering(prompt)(request) for request in upstream.chat_requests())
+
+    try:
+        with owner.client() as client:
+            first = _create(client, f'return {{"prompt": "{first_prompt}"}}')
+            second = _create(client, f'return {{"prompt": "{second_prompt}"}}')
+            started = client.post(f"/api/v1/automations/{first['id']}/run")
+            assert started.status_code == 200, started.text
+            deadline = time.monotonic() + RUN_WAIT
+            while not asked(first_prompt) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert asked(first_prompt), "the first run never asked the model"
+            started = client.post(f"/api/v1/automations/{second['id']}/run")
+            assert started.status_code == 200, started.text
+            deadline = time.monotonic() + 3
+            # a run past the limit must not start in this time; a free run starts well within it
+            while not asked(second_prompt) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            second_ran_alongside = asked(second_prompt)
+            release.set()
+            first_run = _wait_for_runs(client, first["id"], 1)[0]
+            second_run = _wait_for_runs(client, second["id"], 1)[0]
+            second_chat = client.get(f"/api/v1/chats/{second_run['chat_id']}")
+        assert second_chat.status_code == 200, f"the second run names no chat: {second_run}"
+        answers = [
+            message["content"]
+            for message in second_chat.json()["chat"]["history"]["messages"].values()
+            if message["role"] == "assistant"
+        ]
+        assert answers == [f"second done {tag}"], f"the second run's chat holds {answers}"
+    finally:
+        release.set()
+    return second_ran_alongside, first_run, second_run
+
+
+@pytest.mark.slow
+def test_a_run_past_the_concurrent_limit_waits_for_a_free_slot(instance_with):
+    limited = instance_with({"AUTOMATION_MAX_CONCURRENT": "1"})
+    owner = create_user(limited, role="admin")
+    with admin_of(limited).client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+    assert config["AUTOMATION_MAX_CONCURRENT"] == 1, config["AUTOMATION_MAX_CONCURRENT"]
+    try:
+        second_ran_alongside, first_run, second_run = _run_two_while_the_first_is_held(
+            owner, limited.upstream
+        )
+    finally:
+        _delete_all(owner)
+
+    assert not second_ran_alongside, "a second run started while the only run slot was taken"
+    assert first_run["status"] == "success", first_run
+    assert second_run["status"] == "success", f"the waiting run did not run once free: {second_run}"
+
+
+def test_without_a_concurrent_limit_runs_do_not_wait(owner, admin, preserve, upstream):
+    preserve("admin_config")
+    with admin.client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+        unlimited = {**config, "AUTOMATION_MAX_CONCURRENT": None}
+        client.post("/api/v1/auths/admin/config", json=unlimited).raise_for_status()
+    second_ran_alongside, first_run, second_run = _run_two_while_the_first_is_held(owner, upstream)
+
+    assert second_ran_alongside, "a second run waited for the first with no limit set"
+    assert first_run["status"] == "success", first_run
+    assert second_run["status"] == "success", second_run
 
 
 def _share(owner: Actor, automation_id: str, reader: Actor, writer: Actor) -> None:

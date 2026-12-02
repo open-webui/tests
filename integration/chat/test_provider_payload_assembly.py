@@ -1,6 +1,6 @@
 """What Open WebUI sends the model provider, read off the provider's own request log.
 
-Nine 0.11.1 fixes land on the request body that reaches the provider:
+Nine 0.11.1 fixes and later ones land on the request body that reaches the provider:
 
 * #28292 (`ff74bfa6a1`, `d22bb6703f`): memory context rendered rows in arrival order, so the
   system prompt changed between turns and prefix caching missed. Sections are now sorted.
@@ -40,6 +40,9 @@ Nine 0.11.1 fixes land on the request body that reaches the provider:
   proxies insert placeholder text; with #34264 those turns carry no text. Memories still go out
   only with Memory on in the chat and the memories permission, also when a tool of the user's own
   is named recall_memories.
+* 0.13.5: a connection whose provider type is vLLM or OpenRouter gets a replayed reply's reasoning
+  back as `reasoning` on later turns (docs: reasoning-models, Provider Compatibility); with no
+  provider type none is sent.
 
 Stored history is created through the chats API and continued the way the web client
 continues a chat, so the server rebuilds the payload from what it stored.
@@ -69,6 +72,9 @@ with Memory off and without the permission whenever a tool named recall_memories
 The two tool turn without text tests (#34264), one replaying a stored reply and one sent by an
 Anthropic client, fail on dev a14385816, which sends that turn with an empty text, and pass on
 the fix branch fix/litellm-placeholder-after-tool-call.
+The vLLM and OpenRouter follow-up test passes on dev 0540fd80d; in a backend copy, dropping the
+two from the reasoning format turned both red (no `reasoning` sent), and sending `reasoning` for
+every provider turned the no-provider case red.
 """
 
 from __future__ import annotations
@@ -79,7 +85,7 @@ import uuid
 import pytest
 
 from harness import second_provider
-from harness.chat import ChatTurn, send_message, wait_for_reply
+from harness.chat import ChatTurn, ask, send_message, wait_for_reply
 from harness.knowledge_bases import knowledge_base
 from harness.listener import Answer, ReceivedRequest, json_answer
 from harness.python_tools import EVERYONE_READS, python_tool
@@ -535,6 +541,41 @@ def test_a_strict_provider_gets_no_reasoning_field(make_user, upstream):
     replayed = _replayed_assistant(upstream)
     assert not {"thinking", "reasoning_content"} & set(replayed), replayed
     assert replayed["content"] == "answer", "the reasoning was pasted into the content"
+
+
+# --- 0.13.5: vLLM and OpenRouter get the reasoning back as `reasoning` -----------------------
+
+
+@pytest.mark.parametrize("provider", ["vllm", "openrouter", None])
+def test_a_follow_up_carries_the_reasoning_only_for_vllm_and_openrouter(
+    admin, listener, preserve, provider
+):
+    model = f"{provider or 'default'}-reasoner-{uuid.uuid4().hex[:6]}"
+    preserve(second_provider.OPENAI_CONFIG)
+    reasoned = second_provider.sse({"reasoning": "step one"}, {"content": "answer"})
+    with admin.client() as client:
+        second_provider.attach(
+            client, listener, model, **({"provider": provider} if provider else {})
+        )
+        listener.route("POST", "/v1/chat/completions", reasoned)
+        first_turn, first = ask(client, "think", model=model)
+        _continue(client, first_turn.chat_id, first_turn.assistant_message_id, model=model)
+
+    stored_reasoning = [item for item in first["output"] if item.get("type") == "reasoning"]
+    assert stored_reasoning, f"the first reply's reasoning was not kept: {first['output']}"
+    requests = listener.requests_to("/v1/chat/completions")
+    assert len(requests) == 2, f"the provider got {len(requests)} requests for two turns"
+    replayed = next(m for m in requests[-1].json()["messages"] if m["role"] == "assistant")
+    assert replayed["content"] == "answer", f"the earlier answer was not sent as is: {replayed}"
+    assert not {"reasoning_content", "thinking"} & set(replayed), replayed
+    if provider:
+        assert replayed.get("reasoning") == "step one", (
+            f"a {provider} connection did not get the earlier reasoning back: {replayed}"
+        )
+    else:
+        assert "reasoning" not in replayed, (
+            f"a connection with no provider type got the reasoning: {replayed}"
+        )
 
 
 # --- #33940: the tool rounds Open WebUI adds pass DeepSeek's thinking mode --------------------
