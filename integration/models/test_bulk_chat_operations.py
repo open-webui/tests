@@ -26,6 +26,11 @@ unarchive all took several times longer for 1500 short chats than for one chat h
 (each step at most about three times the one-chat time), fails on dev b9e9857b1 (four to nine
 times), on SQLite.
 
+Regression open-webui/open-webui#35540: export all went back to loading the chats one at a time,
+so for 1500 short chats it took about 40 times as long as for one chat holding the same 3000
+messages (2.2 to 4.6s against 0.06 to 0.11s on dev 5a7ed80ca and 03cdec3fa, on SQLite). Red on
+dev until the fix merges.
+
 Deleting chats leaves none of their words behind. Once a user deletes one chat, an archived chat
 from Archived Chats, all chats or a folder with its chats, or the admin deletes the account, the
 chat's words are gone from the workspace search, the chat list search, the owner's export and
