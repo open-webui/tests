@@ -21,6 +21,8 @@ dialog uploads files from its Knowledge picker: they pass on dev 76ad6f97c (3 of
 refusal test fails in a build of it whose folder dialog skips the file count check. The Chat
 Read Limit test passes on dev e8c0ad85e and fails in a backend copy that never saves the limit.
 All were retargeted for 3572930d3, which splits General into General, Features and Interface.
+The interface default tests were retargeted for 2406ae70b, which folds the defaults into groups
+and shows their count only once a default is set.
 The Model Response Mode tests are red on dev 149d7289d, where every model reply in a channel fails
 (open-webui/open-webui#35543).
 """
@@ -39,6 +41,7 @@ from harness.channel_chat import enable_channels, mention, model_reply
 from utils.admin_settings import save
 from utils.chat_ui import chat_input, close_menu, conversation, expect_reply, last_reply, send
 from utils.clipboard import read_text
+from utils.model_editor import section
 from utils.sidebar_folders import click_folder_menu_button, folder_row, open_advanced
 from utils.user_menu import settings_item
 
@@ -57,12 +60,8 @@ def open_feature_settings(page: Page) -> Locator:
     return settings
 
 
-def open_interface_defaults(page: Page) -> Locator:
-    page.goto("/admin/settings/interface")
-    settings = page.get_by_role("dialog")
-    settings.get_by_role("button", name="Default Interface Settings").click()
-    expect(settings.get_by_text("settings configured")).to_be_visible()
-    return settings
+def default_interface_settings(page: Page) -> Locator:
+    return page.get_by_role("dialog").get_by_role("button", name="Default Interface Settings")
 
 
 def set_switch(scope: Locator, name: str, turn_on: bool) -> None:
@@ -169,17 +168,21 @@ def chat_once(page: Page, upstream) -> None:
 
 
 def save_bubble_default(admin_page: Page, turn_on: bool) -> None:
-    settings = open_interface_defaults(admin_page)
-    set_switch(settings, "Chat Bubble UI", turn_on=turn_on)
-    expect(settings.get_by_text("1 settings configured")).to_be_visible()
-    save(settings)
+    defaults = default_interface_settings(admin_page)
+    defaults.click()
+    expect(defaults).to_have_attribute("aria-expanded", "true")
+    # Visible controls has a Chat group of its own
+    chat = section(defaults.locator("xpath=.."), "Chat")
+    set_switch(chat, "Chat Bubble UI", turn_on=turn_on)
+    expect(defaults).to_contain_text("1 settings configured")
+    save(admin_page.get_by_role("dialog"))
 
 
 def test_a_default_interface_setting_reaches_a_new_account(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("admin_config")
-    save_bubble_default(page_for(admin), turn_on=False)
+    save_bubble_default(page_for(admin, path="/admin/settings/interface"), turn_on=False)
 
     page = page_for(make_user())
     chat_once(page, upstream)
@@ -191,7 +194,7 @@ def test_an_accounts_own_interface_setting_wins_over_the_default(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("admin_config")
-    save_bubble_default(page_for(admin), turn_on=False)
+    save_bubble_default(page_for(admin, path="/admin/settings/interface"), turn_on=False)
     account = make_user()
     with account.client() as client:
         kept = client.post("/api/v1/users/user/settings/update", json={"ui": {"chatBubble": True}})
