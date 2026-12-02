@@ -15,9 +15,10 @@ intact, the SSO links from `oauth_sub` still sign their owners in through the OI
 the old API key still authenticates. SQLite and Postgres both run it.
 
 Twin of unit/migrations/test_user_table_migration_safety.py.
-Discriminates: passes on dev ef67cc3fa on both engines; with the migration's
+Discriminates: passes on dev ef67cc3fa and 149d7289d on both engines; with the migration's
 `.values({...: parsed})` back to `json.dumps(parsed)` in a copy (#26403) every SQLite test
-fails (sign-in answers 500 for each migrated account); with the `oauth_sub` conversion dropped,
+fails (on ef67cc3fa sign-in answers 500 for each migrated account, on 149d7289d the later
+`59d393357c0c` stops the boot on the string settings); with the `oauth_sub` conversion dropped,
 or writing `json.dumps({provider: {'sub': sub}})` together with the v0.11.1 repair
 `6d09d1bf1f23` emptied, the SSO tests fail on both engines. That conversion mutation alone stays
 green: the repair later in the same upgrade decodes the rows before anyone signs in.

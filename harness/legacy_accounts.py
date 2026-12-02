@@ -25,11 +25,17 @@ BEFORE_USER_TABLE_MIGRATION = "2f1211949ecc"
 LEGACY_PASSWORD = "legacy-password-123"
 LEGACY_API_KEY = "sk-legacy0123456789abcdef0123456789"
 
-# settings as the web client saved them; double-encoded they come back as a string
+# settings as the 0.6.x web client saved them, all under `ui`; double-encoded they come back
+# as a string
 RICH_SETTINGS = {
-    "ui": {"widescreenMode": True, "showChangelog": False, "chatBubble": False},
-    "notifications": True,
-    "models": ["gpt-4o", "claude"],
+    "ui": {
+        "widescreenMode": True,
+        "showChangelog": False,
+        "chatBubble": False,
+        "notificationEnabled": True,
+        "notifications": {"webhook_url": "https://hooks.example.com/legacy"},
+        "models": ["gpt-4o", "claude"],
+    },
 }
 RICH_INFO = {"organization": "acme", "seats": 3}
 
