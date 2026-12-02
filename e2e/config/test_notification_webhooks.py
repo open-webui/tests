@@ -16,7 +16,8 @@ when a reply fails, as the notifications docs promise; on dev a provider error t
 announces nothing, so that test stays red until the failure is published
 (open-webui/open-webui#32003, fixed by 0a5095409). Since dev 1c59e41e5 the events are named
 `chat.response_completed` and `chat.response_failed` (`chat.finished` and `chat.failed` before),
-and Chat finished saves the new name.
+and Chat finished saves the new name. Since dev 6a9a048e1 settings has its own address, so a
+reload with Settings open reopens it on the same tab.
 
 The finished reply tests also run in a side chat (`utils/chat_surface.py`), opened on the
 fetching instance with side chats allowed there; the other tests are about the address, the
@@ -43,6 +44,8 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness import upstream as reply
 from harness.actors import Actor, admin_of, create_user
 from harness.listener import Listener, json_answer
@@ -288,7 +291,12 @@ def test_an_admin_switching_user_webhooks_on_and_off_shows_and_hides_the_section
     features.get_by_role("switch", name="User Webhooks").click()
     save(features)
     user_page.reload()
-    withdrawn = _open_notifications(user_page)
+    user_page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    withdrawn = user_page.get_by_role("dialog")
+    expect(withdrawn.get_by_role("tab", name="Notifications")).to_have_attribute(
+        "aria-selected", "true"
+    )
+    expect(withdrawn.get_by_text("Browser Notifications", exact=True)).to_be_visible()
     expect(withdrawn.get_by_text("Notification Targets", exact=True)).to_have_count(0)
     expect(withdrawn.get_by_role("button", name="Add Notification Target")).to_have_count(0)
 
