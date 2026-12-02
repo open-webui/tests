@@ -24,6 +24,18 @@ after it was read, on its folder and every folder above, and the `waiting_for_ap
 filter lists it; once answered and read it leaves both. Discriminates: passes on dev f80a4f782 and
 fails in a backend copy of it whose badge count skips waiting chats (both badges read 0).
 
+Since d79836738 (v0.13.5) a chat also gets a priority (urgent, high, medium or low, or none) with
+`PATCH /api/v1/folders/{id}/chats/{chat_id}/priority`, with the same rights as a status: a folder
+editor sets it on any chat, anyone else only on their own; an unknown priority is refused with
+422. The list filters by priority (`none` for no priority) and sorts by it, urgent first and no
+priority last. Since f10d244d0 `GET /api/v1/folders/active` feeds the new chat page's Continue
+section: up to three folders with work in progress (a chat waiting for approval or running, or
+tabs left open beside the folder page), waiting first, then running, then most recently used.
+Discriminates: these pass on dev 1c7d79a6e. In backend copies of it, taking any priority string
+fails the set test, ignoring the priority filter or ranking urgent as low fails the filter and
+sort test, letting anyone who reads the folder set any chat's priority fails the rights test, and
+leaving the waiting folders out of the order or showing four folders fails the Continue test.
+
 Discriminates: journey, no fix. All pass on dev 06491f013 on SQLite and on PostgreSQL with Redis.
 In one backend copy of it holding these eight edits, each turns its test red and the other four
 stay green: dropping the status check in the status route (the undefined status test, 200),
@@ -38,6 +50,7 @@ fails.
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 
@@ -505,3 +518,224 @@ def test_a_chat_waiting_for_approval_counts_on_the_folder_badge_until_answered(
     assert still_waiting["chats"] == [], (
         f"the answered chat still lists as waiting: {still_waiting}"
     )
+
+
+PRIORITIES = ("urgent", "high", "medium", "low")
+
+
+def _prioritise(
+    client: httpx.Client, folder_id: str, chat_id: str, priority: str | None
+) -> httpx.Response:
+    return client.patch(
+        f"/api/v1/folders/{folder_id}/chats/{chat_id}/priority", json={"priority": priority}
+    )
+
+
+def test_a_priority_is_set_cleared_and_an_unknown_one_refused(make_user):
+    with make_user().client() as client:
+        folder_id = _folder(client)
+        chat_id = _chat(client, folder_id, "Ranked")
+
+        shown = {}
+        for priority in PRIORITIES:
+            answered = _prioritise(client, folder_id, chat_id, priority)
+            assert answered.status_code == 200, f"setting {priority} failed: {answered.text}"
+            shown[priority] = _by_title(_listed(client, folder_id))["Ranked"]["priority"]
+        unknown = _prioritise(client, folder_id, chat_id, "critical")
+        after_unknown = _by_title(_listed(client, folder_id))["Ranked"]["priority"]
+        cleared = _prioritise(client, folder_id, chat_id, None)
+        after_clearing = _by_title(_listed(client, folder_id))["Ranked"]["priority"]
+
+    assert shown == {priority: priority for priority in PRIORITIES}, (
+        f"the list did not show the priority just set: {shown}"
+    )
+    assert unknown.status_code == 422, f"an unknown priority got {unknown.status_code}"
+    assert after_unknown == "low", f"a refused priority changed the chat: {after_unknown}"
+    assert cleared.status_code == 200, cleared.text
+    assert after_clearing is None, f"clearing left the chat at {after_clearing}"
+
+
+def test_the_list_filters_and_sorts_by_priority(make_user):
+    ranked = {"Fire": "urgent", "Bug": "high", "Chore": "medium", "Idea": "low"}
+    with make_user().client() as client:
+        folder_id = _folder(client)
+        for title, priority in ranked.items():
+            chat_id = _chat(client, folder_id, title)
+            assert _prioritise(client, folder_id, chat_id, priority).status_code == 200
+        _chat(client, folder_id, "Someday")
+
+        pressing = _listed(client, folder_id, priority=["urgent", "high"])
+        unranked = _listed(client, folder_id, priority="none")
+        low_or_none = _listed(client, folder_id, priority=["low", "none"])
+        unknown = client.get(
+            f"/api/v1/folders/{folder_id}/shared/chats",
+            params={"workspace": "true", "page": 1, "priority": "critical"},
+        )
+        most_urgent_first = _listed(client, folder_id, sort_by="priority", sort_dir="desc")
+        least_urgent_first = _listed(client, folder_id, sort_by="priority", sort_dir="asc")
+
+    assert _titles(pressing) == ["Bug", "Fire"], pressing
+    assert _titles(unranked) == ["Someday"], f"the no priority filter missed: {unranked}"
+    assert _titles(low_or_none) == ["Idea", "Someday"], low_or_none
+    assert unknown.status_code == 422, f"an unknown priority filter got {unknown.status_code}"
+    descending = [chat["title"] for chat in most_urgent_first["chats"]]
+    assert descending == ["Fire", "Bug", "Chore", "Idea", "Someday"], (
+        f"sorting by priority did not put urgent first and no priority last: {descending}"
+    )
+    ascending = [chat["title"] for chat in least_urgent_first["chats"] if chat["title"] in ranked]
+    assert ascending == ["Idea", "Chore", "Bug", "Fire"], ascending
+
+
+def test_a_folder_editor_sets_any_chats_priority_and_a_reader_only_their_own(make_user):
+    owner, writer, member, stranger = make_user(), make_user(), make_user(), make_user()
+    folder_id = _shared_folder(owner, writer)
+    with owner.client() as client:
+        shared = client.post(
+            f"/api/v1/folders/{folder_id}/access/update",
+            json={
+                "access_grants": [
+                    grant("user", writer.id, "read"),
+                    grant("user", writer.id, "write"),
+                    grant("user", member.id, "read"),
+                    grant("user", member.id, "write"),
+                ]
+            },
+        )
+        assert shared.status_code == 200, shared.text
+        owners = _chat(client, folder_id, OWNERS)
+    with member.client() as client:
+        members = _chat(client, folder_id, "Member's")
+    # the member keeps their chat in the folder but may only read it from now on
+    with owner.client() as client:
+        downgraded = client.post(
+            f"/api/v1/folders/{folder_id}/access/update",
+            json={
+                "access_grants": [
+                    grant("user", writer.id, "read"),
+                    grant("user", writer.id, "write"),
+                    grant("user", member.id, "read"),
+                ]
+            },
+        )
+        assert downgraded.status_code == 200, downgraded.text
+
+    with writer.client() as client:
+        by_writer = _prioritise(client, folder_id, owners, "urgent")
+    with member.client() as client:
+        own_by_member = _prioritise(client, folder_id, members, "high")
+        owners_by_member = _prioritise(client, folder_id, owners, "low")
+    with stranger.client() as client:
+        by_stranger = _prioritise(client, folder_id, owners, "low")
+    with owner.client() as client:
+        listing = _by_title(_listed(client, folder_id))
+
+    assert by_writer.status_code == 200, f"a folder editor could not set it: {by_writer.text}"
+    assert own_by_member.status_code == 200, (
+        f"a reading member could not set their own chat's priority: {own_by_member.text}"
+    )
+    assert (owners_by_member.status_code, by_stranger.status_code) == (403, 403), (
+        f"a reader or a stranger set the owner's priority: {owners_by_member.status_code}, "
+        f"{by_stranger.status_code}"
+    )
+    assert (listing[OWNERS]["priority"], listing["Member's"]["priority"]) == ("urgent", "high"), (
+        f"the owner's list shows the wrong priorities: {listing}"
+    )
+
+
+def _open_tabs(client: httpx.Client, folder_id: str, *tabs: dict) -> None:
+    """Leave the folder's workspace with these tabs open beside its own page."""
+    all_tabs = [{"id": "main-chat", "kind": "chat", "label": "Folder"}, *tabs]
+    state = {
+        "schemaVersion": 1,
+        "selectedMachineId": None,
+        "panels": {
+            "tabs": all_tabs,
+            "activeId": "main-chat",
+            "history": [],
+            "groups": [
+                {"id": "main", "tabIds": [tab["id"] for tab in all_tabs], "activeId": "main-chat"}
+            ],
+            "activeGroupId": "main",
+            "layout": {"type": "group", "groupId": "main"},
+        },
+    }
+    saved = client.post(f"/api/v1/folders/{folder_id}/view", json={"state": state, "revision": 0})
+    assert saved.status_code == 200, saved.text
+
+
+def _continue(client: httpx.Client) -> list[dict]:
+    active = client.get("/api/v1/folders/active")
+    assert active.status_code == 200, active.text
+    return active.json()
+
+
+def _ask_for_approval(client: httpx.Client, folder_id: str, upstream) -> ChatTurn:
+    question = f"which berth is free? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.tool_call("get_current_timestamp", {}, match=reply.answering(question)))
+    turn = send_message(client, question, folder_id=folder_id, params={"tool_approval_mode": "ask"})
+    _wait_until_waiting(client, turn)
+    return turn
+
+
+def test_continue_lists_three_folders_with_work_in_progress_waiting_first(
+    tool_approval_on, make_user, upstream
+):
+    release = threading.Event()
+    running_question = f"draft the tide table {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.text("High water at noon.", hold=release, match=reply.answering(running_question))
+    )
+    with make_user().client() as client:
+        assert _continue(client) == [], "an account with no folders has something to continue"
+        idle, page_only, tabs, running, waiting, also_waiting = (_folder(client) for _ in range(6))
+        _chat(client, idle, "Finished")
+        _open_tabs(client, page_only)
+        _open_tabs(
+            client,
+            tabs,
+            {"id": "chat-2", "kind": "chat", "label": "Draft reply"},
+            {"id": "file-1", "kind": "file", "label": "notes.md", "path": "/home/user/notes.md"},
+            {"id": "terminal-1", "kind": "terminal", "label": "Terminal", "terminalNumber": 1},
+            {
+                "id": "browser-1",
+                "kind": "browser",
+                "label": "App",
+                "path": "http://localhost:5173/",
+            },
+        )
+        with_tabs = _continue(client)
+
+        try:
+            running_turn = send_message(client, running_question, folder_id=running)
+            with_running = _continue(client)
+            _ask_for_approval(client, waiting, upstream)
+            with_waiting = _continue(client)
+            _ask_for_approval(client, also_waiting, upstream)
+            with_two_waiting = _continue(client)
+        finally:
+            release.set()
+        wait_for_reply(client, running_turn)
+
+    assert [folder["id"] for folder in with_tabs] == [tabs], (
+        f"only the folder with tabs left open should be listed: {with_tabs}"
+    )
+    card = with_tabs[0]
+    assert (card["tabs"], card["terminals"], card["ports"]) == (
+        ["Draft reply", "notes.md"],
+        1,
+        [5173],
+    ), f"the folder does not say what was left open: {card}"
+    assert [(folder["id"], folder["running"]) for folder in with_running] == [
+        (running, True),
+        (tabs, False),
+    ], f"a folder with a running chat should come before one with open tabs: {with_running}"
+    assert [(folder["id"], folder["waiting"]) for folder in with_waiting] == [
+        (waiting, True),
+        (running, False),
+        (tabs, False),
+    ], f"a folder waiting for approval should come first: {with_waiting}"
+    listed = [folder["id"] for folder in with_two_waiting]
+    assert len(listed) == 3 and set(listed[:2]) == {waiting, also_waiting}, (
+        f"Continue should show the two waiting folders first: {with_two_waiting}"
+    )
+    assert listed[2] == running, f"the third folder should be the running one: {with_two_waiting}"
