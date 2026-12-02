@@ -42,6 +42,7 @@ from harness.calendar_api import (
     events_between,
     to_ns,
 )
+from utils.calendar_menu import make_calendar
 from utils.calendar_month import days_showing
 from utils.calendar_time_grid import hour_slot
 
@@ -321,12 +322,7 @@ def test_an_event_put_on_a_new_calendar_in_the_editor_wears_its_colour(page_for,
     name, title = _title("Garden"), _title("Planting")
     page = page_for(owner, path="/calendar")
 
-    page.get_by_title("New calendar").click()
-    dialog = page.get_by_role("dialog")
-    dialog.get_by_placeholder("Calendar name").fill(name)
-    dialog.get_by_role("button", name="#ef4444").click()
-    dialog.get_by_role("button", name="Create", exact=True).click()
-    expect(page.get_by_role("button", name=name)).to_be_visible()
+    make_calendar(page, name, color="#ef4444")
 
     _make_in_editor(page, title, dt.date.today().replace(day=18), "09:00", "10:00", calendar=name)
 

@@ -10,10 +10,10 @@
 * A repeating event made in the editor shows on every day its rule names: a weekly one every
   seventh day, a weekday one Monday to Friday in the browser's own zone, which the page hands to
   the server so the occurrences are expanded there.
-* The pencil beside a calendar in the sidebar (#34136) renames it and gives it another color; it
-  stays one calendar with its events.
-* Hiding a calendar in the sidebar hides its events; an event the model made with its calendar
-  tool shows at the local time it was given; another account sees an event only once its
+* Editing a calendar from the Calendars menu (#34136) renames it and gives it another color; it
+  stays one calendar with its events. Since dev bf182c104 the menu replaces the sidebar.
+* Hiding a calendar in the Calendars menu hides its events; an event the model made with its
+  calendar tool shows at the local time it was given; another account sees an event only once its
   calendar is shared with it.
 * A scheduled automation shows under Scheduled Tasks on the day and at the time of its next run,
   and clicking it opens the automation; one started only by its webhook or only by hand does not
@@ -34,7 +34,7 @@
 Discriminates: in a frontend build with the editor dropping the location on create, the all-day
 start taken from the time field, the edit saving the old title, the delete never sent, the week
 view placing events by hour alone, "Weekly" saved as every other week, the page no longer sending
-the browser's zone and the sidebar toggle ignored, the matching test went red and the rest
+the browser's zone and the calendar toggle ignored, the matching test went red and the rest
 stayed green; in a backend copy with the calendar tool reading times as UTC the model's event
 test went red, and with calendars listed to their owners only the sharing test went red at the
 reader. The occurrence test fails on dev 176d31d1d, before PR #30971.
@@ -70,6 +70,14 @@ from harness.calendar_api import (
     to_ns,
 )
 from harness.tool_calls import run_tool
+from utils.calendar_menu import (
+    calendar_item,
+    close_menu,
+    make_calendar,
+    open_calendar_editor,
+    open_calendars_menu,
+    toggle_calendar,
+)
 from utils.calendar_month import day_button, days_showing
 from utils.calendar_time_grid import hour_slot
 from utils.page_tabs import expect_no_permission
@@ -400,16 +408,12 @@ def test_saving_a_later_occurrence_keeps_the_series_start(page_for, make_user):
 # ---------------------------------------------------------------- calendars and sources
 
 
-def test_hiding_a_calendar_in_the_sidebar_hides_its_events(page_for, make_user):
+def test_hiding_a_calendar_in_the_menu_hides_its_events(page_for, make_user):
     owner = make_user()
     name, title = _title("Club"), _title("Match")
     page = page_for(owner, path="/calendar")
 
-    page.get_by_title("New calendar").click()
-    dialog = page.get_by_role("dialog")
-    dialog.get_by_placeholder("Calendar name").fill(name)
-    dialog.get_by_role("button", name="Create", exact=True).click()
-    expect(page.get_by_role("button", name=name)).to_be_visible()
+    make_calendar(page, name)
     with owner.client() as client:
         calendars = client.get("/api/v1/calendars/").json()
     calendar_id = next(calendar["id"] for calendar in calendars if calendar["name"] == name)
@@ -417,13 +421,13 @@ def test_hiding_a_calendar_in_the_sidebar_hides_its_events(page_for, make_user):
 
     page.reload()
     expect(_chip(page, title)).to_be_visible()
-    page.get_by_role("button", name=name).click()
+    toggle_calendar(page, name, shown=False)
     expect(_chip(page, title)).to_have_count(0)
-    page.get_by_role("button", name=name).click()
+    toggle_calendar(page, name, shown=True)
     expect(_chip(page, title)).to_be_visible()
 
 
-def test_a_calendar_renamed_and_recoloured_from_the_sidebar_keeps_its_events(page_for, make_user):
+def test_a_calendar_renamed_and_recoloured_from_the_menu_keeps_its_events(page_for, make_user):
     owner = make_user()
     name, new_name, title = _title("Club"), _title("Sailing club"), _title("Regatta")
     with owner.client() as client:
@@ -434,17 +438,16 @@ def test_a_calendar_renamed_and_recoloured_from_the_sidebar_keeps_its_events(pag
     page = page_for(owner, path="/calendar")
     expect(_chip(page, title)).to_be_visible()
 
-    row = page.get_by_role("button", name=name, exact=True).locator("xpath=..")
-    row.hover()
-    row.get_by_role("button", name="Edit", exact=True).click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog.get_by_placeholder("Calendar name")).to_have_value(name)
+    dialog = open_calendar_editor(page, name)
     dialog.get_by_placeholder("Calendar name").fill(new_name)
     dialog.get_by_role("button", name="#22c55e", exact=True).click()
     dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_be_hidden()
 
-    expect(page.get_by_role("button", name=new_name, exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name=name, exact=True)).to_have_count(0)
+    menu = open_calendars_menu(page)
+    expect(calendar_item(menu, new_name)).to_be_visible()
+    expect(calendar_item(menu, name)).to_have_count(0)
+    close_menu(page, menu)
     with owner.client() as client:
         calendars = client.get("/api/v1/calendars/").json()
     saved = [calendar for calendar in calendars if calendar["id"] == calendar_id]
