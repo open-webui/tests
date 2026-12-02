@@ -6,18 +6,19 @@ read back with `GET`. Unlike a chat's view (integration/chat/test_chat_view_stat
 the revision it builds on: a save over a revision another window already replaced is refused with
 409 and answers the current layout, so two windows never silently overwrite each other. A layout
 is private: the owner, a member of the shared folder and an admin each read back only their own,
-and a person who saved none reads `null` at revision 0. A person who cannot open the folder, and
-an unknown folder, get 404. A layout that does not add up, or a body that is not a layout, is
-refused with 422 and one over 1 MB with 413, also chunked; a refused save leaves the saved layout
-as it was. Deleting the folder removes every person's layout of it and of its subfolders, and
-deleting an account removes that account's layouts.
+and a person who saved none reads `null` at revision 0. A person who cannot open the folder is
+refused with 403, as on the folder's other routes, and an unknown folder gets 404. A layout that
+does not add up, or a body that is not a layout, is refused with 422 and one over 1 MB with 413,
+also chunked; a refused save leaves the saved layout as it was. Deleting the folder removes every
+person's layout of it and of its subfolders, and deleting an account removes that account's
+layouts.
 
-Discriminates: journey, no fix. On dev 1c7d79a6e the stranger test is red (the folder answers a
-stranger 403 where the chat view answers 404) and the account deletion test is red (deleting an
-account keeps its layouts stored); the others pass. In backend copies of 1c7d79a6e: the store
-reading any viewer's row fails the privacy test, the save ignoring the revision fails the stale
-save test, `valid_references` returning at once fails the 422 test, the size cap raised to 8 MB
-fails the 413 test, and the folder deletion keeping the rows fails the folder deletion test.
+Discriminates: journey, no fix. On dev 1c7d79a6e the account deletion test is red: deleting an
+account keeps its layouts stored (open-webui/open-webui#35555). The others pass. In backend
+copies of 1c7d79a6e: the store reading any viewer's row fails the privacy test, the save ignoring
+the revision fails the stale save test, `valid_references` returning at once fails the 422 test,
+the size cap raised to 8 MB fails the 413 test, and the folder deletion keeping the rows fails the
+folder deletion test.
 """
 
 from __future__ import annotations
@@ -131,7 +132,7 @@ def test_a_save_from_a_window_that_missed_the_last_one_is_refused_with_409(make_
     assert _read_back(owner, folder_id) == {"state": _laid_out("first window again"), "revision": 2}
 
 
-def test_a_person_who_cannot_open_the_folder_gets_404(make_user):
+def test_a_person_who_cannot_open_the_folder_is_refused(make_user):
     owner, stranger = make_user(), make_user()
     folder_id = _folder(owner)
     _saved(owner, folder_id, _laid_out(), 0)
@@ -139,10 +140,11 @@ def test_a_person_who_cannot_open_the_folder_gets_404(make_user):
     read = _read(stranger, folder_id)
     write = _save(stranger, folder_id, _laid_out("taken over"), 1)
     unknown = str(uuid.uuid4())
-    assert (read.status_code, write.status_code) == (404, 404), (
+    assert (read.status_code, write.status_code) == (403, 403), (
         f"a stranger reading and saving a folder's layout got {read.status_code} and "
-        f"{write.status_code}, unlike a chat's layout"
+        f"{write.status_code}, unlike the folder's other routes"
     )
+    assert "state" not in read.json(), f"the refusal handed the stranger the layout: {read.text}"
     assert _read(owner, unknown).status_code == 404, "an unknown folder has a layout"
     assert _save(owner, unknown, _laid_out(), 0).status_code == 404, "an unknown folder took one"
     assert _read_back(owner, folder_id) == {"state": _laid_out(), "revision": 1}, (
