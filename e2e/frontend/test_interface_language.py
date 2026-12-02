@@ -80,6 +80,7 @@ def test_the_sidebar_input_and_settings_turn_german_without_a_reload(page_for, m
 
 
 def test_the_workspace_and_admin_panel_follow_the_pick_without_a_reload(page_for, make_user):
+    """Settings closed before the sidebar click stays closed: open-webui/open-webui#35563."""
     page = page_for(make_user(role="admin"))
     pick_language(page, "de-DE")
     close_settings(page)
