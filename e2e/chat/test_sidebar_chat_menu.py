@@ -16,9 +16,18 @@ dev a915df8ce, 5 of 5.
 
 Leaving a rename with Escape gives the focus back to the chat's menu button (Tim's
 75f8ae558). Passes on dev e8c0ad85e and fails on that build without the focus return.
+
+Since 0.13.5 the Chats section's More menu filters the list by Status (Active, Archived, All) and
+sorts it by last activity or creation. Under Archived an archived chat shows and the active one
+does not, the filter and sort choice are kept after a reload, and Unarchive from the chat's menu
+takes it out of the archived view and back among the active chats. Discriminates: passes on the
+dev 0540fd80d build; with that build on a backend copy whose chat list ignores the filter, the
+archived chat never shows under Archived.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -142,6 +151,74 @@ def test_an_archived_chat_leaves_the_sidebar_for_the_archive(sidebar):
     settings = page.get_by_role("dialog")
     settings.get_by_role("tab", name="Archived Chats").click()
     expect(settings.get_by_text(TITLE)).to_be_visible()
+
+
+ARCHIVED_TITLE = "Old ferry timetable"
+
+
+def _open_chats_menu(sidebar: Locator) -> None:
+    """Open the More menu beside the Chats heading; the Folders heading has one too."""
+    more = sidebar.page.get_by_role("button", name="More", exact=True)
+    chats = sidebar.page.get_by_role("button", name="Chats", exact=True)
+    heading = sidebar.locator("div").filter(has=chats).filter(has=more).last
+    heading.get_by_role("button", name="More", exact=True).click()
+
+
+def _pick_in_chats_menu(sidebar: Locator, menu: str, choice: str) -> None:
+    """Pick `choice` under `menu` (Status or Sort by) in the menu of the Chats section."""
+    page = sidebar.page
+    _open_chats_menu(sidebar)
+    trigger = page.get_by_role("menu").get_by_role("menuitem", name=re.compile(f"^{menu}"))
+    trigger.hover()
+    page.get_by_role("menuitemradio", name=choice, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+
+def _chats_menu_reads(sidebar: Locator, menu: str) -> str:
+    _open_chats_menu(sidebar)
+    trigger = sidebar.page.get_by_role("menu").get_by_role("menuitem", name=re.compile(f"^{menu}"))
+    expect(trigger).to_be_visible()
+    label = trigger.inner_text()
+    sidebar.page.keyboard.press("Escape")
+    expect(sidebar.page.get_by_role("menu")).to_have_count(0)
+    return label
+
+
+def test_the_archived_filter_shows_an_archived_chat_and_restores_it_in_place(sidebar, owner):
+    with owner.client() as client:
+        created = client.post("/api/v1/chats/new", json={"chat": {"title": ARCHIVED_TITLE}})
+        assert created.status_code == 200, created.text
+        archived_id = created.json()["id"]
+        archived = client.post(f"/api/v1/chats/{archived_id}/archive")
+        assert archived.status_code == 200, archived.text
+    _reloaded(sidebar)
+    expect(chat_row(sidebar, TITLE)).to_be_visible()
+    expect(chat_row(sidebar, ARCHIVED_TITLE)).to_have_count(0)
+
+    _pick_in_chats_menu(sidebar, "Status", "Archived")
+    expect(chat_row(sidebar, ARCHIVED_TITLE)).to_be_visible()
+    expect(chat_row(sidebar, TITLE)).to_have_count(0)
+    _pick_in_chats_menu(sidebar, "Sort by", "Created")
+
+    _reloaded(sidebar)
+    expect(
+        chat_row(sidebar, ARCHIVED_TITLE), "the Archived filter was not kept after a reload"
+    ).to_be_visible()
+    expect(chat_row(sidebar, TITLE)).to_have_count(0)
+    assert "Archived" in _chats_menu_reads(sidebar, "Status")
+    sort_label = _chats_menu_reads(sidebar, "Sort by")
+    assert "Created" in sort_label, f"the sort order was not kept after a reload: {sort_label!r}"
+
+    chat_menu(sidebar, ARCHIVED_TITLE).get_by_role("menuitem", name="Unarchive").click()
+    expect(chat_row(sidebar, ARCHIVED_TITLE)).to_have_count(0)
+    with owner.client() as client:
+        stored = client.get(f"/api/v1/chats/{archived_id}")
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["archived"] is False, "Unarchive in the sidebar left the chat archived"
+
+    _pick_in_chats_menu(sidebar, "Status", "Active")
+    expect(chat_row(sidebar, ARCHIVED_TITLE)).to_be_visible()
+    expect(chat_row(sidebar, TITLE)).to_be_visible()
 
 
 def test_a_deleted_chat_stays_gone(sidebar):

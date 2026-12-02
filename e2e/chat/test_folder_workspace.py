@@ -61,6 +61,11 @@ turns the badge test red (the badge reads 1); a new automation always filed outs
 turns the creating test red; the runs of an automation readable only with write access turn the
 run test red (the reader sees no run); and the listed tags carrying no colour together with a
 status route that stores nothing turn the tag colour and tag rows tests red.
+
+0.13.5 coverage: on a board with priorities as columns and statuses as rows, one drag of a card
+to another cell stores both the cell's status and its priority and the card stays there after a
+reload. Discriminates: passes on the dev 0540fd80d build; with that build on a backend copy whose
+priority route stores nothing it fails (the status moves, the priority stays none).
 """
 
 from __future__ import annotations
@@ -805,6 +810,55 @@ def test_a_board_with_tag_rows_files_each_card_by_status_and_tag(page_for, make_
     board = page.get_by_label("Conversation board")
     expect(folder_chat(_lane(board, "Done", rigging), "Splice the rope")).to_be_visible()
     expect(folder_chat(_lane(board, "To do", "Untagged"), "Varnish the oar")).to_be_visible()
+
+
+def _stored_status_and_priority(owner: Actor, folder_id: str, chat_id: str) -> tuple:
+    with owner.client() as client:
+        listed = client.get(
+            f"/api/v1/folders/{folder_id}/shared/chats", params={"workspace": "true", "page": 1}
+        )
+    assert listed.status_code == 200, listed.text
+    [chat] = [chat for chat in listed.json()["chats"] if chat["id"] == chat_id]
+    return chat["status"], chat["priority"]
+
+
+def test_one_drag_on_a_priority_by_status_board_sets_both(page_for, make_user):
+    owner = make_user()
+    folder_id = _folder(owner, [TODO, DONE])
+    chat_id = _chat(owner, folder_id, "Caulk the deck")
+    _file(owner, folder_id, chat_id, TODO["id"])
+    # the board shows a status's row only while some chat holds it
+    _file(owner, folder_id, _chat(owner, folder_id, "Bail the bilge"), DONE["id"])
+    page = page_for(owner, path=f"/folders/{folder_id}")
+    expect(folder_chat(page, "Caulk the deck")).to_be_visible()
+
+    board = _show_board(page)
+    _arrange(page, "Columns", "Priority")
+    _arrange(page, "Rows", "Status")
+    card = _lane(board, "No priority", "To do").get_by_role("article")
+    expect(card).to_have_count(1)
+    expect(folder_chat(_lane(board, "No priority", "Done"), "Bail the bilge")).to_be_visible()
+    expect(_lane(board, "Urgent", "Done").get_by_role("article")).to_have_count(0)
+
+    with (
+        page.expect_response(
+            lambda response: (
+                response.request.method == "PATCH" and response.url.endswith("/priority")
+            )
+        ) as ranked,
+        _status_saved(page) as saved,
+    ):
+        card.drag_to(_lane(board, "Urgent", "Done"))
+    assert saved.value.status == 200, saved.value.text()
+    assert ranked.value.status == 200, ranked.value.text()
+
+    stored = _stored_status_and_priority(owner, folder_id, chat_id)
+    assert stored == (DONE["id"], "urgent"), f"one drop did not set status and priority: {stored}"
+    expect(folder_chat(_lane(board, "Urgent", "Done"), "Caulk the deck")).to_be_visible()
+    page.reload()
+    board = page.get_by_label("Conversation board")
+    expect(folder_chat(_lane(board, "Urgent", "Done"), "Caulk the deck")).to_be_visible()
+    expect(_lane(board, "No priority", "To do").get_by_role("article")).to_have_count(0)
 
 
 @pytest.fixture

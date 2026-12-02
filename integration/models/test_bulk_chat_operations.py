@@ -57,6 +57,15 @@ types. Discriminates: passes on dev 893584700 on SQLite and Postgres (about 0.25
 backend copy, the workspace search reading only the chat's JSON copy turns it red (every chat
 missed), and the chat list search reading every chat's messages before answering turns it red
 (about 1.5s a page).
+
+Since 0.13.5 the sidebar's Status filter lists active chats, archived chats or both
+(`status=active|archived|all`, active by default), each marked as archived or not, pinned and
+folder chats included and another account's chats never; an unknown filter is refused with 422,
+and a chat unarchived from the archived view leaves it for the active one. The new chat page's
+Recent list asks the same list for five chats and gets the five most recently updated active ones,
+pinned and folder chats included and archived ones left out. Discriminates: passes on dev
+0540fd80d; in a backend copy of it that ignores the filter (always active) the filter test fails,
+and one that ignores the requested page size the recent test (six chats come back).
 """
 
 from __future__ import annotations
@@ -195,6 +204,67 @@ def test_unarchive_all_brings_the_chats_and_their_tags_back(owner, stranger_chat
     assert "Quarterly" in tags, "unarchiving did not bring the chat's tag back"
     assert [chat["id"] for chat in by_tag] == [tagged_id]
     assert read_chat(stranger, stranger_chat_id)["archived"] is True
+
+
+def filtered_sidebar(client: httpx.Client, **params) -> dict[str, bool]:
+    """The sidebar's first page under a filter, as chat id to whether it reads archived."""
+    query = {"page": 1, "include_folders": True, "include_pinned": True, **params}
+    listed = client.get("/api/v1/chats/", params=query)
+    assert listed.status_code == 200, listed.text
+    return {chat["id"]: chat["archived"] for chat in listed.json()}
+
+
+def test_the_sidebar_filter_lists_active_archived_or_all_chats(owner, stranger_chat):
+    stranger, stranger_chat_id = stranger_chat
+    assert stranger.post(f"/api/v1/chats/{stranger_chat_id}/archive").status_code == 200
+    with owner.client() as client:
+        loose_id = create_chat(client, "Ongoing")
+        filed_id = create_chat(client, "Filed", create_folder(client))
+        pinned_id = create_chat(client, "Pinned")
+        assert client.post(f"/api/v1/chats/{pinned_id}/pin").status_code == 200
+        archived_id = create_chat(client, "Put away")
+        assert client.post(f"/api/v1/chats/{archived_id}/archive").status_code == 200
+        active = {loose_id: False, filed_id: False, pinned_id: False}
+
+        assert filtered_sidebar(client) == active, "the unfiltered list is not the active chats"
+        assert filtered_sidebar(client, status="active") == active
+        archived_view = filtered_sidebar(client, status="archived")
+        assert archived_view == {archived_id: True}, f"the Archived filter shows {archived_view}"
+        all_view = filtered_sidebar(client, status="all")
+        assert all_view == {**active, archived_id: True}, f"the All filter shows {all_view}"
+        refused = client.get("/api/v1/chats/", params={"page": 1, "status": "deleted"})
+        assert refused.status_code == 422, f"an unknown filter was taken: {refused.text}"
+
+        # restoring from the archived view
+        assert client.post(f"/api/v1/chats/{archived_id}/archive").status_code == 200
+        assert filtered_sidebar(client, status="archived") == {}
+        assert filtered_sidebar(client, status="active") == {**active, archived_id: False}
+
+
+def test_the_new_chat_page_gets_the_five_most_recent_active_chats(owner):
+    now = int(time.time())
+    with owner.client() as client:
+        folder_id = create_folder(client)
+        forms = [
+            {"chat": {"title": f"Recent {age}"}, "updated_at": now - age * 60, "created_at": now}
+            for age in range(7)
+        ]
+        forms[1] |= {"archived": True}
+        forms[2] |= {"pinned": True}
+        forms[3] |= {"folder_id": folder_id}
+        imported = client.post("/api/v1/chats/import", json={"chats": forms})
+        assert imported.status_code == 200, imported.text
+
+        # what the new chat page asks for
+        query = {"sort_by": "updated_at", "status": "active", "limit": 5}
+        listed = client.get(
+            "/api/v1/chats/",
+            params={"page": 1, "include_folders": True, "include_pinned": True, **query},
+        )
+    assert listed.status_code == 200, listed.text
+    titles = [chat["title"] for chat in listed.json()]
+    expected = ["Recent 0", "Recent 2", "Recent 3", "Recent 4", "Recent 5"]
+    assert titles == expected, f"the recent chats are not the newest five active ones: {titles}"
 
 
 # --------------------------------------------------------------------------- export
