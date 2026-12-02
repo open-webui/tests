@@ -82,6 +82,11 @@ def title_generation_on(admin, preserve) -> None:
 def title_prompt_for(user, upstream, messages: list[dict]) -> str:
     upstream.queue(reply.text('{"title": "A title"}'))
     with user.client() as client:
+        # a saved connection empties the model list; the web client reloads it before any task
+        listed = client.get("/api/models")
+        assert listed.status_code == 200, listed.text
+        listed_ids = [model["id"] for model in listed.json()["data"]]
+        assert MOCK_MODEL_ID in listed_ids, f"{MOCK_MODEL_ID} is not listed for the user"
         response = client.post(
             "/api/v1/tasks/title/completions",
             json={"model": MOCK_MODEL_ID, "messages": messages},
