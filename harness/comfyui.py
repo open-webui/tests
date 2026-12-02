@@ -1,9 +1,10 @@
 """A ComfyUI server played by a local aiohttp app, and the image settings that point at it.
 
-`FakeComfyUI(save_node_class)` finishes every queued prompt at once: it announces the end of the
-run on the `/ws` websocket the client waits on and reports one image from the workflow's output
-node, whose `class_type` is `save_node_class`, and `/object_info` lists `CHECKPOINTS`. It keeps
-every queued prompt in `queued` and every uploaded input image in `uploads`.
+`FakeComfyUI()` finishes every queued prompt at once: it announces the end of the run on the
+`/ws` websocket the client waits on and reports one image from the workflow's output node
+`SAVE_NODE`, and `/object_info` lists `CHECKPOINTS`. `FakeComfyUI(video=data)` reports a saved
+video instead, the way Save Video does, and serves `data` as it. It keeps every queued prompt in
+`queued` and every uploaded input image in `uploads`.
 `serving(fake)` runs it and yields its base URL, also kept as `fake.base_url`;
 `comfyui_settings(base_url, workflow)` is the admin's image configuration for generation and
 editing through it. Wrap a change on the shared instance in `preserve(IMAGES_CONFIG)`.
@@ -25,6 +26,7 @@ from harness.instance import free_port
 PROMPT_ID = "prompt-1"
 CHECKPOINTS = ["dream.safetensors", "sketch.safetensors"]
 SAVE_NODE = "9"
+VIDEO_FILE = "ComfyUI_00001_.webm"
 PROMPT_NODE = {"type": "prompt", "node_ids": ["6"], "key": "text"}
 IMAGE_NODE = {"type": "image", "node_ids": ["10"], "key": "image"}
 # a 1x1 transparent PNG, the image every run produces
@@ -44,9 +46,10 @@ def workflow(save_node_class: str = "SaveImage") -> dict:
 
 
 class FakeComfyUI:
-    """Queues every prompt as done at once and serves one generated image."""
+    """Queues every prompt as done at once and serves one generated image, or `video`."""
 
-    def __init__(self) -> None:
+    def __init__(self, video: bytes | None = None) -> None:
+        self.video = video
         self.queued: list[dict] = []
         self.uploads: list[bytes] = []
         self.base_url = ""
@@ -68,10 +71,16 @@ class FakeComfyUI:
         return web.json_response({"prompt_id": PROMPT_ID})
 
     async def history(self, request: web.Request) -> web.Response:
-        image = {"filename": "out.png", "subfolder": "", "type": "output"}
-        return web.json_response({PROMPT_ID: {"outputs": {SAVE_NODE: {"images": [image]}}}})
+        if self.video is not None:
+            saved = {"filename": VIDEO_FILE, "subfolder": "video", "type": "output"}
+            output = {"images": [saved], "animated": [True]}
+        else:
+            output = {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}
+        return web.json_response({PROMPT_ID: {"outputs": {SAVE_NODE: output}}})
 
     async def view(self, request: web.Request) -> web.Response:
+        if self.video is not None and request.query.get("filename") == VIDEO_FILE:
+            return web.Response(body=self.video, content_type="video/webm")
         return web.Response(body=PNG, content_type="image/png")
 
     async def object_info(self, request: web.Request) -> web.Response:

@@ -9,6 +9,13 @@ provider (`harness.video_providers`), so each test reads what the provider was s
 the prompt, the connection's default size and length, the key, an attached image as the first
 frame, and the multipart form OpenAI's API takes even for a text-only prompt (#34679).
 
+New in v0.13.5, a ComfyUI connection runs the admin's own video workflow instead
+(`harness.comfyui`). The admin imports it in API format and maps its nodes; each request fills
+the prompt, size, frame count, frame rate, model and starting image into the mapped nodes and
+leaves the rest as saved. The frame count is the length in seconds times the connection's frame
+rate, else the workflow's mapped fps, else 24, rounded to 8n+1. The video the workflow saves is
+stored on the reply.
+
 The model is chosen in this order: the user's pick in the chat, the chat model's own default
 video model, the admin's default, the first model the user can use. A connection shared with
 some users offers its models to them alone. A failed job reaches the model as an error and stores
@@ -21,7 +28,11 @@ model capability check left out of the tool list (tool test), the multipart form
 image (chat test), the starting image never loaded (image test), `frame_images` never sent to
 OpenRouter (OpenRouter test), LiteLLM's video labels ignored (LiteLLM test), the chat's pick and
 the model's default ignored (pick order test), connection access skipped (access test) and a
-failed job downloaded as if done (failure test).
+failed job downloaded as if done (failure test). The ComfyUI tests fail with the frame count left
+out of the workflow (prompt and frame rate tests), the connection's frame rate left out (prompt
+test), the starting image never uploaded (image test), the workflow's fps node ignored when
+counting frames (frame rate test), a workflow without a video reported as done (no video test)
+and Save Video's output ignored (prompt and image tests).
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ from __future__ import annotations
 import base64
 import json
 import uuid
+from typing import Iterator
 
 import httpx
 import pytest
@@ -36,10 +48,12 @@ import pytest
 from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.chat import ask
+from harness.comfyui import SAVE_NODE, FakeComfyUI, serving
 from harness.image_engines import PNG_BASE64
 from harness.listener import json_answer
 from harness.upstream import MOCK_MODEL_ID
 from harness.video_providers import (
+    EVERYONE,
     FAILING_PROMPT,
     FAILURE_MESSAGE,
     VIDEO,
@@ -456,3 +470,209 @@ def test_a_failed_video_job_tells_the_model_and_stores_nothing(
     assert FAILURE_MESSAGE in result, f"the model was not told why the video failed: {result}"
     assert "error" in json.loads(result), result
     assert videos_on(stored) == [], f"a failed job left a video on the reply: {stored['files']}"
+
+
+COMFYUI_MODEL = "wan2.2_t2v_14B.safetensors"
+WORKFLOW_MODEL = "wan-default.safetensors"
+WORKFLOW_IMAGE = "workflow-start.png"
+NEGATIVE = "blurry, static, watermark"
+WORKFLOW_FPS = 16
+# the node rows of the connection form, in its order, with each row's default input key
+FORM_ROWS = (
+    ("prompt", "text"),
+    ("negative_prompt", "text"),
+    ("model", "unet_name"),
+    ("image", "image"),
+    ("width", "width"),
+    ("height", "height"),
+    ("length", "length"),
+    ("fps", "fps"),
+    ("steps", "steps"),
+    ("seed", "seed"),
+)
+NODE_FOR = {
+    "prompt": "6",
+    "model": "37",
+    "image": "52",
+    "width": "55",
+    "height": "55",
+    "length": "55",
+    "fps": "57",
+}
+ALL_MAPPED = ("prompt", "model", "image", "width", "height", "length", "fps")
+
+
+def video_workflow() -> dict:
+    """A Wan image to video workflow in ComfyUI's API format, ending in Save Video."""
+    return {
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["38", 0]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["38", 0]}},
+        "37": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": WORKFLOW_MODEL, "weight_dtype": "default"},
+        },
+        "52": {"class_type": "LoadImage", "inputs": {"image": WORKFLOW_IMAGE}},
+        "55": {
+            "class_type": "WanImageToVideo",
+            "inputs": {"width": 640, "height": 640, "length": 33, "batch_size": 1},
+        },
+        "57": {"class_type": "CreateVideo", "inputs": {"fps": WORKFLOW_FPS}},
+        SAVE_NODE: {
+            "class_type": "SaveVideo",
+            "inputs": {"filename_prefix": "video/ComfyUI", "format": "auto", "codec": "auto"},
+        },
+    }
+
+
+def mapped_nodes(*node_types: str) -> list[dict]:
+    """The node rows as the connection form saves them: `node_types` mapped, the rest left empty."""
+    return [
+        {
+            "type": node_type,
+            "key": key,
+            "node_ids": [NODE_FOR[node_type]] if node_type in node_types else [],
+        }
+        for node_type, key in FORM_ROWS
+    ]
+
+
+def comfyui_connection(fake: FakeComfyUI, *models: str, nodes: list[dict], **config) -> dict:
+    """A public ComfyUI video connection running `video_workflow()` with `nodes` mapped."""
+    return {
+        "id": f"comfyui-{tag()}",
+        "name": "ComfyUI",
+        "type": "comfyui",
+        "url": fake.base_url,
+        "key": "",
+        "config": {
+            "model_ids": list(models),
+            "access_grants": EVERYONE,
+            "auth_type": "none",
+            "workflow": json.dumps(video_workflow()),
+            "nodes": nodes,
+            **config,
+        },
+    }
+
+
+@pytest.fixture
+def comfyui() -> Iterator[FakeComfyUI]:
+    """A ComfyUI server whose workflows save `VIDEO`."""
+    fake = FakeComfyUI(video=VIDEO)
+    with serving(fake):
+        yield fake
+
+
+def workflow_run_for(fake: FakeComfyUI, prompt: str) -> dict:
+    """The workflow ComfyUI was asked to run for `prompt`."""
+    runs = [
+        queued["prompt"]
+        for queued in fake.queued
+        if queued["prompt"].get("6", {}).get("inputs", {}).get("text") == prompt
+    ]
+    assert len(runs) == 1, f"ComfyUI ran {len(runs)} workflows with the prompt {prompt!r}"
+    return runs[0]
+
+
+def assert_playable_video_on(client: httpx.Client, stored: dict, result: str) -> None:
+    [video] = videos_on(stored)
+    downloaded = client.get(video["url"])
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content == VIDEO, "the stored video is not the one ComfyUI saved"
+    assert downloaded.headers["content-type"].startswith(VIDEO_CONTENT_TYPE), downloaded.headers
+    told = json.loads(result)
+    assert told.get("status") == "success", f"the model was told {result}"
+    assert video["url"] in result, "the model was not told where the video is"
+
+
+def test_a_comfyui_workflow_gets_the_chat_prompt_size_frames_and_frame_rate(
+    videos, comfyui, upstream, admin, filmmaker
+):
+    nodes = mapped_nodes(*ALL_MAPPED)
+    connection = comfyui_connection(
+        comfyui, COMFYUI_MODEL, nodes=nodes, size="832x480", seconds=8, fps=12
+    )
+    videos(connection)
+    with admin.client() as client:
+        [stored_connection] = client.get(VIDEOS_CONFIG[0]).json()["VIDEO_CONNECTIONS"]
+    config = stored_connection["config"]
+    assert stored_connection["type"] == "comfyui", stored_connection
+    assert json.loads(config["workflow"]) == video_workflow(), (
+        "the workflow did not save as imported"
+    )
+    assert config["nodes"] == nodes, f"the node mapping did not save: {config['nodes']}"
+    assert (config["size"], config["seconds"], config["fps"]) == ("832x480", 8, 12), config
+
+    prompt = f"a heron lands on a pier {tag()}"
+    with filmmaker.client() as client:
+        stored, result = make_video(client, upstream, prompt)
+        assert_playable_video_on(client, stored, result)
+
+    graph = workflow_run_for(comfyui, prompt)
+    sized = graph["55"]["inputs"]
+    # 8 seconds at 12 frames per second is 96 frames, sent as 8n+1
+    assert (sized["width"], sized["height"], sized["length"]) == (832, 480, 97), (
+        f"the size and frame count reached ComfyUI as {sized}"
+    )
+    assert graph["57"]["inputs"]["fps"] == 12, f"the frame rate reached ComfyUI as {graph['57']}"
+    assert graph["37"]["inputs"]["unet_name"] == COMFYUI_MODEL, graph["37"]
+    assert graph["7"]["inputs"]["text"] == NEGATIVE, "an unmapped node lost its workflow value"
+    assert sized["batch_size"] == 1, "an input nobody mapped lost its workflow value"
+    assert graph["52"]["inputs"]["image"] == WORKFLOW_IMAGE, graph["52"]
+    assert comfyui.uploads == [], "an image was uploaded to ComfyUI for a text-only prompt"
+
+
+def test_a_comfyui_video_starts_from_the_image_in_the_chat(videos, comfyui, upstream, filmmaker):
+    videos(comfyui_connection(comfyui, nodes=mapped_nodes(*ALL_MAPPED), seconds=4))
+    prompt = f"the heron takes off {tag()}"
+
+    with filmmaker.client() as client:
+        file_id = upload_picture(client)
+        stored, result = make_video(
+            client, upstream, prompt, image_url=f"/api/v1/files/{file_id}/content"
+        )
+        assert_playable_video_on(client, stored, result)
+
+    assert comfyui.uploads == [PICTURE], "the chat's image was not uploaded to ComfyUI"
+    graph = workflow_run_for(comfyui, prompt)
+    assert graph["52"]["inputs"]["image"] == "input.png", (
+        f"the image node does not load the uploaded image: {graph['52']}"
+    )
+
+
+def test_comfyui_frames_follow_the_workflow_frame_rate_when_the_connection_sets_none(
+    videos, comfyui, upstream, filmmaker
+):
+    videos(comfyui_connection(comfyui, nodes=mapped_nodes(*ALL_MAPPED), seconds=5))
+    at_workflow_rate = f"rain on a window {tag()}"
+    with filmmaker.client() as client:
+        make_video(client, upstream, at_workflow_rate)
+
+    without_fps_node = [node for node in ALL_MAPPED if node != "fps"]
+    videos(comfyui_connection(comfyui, nodes=mapped_nodes(*without_fps_node), seconds=8))
+    at_default_rate = f"snow on a roof {tag()}"
+    with filmmaker.client() as client:
+        make_video(client, upstream, at_default_rate)
+
+    graph = workflow_run_for(comfyui, at_workflow_rate)
+    # 5 seconds at the workflow's 16 frames per second
+    assert graph["55"]["inputs"]["length"] == 81, graph["55"]
+    assert graph["57"]["inputs"]["fps"] == WORKFLOW_FPS, graph["57"]
+    assert graph["37"]["inputs"]["unet_name"] == WORKFLOW_MODEL, (
+        f"a connection without Model IDs did not keep the workflow's model: {graph['37']}"
+    )
+    graph = workflow_run_for(comfyui, at_default_rate)
+    # 8 seconds at 24 frames per second, the docs' own example
+    assert graph["55"]["inputs"]["length"] == 193, graph["55"]
+
+
+def test_a_comfyui_workflow_that_saves_no_video_tells_the_model(videos, upstream, filmmaker):
+    fake = FakeComfyUI()
+    with serving(fake):
+        videos(comfyui_connection(fake, nodes=mapped_nodes(*ALL_MAPPED)))
+        with filmmaker.client() as client:
+            stored, result = make_video(client, upstream, f"a still life {tag()}")
+
+    assert fake.queued, "ComfyUI never ran the workflow"
+    assert "error" in json.loads(result), f"the model was not told the video failed: {result}"
+    assert videos_on(stored) == [], f"a workflow without a video stored one: {stored['files']}"
