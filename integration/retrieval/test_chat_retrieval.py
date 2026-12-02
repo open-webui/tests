@@ -17,7 +17,9 @@ calling gets the file as a reference to read through its tools, and nothing is r
 Files under `RAG_FULL_TEXT_THRESHOLD` go whole, so the threshold is off here except in the
 threshold tests: since 98f7a6146 a file of up to that many characters is sent whole and one
 character more is searched by its chunks, while a knowledge base is searched whatever its files
-measure (d43759c2c).
+measure (d43759c2c). With `RAG_FULL_TEXT_THRESHOLD_TYPE` set to `token` (v0.13.5) the threshold
+counts tiktoken tokens instead. A source keeps the `<source id>` number it got for the whole
+conversation, so a later turn numbers a file new to it after the earlier ones (v0.13.5).
 
 Discriminates: in a backend copy, the files handler asking for `TOP_K` + 1 chunks turned both
 top-k tests red; `get_all_items_from_collections` returning nothing turned the full context test
@@ -29,7 +31,9 @@ test red; the character splitter built without `chunk_overlap` turned the overla
 f659c0d12: the file threshold ignored turned the at-the-threshold case red, counted in bytes or
 compared with `<` turned it red as well, and every knowledge base sent whole turned the knowledge
 base test red. On dev 4dc058bbb: the marked paragraphs dropping the last one, or joined by a
-single line break, turned the full, bypass and at-the-threshold tests red.
+single line break, turned the full, bypass and at-the-threshold tests red. On dev 1c7d79a6e:
+the threshold always counting characters turned the at-the-threshold case in tokens red, and the
+earlier turns' sources not seeding the chat's numbers turned the conversation numbering test red.
 
 The failing reranker test pins fix 8d7b71f6c (PR open-webui/open-webui#33701): the default server
 log held every question sent to an external reranker and, when it failed, its address. It passes
@@ -57,6 +61,7 @@ from harness.keyword_embeddings import (
 )
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.listener import ReceivedRequest, json_answer, listening
+from harness.tiktoken_encoding import require_default_encoding
 from harness.tool_calls import without_paragraph_markers
 from harness.web_retrieval import RETRIEVAL_CONFIG
 
@@ -134,13 +139,18 @@ def upload(client, filename: str, text: str) -> str:
     return uploaded.json()["id"]
 
 
+def sent_text(ranked) -> str:
+    """Every message of the last request the model got, as one text."""
+    sent = ranked.upstream.chat_requests()[-1]["messages"]
+    return "\n".join(str(entry.get("content")) for entry in sent)
+
+
 def ask_about(ranked, actor, question: str, files: list[dict]) -> tuple[str, dict]:
     """Ask with `files` attached; returns what the model was sent and the stored reply."""
     ranked.upstream.queue(reply.text("noted", match=reply.answering(question)))
     with actor.client() as client:
         _, message = ask(client, question, files=files)
-    sent = ranked.upstream.chat_requests()[-1]["messages"]
-    return "\n".join(str(entry.get("content")) for entry in sent), message
+    return sent_text(ranked), message
 
 
 def attached_file(actor, text: str = FIELD_NOTES, filename: str = "field-notes.txt") -> dict:
@@ -257,16 +267,26 @@ CAFE = "Ébène's café opens by the weir at seven."
 NOTES_WITH_CAFE = f"{FIELD_NOTES}\n\n{CAFE}"
 
 
+def notes_size(threshold_type: str) -> int:
+    if threshold_type == "token":
+        return len(require_default_encoding().encode(NOTES_WITH_CAFE))
+    return len(NOTES_WITH_CAFE)
+
+
+@pytest.mark.parametrize("threshold_type", ["", "token"], ids=["characters", "tokens"])
 @pytest.mark.parametrize(
-    ("over", "whole"), [(0, True), (1, False)], ids=["at the threshold", "one character over"]
+    ("over", "whole"), [(0, True), (1, False)], ids=["at the threshold", "one unit over"]
 )
-def test_a_file_up_to_the_full_text_threshold_is_sent_whole(ranked, settings, reader, over, whole):
-    # the threshold counts characters: in bytes this file is over it in both cases
+def test_a_file_up_to_the_full_text_threshold_is_sent_whole(
+    ranked, settings, reader, threshold_type, over, whole
+):
+    # in characters the file is over it in bytes, in tokens it is over it in characters
     settings(
         TOP_K=2,
         RAG_FULL_CONTEXT=False,
         ENABLE_RAG_HYBRID_SEARCH=False,
-        RAG_FULL_TEXT_THRESHOLD=len(NOTES_WITH_CAFE) - over,
+        RAG_FULL_TEXT_THRESHOLD=notes_size(threshold_type) - over,
+        RAG_FULL_TEXT_THRESHOLD_TYPE=threshold_type,
     )
     notes = attached_file(reader, NOTES_WITH_CAFE, "cafe-notes.txt")
 
@@ -388,6 +408,64 @@ def test_the_reply_cites_the_file_and_its_chunks(ranked, settings, reader):
     assert set(source["document"]) == HERON_PARAGRAPHS
     assert {entry["file_id"] for entry in source["metadata"]} == {notes["id"]}
     assert {entry["name"] for entry in source["metadata"]} == {"field-notes.txt"}
+
+
+def source_numbers(sent: str, filename: str) -> set[str]:
+    """The `<source id>` numbers the context gives `filename`."""
+    name = f' name="{filename}"'
+    return {
+        re.search(r'\bid="([^"]+)"', match["attributes"])[1]
+        for match in SOURCE_RE.finditer(sent)
+        if name in match["attributes"]
+    }
+
+
+def stored_numbers(message: dict) -> dict[str, set[int]]:
+    """The citation numbers the stored reply keeps for each file it cites."""
+    return {
+        source["source"]["name"]: set(source.get("citation_ids") or [])
+        for source in message["sources"]
+    }
+
+
+def test_a_source_keeps_its_number_for_the_whole_conversation(ranked, settings, reader):
+    settings(TOP_K=2, RAG_FULL_CONTEXT=False, ENABLE_RAG_HYBRID_SEARCH=False)
+    field_notes = attached_file(reader)
+    bank_notes = attached_file(reader, PARAGRAPHS[1], "bank-notes.txt")
+    first_question, second_question = "Where does the heron hunt?", "And what do the otters do?"
+
+    ranked.upstream.queue(reply.text("noted", match=reply.answering(first_question)))
+    with reader.client() as client:
+        first_turn, first_reply = ask(client, first_question, files=[field_notes])
+    first_sent = sent_text(ranked)
+    # the new file comes first, so numbering by position in this turn would give it 1
+    ranked.upstream.queue(reply.text("noted again", match=reply.answering(second_question)))
+    with reader.client() as client:
+        _, second_reply = ask(
+            client,
+            second_question,
+            chat_id=first_turn.chat_id,
+            parent_id=first_turn.assistant_message_id,
+            history=[
+                {"role": "user", "content": first_question},
+                {"role": "assistant", "content": "noted"},
+            ],
+            files=[bank_notes, field_notes],
+        )
+    second_sent = sent_text(ranked)
+
+    assert source_numbers(first_sent, "field-notes.txt") == {"1"}, first_sent
+    assert stored_numbers(first_reply) == {"field-notes.txt": {1}}, first_reply["sources"]
+    assert source_numbers(second_sent, "field-notes.txt") == {"1"}, (
+        f"the file cited as source 1 in the first turn got another number in the second: "
+        f"{second_sent}"
+    )
+    assert source_numbers(second_sent, "bank-notes.txt") == {"2"}, (
+        f"the file new in the second turn did not take the next number: {second_sent}"
+    )
+    assert stored_numbers(second_reply) == {"field-notes.txt": {1}, "bank-notes.txt": {2}}, (
+        f"the stored citations do not keep the conversation's numbers: {second_reply['sources']}"
+    )
 
 
 def test_a_custom_rag_template_frames_the_context(ranked, settings, reader):

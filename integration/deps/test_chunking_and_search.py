@@ -36,19 +36,17 @@ tokenizer's `encode` fails its test.
 
 from __future__ import annotations
 
-import os
-
 import httpx
 import pytest
 
 from harness.actors import admin_of
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.local_embedding import save_sentencepiece_tokenizer
+from harness.tiktoken_encoding import require_default_encoding
 
 pytestmark = [pytest.mark.depcheck, pytest.mark.api, pytest.mark.requires_source]
 
 RETRIEVAL_CONFIG = ("/api/v1/retrieval/config", "/api/v1/retrieval/config/update")
-DEAD_PROXY = "http://127.0.0.1:9"
 
 PARAGRAPHS = [
     f"Paragraph {index} of the harbour log records the tides, the ferries and the weather."
@@ -97,22 +95,6 @@ def _all_chunks(client: httpx.Client, file_id: str) -> list[str]:
     return _query(client, file_id, "harbour", k=100)
 
 
-def _tiktoken_loads_offline(encoding_name: str) -> bool:
-    """Whether the instance can build the token splitter without downloading its BPE file."""
-    import tiktoken
-
-    with pytest.MonkeyPatch.context() as patch:
-        for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
-            patch.setenv(name, DEAD_PROXY)
-        for name in ("NO_PROXY", "no_proxy"):
-            patch.delenv(name, raising=False)
-        try:
-            tiktoken.get_encoding(encoding_name)
-        except OSError:  # the download, refused by the dead proxy
-            return False
-    return True
-
-
 # ---------------------------------------------------------------- splitters
 
 
@@ -131,7 +113,7 @@ def test_the_character_splitter_cuts_by_length(retrieval_settings, make_user):
 
 
 def test_the_token_splitter_cuts_by_tokens(retrieval_settings, make_user):
-    _require_default_encoding()
+    require_default_encoding()
     retrieval_settings(
         TEXT_SPLITTER="token",
         ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER=False,
@@ -220,15 +202,8 @@ def test_the_markdown_splitter_cuts_at_headers(retrieval_settings, make_user):
     assert sorted(chunk.splitlines()[0].strip() for chunk in chunks) == sorted(sections), chunks
 
 
-def _require_default_encoding() -> None:
-    # env-only; the scratch instance inherits this process's environment
-    encoding_name = os.environ.get("TIKTOKEN_ENCODING_NAME", "cl100k_base")
-    if not _tiktoken_loads_offline(encoding_name):
-        pytest.skip(f"the {encoding_name} BPE file is not cached and may not be downloaded")
-
-
 def test_small_sections_are_merged_up_to_a_size_counted_in_tokens(retrieval_settings, make_user):
-    _require_default_encoding()
+    require_default_encoding()
     retrieval_settings(
         TEXT_SPLITTER="token",
         ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER=True,

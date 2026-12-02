@@ -11,6 +11,11 @@ Discriminates: passes on dev 176d31d1d; in a backend copy, the search ignoring `
 together with the read-only filter listing every readable note turns every row but All with Write
 red, and the list defaulting to read in place of write access turns that row, the shared one and
 the total red.
+
+The search finds a note by words in its text, and the list shows the words around the match next
+to the title (v0.13.5, docs: features/notes). The case with the match deep in the text fails on
+dev 1c7d79a6e: the answer holds only the first 1000 characters of the page, so the list has no
+excerpt to show; never built since the excerpt arrived in c3747e844.
 """
 
 from __future__ import annotations
@@ -90,3 +95,35 @@ def test_the_total_counts_what_the_filter_keeps(notes_around):
         shared = client.get("/api/v1/notes/search", params={"view_option": "shared"}).json()
 
     assert shared["total"] == len(shared["items"]) == 2
+
+
+@pytest.mark.parametrize("filler", [0, 3000], ids=["near the start", "deep in the text"])
+def test_the_search_finds_a_note_by_its_text_and_answers_with_the_words_around_it(
+    make_user, filler
+):
+    owner = make_user()
+    phrase = f"kingfisher {uuid.uuid4().hex[:8]} nests"
+    padding = "The river runs past the old mill. " * (filler // 34)
+    with owner.client() as client:
+        created = client.post(
+            "/api/v1/notes/create",
+            json={"title": "River walk", "data": {"content": {"md": f"{padding}A {phrase} here."}}},
+        )
+        assert created.status_code == 200, created.text
+        other = client.post(
+            "/api/v1/notes/create",
+            json={"title": "Shopping", "data": {"content": {"md": "bread and milk"}}},
+        )
+        assert other.status_code == 200, other.text
+        found = client.get("/api/v1/notes/search", params={"query": phrase})
+    assert found.status_code == 200, found.text
+
+    items = found.json()["items"]
+    assert [item["id"] for item in items] == [created.json()["id"]], (
+        f"searching a phrase from the note's text did not list exactly that note: {items}"
+    )
+    shown = items[0]["data"]["content"]["md"]
+    assert phrase in shown, (
+        f"the search answer leaves out the text around the match, so no excerpt can show: "
+        f"{shown[-200:]!r}"
+    )
