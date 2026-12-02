@@ -26,7 +26,7 @@ from harness.actors import admin_of
 from harness.listener import json_answer
 from harness.model_hub import model_hub_env, serving_model_hub
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
-from utils.manage_ollama import open_manage_ollama
+from utils.manage_ollama import CONNECTIONS, open_manage_ollama
 from utils.model_selector import model_options
 from utils.tooltips import tooltip_button
 
@@ -84,7 +84,7 @@ def upload(dialog: Locator) -> None:
 
 def test_an_uploaded_gguf_file_creates_the_model(page_for, managed):
     admin, server = managed
-    page = page_for(admin)
+    page = page_for(admin, path=CONNECTIONS)
     dialog = open_upload_section(page, server.listener.base_url)
 
     choose_file(page, dialog, "tiny-file.gguf")
@@ -99,7 +99,7 @@ def test_an_uploaded_gguf_file_creates_the_model(page_for, managed):
 
 def test_a_gguf_downloaded_by_url_creates_the_model(page_for, managed, hub):
     admin, server = managed
-    page = page_for(admin)
+    page = page_for(admin, path=CONNECTIONS)
     dialog = open_upload_section(page, server.listener.base_url)
 
     dialog.get_by_role("button", name="File Mode").click()
@@ -118,7 +118,7 @@ def test_a_gguf_downloaded_by_url_creates_the_model(page_for, managed, hub):
 def test_a_create_ollama_refuses_shows_its_error(page_for, managed):
     admin, server = managed
     server.listener.route("POST", "/api/create", json_answer({"error": "bad GGUF"}, status=500))
-    page = page_for(admin)
+    page = page_for(admin, path=CONNECTIONS)
     dialog = open_upload_section(page, server.listener.base_url)
 
     choose_file(page, dialog, "broken.gguf")

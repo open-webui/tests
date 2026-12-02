@@ -21,7 +21,7 @@ from playwright.sync_api import expect
 
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
 from utils.chat_ui import chat_input
-from utils.manage_ollama import open_manage_ollama
+from utils.manage_ollama import CONNECTIONS, open_manage_ollama
 from utils.model_selector import SELECTOR_BUTTON, model_search
 from utils.tooltips import tooltip_button
 
@@ -50,7 +50,7 @@ def operator(make_user):
 
 
 def test_cancelling_a_pull_in_the_manage_dialog_keeps_the_model(page_for, operator, pulling):
-    page = page_for(operator)
+    page = page_for(operator, path=CONNECTIONS)
     dialog = open_manage_ollama(page, pulling.listener.base_url)
 
     dialog.get_by_placeholder("Enter model tag (e.g. mistral:7b)").first.fill(MODEL)
