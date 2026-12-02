@@ -53,6 +53,11 @@ def wait_until_loaded(dialog: Locator, save: str = "Create") -> None:
     expect(dialog.get_by_role("button", name=save, exact=True)).to_be_enabled()
 
 
+def dialog_name_box(dialog: Locator) -> Locator:
+    """The Create dialog's Name box, called Automation title before dev 792dcb2ff."""
+    return dialog.get_by_role("textbox", name="Name", exact=True)
+
+
 def automation_page(page: Page) -> Locator:
     """The open automation's page: the page tab panel holding its Name box."""
     return page.get_by_role("tabpanel").filter(has=page.get_by_placeholder("Automation name"))

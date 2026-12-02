@@ -7,7 +7,8 @@ the Activity with its own chat, and a run whose model no longer exists is listed
 failed on, next to the chat it started (since dev de446952c a failed run keeps its chat). Since dev
 9723b3a6a the page is the automation's editor and lists runs as Ran or Failed with their time.
 Since dev 52cda2507 the Sort menu sits above the runs in the Run history tab: Oldest first puts
-the Automation created entry and then the first run on top.
+the Automation created entry and then the first run on top. Since dev 792dcb2ff the Create
+dialog calls its title box Name.
 
 Bug, open-webui/open-webui#31580, fixed by PR #31583: a Run now run never set the automation's last
 run time, so after it the page still said "Last run Never" above the run it listed and the list
@@ -41,12 +42,14 @@ from harness import upstream as reply
 from utils.automations_page import (
     automation_page,
     automation_row,
+    dialog_name_box,
     expect_instructions,
     expect_no_runs,
     name_box,
     new_automation_button,
     run_entries,
     run_now,
+    wait_until_loaded,
 )
 from utils.chat_ui import conversation, expect_reply
 
@@ -65,13 +68,14 @@ def test_run_now_lists_a_run_whose_chat_holds_the_answer(page_for, scheduler, up
     page = page_for(scheduler, path="/automations")
     new_automation_button(page).click()
     creating = page.get_by_role("dialog")
+    # a field filled before the dialog finished loading is cleared again
+    wait_until_loaded(creating)
+    dialog_name_box(creating).fill(title)
     creating.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill("mock-model")
     picker.get_by_role("menuitem", name="mock-model").click()
     creating.get_by_role("textbox", name="Instructions").fill(prompt)
-    # the dialog clears the title once its folders and channels load, so it goes in last
-    creating.get_by_role("textbox", name="Automation title").fill(title)
     creating.get_by_role("button", name="Create", exact=True).click()
 
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
