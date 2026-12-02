@@ -3,18 +3,18 @@
 An admin opens Settings from the chat and finds, in the tab list named Admin, the admin tabs in
 three named groups, in this order, since dev 3572930d3: System (General, Authentication,
 Features, Tasks, Interface, Analytics, Database), AI (Connections, Models, Sub-agents) and
-Capabilities (Integrations, Web Search, Documents, Images & Videos, Audio, then Code Execution and
-Pipelines behind a Legacy row that opens on a click, since dev aae047766). A person without the
-admin role gets no Admin section and none of its tabs. Since dev 7ed2cb56a
-(open-webui/open-webui#33064) the personal and the admin tabs sit apart, Personal and Admin. Since
-dev 5b7e1255c (open-webui/open-webui#35436) the Admin section is a group holding one tab list per
-heading, each named by its heading, and the legacy tabs a list of their own named by the Legacy
-row.
+Capabilities (Integrations, Documents, Web Search, Images & Videos, Audio, in that order since dev
+c510d73dc, then Code Execution and Pipelines behind a Legacy row that opens on a click, since dev
+aae047766). A person without the admin role gets no Admin section and none of its tabs. Since dev
+7ed2cb56a (open-webui/open-webui#33064) the personal and the admin tabs sit apart, Personal and
+Admin. Since dev 5b7e1255c (open-webui/open-webui#35436) the Admin section is a group holding one
+tab list per heading, each named by its heading, and the legacy tabs a list of their own named by
+the Legacy row.
 
 Discriminates: in a frontend build with the group map back to the earlier grouping (Interface,
 Audio and Images under an Experience heading, Integrations and Documents among the system tabs),
-the admin test goes red on the headings and their order. Retargeted for 3572930d3 and passes on
-dev 149d7289d.
+the admin test goes red on the headings and their order. Retargeted for c510d73dc and passes on
+dev f8a5bc3c2.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ ADMIN_NAVIGATION = [
     "Sub-agents",
     "Capabilities",
     "Integrations",
-    "Web Search",
     "Documents",
+    "Web Search",
     "Images & Videos",
     "Audio",
     "Legacy",
@@ -60,7 +60,7 @@ ADMIN_TAB_LISTS = {
         "Database",
     ],
     "AI": ["Connections", "Models", "Sub-agents"],
-    "Capabilities": ["Integrations", "Web Search", "Documents", "Images & Videos", "Audio"],
+    "Capabilities": ["Integrations", "Documents", "Web Search", "Images & Videos", "Audio"],
 }
 
 
