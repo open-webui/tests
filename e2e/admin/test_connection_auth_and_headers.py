@@ -10,7 +10,8 @@ the admin adds through the dialog; the user picks its model and gets its answer.
 Discriminates: passes on the dev ebc6add67 build; in a backend copy, the None choice still sending
 the key turns the None test red, the Session choice sending the key turns the Session test red,
 custom headers left unfilled turn the None test red and cookies forwarded whatever the switch says
-(or never) turns the Session test red.
+(or never) turns the Session test red. Retargeted for 792dcb2ff, which adds a connection through a
+menu of kinds.
 """
 
 from __future__ import annotations
@@ -20,9 +21,13 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness.listener import Listener, json_answer
 from harness.second_provider import OPENAI_CONFIG, sse
 from utils.admin_connections import (
+    add_connection,
+    admin_connections,
     connection_dialog,
     connection_row,
     is_openai_save,
@@ -36,6 +41,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 EVERYONE_READS = {"principal_type": "user", "principal_id": "*", "permission": "read"}
 ANSWER = "signed as the admin chose"
+CONNECTIONS = "/admin/settings/connections"
 
 
 @pytest.fixture
@@ -61,9 +67,9 @@ def publish(admin, model_id: str) -> None:
     assert shared.status_code == 200, shared.text
 
 
-def add_connection(page: Page, url: str, prefix: str, auth: str, headers: str = "") -> None:
-    tooltip_button(open_admin_connections(page), "Add Connection").click()
-    form = connection_dialog(page, "Add Connection")
+def add_signed_connection(page: Page, url: str, prefix: str, auth: str, headers: str = "") -> None:
+    """Adds the connection from a page opened on Connections."""
+    form = add_connection(admin_connections(page), "OpenAI-Compatible (Chat Completions)")
     form.get_by_label("URL", exact=True).fill(url)
     form.get_by_role("textbox", name="API Key").fill("sk-admin-key")
     form.get_by_role("combobox", name="Auth").select_option(label=auth)
@@ -78,6 +84,7 @@ def add_connection(page: Page, url: str, prefix: str, auth: str, headers: str = 
 
 def chat_once(page: Page, model_id: str) -> None:
     page.goto("/")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     expect(chat_input(page)).to_be_visible()
     select_model(page, model_id)
     send(page, f"Who signs this, {uuid.uuid4().hex[:6]}?")
@@ -88,8 +95,8 @@ def test_auth_none_sends_no_key_and_a_custom_header_names_the_user(
     page_for, make_user, admin, preserve, provider, prefix
 ):
     preserve(OPENAI_CONFIG)
-    admin_page = page_for(make_user(role="admin"))
-    add_connection(
+    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    add_signed_connection(
         admin_page,
         f"{provider.base_url}/v1",
         prefix,
@@ -111,8 +118,8 @@ def test_session_auth_signs_with_the_users_session_and_cookies_follow_the_switch
 ):
     preserve(OPENAI_CONFIG)
     url = f"{provider.base_url}/v1"
-    admin_page = page_for(make_user(role="admin"))
-    add_connection(admin_page, url, prefix, auth="Session")
+    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    add_signed_connection(admin_page, url, prefix, auth="Session")
     publish(admin, f"{prefix}.keeper")
     asker = make_user()
     page = page_for(asker)

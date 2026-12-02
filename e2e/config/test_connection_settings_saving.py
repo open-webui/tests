@@ -13,27 +13,23 @@ reverted the add test fails (the second connection carries the first one's heade
 API type), with `e924fa7b5` reverted the headers test fails (Save stays disabled after the error).
 
 The tests of a person's own direct connections (#31383 and the switched-off half of #30957) went
-with the feature, which Open WebUI removed in 4720ff19e.
+with the feature, which Open WebUI removed in 4720ff19e. Retargeted for 792dcb2ff, which adds a
+connection through a menu of kinds and picks the API type from a list.
 """
 
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import expect
 
 from harness.second_provider import OPENAI_CONFIG
-from utils.tooltips import tooltip_button
+from utils.admin_connections import add_connection, admin_connections
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 # refused at once, so the model lists the app fetches after a save fail fast
 FIRST_URL, SECOND_URL = "http://127.0.0.1:9/first", "http://127.0.0.1:9/second"
-
-
-def add_connection_form(page: Page) -> Locator:
-    form = page.get_by_role("dialog").filter(has=page.get_by_role("heading", name="Add Connection"))
-    expect(form).to_be_visible()
-    return form
+CHAT_COMPLETIONS = "OpenAI-Compatible (Chat Completions)"
 
 
 def test_the_next_admin_connection_does_not_inherit_the_advanced_settings(
@@ -41,13 +37,11 @@ def test_the_next_admin_connection_does_not_inherit_the_advanced_settings(
 ):
     preserve(OPENAI_CONFIG)
     page = page_for(make_user(role="admin"), path="/admin/settings/connections")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("tab", selected=True)).to_be_visible()
+    settings = admin_connections(page)
 
-    tooltip_button(settings, "Add Connection").click()
-    form = add_connection_form(page)
+    form = add_connection(settings, CHAT_COMPLETIONS)
     form.get_by_role("combobox", name="URL").fill(FIRST_URL)
-    form.get_by_role("button", name="API Type").click()
+    form.get_by_role("combobox", name="API Type").select_option(label="Responses")
     form.get_by_role("button", name="Advanced").click()
     form.get_by_placeholder("Enter additional headers in JSON format").fill('{"X-Team": "first"}')
     form.get_by_role("combobox", name="Provider").select_option(label="LiteLLM")
@@ -55,8 +49,7 @@ def test_the_next_admin_connection_does_not_inherit_the_advanced_settings(
         form.get_by_role("button", name="Save").click()
     expect(form).to_be_hidden()
 
-    tooltip_button(settings, "Add Connection").click()
-    form = add_connection_form(page)
+    form = add_connection(settings, CHAT_COMPLETIONS)
     form.get_by_role("combobox", name="URL").fill(SECOND_URL)
     with page.expect_response(lambda response: "/openai/config/update" in response.url):
         form.get_by_role("button", name="Save").click()
@@ -97,13 +90,9 @@ def refuse_then_save_headers(page, form, url: str, is_save) -> None:
 def test_an_admin_connection_saves_once_its_headers_are_fixed(page_for, make_user, admin, preserve):
     preserve(OPENAI_CONFIG)
     page = page_for(make_user(role="admin"), path="/admin/settings/connections")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("tab", selected=True)).to_be_visible()
-
-    tooltip_button(settings, "Add Connection").click()
     refuse_then_save_headers(
         page,
-        add_connection_form(page),
+        add_connection(admin_connections(page), CHAT_COMPLETIONS),
         FIRST_URL,
         lambda response: "/openai/config/update" in response.url,
     )
