@@ -45,6 +45,7 @@ from utils.automations_page import (
     automation_page,
     automation_row,
     close_terminal_menu,
+    dialog_name_box,
     expect_instructions,
     new_automation_button,
     open_terminal_menu,
@@ -129,7 +130,7 @@ def _pick_model(page: Page, dialog: Locator, name: str, shown: str = "Select mod
 def _create(page: Page, dialog: Locator, prompt: str, title: str) -> str:
     """Fill the prompt and title, press Create and return the new automation's id."""
     dialog.get_by_role("textbox", name="Instructions").fill(prompt)
-    dialog.get_by_role("textbox", name="Automation title").fill(title)
+    dialog_name_box(dialog).fill(title)
     dialog.get_by_role("button", name="Create", exact=True).click()
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
     expect_instructions(page, prompt)
@@ -184,9 +185,7 @@ def test_a_terminal_and_working_directory_picked_for_an_automation_are_saved_and
     page.get_by_role("menu").get_by_role("menuitem", name="Clone").click()
     cloning = page.get_by_role("dialog")
     wait_until_loaded(cloning)
-    expect(cloning.get_by_role("textbox", name="Automation title")).to_have_value(
-        f"{title} (Clone)"
-    )
+    expect(dialog_name_box(cloning)).to_have_value(f"{title} (Clone)")
     expect(working_directory(open_terminal_menu(page, cloning, name))).to_have_value(DIRECTORY)
 
 
