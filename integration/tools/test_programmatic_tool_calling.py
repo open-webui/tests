@@ -13,7 +13,7 @@ needs approval never runs from a program without it. Stopping the reply stops th
 with Tool Search on the program still reaches deferred tools, and is itself reached through
 `call_tool` when built-in tools are deferred. Legacy function calling is out of scope. What a
 program printed reaches the model whatever it returns: on dev 076f6fb33 a program that returns a
-set loses its printed output and shows as failed, though its tool calls ran (issue pending). A
+set loses its printed output and shows as failed, though its tool calls ran (open-webui#35498). A
 settings save from an older client without the two settings keeps them.
 
 The scripted model writes each program; the tests read what the next model request carried, the
@@ -454,7 +454,7 @@ def test_a_failing_program_reports_a_clear_error_and_the_reply_goes_on(
 def test_what_a_program_printed_reaches_the_model_whatever_it_returns(
     returned, programs, make_user, upstream
 ):
-    """Red on dev 076f6fb33 for a set: the whole result is lost to a JSON error (issue pending)."""
+    """Red on dev 076f6fb33 for a set: the whole result is lost to a JSON error (open-webui#35498)."""
     program = f"import datetime\nprint('two harbours checked')\nreturn {returned}"
     with make_user().client() as client:
         _, message, result = run_program(client, upstream, program)
