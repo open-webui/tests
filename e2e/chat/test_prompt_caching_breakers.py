@@ -305,7 +305,8 @@ def add_memory_in_settings(page: Page, text: str) -> None:
     expect(settings.get_by_role("tab", name="Personalization")).to_have_attribute(
         "aria-selected", "true"
     )
-    expect(settings.get_by_role("heading", name="Memory")).to_be_visible()
+    # the Memory section is titled Personalization since dev 6a3b14ce6
+    expect(settings.get_by_role("switch", name="Memory")).to_be_checked()
     settings.get_by_role("button", name="Actions").first.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Add Memory").click()
     adding = page.get_by_role("dialog").filter(has_text="Add Memory")

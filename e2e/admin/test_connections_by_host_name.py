@@ -18,7 +18,7 @@ fails every lookup when the flag is on turns every c-ares by-name run red (the v
 flag off does the reverse. The unresolvable-name test's c-ares run skips, naming the reason, on a
 machine whose DNS server keeps c-ares from refusing an unknown name at once (a cached reply with a
 stale EDNS cookie, c-ares issues 1081 and 1271); a resolver that takes 20 seconds to refuse one
-turns it red.
+turns it red. Retargeted for 792dcb2ff, which adds every kind of connection through one menu.
 """
 
 from __future__ import annotations
@@ -26,17 +26,18 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness.actors import admin_of
 from harness.host_names import FAILS_WITHIN, RESOLVERS, UNRESOLVABLE, serving_by_name
 from harness.listener import json_answer
 from harness.ollama_provider import OLLAMA_CONFIG, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, sse
-from utils.admin_connections import ollama_row, ollama_switch, open_admin_connections
+from utils.admin_connections import add_connection, admin_connections, open_admin_connections
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_selector import select_model
-from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -45,23 +46,8 @@ OLLAMA_FORMS = [pytest.param("localhost", id="localhost")]
 NAMED_MODEL = "named-model"
 REPLY = "answered by its host name"
 CONNECTION_FAILED = "Open WebUI: Server Connection Error"
-
-
-def add_connection_dialog(page: Page, section: Locator) -> Locator:
-    tooltip_button(section, "Add Connection").click()
-    heading = page.get_by_role("heading", name="Add Connection")
-    dialog = page.get_by_role("dialog").filter(has=heading)
-    expect(dialog).to_be_visible()
-    return dialog
-
-
-def ollama_section(page: Page, settings: Locator) -> Locator:
-    """The Ollama part of the page, switched on."""
-    switch = ollama_switch(settings)
-    if not switch.is_checked():
-        with page.expect_response(lambda response: "/ollama/config/update" in response.url):
-            switch.click()
-    return ollama_row(settings)
+CONNECTIONS = "/admin/settings/connections"
+CHAT_COMPLETIONS = "OpenAI-Compatible (Chat Completions)"
 
 
 @pytest.fixture(params=list(RESOLVERS))
@@ -82,9 +68,8 @@ def test_a_connection_added_by_host_name_verifies_and_answers(page_for, resolvin
     with serving_by_name(label) as provider:
         provider.route("GET", "/v1/models", json_answer({"data": [{"id": NAMED_MODEL}]}))
         provider.route("POST", "/v1/chat/completions", sse({"content": REPLY}))
-        page = page_for(resolving_admin)
-        settings = open_admin_connections(page)
-        form = add_connection_dialog(page, settings)
+        page = page_for(resolving_admin, path=CONNECTIONS)
+        form = add_connection(admin_connections(page), CHAT_COMPLETIONS)
         form.get_by_label("URL", exact=True).fill(f"{provider.base_url}/v1")
         form.get_by_role("textbox", name="API Key").fill("sk-named")
         form.get_by_role("button", name="Verify Connection").click()
@@ -96,6 +81,7 @@ def test_a_connection_added_by_host_name_verifies_and_answers(page_for, resolvin
         expect(form).to_be_hidden()
 
         page.goto("/")
+        page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
         expect(chat_input(page)).to_be_visible()
         select_model(page, f"{prefix}.{NAMED_MODEL}")
         send(page, f"Who answers by name, {prefix}?")
@@ -108,8 +94,8 @@ def test_a_connection_added_by_host_name_verifies_and_answers(page_for, resolvin
 def test_an_ollama_connection_added_by_host_name_verifies(page_for, resolving_admin, label):
     with serving_by_name(label) as listener:
         serve_ollama(listener, "named-llama:1b")
-        page = page_for(resolving_admin)
-        form = add_connection_dialog(page, ollama_section(page, open_admin_connections(page)))
+        page = page_for(resolving_admin, path=CONNECTIONS)
+        form = add_connection(admin_connections(page), "Ollama")
         form.get_by_label("URL", exact=True).fill(listener.base_url)
         form.get_by_role("button", name="Verify Connection").click()
         expect(page.get_by_text("Server connection verified")).to_be_visible()
@@ -119,17 +105,15 @@ def test_an_ollama_connection_added_by_host_name_verifies(page_for, resolving_ad
 
 @pytest.mark.usefixtures("refuses_unknown_names")
 def test_a_host_name_that_does_not_resolve_shows_the_same_error_at_once(page_for, resolving_admin):
-    page = page_for(resolving_admin)
-    settings = open_admin_connections(page)
-    form = add_connection_dialog(page, settings)
+    page = page_for(resolving_admin, path=CONNECTIONS)
+    form = add_connection(admin_connections(page), CHAT_COMPLETIONS)
     form.get_by_label("URL", exact=True).fill(f"http://{UNRESOLVABLE}:8000/v1")
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text(f"OpenAI: {CONNECTION_FAILED}")).to_be_visible(
         timeout=FAILS_WITHIN * 1000
     )
 
-    settings = open_admin_connections(page)
-    ollama_form = add_connection_dialog(page, ollama_section(page, settings))
+    ollama_form = add_connection(open_admin_connections(page), "Ollama")
     ollama_form.get_by_label("URL", exact=True).fill(f"http://{UNRESOLVABLE}:11434")
     ollama_form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text(f"Ollama: {CONNECTION_FAILED}")).to_be_visible(
