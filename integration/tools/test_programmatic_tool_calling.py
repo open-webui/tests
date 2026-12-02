@@ -412,19 +412,57 @@ print(written["status"], written["id"])
     assert (stored["title"], stored["data"]["content"]["md"]) == (title, "two ferries left")
 
 
-def test_a_tool_called_with_two_positional_arguments_fails_clearly(
-    programs, tide_tool, ledger, make_user, upstream
+@pytest.mark.parametrize(
+    ("call", "named"),
+    [
+        pytest.param(
+            'tools["read_tide"]("Pula")', r"positional argument|not a mapping", id="bare-value"
+        ),
+        pytest.param(
+            'tools["read_tide"]({"harbour": "Pula"}, {"harbour": "Split"})',
+            r"positional arguments but 2 were given",
+            id="two-positional",
+        ),
+    ],
+)
+def test_a_tool_called_without_keywords_or_one_dict_fails_clearly(
+    call, named, programs, tide_tool, ledger, make_user, upstream
 ):
-    program = 'print(await tools["read_tide"]({"harbour": "Pula"}, {"harbour": "Split"}))'
     with make_user().client() as client:
         _, message, result = run_program(
-            client, upstream, program, answer="I could not do it.", tool_ids=[tide_tool]
+            client,
+            upstream,
+            f"print(await {call})",
+            answer="I could not do it.",
+            tool_ids=[tide_tool],
         )
 
-    assert result.get("status") == "error", f"two positional arguments passed as {result}"
-    assert re.search(r"(?i)argument", result.get("stderr", "")), f"the error is unclear: {result}"
+    assert result.get("status") == "error", f"{call} ran as {result}"
+    assert re.search(named, result.get("stderr", "")), f"the error is unclear: {result}"
     assert logged(ledger) == [], f"the tool ran anyway: {logged(ledger)}"
     assert message["content"].endswith("I could not do it."), message["content"]
+
+
+COMMAND_TOOL = '''
+class Tools:
+    async def run_command(self, command: str, arguments: str = "") -> str:
+        """Run a command.
+
+        :param command: The command
+        :param arguments: Its arguments
+        """
+        return f"ran {command} {arguments}"
+'''
+
+
+def test_a_tool_argument_named_arguments_passes_as_a_keyword(programs, admin, make_user, upstream):
+    program = 'print(await tools["run_command"](command="ls", arguments="-la"))'
+    with python_tool(admin, COMMAND_TOOL, name="Commands") as tool_id:
+        with make_user().client() as client:
+            _, _, result = run_program(client, upstream, program, tool_ids=[tool_id])
+
+    assert result.get("status") == "success", f"the call failed: {result}"
+    assert result.get("stdout", "").strip() == "ran ls -la", f"the tool got {result}"
 
 
 def notes_titled(client: httpx.Client, title: str) -> list[dict]:
