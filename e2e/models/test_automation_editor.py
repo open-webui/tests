@@ -6,7 +6,9 @@ runs go. In the Create dialog a person switches between Instructions and Code wi
 was typed in either, and Create saves only the one picked. A missing model or a schedule that
 cannot run is refused with a message that says what is wrong, and nothing is saved; Cancel and
 Escape close the dialog without saving, and it opens empty again. Escape in one of its menus
-closes only the menu. The whole dialog works from the keyboard.
+closes only the menu. The whole dialog works from the keyboard. Since dev 792dcb2ff the dialog is
+laid out like the page: its Name box, a trigger card for the schedule, the Action menu that
+switches between Prompt and Code, and the Properties rows.
 
 On the page, each field a person changes survives a reload, Save shows only while something
 differs from the saved automation (also for one the model made in a chat), and the Destination
@@ -58,6 +60,7 @@ from harness.upstream import MOCK_MODEL_ID
 from harness.workspace_search import create_folder
 from utils.automations_page import (
     automation_page,
+    dialog_name_box,
     expect_instructions,
     expect_schedule,
     instructions,
@@ -88,16 +91,36 @@ def open_create_dialog(page: Page) -> Locator:
     return dialog
 
 
-def title_box(dialog: Locator) -> Locator:
-    return dialog.get_by_role("textbox", name="Automation title")
-
-
 def instructions_box(dialog: Locator) -> Locator:
     return dialog.get_by_role("textbox", name="Instructions", exact=True)
 
 
 def dialog_code_editor(dialog: Locator) -> Locator:
-    return dialog.get_by_role("textbox", name="Code Editor")
+    return dialog.get_by_role("textbox", name="Code", exact=True)
+
+
+def action_button(dialog: Locator) -> Locator:
+    """The Action value, reading Prompt or Code; it opens the menu that switches between them."""
+    return dialog.get_by_role("button", name="Action", exact=True)
+
+
+def pick_action(page: Page, dialog: Locator, kind: str) -> None:
+    action_button(dialog).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(action_button(dialog)).to_have_text(kind)
+
+
+def dialog_trigger_kind(dialog: Locator) -> Locator:
+    """The kind of the dialog's one trigger (Schedule, Once, Custom); it opens the kind menu."""
+    return dialog.get_by_role("button", name="Trigger", exact=True)
+
+
+def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
+    dialog_trigger_kind(dialog).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(dialog_trigger_kind(dialog)).to_have_text(kind)
 
 
 def shown_code(editor: Locator) -> str:
@@ -111,11 +134,6 @@ def pick_model(page: Page, dialog: Locator, name: str = MOCK_MODEL_ID) -> None:
     picker.get_by_role("textbox", name="Search a model").fill(name)
     picker.get_by_role("menuitem", name=name).click()
     expect(page.get_by_role("menu")).to_have_count(0)
-
-
-def choose_schedule(page: Page, dialog: Locator, current: str, kind: str) -> None:
-    dialog.get_by_role("button", name=current, exact=True).first.click()
-    page.get_by_role("combobox", name="Schedule").select_option(label=kind)
 
 
 def stored_automations(owner: Actor) -> list[dict]:
@@ -144,7 +162,7 @@ def test_switching_between_instructions_and_code_keeps_what_was_typed(page_for, 
     dialog = open_create_dialog(page)
 
     instructions_box(dialog).fill(prompt)
-    dialog.get_by_role("button", name="Code", exact=True).click()
+    pick_action(page, dialog, "Code")
     editor = dialog_code_editor(dialog)
     expect(editor).to_be_visible()
     expect(instructions_box(dialog)).to_have_count(0)
@@ -152,19 +170,20 @@ def test_switching_between_instructions_and_code_keeps_what_was_typed(page_for, 
     page.keyboard.insert_text(code)
     expect(editor).to_contain_text(code)
 
-    dialog.get_by_role("button", name="Instructions", exact=True).click()
+    pick_action(page, dialog, "Prompt")
     expect(
         instructions_box(dialog), "the prompt typed before switching to Code is gone"
     ).to_have_value(prompt)
-    dialog.get_by_role("button", name="Code", exact=True).click()
+    expect(dialog_code_editor(dialog)).to_have_count(0)
+    pick_action(page, dialog, "Code")
     expect(dialog_code_editor(dialog)).to_be_visible()
     assert shown_code(dialog_code_editor(dialog)) == code, (
         f"the code typed before switching back is gone: {shown_code(dialog_code_editor(dialog))!r}"
     )
 
-    dialog.get_by_role("button", name="Instructions", exact=True).click()
+    pick_action(page, dialog, "Prompt")
     pick_model(page, dialog)
-    title_box(dialog).fill(title)
+    dialog_name_box(dialog).fill(title)
     dialog.get_by_role("button", name="Create", exact=True).click()
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
 
@@ -189,14 +208,10 @@ def refused_create(page: Page, dialog: Locator) -> str:
     return detail
 
 
-def set_custom_rule(page: Page, dialog: Locator, current: str, rule: str) -> None:
-    if current != "Custom":
-        choose_schedule(page, dialog, current, "Custom")
-    else:
-        dialog.get_by_role("button", name="Custom", exact=True).click()
-    page.get_by_role("textbox", name="Custom schedule").fill(rule)
-    page.keyboard.press("Escape")
-    expect(page.get_by_role("menu")).to_have_count(0)
+def set_custom_rule(page: Page, dialog: Locator, rule: str) -> None:
+    if dialog_trigger_kind(dialog).inner_text() != "Custom":
+        pick_trigger_kind(page, dialog, "Custom")
+    dialog.get_by_role("textbox", name="Custom schedule").fill(rule)
 
 
 def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
@@ -205,7 +220,7 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     page = page_for(scheduler, path="/automations")
     dialog = open_create_dialog(page)
     create = dialog.get_by_role("button", name="Create", exact=True)
-    title_box(dialog).fill(unique("Ticket digest"))
+    dialog_name_box(dialog).fill(unique("Ticket digest"))
     instructions_box(dialog).fill("Summarize the new tickets.")
 
     create.click()
@@ -213,12 +228,11 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     expect(dialog).to_be_visible()
 
     pick_model(page, dialog)
-    set_custom_rule(page, dialog, "Daily", "RRULE:FREQ=SOMETIMES")
+    set_custom_rule(page, dialog, "RRULE:FREQ=SOMETIMES")
     assert "SOMETIMES" in refused_create(page, dialog)
 
-    choose_schedule(page, dialog, "Custom", "Once")
-    page.get_by_label("Date", exact=True).fill("2020-03-03")
-    page.keyboard.press("Escape")
+    pick_trigger_kind(page, dialog, "Once")
+    dialog.get_by_label("Date", exact=True).fill("2020-03-03")
     # The dialog's own check or the server's, whichever refuses it first.
     create.click()
     expect(toast(page, re.compile("future"))).to_be_visible()
@@ -227,7 +241,7 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
         f"a refused Create saved an automation: {stored_automations(scheduler)}"
     )
 
-    set_custom_rule(page, dialog, "Once", "")
+    set_custom_rule(page, dialog, "")
     create.click()
     expect(
         toast(page, "Invalid value: Custom schedule"),
@@ -244,17 +258,18 @@ def test_cancel_and_escape_close_the_dialog_without_saving(page_for, scheduler):
 
     for close in ("Cancel", "Escape"):
         dialog = open_create_dialog(page)
-        expect(title_box(dialog)).to_have_value("")
+        expect(dialog_name_box(dialog)).to_have_value("")
         expect(instructions_box(dialog)).to_have_value("")
-        title_box(dialog).fill(unique(f"Closed with {close}"))
+        dialog_name_box(dialog).fill(unique(f"Closed with {close}"))
         instructions_box(dialog).fill(f"Text typed before {close}.")
         pick_model(page, dialog)
         # Escape in an open menu closes only the menu
-        dialog.get_by_role("button", name="Daily", exact=True).click()
-        expect(page.get_by_role("combobox", name="Schedule")).to_be_visible()
+        dialog_trigger_kind(dialog).click()
+        expect(page.get_by_role("menu").get_by_role("menuitem", name="Once")).to_be_visible()
         page.keyboard.press("Escape")
-        expect(page.get_by_role("combobox", name="Schedule")).to_have_count(0)
+        expect(page.get_by_role("menu")).to_have_count(0)
         expect(dialog).to_be_visible()
+        expect(dialog_trigger_kind(dialog)).to_have_text("Schedule")
         expect(instructions_box(dialog)).to_have_value(f"Text typed before {close}.")
 
         if close == "Cancel":
@@ -268,7 +283,7 @@ def test_cancel_and_escape_close_the_dialog_without_saving(page_for, scheduler):
         f"closing the dialog saved an automation: {stored_automations(scheduler)}"
     )
     dialog = open_create_dialog(page)
-    expect(title_box(dialog), "the dialog kept a discarded title").to_have_value("")
+    expect(dialog_name_box(dialog), "the dialog kept a discarded name").to_have_value("")
     expect(instructions_box(dialog), "the dialog kept discarded instructions").to_have_value("")
     expect(dialog.get_by_role("button", name="Select model").first).to_be_visible()
 
@@ -297,22 +312,24 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
     dialog = page.get_by_role("dialog")
     wait_until_loaded(dialog)
 
-    tab_to(page, dialog, title_box(dialog))
+    tab_to(page, dialog, dialog_name_box(dialog))
     page.keyboard.type(title)
-    tab_to(page, dialog, instructions_box(dialog))
-    page.keyboard.type(prompt)
 
-    tab_to(page, dialog, dialog.get_by_role("button", name="Daily", exact=True))
-    page.keyboard.press("Enter")
-    kind = page.get_by_role("combobox", name="Schedule")
-    expect(page.get_by_role("menu").get_by_label("Time", exact=True)).to_be_focused()
-    page.keyboard.press("Shift+Tab")
-    expect(kind).to_be_focused()
+    repeat = dialog.get_by_role("combobox", name="Repeat")
+    tab_to(page, dialog, repeat)
     page.keyboard.press("ArrowUp")
-    expect(kind).to_have_value("HOURLY")
+    expect(repeat).to_have_value("HOURLY")
+    start = dialog.get_by_label("Start date", exact=True).input_value()
+
+    tab_to(page, dialog, action_button(dialog))
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("menu").get_by_role("menuitem", name="Prompt")).to_be_focused()
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
-    expect(dialog.get_by_role("button", name="Hourly", exact=True)).to_be_focused()
+    expect(action_button(dialog)).to_be_focused()
+    expect(action_button(dialog)).to_have_text("Prompt")
+    tab_to(page, dialog, instructions_box(dialog))
+    page.keyboard.type(prompt)
 
     tab_to(page, dialog, dialog.get_by_role("button", name="Select model").first)
     page.keyboard.press("Enter")
@@ -334,9 +351,13 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
         automations.action_of(automation)["prompt"],
         automations.action_of(automation)["model_id"],
         automations.rrule_of(automation),
-    ) == (title, prompt, MOCK_MODEL_ID, "RRULE:FREQ=HOURLY;BYMINUTE=0"), (
-        f"the keyboard-made automation was saved as {automation}"
-    )
+    ) == (
+        title,
+        prompt,
+        MOCK_MODEL_ID,
+        # hourly runs count from midnight of the start date the dialog showed
+        f"DTSTART:{start.replace('-', '')}T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
+    ), f"the keyboard-made automation was saved as {automation}"
 
 
 def destination_menu(page: Page, scope: Locator) -> Locator:
@@ -376,7 +397,7 @@ def test_a_channel_and_its_thread_options_are_saved_from_the_dialog_and_the_page
     channel_id, channel = make_channel(scheduler)
     page = page_for(scheduler, path="/automations")
     dialog = open_create_dialog(page)
-    title_box(dialog).fill(unique("Channel digest"))
+    dialog_name_box(dialog).fill(unique("Channel digest"))
     instructions_box(dialog).fill("Post the morning digest.")
     pick_model(page, dialog)
 
