@@ -86,7 +86,7 @@ def open_signed_in(
 
 def _change_password_in_settings(page: Page, current: str, new: str) -> None:
     open_settings(page)
-    page.get_by_role("tab", name="Account").click()
+    page.get_by_role("tab", name="Profile").click()
     form = page.locator("form").filter(has_text="Change Password")
     setting_button(form, "Change Password").click()
     form.get_by_placeholder("Enter your current password").fill(current)
