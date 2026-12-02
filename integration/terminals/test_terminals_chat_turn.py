@@ -49,7 +49,8 @@ the message names the admin's connection (finding
 open-webui-terminal-timeout-names-the-connection.md, not filed yet).
 `test_a_home_and_a_folder_agents_md_of_32_kib_together_both_reach_the_model` is red on dev
 0540fd80d since the folder files came in (1fbb42be9): the home file's `# AGENTS.md` heading counts
-against the limit, so two files of 32 KiB together lose the folder's (not filed yet).
+against the limit, so two files of 32 KiB together lose the folder's
+(open-webui/open-webui#35559).
 """
 
 from __future__ import annotations
@@ -526,7 +527,7 @@ def test_a_folders_agents_md_is_left_out_when_it_takes_the_total_over_32_kib(
 def test_a_home_and_a_folder_agents_md_of_32_kib_together_both_reach_the_model(
     make_user, shared_terminal, upstream
 ):
-    """Red on dev 0540fd80d: the home file's heading counts against the limit."""
+    """Red on dev 0540fd80d (open-webui/open-webui#35559): a heading counts against the limit."""
     sent, home_marker, folder_marker = _sent_with_a_half_limit_home_and_a_folder_file_of(
         AGENTS_MD_LIMIT // 2, make_user, shared_terminal, upstream
     )
