@@ -376,6 +376,57 @@ print(type(reading).__name__, json.dumps(sorted(reading.keys())))
     )
 
 
+def test_a_tool_called_with_one_dict_of_arguments_runs_like_a_keyword_call(
+    programs, tide_tool, ledger, make_user, upstream
+):
+    """Red on dev 197ec2eae: the dict form fails the whole program (open-webui#35514)."""
+    program = """
+by_keywords = await tools["read_tide"](harbour="Pula")
+by_dict = await tools["read_tide"]({"harbour": "Pula"})
+print(by_dict == by_keywords, by_dict["level_cm"])
+"""
+    with make_user().client() as client:
+        _, message, result = run_program(client, upstream, program, tool_ids=[tide_tool])
+
+    assert result.get("status") == "success", f"the dict form failed the program: {result}"
+    assert result.get("stdout", "").strip() == "True 40", f"the two forms differed: {result}"
+    assert logged(ledger) == ["Pula", "Pula"], f"the tool ran as {logged(ledger)}"
+    [call] = shown_calls(message)
+    assert call["status"] == "completed", f"the program shows as {call['status']}"
+
+
+def test_a_dict_of_arguments_and_keywords_in_one_call_are_merged(programs, make_user, upstream):
+    title = unique("Ferry log")
+    program = f"""
+written = await tools["write_note"]({{"title": {title!r}}}, content="two ferries left")
+print(written["status"], written["id"])
+"""
+    with make_user().client() as client:
+        _, _, result = run_program(client, upstream, program)
+        status, _, note_id = result.get("stdout", "").strip().partition(" ")
+        assert status == "success", f"write_note gave {result}"
+        fetched = client.get(f"/api/v1/notes/{note_id}")
+
+    assert fetched.status_code == 200, fetched.text
+    stored = fetched.json()
+    assert (stored["title"], stored["data"]["content"]["md"]) == (title, "two ferries left")
+
+
+def test_a_tool_called_with_two_positional_arguments_fails_clearly(
+    programs, tide_tool, ledger, make_user, upstream
+):
+    program = 'print(await tools["read_tide"]({"harbour": "Pula"}, {"harbour": "Split"}))'
+    with make_user().client() as client:
+        _, message, result = run_program(
+            client, upstream, program, answer="I could not do it.", tool_ids=[tide_tool]
+        )
+
+    assert result.get("status") == "error", f"two positional arguments passed as {result}"
+    assert re.search(r"(?i)argument", result.get("stderr", "")), f"the error is unclear: {result}"
+    assert logged(ledger) == [], f"the tool ran anyway: {logged(ledger)}"
+    assert message["content"].endswith("I could not do it."), message["content"]
+
+
 def notes_titled(client: httpx.Client, title: str) -> list[dict]:
     listed = client.get("/api/v1/notes/")
     assert listed.status_code == 200, listed.text
