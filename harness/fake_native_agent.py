@@ -20,6 +20,9 @@ What a turn does is chosen by a marker in the prompt, as in `harness/fake_acp_ag
 - `[ask]` asks the person which colour and answers with the value it got back.
 - `[refuse]` fails the turn the way that agent reports a failed turn.
 - `[slow]` starts answering, then waits to be interrupted.
+- `[steer:<name>]` (Codex) reads a file and takes a `turn/steer` while it works on. Once a file
+  `<name>` shows up in its folder it answers `steered_answer(...)` with the message it took, or
+  `UNSTEERED` without one.
 - anything else thinks once and streams back what it heard, with its model and folder.
 
 A reasoning effort Open WebUI sets before the turn (Claude Code's `apply_flag_settings`, Pi's
@@ -28,7 +31,9 @@ A reasoning effort Open WebUI sets before the turn (Claude Code's `apply_flag_se
 
 import json
 import os
+import queue
 import sys
+import threading
 import time
 import uuid
 
@@ -41,9 +46,15 @@ try:
         ROUTINE,
         ROUTINE_OUTPUT,
         SELF_APPROVED,
+        STEER,
+        STEER_WAIT,
+        UNSTEERED,
         WORK_DONE,
         escalation_answer,
+        released,
         reviews_itself,
+        steered_answer,
+        wait_until_released,
     )
 except ImportError:  # run as a script by Open Terminal, from inside harness/
     from fake_acp_agent import (
@@ -54,9 +65,15 @@ except ImportError:  # run as a script by Open Terminal, from inside harness/
         ROUTINE,
         ROUTINE_OUTPUT,
         SELF_APPROVED,
+        STEER,
+        STEER_WAIT,
+        UNSTEERED,
         WORK_DONE,
         escalation_answer,
+        released,
         reviews_itself,
+        steered_answer,
+        wait_until_released,
     )
 
 REFUSAL = "The fake agent refused the prompt"
@@ -125,9 +142,19 @@ def send(message: dict) -> None:
     sys.stdout.flush()
 
 
-def receive() -> dict:
-    line = sys.stdin.readline()
-    if not line:
+incoming: queue.Queue = queue.Queue()
+
+
+def read_stdin() -> None:
+    for line in sys.stdin:
+        incoming.put(line)
+    incoming.put(None)
+
+
+def receive(timeout: float | None = None) -> dict:
+    """The next message; raises `queue.Empty` when none comes within `timeout`."""
+    line = incoming.get(timeout=timeout)
+    if line is None:
         sys.exit(0)
     message = json.loads(line)
     log({"received": message})
@@ -301,6 +328,28 @@ def codex() -> None:
         run_item(id="edit_0", type="fileChange", changes=[change])
         say(WORK_DONE)
 
+    def wait_for_steer(name: str) -> str | None:
+        """The text of a `turn/steer` for this turn, or None once the test releases the turn."""
+        deadline = time.monotonic() + STEER_WAIT
+        while not released(name) and time.monotonic() < deadline:
+            try:
+                message = receive(timeout=0.05)
+            except queue.Empty:
+                continue
+            if message.get("method") != "turn/steer":
+                continue
+            params = message.get("params") or {}
+            if (params.get("threadId"), params.get("expectedTurnId")) != (
+                state["thread"],
+                state["turn"],
+            ):
+                send({"id": message["id"], "error": {"code": -32600, "message": "no active turn"}})
+                continue
+            send({"id": message["id"], "result": {"turnId": state["turn"]}})
+            parts = params.get("input") or []
+            return "\n".join(part.get("text", "") for part in parts if part.get("type") == "text")
+        return None
+
     def escalate() -> None:
         routine = SELF_APPROVED
         if not state["reviews_itself"]:
@@ -335,7 +384,16 @@ def codex() -> None:
                 if message.get("method") == "turn/interrupt":
                     send({"id": message["id"], "result": {}})
                     sys.exit(0)
-        if "[tool]" in text:
+        steer = STEER.search(text)
+        if steer:
+            item = {"id": "cmd_1", "type": "commandExecution", "command": "cat notes.txt"}
+            notify("item/started", item=item)
+            notify("item/completed", item={**item, "aggregatedOutput": NOTES})
+            steered = wait_for_steer(steer.group(1))
+            # a real agent takes a model call to act on the message; the test decides when it has
+            wait_until_released(steer.group(1))
+            say(UNSTEERED if steered is None else steered_answer(steered))
+        elif "[tool]" in text:
             item = {"id": "cmd_1", "type": "commandExecution", "command": "cat notes.txt"}
             notify("item/started", item=item)
             notify("item/completed", item={**item, "aggregatedOutput": NOTES})
@@ -462,4 +520,5 @@ def pi() -> None:
 
 if __name__ == "__main__":
     log({"started": arguments, "cwd": os.getcwd()})
+    threading.Thread(target=read_stdin, daemon=True).start()
     {"codex": codex, "pi": pi, "claude-code": claude}[AGENT]()

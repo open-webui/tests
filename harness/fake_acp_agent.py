@@ -18,6 +18,9 @@ by a marker in the prompt text:
 - `[refuse]` answers the prompt with a JSON-RPC error.
 - `[crash]` exits with status 3 halfway through the turn.
 - `[slow]` starts answering, then waits for the client to cancel the turn.
+- `[steer:<name>]` reads a file, then works on until a file `<name>` shows up in its folder and
+  answers `UNSTEERED`: an ACP agent takes no message during its turn. The Codex stand-in in
+  `harness/fake_native_agent.py` takes one, and then answers `steered_answer(...)`.
 - anything else thinks once and streams back what it heard, with its model and folder.
 
 Its sessions offer a reasoning effort as a `thought_level` config option, with the efforts of the
@@ -26,6 +29,7 @@ session's model; picking another model announces that model's efforts with `conf
 
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -63,6 +67,26 @@ ROUTINE_OUTPUT = "nothing to commit, working tree clean\n"
 RISKY = "rm -rf build"
 # the routine command's outcome when the agent's own review approved it
 SELF_APPROVED = "self-approved"
+
+# what `[steer:<name>]` does, also for `harness/fake_native_agent.py`
+STEER = re.compile(r"\[steer:(\w+)\]")
+STEER_WAIT = 60
+UNSTEERED = "Finished the work as planned."
+
+
+def steered_answer(text: str) -> str:
+    return f"Changed course: {text}"
+
+
+def released(name: str) -> bool:
+    """Whether the test has let a `[steer:<name>]` turn finish."""
+    return os.path.exists(os.path.join(os.getcwd(), name))
+
+
+def wait_until_released(name: str) -> None:
+    deadline = time.monotonic() + STEER_WAIT
+    while not released(name) and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
 def escalation_answer(routine: str, risky: str) -> str:
@@ -243,7 +267,12 @@ def run_turn(request_id, params: dict) -> None:
                 send({"id": request_id, "result": {"stopReason": "cancelled"}})
                 return
         sys.exit(0)
-    if "[tool]" in text:
+    steer = STEER.search(text)
+    if steer:
+        tool("read-1", "read", "Read notes.txt", rawInput={"path": "notes.txt"}, rawOutput="notes")
+        wait_until_released(steer.group(1))
+        say(UNSTEERED)
+    elif "[tool]" in text:
         call = {"toolCallId": "read-1", "title": "Read notes.txt", "kind": "read"}
         update("tool_call", **call, status="in_progress", rawInput={"path": "notes.txt"})
         update(

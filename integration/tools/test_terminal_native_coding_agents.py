@@ -59,6 +59,16 @@ their answer, and the routine command shows as run with its output. With Ask for
 turn asks for both. Discriminates: passes on dev f80a4f782 with Open Terminal 0.18.1; fails in a
 backend copy that starts the agent as for Ask whatever the chat's mode (the person is asked about
 the routine command too) and in one that approves every agent request in Auto (nobody is asked).
+
+New for 0.13.5 ("Steer a coding agent while it works"): a text message the person sends while
+Codex works reaches Codex in its running turn (`turn/steer`), and what Codex does next is stored
+as the reply to that message, which the person can then go on from in the same conversation. A
+message with an attachment waits until the turn ends and is then sent with its file as the next
+turn, so the agent gets the instruction and the file together. Claude Code steers through a
+stream message whose shape the stand-in cannot vouch for, so only Codex is covered here.
+Discriminates: passes on dev 0540fd80d. In a backend copy that never steers the agent the
+mid-turn test fails (the message waits for the turn to end); in one that steers a message with
+attachments too the attachment test fails (the message is taken mid-turn without its file).
 """
 
 from __future__ import annotations
@@ -77,7 +87,14 @@ import pytest
 from harness.backends import read_rows
 from harness.chat import ChatTurn, send_message, wait_for_reply
 from harness.coding_agent import AgentTerminal, connect_agent_terminal, model_id
-from harness.fake_acp_agent import ROUTINE, ROUTINE_OUTPUT, SELF_APPROVED, escalation_answer
+from harness.fake_acp_agent import (
+    ROUTINE,
+    ROUTINE_OUTPUT,
+    SELF_APPROVED,
+    UNSTEERED,
+    escalation_answer,
+    steered_answer,
+)
 from harness.fake_native_agent import (
     COMMAND,
     NOTES,
@@ -88,11 +105,13 @@ from harness.fake_native_agent import (
 )
 from harness.socket_client import connected
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG
+from integration.chat.test_queued_message_steering import answer_after, messages_of, waiting_under
 from integration.tools.test_terminal_coding_agents import (
     after_the_second_of,
     answer_every_request,
     commands_asked_about,
     routine_runs,
+    running_after_its_read,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -489,6 +508,175 @@ def test_stop_interrupts_the_agent_and_the_chat_goes_on(
     assert follow.get("content", "").startswith(f"{native.provider} heard: smaller step then ["), (
         f"the chat could not go on after the stop: {follow}"
     )
+
+
+def _steers(terminal: AgentTerminal, text: str) -> list[dict]:
+    """The `turn/steer` requests Codex got that carry `text`."""
+    return [
+        message["params"]
+        for message in terminal.messages(CODEX.provider)
+        if message.get("method") == "turn/steer" and text in json.dumps(message)
+    ]
+
+
+def _turns_started(terminal: AgentTerminal, text: str) -> list[dict]:
+    """The `turn/start` requests Codex got that carry `text`."""
+    return [
+        message["params"]
+        for message in terminal.messages(CODEX.provider)
+        if message.get("method") == "turn/start" and text in json.dumps(message)
+    ]
+
+
+def _queue(client: httpx.Client, terminal_id: str, turn: ChatTurn, text: str, **extra) -> ChatTurn:
+    """Send `text` to Codex as the page does while the reply of `turn` still runs."""
+    return _send(
+        client,
+        terminal_id,
+        CODEX,
+        text,
+        chat_id=turn.chat_id,
+        parent_id=turn.assistant_message_id,
+        queue=True,
+        **extra,
+    )
+
+
+def _wait_for_the_reply_to_be_started(client: httpx.Client, turn: ChatTurn) -> None:
+    """Waits until the chat holds a reply started for a message sent while `turn` ran."""
+    deadline = time.monotonic() + REPLY_TIMEOUT
+    messages: dict = {}
+    while time.monotonic() < deadline:
+        messages = messages_of(client, turn.chat_id)
+        asked = [messages[child] for child in messages[turn.assistant_message_id]["childrenIds"]]
+        if any(message["role"] == "user" and message.get("childrenIds") for message in asked):
+            return
+        time.sleep(0.1)
+    children = [messages[child] for child in messages[turn.assistant_message_id]["childrenIds"]]
+    raise AssertionError(f"the message never got a reply while the agent worked: {children}")
+
+
+def test_a_message_sent_while_codex_works_reaches_it_mid_turn_and_gets_what_it_does_next(
+    make_user, connect, native_agent_terminal
+):
+    person = make_user()
+    terminal_id = connect(person)
+    tag = uuid.uuid4().hex[:8]
+    work, correction = f"[steer:{tag}] fix the parser", f"Edit parser.py, not lexer.py {tag}"
+
+    try:
+        with person.client() as client, connected(person) as tab:
+            turn = _send(client, terminal_id, CODEX, work, session_id=tab.sid)
+            running_after_its_read(tab, turn)
+            # a reply stored in the same second reads as a branch, as in the resume tests
+            after_the_second_of(messages_of(client, turn.chat_id)[turn.assistant_message_id])
+            _queue(client, terminal_id, turn, correction)
+            _wait_for_the_reply_to_be_started(client, turn)
+            (native_agent_terminal.terminal.home / tag).write_text("")
+            question, answer = answer_after(client, turn.chat_id, turn.assistant_message_id)
+            first = wait_for_reply(client, turn, REPLY_TIMEOUT)
+            chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+            after_the_second_of(answer)
+            next_reply = _ask(
+                client,
+                terminal_id,
+                CODEX,
+                f"anything left? {tag}",
+                chat_id=turn.chat_id,
+                parent_id=answer["id"],
+            )
+    finally:
+        (native_agent_terminal.terminal.home / tag).write_text("")
+
+    steers = _steers(native_agent_terminal, correction)
+    assert [part["text"] for steer in steers for part in steer["input"]] == [correction], (
+        f"Codex was not given the message in its running turn: {steers}"
+    )
+    assert _turns_started(native_agent_terminal, correction) == [], (
+        "the message was sent to Codex as a turn of its own instead of into the running one"
+    )
+    calls = [item for item in first["output"] if item["type"] == "function_call"]
+    assert [call["status"] for call in calls] == ["completed"], (
+        f"the reply that was running does not keep the file read Codex did: {first['output']}"
+    )
+    assert steered_answer(correction) not in first.get("content", "")
+    assert question["content"] == correction, question
+    assert (question.get("meta") or {}).get("status") != "pending", question
+    assert "error" not in answer, f"the steered reply failed: {answer.get('error')}"
+    assert answer["content"] == steered_answer(correction), (
+        f"what Codex did after the message is not stored as its reply: {answer['content']!r}"
+    )
+    assert waiting_under(chat["history"]["messages"], turn.assistant_message_id) == []
+    assert chat["history"]["currentId"] == answer["id"], (
+        f"the chat does not end on the reply to the message: {chat['history']['currentId']}"
+    )
+    assert next_reply.get("content", "").startswith(f"codex heard: anything left? {tag} ["), (
+        f"the person could not go on from the steered reply: {next_reply}"
+    )
+    ran_in = native_agent_terminal.conversations(CODEX.provider)[-2:]
+    assert len(ran_in) == 2 and ran_in[0] == ran_in[1], (
+        f"the next message did not go on in the conversation Codex was steered in: {ran_in}"
+    )
+
+
+def test_a_message_with_an_attachment_sent_while_codex_works_waits_for_its_next_turn(
+    make_user, connect, native_agent_terminal
+):
+    person = make_user()
+    terminal_id = connect(person)
+    tag = uuid.uuid4().hex[:8]
+    work, follow_up = f"[steer:{tag}] fix the parser", f"Follow this brief {tag}"
+    home = native_agent_terminal.terminal.home
+
+    try:
+        with person.client() as client, connected(person) as tab:
+            uploaded = client.post(
+                "/api/v1/files/",
+                params={"process": "false"},
+                files={"file": ("brief.txt", b"rename the lexer\n", "text/plain")},
+            )
+            assert uploaded.status_code == 200, f"uploading the file failed: {uploaded.text}"
+            file_id = uploaded.json()["id"]
+            turn = _send(client, terminal_id, CODEX, work, session_id=tab.sid)
+            running_after_its_read(tab, turn)
+            queued = _queue(
+                client,
+                terminal_id,
+                turn,
+                follow_up,
+                message_files=[{"type": "file", "id": file_id, "name": "brief.txt"}],
+            )
+            # bounded: a text message is steered within this; this one must stay queued
+            time.sleep(1.5)
+            waiting = waiting_under(messages_of(client, turn.chat_id), turn.assistant_message_id)
+            steered_meanwhile = _steers(native_agent_terminal, follow_up)
+            (home / tag).write_text("")
+            first = wait_for_reply(client, turn, REPLY_TIMEOUT)
+            question, answer = answer_after(client, turn.chat_id, turn.assistant_message_id)
+    finally:
+        (home / tag).write_text("")
+
+    assert [message["id"] for message in waiting] == [queued.user_message_id], (
+        f"the message with an attachment did not wait while Codex worked: {waiting}"
+    )
+    assert steered_meanwhile == [] and _steers(native_agent_terminal, follow_up) == [], (
+        "the message was given to Codex mid-turn without its attachment"
+    )
+    assert first["content"] == UNSTEERED, (
+        f"Codex's turn did not finish as it was going: {first['content']!r}"
+    )
+    assert question["content"] == follow_up, question
+    assert "error" not in answer, f"answering the waiting message failed: {answer.get('error')}"
+    copy = home / f"{file_id}.txt"
+    started = _turns_started(native_agent_terminal, follow_up)
+    texts = [part["text"] for params in started for part in params["input"] if "text" in part]
+    assert len(texts) == 1 and f"Attached files in this environment:\n{copy}" in texts[0], (
+        f"the next turn did not give Codex the message together with its file: {texts}"
+    )
+    assert copy.read_text() == "rename the lexer\n", (
+        "the attached file did not land in the terminal"
+    )
+    assert answer["content"].startswith(f"codex heard: {follow_up}"), answer["content"]
 
 
 @each_agent

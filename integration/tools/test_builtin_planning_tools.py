@@ -11,7 +11,9 @@
 * A prompt automation asked for in a chat (since dev 00bc5c3dc an action plus a list of
   schedules) keeps its prompt, the chat's model, its schedule and folder. By default each run
   starts a new chat in that folder; with `new_chat` false every run continues the chat it was
-  asked in and sees what was said there; asked for in a channel, its runs post into that channel.
+  asked in and sees what was said there; asked for in a channel, its runs post into that channel,
+  and with `new_chat` false into one thread there, each run reading the replies people posted
+  in that thread since the run before (0.13.5, "Recurring tasks can continue a conversation").
   An update changes only what the model names: a new prompt asked for in another chat leaves the
   runs in the chat they continue, and only an update naming `new_chat` moves them (to the chat it
   was asked in, or back to a new chat per run). The model is shown that a prompt starts a new chat
@@ -51,6 +53,8 @@ the tools turned the offered test red. The two bug tests pass in a copy that rea
 action type as a prompt, and one that stores the asked-from chat after the update. On dev
 affe67b7d, before 2e648b7e5, the test that moves the continued chat is red where the model asks to
 continue a third chat (the run goes to the chat continued before); on dev eba8cf55a it passes.
+The channel thread test passes on dev 0540fd80d and fails in a backend copy that never reads the
+thread for a run (the teammate's reply is not sent to the model).
 """
 
 from __future__ import annotations
@@ -540,6 +544,87 @@ def test_an_automation_asked_for_in_a_channel_posts_its_runs_into_that_channel(
     assert prompt in [message["content"] for message in posted], (
         f"the run {run} did not post its prompt into the channel: {posted}"
     )
+
+
+def channel_thread(client, channel_id: str, root_id: str) -> list[dict]:
+    replies = client.get(f"/api/v1/channels/{channel_id}/messages/{root_id}/thread")
+    assert replies.status_code == 200, replies.text
+    return replies.json()
+
+
+def test_a_channel_thread_automation_reads_the_replies_posted_there_since_its_last_run(
+    make_user, preserve, upstream
+):
+    preserve("admin_config")
+    owner, teammate = make_user(role="admin"), make_user()
+    tag = uuid.uuid4().hex[:6]
+    prompt, asked = f"post the morning status {tag}", f"post the status in one thread {tag}"
+    decision = f"We decided this afternoon to keep berth 4 closed {tag}"
+    arguments = automations.create_tool_arguments("Status", prompt, SCHEDULE)
+    arguments["action"]["new_chat"] = False
+    upstream.queue(
+        reply.tool_call("create_automation", arguments, match=reply.answering(asked)),
+        reply.text("Scheduled.", match=reply.answering(asked)),
+    )
+    with owner.client() as client:
+        enable_channels(client)
+        channel = client.post(
+            "/api/v1/channels/create",
+            json={"name": f"status-{tag}", "type": "group", "user_ids": [teammate.id]},
+        )
+        assert channel.status_code == 200, channel.text
+        channel_id = channel.json()["id"]
+        posted = client.post(
+            f"/api/v1/channels/{channel_id}/messages/post",
+            json={"content": f"<@M:{MOCK_MODEL_ID}|{MOCK_MODEL_ID}> {asked}"},
+        )
+        assert posted.status_code == 200, posted.text
+        model_reply(client, channel_id)
+    sent_back = reply.conversation(
+        [r for r in upstream.chat_requests() if reply.answering(asked)(r)][-1]
+    )
+    [created] = [json.loads(entry["content"]) for entry in sent_back if entry["role"] == "tool"]
+    assert created.get("status") == "success", created
+
+    run_now(owner, upstream, created["id"], prompt, runs=1)
+    with owner.client() as client:
+        listed = client.get(f"/api/v1/channels/{channel_id}/messages").json()
+        [root] = [message for message in listed if message["content"] == prompt]
+        first_thread = [
+            message["content"] for message in channel_thread(client, channel_id, root["id"])
+        ]
+    assert "run 1 done" in first_thread, (
+        f"the first run's answer is not in its thread: {first_thread}"
+    )
+    with teammate.client() as client:
+        answered = client.post(
+            f"/api/v1/channels/{channel_id}/messages/post",
+            json={"content": decision, "parent_id": root["id"]},
+        )
+    assert answered.status_code == 200, (
+        f"the teammate could not reply in the thread: {answered.text}"
+    )
+
+    second = run_now(owner, upstream, created["id"], prompt, runs=2)
+    with owner.client() as client:
+        listed = client.get(f"/api/v1/channels/{channel_id}/messages").json()
+        thread = [message["content"] for message in channel_thread(client, channel_id, root["id"])]
+
+    started = [message for message in listed if prompt in (message.get("content") or "")]
+    assert [message["id"] for message in started] == [root["id"]], (
+        f"the second run {second} started a new message in the channel instead of going on in "
+        f"the thread: {[message['content'] for message in started]}"
+    )
+    assert {prompt, "run 2 done", decision} <= set(thread), (
+        f"the second run did not post its prompt and answer in the thread: {thread}"
+    )
+    second_request = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)][-1]
+    shown = json.dumps(second_request["messages"])
+    assert decision in shown, (
+        f"the teammate's reply since the last run did not reach the second run: {shown}"
+    )
+    assert teammate.name in shown, f"the second run was not told who wrote the reply: {shown}"
+    assert "run 1 done" in shown, f"the second run did not see the first run's answer: {shown}"
 
 
 def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user, upstream):

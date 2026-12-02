@@ -82,6 +82,13 @@ the agent always started as for Ask fails the Grok case; every agent request app
 asking in Auto fails both Auto tests and the Decisions test; no runner for added `acp-` agents
 fails the added agent test, its Auto case and the Decisions test; the Decisions engine skipped for
 agent requests fails the Decisions test.
+
+New for 0.13.5 ("Steer a coding agent while it works"): Claude Code and Codex take a message sent
+while they work (pinned in test_terminal_native_coding_agents.py); an ACP agent takes none during
+its turn, so the docs have it answer the message after the turn. The message waits in the chat
+while the agent works and is then answered in the agent's own session.
+Discriminates: passes on dev 0540fd80d; fails in a backend copy whose turn for waiting messages
+drops the terminal it ran on (the message is never answered).
 """
 
 from __future__ import annotations
@@ -109,12 +116,14 @@ from harness.fake_acp_agent import (
     ROUTINE,
     ROUTINE_OUTPUT,
     SELF_APPROVED,
+    UNSTEERED,
     escalation_answer,
 )
 from harness.listener import ReceivedRequest, json_answer
 from harness.socket_client import connected
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG
 from harness.upstream import MOCK_MODEL_ID
+from integration.chat.test_queued_message_steering import answer_after, messages_of, waiting_under
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -269,6 +278,24 @@ def routine_runs(reply: dict) -> list[dict]:
         for item in reply.get("output") or []
         if item["type"] == "function_call" and ROUTINE in item["arguments"]
     ]
+
+
+def running_after_its_read(tab, turn: ChatTurn) -> None:
+    """Waits until the person's tab shows the file read of a `[steer:<name>]` turn."""
+    deadline = time.monotonic() + REPLY_TIMEOUT
+    shown: list[dict] = []
+    while time.monotonic() < deadline:
+        shown = [
+            event["data"]
+            for event in tab.events_of(turn.chat_id)
+            if event.get("type") == "chat:completion"
+        ]
+        assert not any(data.get("done") for data in shown), "the reply ended before the test let it"
+        outputs = [item for data in shown for item in data.get("output") or []]
+        if any(item.get("type") == "function_call_output" for item in outputs):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"the tab never showed the agent's file read: {shown[-1:]}")
 
 
 def after_the_second_of(message: dict) -> None:
@@ -941,6 +968,64 @@ def test_stopping_an_agent_reply_cancels_the_turn_and_the_chat_goes_on(
         f"the chat could not go on after the stop: {follow_reply.get('error')}"
     )
     assert follow_reply["content"].startswith("Agent heard: "), follow_reply
+
+
+def test_a_message_sent_while_an_acp_agent_works_is_answered_in_its_session_after_the_turn(
+    make_user, connect, agent_terminal
+):
+    person = make_user()
+    terminal = connect(person)
+    tag = uuid.uuid4().hex[:8]
+    work, follow_up = f"[steer:{tag}] tidy the docs", f"and fix the typo in the title {tag}"
+
+    try:
+        with person.client() as client, connected(person) as tab:
+            turn = ask_agent(client, terminal["id"], work, session_id=tab.sid)
+            running_after_its_read(tab, turn)
+            queued = ask_agent(
+                client,
+                terminal["id"],
+                follow_up,
+                chat_id=turn.chat_id,
+                parent_id=turn.assistant_message_id,
+                queue=True,
+            )
+            waiting = waiting_under(messages_of(client, turn.chat_id), turn.assistant_message_id)
+            prompted_meanwhile = [
+                params
+                for params in agent_terminal.received("session/prompt")
+                if follow_up in str(params)
+            ]
+            (agent_terminal.terminal.home / tag).write_text("")
+            finished = wait_for_reply(client, turn, REPLY_TIMEOUT)
+            question, answer = answer_after(client, turn.chat_id, turn.assistant_message_id)
+    finally:
+        (agent_terminal.terminal.home / tag).write_text("")
+
+    assert [message["id"] for message in waiting] == [queued.user_message_id], (
+        f"the message sent while the agent worked is not waiting in the chat: {waiting}"
+    )
+    assert prompted_meanwhile == [], f"the agent was prompted mid-turn: {prompted_meanwhile}"
+    assert finished["content"] == UNSTEERED, (
+        f"the agent's turn did not finish as it was going: {finished['content']!r}"
+    )
+    assert question["content"] == follow_up, question
+    assert (question.get("meta") or {}).get("status") != "pending", question
+    assert "error" not in answer, f"answering the waiting message failed: {answer.get('error')}"
+    assert answer["content"].startswith(f"Agent heard: {follow_up} ["), (
+        f"the waiting message was not answered in the agent's session: {answer['content']!r}"
+    )
+    sessions = {
+        name: [
+            params["sessionId"]
+            for params in agent_terminal.received("session/prompt")
+            if text in str(params)
+        ]
+        for name, text in (("work", work), ("follow_up", follow_up))
+    }
+    assert len(sessions["follow_up"]) == 1 and sessions["follow_up"] == sessions["work"], (
+        f"the waiting message was not answered once, in the session of the turn: {sessions}"
+    )
 
 
 def test_an_agent_chat_the_page_created_is_titled_by_the_task_model(
