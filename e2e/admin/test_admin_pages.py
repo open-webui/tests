@@ -10,7 +10,8 @@ Discriminates: passes on dev ac00d40e3; in a backend copy, with `/openai/config/
 only the first base URL the connection test fails (the selector never offers the listener's
 model), with the user update route dropping `role` the users test fails after the reload, and
 with a group's add-users route adding nobody the group test fails (0 members).
-Retargeted for 6e3e87b11, which shows a saved connection's address as a button.
+Retargeted for 6e3e87b11, which shows a saved connection's address as a button, and for
+792dcb2ff, which adds a connection through a menu of kinds and badges the row with its type.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import sign_in
 from harness.listener import json_answer
-from utils.tooltips import tooltip_button
+from utils.admin_connections import add_connection, admin_connections, connection_address
 from utils.user_roles import expect_role, role_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -43,22 +44,22 @@ def _admin_main(page: Page, path: str) -> Locator:
     return page.get_by_role("main")
 
 
-def test_an_added_connection_offers_its_models_in_the_selector(admin_page, listener, preserve):
+def test_an_added_connection_offers_its_models_in_the_selector(
+    make_user, page_for, listener, preserve
+):
     preserve(OPENAI_CONFIG)
     models = {"object": "list", "data": [{"id": LISTENER_MODEL, "object": "model"}]}
     listener.route("GET", "/v1/models", json_answer(models))
 
-    admin_page.goto("/admin/settings/connections")
-    settings = admin_page.get_by_role("dialog")
-    expect(settings.get_by_role("heading", name="Connections", exact=True)).to_be_visible()
-    tooltip_button(settings, "Add Connection").click()
-    adding = admin_page.get_by_role("dialog").filter(has_text="Add Connection")
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/connections")
+    settings = admin_connections(admin_page)
+    adding = add_connection(settings, "OpenAI-Compatible (Chat Completions)")
     adding.get_by_role("combobox", name="URL").fill(f"{listener.base_url}/v1")
     adding.get_by_role("textbox", name="API Key").fill("sk-local")
     adding.get_by_role("button", name="Save").click()
-    expect(
-        settings.get_by_role("button", name=f"{listener.base_url}/v1", exact=True)
-    ).to_be_visible()
+    expect(connection_address(admin_page, f"{listener.base_url}/v1")).to_contain_text(
+        "Chat Completions"
+    )
 
     admin_page.goto("/")
     admin_page.get_by_role("button", name=re.compile("^Selected model")).click()
