@@ -39,6 +39,8 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness.access import grant
 from harness.chat_history import seed_chat
 from utils.chat_ui import conversation
@@ -80,6 +82,15 @@ def _open_settings_tab(page: Page, tab: str) -> Locator:
     open_settings(page)
     settings = page.get_by_role("dialog")
     settings.get_by_role("tab", name=tab).click()
+    return settings
+
+
+def _reload_into_settings_tab(page: Page, tab: str) -> Locator:
+    """Settings has its own address since dev 6a9a048e1, so a reload reopens it on the same tab."""
+    page.reload()
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    settings = page.get_by_role("dialog", name="Settings")
+    expect(settings.get_by_role("tab", name=tab, selected=True)).to_be_visible()
     return settings
 
 
@@ -197,8 +208,7 @@ def test_an_unarchived_chat_returns_to_the_sidebar(owner, page_for):
     expect(_archived_row(settings, "Brought back")).to_have_count(0)
     expect(sidebar.get_by_role("button", name="Brought back")).to_be_visible()
 
-    page.reload()
-    settings = _open_settings_tab(page, "Archived Chats")
+    settings = _reload_into_settings_tab(page, "Archived Chats")
     expect(_archived_row(settings, "Kept in the archive")).to_be_visible()
     expect(_archived_row(settings, "Brought back")).to_have_count(0)
     assert _titles(owner) == {"Brought back"}
@@ -215,8 +225,7 @@ def test_a_chat_deleted_from_the_archive_is_gone_for_good(owner, page_for):
     page.get_by_role("dialog").last.get_by_role("button", name="Confirm").click()
     expect(_archived_row(settings, doomed)).to_have_count(0)
 
-    page.reload()
-    settings = _open_settings_tab(page, "Archived Chats")
+    settings = _reload_into_settings_tab(page, "Archived Chats")
     expect(_archived_row(settings, "Kept in the archive")).to_be_visible()
     expect(_archived_row(settings, doomed)).to_have_count(0)
     assert _titles(owner, archived=True) == {"Kept in the archive"}
