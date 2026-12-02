@@ -34,6 +34,15 @@ request writes a `model_usage` audit entry with the model and its input, output 
 linked to the request's own entry by `request_id`. A tool call run writes one per round; a reply
 that reports no usage writes none.
 
+open-webui 0.13.5 journey (audit log options and details, #34663, #34664, #34665): a request with
+no credential is skipped unless `ENABLE_AUDIT_ANONYMOUS_REQUESTS` is on; `AUDIT_INCLUDED_PATHS`
+logs only its paths and ignores `AUDIT_EXCLUDED_PATHS`; every entry records its response status
+even at `METADATA`; a sign-in or sign-up is logged under the account; the chat request's own entry
+names its model; a background title task writes its model usage with `extra.task`; and with
+`ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK` on, an audit log file that cannot be opened stops startup.
+The filtering tests run on a second instance at `METADATA` with the same path both included and
+excluded and anonymous auditing on.
+
 The header, audit and webhook tests run on an instance of their own, booted with security
 headers, request-and-response auditing, an emptied exclusion list and a legacy `WEBHOOK_URL` on
 loopback, which the webhook sender refuses.
@@ -51,7 +60,13 @@ letting the first host's error escape the fetch the fall-through test. The heade
 and opted-in diagnose tests pass on both. The model usage tests pass on dev 948432b43; returning
 early from `log_model_usage` fails the chat, tool call and API usage tests, dropping the usage
 write after a tool call follow-up round fails the tool call test, and writing an entry for empty
-usage fails the no-usage test.
+usage fails the no-usage test. The 0.13.5 tests pass on dev 1c7d79a6e; auditing anonymous
+requests always fails the default-off test and never the opt-in test, dropping the whitelist or
+checking exclusions first fails the included-paths, opt-in and status tests, capturing the status
+only at `REQUEST_RESPONSE` fails the status and sign-in tests, not keeping the signed-in user on
+the request fails the sign-in and sign-up tests, a no-op `set_audit_model` fails the chat reply
+test, dropping `extra.task` fails the title task test and swallowing the file error under the
+check fails the startup test.
 """
 
 from __future__ import annotations
@@ -68,6 +83,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+import httpx
 import pytest
 
 from harness import upstream as reply
@@ -77,7 +93,7 @@ from harness.chat import ask
 from harness.instance import ADMIN_EMAIL, ADMIN_PASSWORD
 from harness.listener import ReceivedRequest, json_answer
 from harness.plugins import installed_function
-from harness.prepared_data import serving
+from harness.prepared_data import BootOutcome, boot_until_settled, serving
 from harness.python_tools import python_tool
 from harness.upstream import MOCK_MODEL_ID
 
@@ -239,6 +255,179 @@ def test_a_get_is_not_audited_and_a_sign_in_is(observed):
     assert _audit_entries(observed, "/api/v1/notes/") == []
 
 
+def _signed_out_client(instance) -> httpx.Client:
+    return httpx.Client(base_url=instance.base_url, timeout=120.0)
+
+
+def _entries_marked(instance, path_suffix: str, marker: str) -> list[dict]:
+    return [
+        entry for entry in _audit_entries(instance, path_suffix) if marker in entry["request_uri"]
+    ]
+
+
+def test_a_sign_in_is_logged_under_the_account_that_signed_in(observed):
+    account = create_user(observed)
+    marker = uuid.uuid4().hex
+
+    with _signed_out_client(observed) as client:
+        signed_in = client.post(
+            f"/api/v1/auths/signin?probe={marker}",
+            json={"email": account.email, "password": account.password},
+        )
+    assert signed_in.status_code == 200, signed_in.text
+
+    entries = _eventually(lambda: _entries_marked(observed, "/auths/signin", marker))
+    assert len(entries) == 1, f"the sign-in was audited {len(entries)} times: {entries}"
+    assert entries[0]["user"].get("email") == account.email, (
+        f"a successful sign-in was logged without naming the account: {entries[0]['user']}"
+    )
+    assert entries[0]["response_status_code"] == 200, entries[0]
+
+
+def test_a_sign_up_is_logged_under_the_new_account(observed, preserve):
+    preserve("admin_config", on=observed)
+    with admin_of(observed).client() as client:
+        config = client.get("/api/v1/auths/admin/config").json()
+        opened = client.post("/api/v1/auths/admin/config", json={**config, "ENABLE_SIGNUP": True})
+    assert opened.status_code == 200, opened.text
+    marker = uuid.uuid4().hex
+    email = f"signup-{marker[:12]}@example.com"
+
+    with _signed_out_client(observed) as client:
+        signed_up = client.post(
+            f"/api/v1/auths/signup?probe={marker}",
+            json={"name": "New Account", "email": email, "password": "signup-password-1"},
+        )
+    assert signed_up.status_code == 200, signed_up.text
+
+    entries = _eventually(lambda: _entries_marked(observed, "/auths/signup", marker))
+    assert len(entries) == 1, f"the sign-up was audited {len(entries)} times: {entries}"
+    assert entries[0]["user"].get("email") == email, (
+        f"a successful sign-up was logged without naming the new account: {entries[0]['user']}"
+    )
+
+
+def test_a_signed_out_request_is_not_logged_by_default(observed):
+    marker = uuid.uuid4().hex
+    with _signed_out_client(observed) as client:
+        refused = _create_note(client, "anonymous", params={"probe": marker})
+    assert refused.status_code == 401, refused.text
+    with admin_of(observed).client() as client:
+        created = _create_note(client, "signed in", params={"probe": marker})
+    assert created.status_code == 200, created.text
+
+    signed_in_entries = _eventually(lambda: _entries_marked(observed, "/notes/create", marker))
+    assert signed_in_entries, "the signed-in request with the same path was never audited"
+    anonymous = [entry for entry in signed_in_entries if not entry["user"]]
+    assert anonymous == [], (
+        "a request with no credential was audited although ENABLE_AUDIT_ANONYMOUS_REQUESTS is off: "
+        f"{anonymous}"
+    )
+
+
+# AUDIT_INCLUDED_PATHS with an exclusion of the same path, anonymous requests and the lowest level
+
+FILTERED = {
+    "AUDIT_LOG_LEVEL": "METADATA",
+    "AUDIT_INCLUDED_PATHS": "/notes",
+    "AUDIT_EXCLUDED_PATHS": "/notes",
+    "ENABLE_AUDIT_ANONYMOUS_REQUESTS": "true",
+}
+
+
+@pytest.fixture
+def filtered(instance_with):
+    return instance_with(FILTERED)
+
+
+def test_only_included_paths_are_logged_and_their_exclusion_is_ignored(filtered):
+    marker = uuid.uuid4().hex
+    with admin_of(filtered).client() as client:
+        note = _create_note(client, "included", params={"probe": marker})
+        folder = client.post(
+            "/api/v1/folders/", params={"probe": marker}, json={"name": f"folder-{marker[:8]}"}
+        )
+    assert note.status_code == 200, note.text
+    assert folder.status_code == 200, folder.text
+
+    notes = _eventually(lambda: _entries_marked(filtered, "/notes/create", marker))
+    assert len(notes) == 1, (
+        "a path listed in AUDIT_INCLUDED_PATHS was not logged once although AUDIT_EXCLUDED_PATHS, "
+        f"which should be ignored then, lists it too: {notes}"
+    )
+    assert notes[0]["user"]["email"] == ADMIN_EMAIL
+    folders = [
+        entry for entry in _audit_entries(filtered, "/folders/") if marker in entry["request_uri"]
+    ]
+    assert folders == [], f"a path missing from AUDIT_INCLUDED_PATHS was logged: {folders}"
+
+
+def _boot_with_unopenable_audit_log(data_dir: Path, startup_check: bool) -> BootOutcome:
+    data_dir.mkdir()
+    # a file where the audit log's folder should be
+    (data_dir / "blocked").write_text("not a folder")
+    settings = {
+        "AUDIT_LOG_LEVEL": "METADATA",
+        "ENABLE_AUDIT_LOGS_FILE": "true",
+        "AUDIT_LOGS_FILE_PATH": str(data_dir / "blocked" / "audit.log"),
+        "ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK": "true" if startup_check else "false",
+    }
+    return boot_until_settled(data_dir, settings=settings)
+
+
+def test_an_unopenable_audit_log_stops_startup_only_with_the_check_on(tmp_path):
+    checked = _boot_with_unopenable_audit_log(tmp_path / "checked", startup_check=True)
+    unchecked = _boot_with_unopenable_audit_log(tmp_path / "unchecked", startup_check=False)
+
+    assert not checked.healthy and checked.exit_code not in (None, 0), (
+        "with ENABLE_AUDIT_LOGS_FILE_STARTUP_CHECK on, an audit log that cannot be opened did "
+        f"not stop startup (healthy={checked.healthy}, exit={checked.exit_code}):\n"
+        f"{checked.log[-2000:]}"
+    )
+    assert unchecked.healthy, (
+        "with the startup check off, an audit log that cannot be opened stopped startup:\n"
+        f"{unchecked.log[-2000:]}"
+    )
+
+
+def test_a_signed_out_request_is_logged_when_anonymous_auditing_is_on(filtered):
+    marker = uuid.uuid4().hex
+    with _signed_out_client(filtered) as client:
+        refused = _create_note(client, "anonymous", params={"probe": marker})
+    assert refused.status_code == 401, refused.text
+
+    entries = _eventually(lambda: _entries_marked(filtered, "/notes/create", marker))
+    assert len(entries) == 1, (
+        f"with ENABLE_AUDIT_ANONYMOUS_REQUESTS on a signed-out request was logged {len(entries)} "
+        f"times: {entries}"
+    )
+    assert not entries[0]["user"], f"a signed-out request was logged under a user: {entries[0]}"
+    assert entries[0]["verb"] == "POST"
+
+
+def test_every_entry_records_success_or_failure_at_the_metadata_level(filtered):
+    marker = uuid.uuid4().hex
+    with admin_of(filtered).client() as client:
+        created = _create_note(client, "succeeds", params={"probe": marker})
+        missing = client.post(
+            f"/api/v1/notes/{uuid.uuid4()}/update",
+            params={"probe": marker},
+            json={"title": "gone", "data": {"content": {"md": "gone"}}},
+        )
+    assert created.status_code == 200, created.text
+    assert missing.status_code >= 400, missing.text
+
+    succeeded = _eventually(lambda: _entries_marked(filtered, "/notes/create", marker))
+    failed = _eventually(lambda: _entries_marked(filtered, "/update", marker))
+    assert len(succeeded) == 1 and len(failed) == 1, (succeeded, failed)
+    assert succeeded[0]["response_status_code"] == 200, (
+        f"at AUDIT_LOG_LEVEL=METADATA a successful request did not record its outcome: {succeeded}"
+    )
+    assert failed[0]["response_status_code"] == missing.status_code, (
+        f"at AUDIT_LOG_LEVEL=METADATA a failed request did not record its outcome: {failed}"
+    )
+
+
 # model usage in the audit log
 
 ADD_TOOL = '''
@@ -307,6 +496,46 @@ def test_a_chat_reply_writes_its_model_usage_linked_to_the_request(observed):
     )
     assert usages[0]["id"] != request["id"]
     assert usages[0]["user"]["email"] == ADMIN_EMAIL
+    assert request["model_id"] == MOCK_MODEL_ID, (
+        f"the chat request's entry did not record its model: {request['model_id']!r}"
+    )
+
+
+def _is_task(body: dict) -> bool:
+    return not body.get("stream")
+
+
+def test_a_background_title_task_writes_model_usage_naming_its_task(observed, preserve):
+    preserve("tasks", on=observed)
+    owner = admin_of(observed)
+    with owner.client() as client:
+        tasks = client.get("/api/v1/tasks/config").json()
+        enabled = client.post(
+            "/api/v1/tasks/config/update", json={**tasks, "ENABLE_TITLE_GENERATION": True}
+        )
+    assert enabled.status_code == 200, enabled.text
+    prompt = f"title me {uuid.uuid4().hex[:8]}"
+    observed.upstream.queue(
+        reply.text('{"title": "Audited title"}', usage=_tokens(9, 3), match=_is_task),
+        reply.text("answered", usage=_tokens(11, 7), match=reply.answering(prompt)),
+    )
+
+    with owner.client() as client:
+        ask(client, prompt, background_tasks={"title_generation": True})
+    request = _audited_chat_request(observed, prompt)
+    _eventually(lambda: len(_model_usage_entries(observed, request["id"])) >= 2)
+    usages = _model_usage_entries(observed, request["id"])
+
+    titled = [entry for entry in usages if entry["extra"].get("task") == "title_generation"]
+    assert len(titled) == 1, (
+        f"the title task's model usage was not logged once under its task name: {usages}"
+    )
+    assert titled[0]["model_id"] == MOCK_MODEL_ID, titled[0]
+    assert titled[0]["usage"] == _usage_of(9, 3), titled[0]["usage"]
+    replies = [entry for entry in usages if "task" not in entry["extra"]]
+    assert [entry["usage"] for entry in replies] == [_usage_of(11, 7)], (
+        f"the chat reply's own model usage was missing or named a task: {usages}"
+    )
 
 
 def test_each_tool_call_round_writes_its_own_model_usage(observed):
