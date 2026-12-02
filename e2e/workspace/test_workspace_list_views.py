@@ -1,7 +1,8 @@
 """Journey: the workspace lists narrow to what the account made or what others share with it.
 
-Each workspace list (models, prompts, tools, skills and knowledge) has a view menu next to its
-search: All, Created by you and Shared with you. Two admins each own one item named alike; for
+Each workspace list (models, prompts, tools, skills and knowledge) has a Filter menu next to its
+search whose Owner view offers All, Created by you and Shared with you (a menu of its own beside
+the search until dev e6a8dd052 moved it into Filter). Two admins each own one item named alike; for
 either of them, Created by you lists only their own, Shared with you only the other's and All
 both, and the choice is kept when the list is opened again.
 
@@ -13,7 +14,7 @@ dev 4b9d31b39.
 Discriminates: passes on dev 1711059db; the late answer tests fail on dev 77febc65d, before
 4b9d31b39. In a backend copy whose lists ignore the view asked for every view menu test but the
 tools one fails, and the tools one, whose list filters in the page, fails in a frontend build that
-ignores the view.
+ignores the view. Moved to the Filter menu on dev 149d7289d, where all of them pass.
 
 Paging the prompt list from the keyboard keeps the focus in the page buttons, at the last and
 the first page too (bc14c3767, PR open-webui/open-webui#33743, and a53089365, PR #33748).
@@ -100,8 +101,24 @@ SECTIONS = {
 
 
 def _choose_view(page: Page, current: str, view: str) -> None:
-    page.get_by_role("main").get_by_role("button", name=current, exact=True).click()
-    page.get_by_role("button", name=view, exact=True).click()
+    """Pick the view in the list's Filter menu, under Owner, after checking which one is on."""
+    filter_button = page.get_by_role("main").get_by_role("button", name="Filter", exact=True)
+    filter_button.click()
+    owner = page.get_by_role("menuitem", name=re.compile(r"^Owner\b"))
+    expect(owner).to_have_text(re.compile(rf"{re.escape(current)}\s*$"))
+    owner.click()
+    expect(page.get_by_role("menuitemradio", name=current, exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
+    page.get_by_role("menuitemradio", name=view, exact=True).click()
+    expect(page.get_by_role("menuitemradio", name=view, exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
+    # picking leaves the menu open; Escape closes the submenu, then the menu
+    page.keyboard.press("Escape")
+    expect(owner).to_have_attribute("aria-expanded", "false")
+    page.keyboard.press("Escape")
+    expect(filter_button).to_have_attribute("aria-expanded", "false")
 
 
 def _listed(page: Page, name: str):
