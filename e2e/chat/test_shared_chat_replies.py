@@ -197,6 +197,38 @@ def test_the_link_opens_the_owners_live_chat_straight_away(page_for, make_user, 
     expect(chat_input(member_page)).to_be_visible()
 
 
+def test_the_link_lands_in_the_owners_chat_even_when_that_chat_loads_slowly(
+    page_for, make_user, upstream
+):
+    """Red on dev until open-webui/open-webui#35568 merges (fixes open-webui/open-webui#35562): the
+    link sends the account home when the owner's chat takes a while to load. The browser's request
+    for the owner's chat is held back 1.5 s, so the race of the test above is always lost."""
+    owner, member = _accounts(make_user)
+    chat_id = _start_chat(page_for(owner), upstream)
+    share_path = _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
+    member_page = page_for(member)
+    held: list[str] = []
+
+    def slow_chat(route) -> None:
+        held.append(route.request.url)
+        member_page.wait_for_timeout(1_500)
+        route.continue_()
+
+    member_page.route(re.compile(rf"/api/v1/chats/{re.escape(chat_id)}(\?.*)?$"), slow_chat)
+    member_page.goto(share_path)
+
+    expect(
+        conversation(member_page).get_by_text(ANSWER),
+        "the link sent the account home while the owner's chat was still loading",
+    ).to_be_visible(timeout=15_000)
+    expect(member_page).to_have_url(re.compile(f"/c/{chat_id}$"))
+    expect(chat_input(member_page)).to_be_visible()
+    assert held, "the page never asked for the owner's chat"
+    member_page.wait_for_timeout(3_000)
+    expect(member_page).to_have_url(re.compile(f"/c/{chat_id}$"))
+    expect(conversation(member_page).get_by_text(ANSWER)).to_be_visible()
+
+
 def test_a_user_allowed_to_reply_chats_on_and_the_owner_sees_it_live(
     page_for, voice_page_for, make_user, upstream
 ):
