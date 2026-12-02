@@ -19,6 +19,8 @@ the code with nothing to load; on a build with an empty English catalog the Engl
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from playwright.sync_api import Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -99,7 +101,13 @@ def test_choosing_german_turns_the_interface_german_and_stays(page_for, make_use
 
     expect(settings.get_by_role("tab", name="Präferenzen", exact=True)).to_be_visible()
     expect(settings.get_by_role("combobox", name="Sprache")).to_have_value("de-DE")
+    # Settings has its own address, so the reload brings it back open on the same tab.
     page.reload()
+    expect(page).to_have_url(re.compile(r"/settings/preferences$"))
+    expect(settings.get_by_role("tab", name="Präferenzen", exact=True)).to_be_visible()
+    expect(settings.get_by_role("combobox", name="Sprache")).to_have_value("de-DE")
+    expect(page.locator("html")).to_have_attribute("lang", "de-DE")
+    page.keyboard.press("Escape")
+    expect(settings).to_be_hidden()
     settings = open_settings(page, "Benutzermenü", "Einstellungen")
     expect(settings.get_by_role("tab", name="Präferenzen", exact=True)).to_be_visible()
-    expect(page.locator("html")).to_have_attribute("lang", "de-DE")
