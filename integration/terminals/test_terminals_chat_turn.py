@@ -1,21 +1,24 @@
 """Journey: a chat's model works in the machine the picked terminal gives that chat.
 
-New on dev after 0.13.3 (titled `refac`, 404d27a36 to 473a0fb24). A person picks a terminal of
-a Terminals orchestrator in the chat input and sends a message. The model is offered the tools
-of the machine the terminal's scope gives this chat (one for everyone, one per user, per chat or
+New on dev after 0.13.3 (titled `refac`, 404d27a36 to 473a0fb24). A person picks a terminal of a
+Terminals orchestrator in the chat input and sends a message. The model is offered the tools of
+the machine the terminal's scope gives this chat (one for everyone, one per user, per chat or
 per model), started by this first use, and is told about that machine. Every command it calls
 runs there. The terminal is checked again before each call, so a terminal unshared while the
 reply is still running refuses the next command. A new chat starts in the working directory
 chosen for it or set as its folder's default. The machine's own AGENTS.md and skills reach the
-model, and only that machine's. A call the machine refuses is handed to the model as an error
-and the reply goes on. A terminal with a machine per chat refuses a temporary chat, which has
-none. An HTML file's preview gets a signed link that needs no sign-in, serves the machine's
-files and nothing else, and cannot write. The model gets the two tools for the person's own
-shell only while a shell is open in the chat, and they read and type in that shell. A picture
-the model draws is copied into the machine. With the orchestrator down a message fails with the
-reason, and one sent while the machine is still starting, past `AIOHTTP_CLIENT_TIMEOUT_TERMINAL`,
-says so and works when sent again. A chat keeps the terminal of its first message: a message
-naming another one is refused. A file uploaded for a chat is in the machine its model works in.
+model, and only that machine's. A chat in a folder on the machine also gets the AGENTS.md of the
+folder's working directory, or its CLAUDE.md when it has none, after the home AGENTS.md (new in
+0.13.5); a folder file that takes the two files over 32 KiB together is left out. A call the
+machine refuses is handed to the model as an error and the reply goes on. A terminal with a
+machine per chat refuses a temporary chat, which has none. An HTML file's preview gets a signed
+link that needs no sign-in, serves the machine's files and nothing else, and cannot write. The
+model gets the two tools for the person's own shell only while a shell is open in the chat, and
+they read and type in that shell. A picture the model draws is copied into the machine. With the
+orchestrator down a message fails with the reason, and one sent while the machine is still
+starting, past `AIOHTTP_CLIENT_TIMEOUT_TERMINAL`, says so and works when sent again. A chat
+keeps the terminal of its first message: a message naming another one is refused. A file
+uploaded for a chat is in the machine its model works in.
 
 The real Terminals service (open-webui/terminals) runs on Docker and starts a real Open Terminal
 container per machine (`harness.terminals`); without its images or Docker the tests skip.
@@ -36,11 +39,17 @@ failed read of the machine's skills taken for no skills fails the orchestrator-d
 model answers without the terminal); the timeout no longer turned into its message fails the
 still-starting test; the check of the chat's stored terminal removed fails the other-terminal
 test (the command runs in the other terminal's machine); the chat left out of what the
-orchestrator is sent fails the upload test (the upload is refused).
+orchestrator is sent fails the upload test (the upload is refused). On dev 0540fd80d: the
+folder's directory never read, CLAUDE.md dropped from the folder's names, or the folder read
+before the home, fails the folder AGENTS.md test (the latter also both size tests); the limit
+checked per file fails the over-32-KiB test.
 
 `test_the_still_starting_message_names_the_terminal_the_person_picked` is red on dev c15f28649:
 the message names the admin's connection (finding
 open-webui-terminal-timeout-names-the-connection.md, not filed yet).
+`test_a_home_and_a_folder_agents_md_of_32_kib_together_both_reach_the_model` is red on dev
+0540fd80d since the folder files came in (1fbb42be9): the home file's `# AGENTS.md` heading counts
+against the limit, so two files of 32 KiB together lose the folder's (not filed yet).
 """
 
 from __future__ import annotations
@@ -376,6 +385,155 @@ def test_the_machines_own_agents_md_and_skills_reach_the_model(
     seen = json.dumps(others.requests[0]["messages"])
     assert rule not in seen and skill not in seen, (
         f"another person's chat was sent the keeper's AGENTS.md or skill: {seen}"
+    )
+
+
+def _project_folder(person, terminal_id: str, directory: str) -> str:
+    """A folder of `person` whose chats run on the terminal in `directory`; returns its id."""
+    with person.client() as client:
+        folder = client.post(
+            "/api/v1/folders/",
+            json={
+                "name": f"Project {uuid.uuid4().hex[:8]}",
+                "data": {"machine_id": terminal_id, "working_directory": directory},
+            },
+        )
+    assert folder.status_code == 200, f"creating the folder failed: {folder.text}"
+    return folder.json()["id"]
+
+
+def _instructions(asked: Exchange) -> str:
+    """The file instructions the model was sent with the message, or "" without any."""
+    handed = [text for text in asked.sent("user") if text.startswith("# ")]
+    assert asked.message.get("content"), f"the reply did not finish: {asked.message}"
+    return "\n".join(handed)
+
+
+def test_a_folders_agents_md_or_else_its_claude_md_reaches_the_model_after_the_home_one(
+    make_user, shared_terminal, upstream
+):
+    person = make_user()
+    terminal_id = shared_terminal(person)
+    tag = uuid.uuid4().hex[:8]
+    both, claude_only = f"{HOME}/both-{tag}", f"{HOME}/claude-{tag}"
+    home_rule, folder_rule = f"Use tabs {tag}", f"Run make check {tag}"
+    unused_rule, claude_rule = f"Ignore me {tag}", f"Write Rust {tag}"
+    _prepare(
+        person,
+        terminal_id,
+        f"echo '{home_rule}' > ~/AGENTS.md && mkdir {both} {claude_only} && "
+        f"echo '{folder_rule}' > {both}/AGENTS.md && echo '{unused_rule}' > {both}/CLAUDE.md && "
+        f"echo '{claude_rule}' > {claude_only}/CLAUDE.md",
+    )
+
+    in_both = _ask(
+        person,
+        upstream,
+        reply.text("Read."),
+        folder_id=_project_folder(person, terminal_id, both),
+    )
+    in_claude_only = _ask(
+        person,
+        upstream,
+        reply.text("Read."),
+        folder_id=_project_folder(person, terminal_id, claude_only),
+    )
+    outside = _ask(person, upstream, reply.text("Read."), machine_id=terminal_id)
+
+    home_md, folder_md = f"# AGENTS.md\n\n{home_rule}\n", f"# AGENTS.md\n\n{folder_rule}\n"
+    sent = _instructions(in_both)
+    assert home_md in sent and folder_md in sent, (
+        f"the home and the folder's AGENTS.md did not both reach the model: {sent!r}"
+    )
+    assert sent.index(home_md) < sent.index(folder_md), (
+        f"the folder's AGENTS.md came before the home one: {sent!r}"
+    )
+    assert unused_rule not in sent, (
+        f"the folder's CLAUDE.md was sent next to its AGENTS.md: {sent!r}"
+    )
+    sent = _instructions(in_claude_only)
+    claude_md = f"# CLAUDE.md\n\n{claude_rule}\n"
+    assert home_md in sent and claude_md in sent, (
+        f"the CLAUDE.md of a folder without AGENTS.md did not reach the model: {sent!r}"
+    )
+    assert sent.index(home_md) < sent.index(claude_md), (
+        f"the folder's CLAUDE.md came before the home AGENTS.md: {sent!r}"
+    )
+    sent = _instructions(outside)
+    assert home_md in sent, f"a chat outside the folders lost the home AGENTS.md: {sent!r}"
+    assert folder_rule not in sent and claude_rule not in sent, (
+        f"a chat outside the folders was sent a folder's instructions: {sent!r}"
+    )
+
+
+# The most bytes of instructions files handed to the model in one message
+AGENTS_MD_LIMIT = 32 * 1024
+
+
+def _fill(path: str, marker: str, size: int) -> str:
+    """A command writing `marker` padded to `size` bytes into `path`."""
+    padding = size - len(marker)
+    return f"printf '{marker}' > {path} && head -c {padding} /dev/zero | tr '\\0' x >> {path}"
+
+
+def _openings(sent: str) -> list[str]:
+    """How each sent instructions file starts, for a readable failure."""
+    return [line[:40] for line in sent.splitlines() if line]
+
+
+def _sent_with_a_half_limit_home_and_a_folder_file_of(
+    size: int, make_user, shared_terminal, upstream
+) -> tuple[str, str, str]:
+    """A folder chat after a 16 KiB home AGENTS.md and a folder AGENTS.md of `size` bytes.
+
+    Returns the instructions the model was sent and the markers opening the home and folder file.
+    """
+    person = make_user()
+    terminal_id = shared_terminal(person)
+    tag = uuid.uuid4().hex[:8]
+    directory = f"{HOME}/sized-{tag}"
+    home_marker, folder_marker = f"home-{tag}", f"folder-{tag}"
+    _prepare(
+        person,
+        terminal_id,
+        f"mkdir {directory} && {_fill('~/AGENTS.md', home_marker, AGENTS_MD_LIMIT // 2)} && "
+        f"{_fill(f'{directory}/AGENTS.md', folder_marker, size)}",
+    )
+    asked = _ask(
+        person,
+        upstream,
+        reply.text("Read."),
+        folder_id=_project_folder(person, terminal_id, directory),
+    )
+    return _instructions(asked), home_marker, folder_marker
+
+
+def test_a_folders_agents_md_is_left_out_when_it_takes_the_total_over_32_kib(
+    make_user, shared_terminal, upstream
+):
+    sent, home_marker, folder_marker = _sent_with_a_half_limit_home_and_a_folder_file_of(
+        AGENTS_MD_LIMIT // 2 + 1, make_user, shared_terminal, upstream
+    )
+
+    assert home_marker in sent, (
+        f"the home AGENTS.md was dropped with the folder's: {_openings(sent)}"
+    )
+    assert folder_marker not in sent, (
+        f"a folder AGENTS.md that takes the total over 32 KiB was sent ({len(sent)} characters)"
+    )
+
+
+def test_a_home_and_a_folder_agents_md_of_32_kib_together_both_reach_the_model(
+    make_user, shared_terminal, upstream
+):
+    """Red on dev 0540fd80d: the home file's heading counts against the limit."""
+    sent, home_marker, folder_marker = _sent_with_a_half_limit_home_and_a_folder_file_of(
+        AGENTS_MD_LIMIT // 2, make_user, shared_terminal, upstream
+    )
+
+    assert home_marker in sent and folder_marker in sent, (
+        f"a home and a folder AGENTS.md of exactly 32 KiB together were not both sent: "
+        f"{_openings(sent)}"
     )
 
 
