@@ -15,7 +15,7 @@ the total red.
 The search finds a note by words in its text, and the list shows the words around the match next
 to the title (v0.13.5, docs: features/notes). The case with the match deep in the text fails on
 dev 1c7d79a6e: the answer holds only the first 1000 characters of the page, so the list has no
-excerpt to show; never built since the excerpt arrived in c3747e844.
+excerpt to show (open-webui/open-webui#35556); never built since the excerpt arrived in c3747e844.
 """
 
 from __future__ import annotations
