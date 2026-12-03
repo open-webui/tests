@@ -282,6 +282,7 @@ def test_export_downloads_the_accounts_chats_and_no_one_elses(owner, make_user, 
 
 
 def test_an_exported_file_imports_back_into_an_emptied_account(owner, page_for, tmp_path):
+    """Settings stays open after Delete All Chats for the import: open-webui/open-webui#35565."""
     marker = uuid.uuid4().hex[:6]
     _seed_chats(owner, f"Alpha {marker}", f"Beta {marker}")
     page = page_for(owner)
@@ -375,6 +376,7 @@ def _share_with(account, reader) -> str:
 
 
 def test_delete_all_closes_the_accounts_share_links(owner, make_user, page_for):
+    """Settings stays open after Delete All Chats for Shared Chats: open-webui/open-webui#35565."""
     reader = make_user()
     share_id = _share_with(owner, reader)
     reader_page = page_for(reader, path=f"/s/{share_id}")
