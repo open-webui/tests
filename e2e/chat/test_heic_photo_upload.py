@@ -11,6 +11,11 @@ the test reads the image the scripted provider was sent.
 Discriminates: passes on the 015dbc861 build; with `6c322941d` reverted in the chat input (the
 015dbc861 mutation build) both cases go red: the photo goes up under its HEIC name and type.
 
+A HEIC photo the browser cannot convert (a damaged file) is refused with an error, as an
+oversized file is, and nothing is attached (open-webui/open-webui#35580). Before the fix the
+conversion failed silently: no message, no attachment, the person left guessing.
+Discriminates: red on the dev c12abb955 build (no error shows), green with the #35580 fix.
+
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`).
 """
 
@@ -83,3 +88,20 @@ def test_a_heic_photo_reaches_the_model_as_a_jpeg(chat_for, make_user, upstream,
     )
     sent_bytes = base64.b64decode(re.sub(r"^data:[^,]*,", "", images[0]))
     assert sent_bytes.startswith(JPEG_MAGIC)
+
+
+def test_a_damaged_heic_photo_shows_an_error_and_attaches_nothing(chat_for, make_user):
+    account = make_user()
+    chat = chat_for(account)
+
+    # the header without the picture data, as a photo cut short in transfer
+    attach(chat, "IMG_0002.HEIC", RED_HEIC[:200], "image/heic")
+
+    expect(
+        chat.page.get_by_text("Failed to read file"),
+        "a HEIC photo that cannot be converted was dropped without an error (#35580)",
+    ).to_be_visible()
+    expect(chat.panel.get_by_role("button", name="Show image preview")).to_have_count(0)
+    with account.client() as client:
+        uploaded = client.get("/api/v1/files/", params={"content": False}).json()["items"]
+    assert uploaded == [], f"the damaged photo was uploaded anyway: {uploaded}"
