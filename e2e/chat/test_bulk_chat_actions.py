@@ -133,8 +133,9 @@ def test_archive_all_moves_every_chat_into_the_archive_only_after_confirmation(
     expect(sidebar.get_by_role("button", name="Alpha plans")).to_have_count(0)
     expect(sidebar.get_by_role("button", name="Beta plans")).to_have_count(0)
 
-    page.reload()
-    settings = _open_settings_tab(page, "Archived Chats")
+    expect(settings.get_by_role("tab", name="Data Controls", selected=True)).to_be_visible()
+    settings = _reload_into_settings_tab(page, "Data Controls")
+    settings.get_by_role("tab", name="Archived Chats").click()
     expect(_archived_row(settings, "Alpha plans")).to_be_visible()
     expect(_archived_row(settings, "Beta plans")).to_be_visible()
     assert _titles(owner) == set()
@@ -250,8 +251,9 @@ def test_delete_all_removes_every_chat_only_after_confirmation(owner, make_user,
     _click_bulk_action(settings, "Delete All Chats").get_by_role("button", name="Confirm").click()
     expect(sidebar.get_by_role("button", name="Alpha plans")).to_have_count(0)
 
-    page.reload()
-    settings = _open_settings_tab(page, "Archived Chats")
+    expect(settings.get_by_role("tab", name="Data Controls", selected=True)).to_be_visible()
+    settings = _reload_into_settings_tab(page, "Data Controls")
+    settings.get_by_role("tab", name="Archived Chats").click()
     expect(settings.get_by_text("You have no archived conversations.")).to_be_visible()
     assert _titles(owner) == set()
     assert _titles(owner, archived=True) == set()
