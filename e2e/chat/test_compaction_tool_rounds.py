@@ -31,6 +31,13 @@ answer, the reasoning case fails while the answer streams (111% again). A call t
 some text leaves that text completed and a stopped one leaves it incomplete, both with the count
 from before the compaction: on dev both cases fail (110% and 111%), and with the error left out of
 the check the failure after some text fails (110%).
+
+A manual /compact stores the summary on the last reply, which kept the provider's count of the
+whole history the summary replaced, so the gauge still showed that size, 60% where a few dozen
+tokens were left (open-webui/open-webui#35678).
+Discriminates: on dev f1bcf9369 the /compact test fails (60% after the /compact, live and after a
+reload) and passes with the page's own count fixed; the next reply's count over the threshold
+shows on both.
 """
 
 from __future__ import annotations
@@ -354,3 +361,36 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
         compact_by_hand(chat, account, upstream)
         chat = chat.reload()
         assert_gauge(chat, 1, "after /compact of the failed reply")
+
+
+@pytest.mark.chat_surfaces(MAIN_CHAT)
+def test_the_context_gauge_shows_what_is_left_after_a_manual_compact(
+    chat_for, make_user, upstream, compaction
+):
+    """open-webui/open-webui#35678: after /compact of a reply the gauge kept the count of the
+    history the summary replaced. A later reply over the threshold still shows its own count."""
+    compaction(threshold=COUNTED_THRESHOLD)
+    account = make_user()
+    chat = chat_for(account)
+    prompt = f"describe the harbour [{uuid.uuid4().hex[:6]}]"
+    upstream.queue(counted(reply.text(ANSWER, match=answering(prompt)), 60_000))
+    send(chat, prompt)
+    expect_reply(chat, ANSWER)
+    assert_gauge(chat, 60, "before /compact")
+
+    compact_by_hand(chat, account, upstream)
+    # the summary and the reply after it are a few dozen tokens
+    used = chat.panel.get_by_text(re.compile(r"^Context\s*\d+% used"))
+    expect(used).to_have_text(re.compile(r"^Context\s*0% used"))
+    chat = chat.reload()
+    expect_reply(chat, ANSWER)
+    assert_gauge(chat, 0, "after /compact")
+
+    follow_up = f"and the lighthouse? [{uuid.uuid4().hex[:6]}]"
+    upstream.queue(counted(reply.text("It is lit.", match=answering(follow_up)), 120_000))
+    send(chat, follow_up)
+    expect_reply(chat, "It is lit.")
+    shown = gauge_percents(chat)
+    assert shown == (100, 120), (
+        f"a reply counted over the threshold after /compact shows {shown}% of the context"
+    )
