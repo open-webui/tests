@@ -16,10 +16,19 @@ file's folder path fails the folder path test, a download that answers 404 when 
 is gone fails the missing upload test, an indexed text save that answers success when indexing
 fails fails the embedding failure test and a write check on the knowledge base's folder routes
 that lets everyone through fails the reader test.
+
+Regression open-webui/open-webui#35636: on SQLite, deleting a folder left its subfolders behind
+as rows no listing shows, so a later upload of a folder with one of their names put its files into
+the hidden folder, where browsing never reached them, and deleting a whole base left its folders
+and file links behind. Discriminates: fails on dev f1bcf9369 on SQLite (the deleted folders'
+subfolders and the deleted base's folders and file links are still stored, and the uploaded file
+sits in no folder the browser shows) and passes there on Postgres, whose foreign keys cascade.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Iterator
@@ -29,6 +38,7 @@ import pytest
 
 from harness.access import grant
 from harness.actors import Actor
+from harness.backends import read_rows
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.listener import json_answer
 
@@ -309,3 +319,111 @@ def test_a_stranger_cannot_list_the_base(shared_base, make_user):
     with make_user().client() as client:
         listed = client.get(f"/api/v1/knowledge/{shared_base.id}/files", params={"query": ".txt"})
     assert listed.status_code in REFUSED, listed.text
+
+
+def upload_folder(
+    client: httpx.Client, knowledge_id: str, folder: str, filename: str, text: str
+) -> None:
+    """Upload a local folder holding one file, the way the knowledge base's folder upload does."""
+    checksum = hashlib.sha256(text.encode()).hexdigest()
+    manifest = [{"filename": filename, "path": folder, "checksum": checksum, "size": len(text)}]
+    diff = client.post(f"/api/v1/knowledge/{knowledge_id}/sync/diff", json={"manifest": manifest})
+    assert diff.status_code == 200, diff.text
+    folder_ids = dict(diff.json()["directory_map"])
+    for path in diff.json()["mkdir"]:
+        parent, _, name = path.rpartition("/")
+        folder_ids[path] = create_folder(client, knowledge_id, name, folder_ids.get(parent))
+    metadata = {
+        "knowledge_id": knowledge_id,
+        "directory_id": folder_ids[folder],
+        "file_hash": checksum,
+    }
+    uploaded = client.post(
+        "/api/v1/files/",
+        params={"process_in_background": "false"},
+        files={"file": (filename, text.encode(), "text/plain")},
+        data={"metadata": json.dumps(metadata)},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+
+
+def stored_folder_names(instance, knowledge_id: str) -> list[str]:
+    rows = read_rows(
+        instance,
+        "SELECT name FROM knowledge_directory WHERE knowledge_id = :id",
+        {"id": knowledge_id},
+    )
+    return sorted(row["name"] for row in rows)
+
+
+@pytest.mark.regression
+def test_deleting_a_folder_deletes_its_subfolders_and_a_new_folder_of_that_name_shows(
+    admin, instance
+):
+    with admin.client() as client:
+        with knowledge_base(client, f"Atlas {uuid.uuid4().hex[:6]}") as knowledge_id:
+            alps = create_folder(client, knowledge_id, "Alps")
+            peaks = create_folder(client, knowledge_id, "Peaks", alps)
+            glaciers = create_folder(client, knowledge_id, "Glaciers", peaks)
+            delta = create_folder(client, knowledge_id, "Delta")
+            estuary = create_folder(client, knowledge_id, "Estuary", delta)
+            ice_file = add_text_file(client, knowledge_id, "ice.txt", "The glacier retreats.")
+            assert move_file(client, knowledge_id, ice_file, glaciers).status_code == 200
+            tide_file = add_text_file(client, knowledge_id, "tide.txt", "The tide comes in.")
+            assert move_file(client, knowledge_id, tide_file, estuary).status_code == 200
+
+            prefix = f"/api/v1/knowledge/{knowledge_id}/dirs"
+            moved = client.delete(f"{prefix}/{alps}/delete", params={"move_files": "true"})
+            assert moved.status_code == 200, moved.text
+            dropped = client.delete(f"{prefix}/{delta}/delete", params={"move_files": "false"})
+            assert dropped.status_code == 200, dropped.text
+
+            assert tree(client, knowledge_id) == {"folders": {}, "files": {ice_file: None}}
+            left_behind = stored_folder_names(instance, knowledge_id)
+            assert left_behind == [], f"deleted folders' subfolders are still stored: {left_behind}"
+
+            upload_folder(client, knowledge_id, "Estuary", "estuary-new.txt", "Fresh water.")
+
+            browsed = tree(client, knowledge_id)
+            assert sorted(browsed["folders"].values()) == [(None, "Estuary")], (
+                f"the uploaded folder does not show at the top level: {browsed['folders']}"
+            )
+            [new_folder] = browsed["folders"]
+            new_file = next(
+                (file_id for file_id, folder in browsed["files"].items() if folder == new_folder),
+                None,
+            )
+            assert new_file, f"the uploaded file is not in the folder Estuary: {browsed['files']}"
+            total = listing(client, knowledge_id)["total"]
+            assert total == len(browsed["files"]) == 2, (
+                f"the base counts {total} files, browsing reaches {len(browsed['files'])}"
+            )
+            assert search_paths(client, knowledge_id) == {
+                "ice.txt": (None, ""),
+                "estuary-new.txt": (new_folder, "Estuary"),
+            }
+            assert stored_folder_names(instance, knowledge_id) == ["Estuary"]
+
+
+@pytest.mark.regression
+def test_deleting_a_knowledge_base_leaves_none_of_its_folders_or_file_links(admin, instance):
+    with admin.client() as client:
+        with knowledge_base(client, f"Atlas {uuid.uuid4().hex[:6]}") as knowledge_id:
+            rivers = create_folder(client, knowledge_id, "Rivers")
+            create_folder(client, knowledge_id, "Deltas", rivers)
+            file_id = add_text_file(client, knowledge_id, "nile.txt", "The Nile floods.")
+            assert move_file(client, knowledge_id, file_id, rivers).status_code == 200
+            assert stored_folder_names(instance, knowledge_id) == ["Deltas", "Rivers"]
+
+            deleted = client.delete(f"/api/v1/knowledge/{knowledge_id}/delete")
+            assert deleted.status_code == 200 and deleted.json() is True, deleted.text
+
+    folders = stored_folder_names(instance, knowledge_id)
+    links = read_rows(
+        instance,
+        "SELECT file_id FROM knowledge_file WHERE knowledge_id = :id",
+        {"id": knowledge_id},
+    )
+    assert folders == [] and links == [], (
+        f"the deleted base left folders {folders} and file links {links} behind"
+    )
