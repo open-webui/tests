@@ -6,14 +6,15 @@ stays `started` forever, or a proxy that takes a poll and never answers, leaves 
 processing for good and its worker thread held until a restart. Enough of them use up the thread
 pool, and the whole app stops answering.
 
-A conversion now fails the upload once it runs past `AIOHTTP_CLIENT_TIMEOUT` (unset means no
-limit, as for model replies), and a call to Docling that gets no answer fails after 30 seconds.
-The instance here sets the limit to 8 seconds and a thread pool of 3, so three stuck uploads
-would hold every thread.
+A conversion now fails the upload once it runs past the Docling API Timeout of Admin Settings >
+Documents (`DOCLING_API_TIMEOUT`, 300 seconds by default), and a call to Docling that gets no
+answer fails after 30 seconds. The instance here sets the limit to 8 seconds through the env var
+and a thread pool of 3, so three stuck uploads would hold every thread.
 
 Discriminates: fails on dev f1bcf9369 (the three stuck uploads hold every thread and the instance
-stops answering, the silent upload is still processing at the deadline); passes with the fix for
-#35625. The slow conversion passes on both.
+stops answering, the silent upload is still processing at the deadline, the config API has no
+Docling timeout to save or read back); passes with the fix for #35625. The slow conversion passes
+on both.
 """
 
 from __future__ import annotations
@@ -39,8 +40,10 @@ pytestmark = [
 RETRIEVAL_CONFIG = ("/api/v1/retrieval/config", "/api/v1/retrieval/config/update")
 CONVERSION_LIMIT_SECONDS = 8
 THREADS = 3
+ADMIN_LIMIT_SECONDS = 4
+DEFAULT_LIMIT_SECONDS = 300
 DOCLING_WAIT = {
-    "AIOHTTP_CLIENT_TIMEOUT": str(CONVERSION_LIMIT_SECONDS),
+    "DOCLING_API_TIMEOUT": str(CONVERSION_LIMIT_SECONDS),
     "THREAD_POOL_SIZE": str(THREADS),
 }
 CONVERTED = "the converted lighthouse report"
@@ -108,8 +111,19 @@ def settled(client, file_id: str, seconds: float) -> dict:
     return stored.json()["data"]
 
 
+def conversion_limit(client) -> int | None:
+    """The Docling API Timeout as Admin Settings > Documents loads it."""
+    config = answered(client.get, RETRIEVAL_CONFIG[0])
+    assert config.status_code == 200, config.text
+    limit = config.json().get("DOCLING_API_TIMEOUT")
+    return None if limit in (None, "") else int(limit)
+
+
 def test_stuck_conversions_fail_at_the_limit_and_free_their_threads(docling, listener):
     client, _ = docling
+    assert conversion_limit(client) == CONVERSION_LIMIT_SECONDS, (
+        "DOCLING_API_TIMEOUT does not set the Docling API Timeout the admin settings show (#35625)"
+    )
     serve_stuck_docling(listener)
     stuck = [
         upload(client, f"stuck-{index}-{uuid.uuid4().hex[:6]}.pdf") for index in range(THREADS)
@@ -120,12 +134,49 @@ def test_stuck_conversions_fail_at_the_limit_and_free_their_threads(docling, lis
         data = settled(client, file_id, deadline - time.monotonic())
         assert data.get("status") == "failed", f"a conversion never finished is {data} (#35625)"
         error = data.get("error") or ""
-        assert f"did not finish within {CONVERSION_LIMIT_SECONDS} seconds" in error, data
+        assert f"timed out after {CONVERSION_LIMIT_SECONDS} seconds" in error, data
 
     serve_docling(listener, {"status": "success", "document": {"md_content": CONVERTED}})
     data = settled(client, upload(client, f"after-{uuid.uuid4().hex[:6]}.pdf"), 30)
     assert data.get("status") == "completed", f"the next upload after stuck ones is {data}"
     assert data.get("content") == CONVERTED
+
+
+def test_the_admin_conversion_limit_is_saved_survives_a_restart_and_applies(
+    docling, docling_instance, listener, admin
+):
+    client, _ = docling
+    with admin.client() as default_client:
+        assert conversion_limit(default_client) == DEFAULT_LIMIT_SECONDS, (
+            "without DOCLING_API_TIMEOUT the Docling API Timeout is not five minutes (#35625)"
+        )
+
+    saved = answered(
+        client.post, RETRIEVAL_CONFIG[1], json={"DOCLING_API_TIMEOUT": ADMIN_LIMIT_SECONDS}
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json().get("DOCLING_API_TIMEOUT") == ADMIN_LIMIT_SECONDS, (
+        f"saving the Docling API Timeout gave {saved.json().get('DOCLING_API_TIMEOUT')!r} (#35625)"
+    )
+    assert conversion_limit(client) == ADMIN_LIMIT_SECONDS, (
+        "the saved Docling API Timeout reads back"
+    )
+
+    docling_instance.restart()
+    assert conversion_limit(client) == ADMIN_LIMIT_SECONDS, (
+        "the Docling API Timeout saved in the admin settings is lost after a restart"
+    )
+
+    serve_stuck_docling(listener)
+    started = time.monotonic()
+    data = settled(client, upload(client, f"admin-{uuid.uuid4().hex[:6]}.pdf"), 30)
+    waited = time.monotonic() - started
+
+    assert data.get("status") == "failed", f"a conversion never finished is {data}"
+    assert f"timed out after {ADMIN_LIMIT_SECONDS} seconds" in (data.get("error") or ""), data
+    assert waited < CONVERSION_LIMIT_SECONDS, (
+        f"the upload failed after {waited:.1f}s, not at the admin's {ADMIN_LIMIT_SECONDS}s limit"
+    )
 
 
 def test_a_poll_docling_never_answers_fails_the_upload(docling, listener):
