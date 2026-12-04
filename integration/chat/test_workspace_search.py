@@ -42,6 +42,13 @@ tests, which stay red there as the workaround is still in place. On dev b6e71d4d
 tests fail (the row keeps the byte); on a backend copy of 10be890bc without the cleanup on search
 the four cleanup tests fail (the search, the chat list search and a message update answer 500).
 
+open-webui#35614: the cleanup ran only when the Search page met the stored byte first. Until then
+the chat list search and the `search_chats` tool answered with an error for any query on
+PostgreSQL, also for accounts whose own chats hold no null byte. The tests store the byte in a
+message row as a release before 0.13.4 did and let each of them meet it first. Discriminates: pass
+with the cleanup also run by the chat list search, fail on dev f1bcf9369 (the chat list search
+answers 500, `search_chats` returns an error).
+
 #34903: with View set to All the search read data the searcher cannot open. Every shared copy on
 the instance was read and searched before the check on who may open it, and on PostgreSQL the
 folders and shares the searcher can reach made the database expect far more of their chats than
@@ -72,6 +79,7 @@ from harness.backends import on_postgres, read_rows, write_rows
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from harness.chat import ask
 from harness.prepared_data import manual_alembic
+from harness.tool_calls import run_tool
 from harness.workspace_search import (
     PAGE_SIZE,
     SEARCH_PATH,
@@ -616,6 +624,68 @@ def _chat_list_search(actor: Actor, text: str) -> list[str]:
         listed = client.get("/api/v1/chats/search", params={"text": text})
     assert listed.status_code == 200, listed.text
     return [chat["id"] for chat in listed.json()]
+
+
+# --- open-webui#35614: the chat list search or search_chats meets the null byte first ---------
+
+
+def _chat_with_a_stored_null_byte(instance, account: Actor, word: str) -> str:
+    """A chat whose message row holds a null byte, as a release before 0.13.4 stored it."""
+    with account.client() as client:
+        chat_id = import_chat(client, "Stored", question=f"{word} hello")
+    _store_json(instance, "chat_message", "content", "id", f"{word} a\x00b", f"{chat_id}-q")
+    return chat_id
+
+
+@pytest.fixture
+def null_byte_instance(instance_with):
+    instance = instance_with(NULL_BYTE_ENV)
+    if not on_postgres(instance):
+        pytest.skip("only PostgreSQL fails to read a stored null byte")
+    return instance
+
+
+@pytest.mark.regression
+def test_the_chat_list_search_finds_a_chat_with_a_stored_null_byte(null_byte_instance):
+    """open-webui#35614: the sidebar search is the first to meet the byte."""
+    account = create_user(null_byte_instance)
+    word = unique_word()
+    chat_id = _chat_with_a_stored_null_byte(null_byte_instance, account, word)
+
+    assert _chat_list_search(account, word) == [chat_id]
+    with account.client() as client:
+        snippet = client.get(f"/api/v1/chats/{chat_id}/search/snippet", params={"text": word})
+    assert snippet.status_code == 200, snippet.text
+    assert snippet.json() == f"{word} ab", f"the result shows the wrong excerpt: {snippet.json()!r}"
+
+
+@pytest.mark.regression
+def test_search_chats_finds_a_chat_with_a_stored_null_byte(null_byte_instance):
+    """open-webui#35614: the model's search_chats tool is the first to meet the byte."""
+    account = create_user(null_byte_instance)
+    word = unique_word()
+    chat_id = _chat_with_a_stored_null_byte(null_byte_instance, account, word)
+
+    with account.client() as client:
+        result = json.loads(
+            run_tool(client, null_byte_instance.upstream, "search_chats", {"query": word})
+        )
+
+    assert isinstance(result, list), f"search_chats answered with an error: {result}"
+    assert [chat["id"] for chat in result] == [chat_id], f"search_chats found {result}"
+    assert word in result[0]["snippet"]
+
+
+@pytest.mark.regression
+def test_another_accounts_chat_list_search_answers_with_a_stored_null_byte(null_byte_instance):
+    """open-webui#35614: an account without the byte searches first."""
+    account, other = create_user(null_byte_instance), create_user(null_byte_instance)
+    other_word = unique_word()
+    with other.client() as client:
+        other_chat_id = import_chat(client, "Clean", question=f"{other_word} hello")
+    _chat_with_a_stored_null_byte(null_byte_instance, account, unique_word())
+
+    assert _chat_list_search(other, other_word) == [other_chat_id]
 
 
 # --- #34903: other accounts' chats and shares at volume --------------------------------------
