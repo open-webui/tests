@@ -3,9 +3,9 @@
 `reset(mode)` sets the fallback every reply uses (`ok`, `stream` or `error`). `queue(...)` lines
 up scripted replies (text, or text written from the request it answers, reasoning, tool calls,
 usage or llama.cpp timings, a finish reason, an HTTP error, a slow stream, a late start, a start
-held until the test releases it, a stream the provider drops halfway) that the next chat
-completions consume in order; a reply with `match` only answers a request it accepts, so a title
-or follow-up task cannot eat the reply meant for the chat.
+held until the test releases it, a stream the provider drops halfway, a stream that ends on the
+provider's error) that the next chat completions consume in order; a reply with `match` only
+answers a request it accepts, so a title or follow-up task cannot eat the reply meant for the chat.
 `requests` holds what Open WebUI actually sent, which is how a test sees the payload it built.
 `model_details` adds fields to a model's `/models` entry (context length, modalities), as a
 provider that reports them does.
@@ -49,6 +49,8 @@ class Reply:
     hold: threading.Event | None = None  # the reply starts once the test sets it
     hold_after: int = 0  # pieces streamed before the reply waits for `hold`
     hang_up_after: int | None = None  # pieces streamed before the connection drops unfinished
+    # sent in place of the closing chunk, as a gateway relays a provider's error mid-stream
+    stream_error: dict | None = None
     match: Callable[[dict], bool] | None = None
     finish_reason: str | None = None  # why the reply ended; stop or tool_calls when unset
 
@@ -68,6 +70,13 @@ def tool_call(name: str, arguments: dict | str, call_id: str = "call_1", **optio
 
 def error(status: int = 500, message: str = "upstream failed", **options) -> Reply:
     return Reply(status=status, error_message=message, **options)
+
+
+def failed_stream(
+    message: str = "Rate limit reached for requests.", kind: str = "rate_limit_error", **options
+) -> Reply:
+    """A stream that starts, then ends on the provider's error instead of finishing."""
+    return Reply(stream_error={"message": message, "type": kind, "code": "429"}, **options)
 
 
 def answering(prompt: str) -> Callable[[dict], bool]:
@@ -298,13 +307,16 @@ def _handler(upstream: MockUpstream):
                         return
                     if reply.hold is not None and reply.hold_after and sent == reply.hold_after:
                         reply.hold.wait(HOLD_LIMIT)
+                    if finish_reason and reply.stream_error:
+                        self._event({"error": reply.stream_error})
+                        break
                     closing_usage = None if reply.usage_last else reply.usage
                     chunk = _chunk(delta, finish_reason, closing_usage if finish_reason else None)
                     if finish_reason and reply.timings:
                         chunk["timings"] = reply.timings
                     self._event(chunk)
                     time.sleep(reply.chunk_delay)
-                if reply.usage_last and reply.usage:
+                if reply.usage_last and reply.usage and not reply.stream_error:
                     self._event({**_chunk({}, None, reply.usage), "choices": []})
                 self._end_stream()
             else:
