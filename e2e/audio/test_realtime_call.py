@@ -28,7 +28,7 @@ when the call ends; a fake `navigator.wakeLock` counts both. A call with a route
 new chat's title and tags from the model the router picks for the spoken words, as a typed
 message with those words would be routed, so the router's rules and the Decisions API judge the
 conversation and never the built-in title and tags instructions; that holds when only the voice
-model answers too. With an External Task Model set, that model writes the call's title and tags,
+model answers too. With an External System Model set, that model writes the call's title and tags,
 as in any chat, and the router never judges the title and tags instructions.
 
 Discriminates: passes on the dev 4f1f38541 build. In one frontend copy of it a mute that keeps

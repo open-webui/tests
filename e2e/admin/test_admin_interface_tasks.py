@@ -1,7 +1,7 @@
-"""Journey: the generation tasks an admin sets in Admin Settings > Tasks shape the next chat.
+"""Journey: the generation tasks an admin sets in Admin Settings > System Model shape the next chat.
 
-A model picked as the External Task Model is the one that writes the title, its own system prompt
-included, and the Task Model Parameters reach that title request while the chat itself keeps its
+A model picked as the External System Model is the one that writes the title, its own system prompt
+included, and the System Model Parameters reach that title request while the chat itself keeps its
 own. Title Generation switched on there, with a prompt of the admin's own, sends that prompt
 with the first question to the model and titles the chat with its answer; switched off, the chat
 keeps its first message as the title and the model is never asked. Follow Up Generation switched on
@@ -21,8 +21,8 @@ switched off takes it away. Web Search
 Query Generation and the image and tool calling prompts only act under legacy function calling,
 which this suite leaves out.
 
-Since dev 3572930d3 these settings sit in the Tasks and Features tabs, no longer in Interface,
-and the user's own Interface settings are part of General.
+Since dev 3572930d3 these settings sit in the System Model and Features tabs, no longer in
+Interface, and the user's own Interface settings are part of General.
 
 Discriminates: passes on dev ebc6add67; in a frontend build whose Interface form sends the stored
 task settings back in place of the edited ones, every generation test fails, and in one whose
@@ -86,7 +86,7 @@ def open_admin_settings(page_for, admin: Actor, tab: str, ready_switch: str) -> 
 
 
 def open_task_settings(page_for, admin: Actor) -> Locator:
-    return open_admin_settings(page_for, admin, "tasks", "Title Generation")
+    return open_admin_settings(page_for, admin, "system-model", "Title Generation")
 
 
 def open_feature_settings(page_for, admin: Actor) -> Locator:
@@ -268,7 +268,7 @@ def test_the_external_task_model_writes_the_title(
     with admin.client() as client:
         set_title_generation(client, turn_on=True)
     settings = open_task_settings(page_for, admin)
-    task_model = settings.get_by_text("External Task Model", exact=True)
+    task_model = settings.get_by_text("External System Model", exact=True)
     task_model.locator("xpath=following-sibling::div//select").select_option(label=scribe["name"])
     save(settings)
     page = page_for(make_user())
@@ -293,7 +293,7 @@ def test_task_model_parameters_reach_the_title_request_and_not_the_chat(
     with admin.client() as client:
         set_title_generation(client, turn_on=True)
     settings = open_task_settings(page_for, admin)
-    settings.get_by_role("button", name="Task Model Parameters").click()
+    settings.get_by_role("button", name="System Model Parameters").click()
     set_number(settings, "Temperature", "0.15")
     save(settings)
     page = page_for(make_user())

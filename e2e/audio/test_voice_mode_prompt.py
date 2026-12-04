@@ -1,4 +1,4 @@
-"""Journey: the Voice Mode Prompt of Admin Settings > Tasks instructs the model during a call.
+"""Journey: the Voice Mode Prompt of Admin Settings > System Model instructs the model on a call.
 
 With Voice Mode Prompt on and a Prompt Template of the admin's own, the request a person's voice
 call sends the model carries that template in place of the built-in voice instructions, while a
@@ -33,8 +33,8 @@ def tasks_restored(preserve):
     preserve("tasks")
 
 
-def open_task_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/tasks")
+def open_system_model_settings(page: Page) -> Locator:
+    page.goto("/admin/settings/system-model")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Voice Mode Prompt")).to_be_visible()
     return settings
@@ -60,7 +60,7 @@ def first_spoken_request(upstream, typed_requests: int, timeout: float = 60.0) -
 def test_the_admins_voice_template_instructs_the_model_during_a_call_only(
     page_for, voice_page_for, admin, make_user, speech_engine, upstream, tasks_restored
 ):
-    settings = open_task_settings(page_for(admin))
+    settings = open_system_model_settings(page_for(admin))
     set_voice_mode_prompt(settings, turn_on=True)
     template = settings.get_by_text("Prompt Template", exact=True)
     template.locator("xpath=following-sibling::div//textarea").fill(ADMIN_TEMPLATE)
@@ -86,7 +86,7 @@ def test_a_switched_off_voice_mode_prompt_sends_no_voice_instructions(
             "/api/v1/system_model/config/update",
             json={**current, "ENABLE_VOICE_MODE_PROMPT": True, "VOICE_MODE_PROMPT_TEMPLATE": ""},
         ).raise_for_status()
-    settings = open_task_settings(page_for(admin))
+    settings = open_system_model_settings(page_for(admin))
     set_voice_mode_prompt(settings, turn_on=False)
     save(settings)
     page = voice_page_for(make_user())
