@@ -2,18 +2,20 @@
 
 The file picker searches the caller's files by name with `*` and `?` wildcards, a page at a
 time; every other character, `_` included, matches only itself. The file text comes along unless
-the caller asks for names only, and a pattern that matches nothing answers 404.
-The count is the caller's own files. The admin searches and counts every account's files and
-deletes all of them at once, which a user is refused. Manage Files (v0.12.4) lists and counts
-through its own pair of routes that keep to the caller's files for every role, the admin's
-access to all files included, names only by default, a page at a time, and an empty list rather
-than 404 for a search matching nothing. On an instance of its own, since deleting everything
-would empty the files other modules share.
+the caller asks for names only, and a pattern that matches nothing answers 404. The plain file
+list keeps to the caller's files the same way, with or without the text. The count is the
+caller's own files. The admin searches and counts every account's files and deletes all of them
+at once, which a user is refused. Manage Files (v0.12.4) lists and counts through its own pair of
+routes that keep to the caller's files for every role, the admin's access to all files included,
+names only by default, a page at a time, and an empty list rather than 404 for a search matching
+nothing. On an instance of its own, since deleting everything would empty the files other
+modules share.
 
 Discriminates: in a backend copy, leaving `_` unescaped in the search pattern turns the
 literal-underscore test red, and dropping the owner filter from the file count turns the count
-test red. Letting the Manage Files routes follow the admin's access to all files, as the file
-picker's routes do, turns the admin's Manage Files test red.
+test red. Dropping the owner filter from the file list, or sending the text with a names-only
+list, turns the file list test red. Letting the Manage Files routes follow the admin's access to
+all files, as the file picker's routes do, turns the admin's Manage Files test red.
 """
 
 from __future__ import annotations
@@ -93,6 +95,40 @@ def test_the_text_comes_along_unless_names_only_are_asked_for(two_accounts):
 
     assert with_text["data"]["content"] == "text of notes.md"
     assert "content" not in (names_only.get("data") or {})
+
+
+def file_list(actor_client, **params) -> dict:
+    listed = actor_client.get("/api/v1/files/", params=params)
+    assert listed.status_code == 200, listed.text
+    return listed.json()
+
+
+def test_the_file_list_shows_the_callers_files_names_only_when_asked(two_accounts, files_instance):
+    person, stranger, ids = two_accounts
+    with person.client() as client:
+        with_text = file_list(client)
+        names_only = file_list(client, content=False)
+    with stranger.client() as client:
+        strangers = file_list(client, content=False)
+    with files_instance.client() as admin:
+        everyones = file_list(admin, content=False)
+
+    texts = {file["id"]: file["data"]["content"] for file in with_text["items"]}
+    assert texts == {file_id: f"text of {name}" for name, file_id in ids.items()}
+    assert (with_text["total"], names_only["total"]) == (3, 3)
+    listed = {file["id"]: file for file in names_only["items"]}
+    assert sorted(listed) == sorted(ids.values()), f"the list shows other files: {names_only}"
+    for name, file_id in ids.items():
+        assert (listed[file_id]["filename"], listed[file_id]["meta"]["name"]) == (name, name)
+    texts_left = [
+        file["data"] for file in names_only["items"] if "content" in (file.get("data") or {})
+    ]
+    assert texts_left == [], f"the names-only list still carries file text: {texts_left}"
+    assert [file["filename"] for file in strangers["items"]] == ["report_stranger.txt"]
+    assert strangers["total"] == 1
+    # the admin's access to every account's files covers this list too
+    assert set(ids.values()) <= {file["id"] for file in everyones["items"]}, everyones
+    assert everyones["total"] >= 4
 
 
 def test_a_pattern_matching_nothing_answers_404(two_accounts):
