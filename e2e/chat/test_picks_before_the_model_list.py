@@ -15,6 +15,10 @@ Issue open-webui/open-webui#35647: the message box vanished for a moment as the 
 Firefox then took the cursor out of it, so whatever was typed next went nowhere. Typing on through
 the arrival has to keep the box on screen, focused and holding all of the text.
 
+A space typed last before the list arrived was dropped as the chat finished setting itself up, so
+the next word ran into the one before ("puffinsnest"), and what was typed while the set-up waited
+was lost. Both have to stay as typed, and the message sent has to be the text on screen.
+
 The rest pin what keeping the picks must not break: typed text stays, two files still uploading
 stay two, a saved draft's file shows once and a file attached early joins it, a draft's tools give
 way to the defaults of the model the chat reopens on, and a file whose upload fails while the chat
@@ -23,7 +27,9 @@ sets itself up does not come back.
 Discriminates: the seven pick tests and the draft-join test fail on the dev dc9886799 build (the
 pick is gone once the list is in) and pass with the fix. The typed-text test fails on the dev
 f1bcf9369 build (what is typed as the list arrives is lost) and passes with the #35647 fix
-compiled into that build. The others pass on dev; the failed-upload
+compiled into that build. The typed-text test and the set-up test fail with the #35647 fix alone
+(the space, and what was typed during set-up, are gone) and pass with the dropped-space fix compiled
+in as well, in Chromium and Firefox. The others pass on dev; the failed-upload
 test fails on a build that puts back every early file, failed ones included (the file comes back
 stuck and blocks sending).
 """
@@ -307,11 +313,12 @@ def test_text_typed_before_the_model_list_is_in_stays(page_for, make_user, upstr
     page = page_for(make_user())
     held = new_chat_waiting_for_models(page)
     chat_input(page).click()
-    page.keyboard.type("How many puffins")
+    # the space typed last before the list arrives has to stay as well
+    page.keyboard.type("How many puffins ")
     chat_input(page).evaluate(WATCH_BOX)
 
     let_models_through(page, held)
-    page.keyboard.type(" nest here?")
+    page.keyboard.type("nest here?")
 
     expect(chat_input(page)).to_have_text("How many puffins nest here?")
     expect(chat_input(page)).to_be_focused()
@@ -319,6 +326,34 @@ def test_text_typed_before_the_model_list_is_in_stays(page_for, make_user, upstr
         "the message box left the screen as the model list arrived, "
         "so Firefox drops what is typed next (#35647)"
     )
+
+
+def test_text_typed_while_the_chat_sets_itself_up_stays(page_for, make_user, upstream):
+    page = page_for(make_user())
+    functions_requests: list[Route] = []
+
+    def functions(route: Route) -> None:
+        functions_requests.append(route)
+        # the page's own load gets an error, so the chat's set-up asks again and waits there
+        if len(functions_requests) == 1:
+            route.fulfill(status=500, json={"detail": "busy"})
+
+    page.route(FUNCTIONS, functions)
+    held = new_chat_waiting_for_models(page)
+    chat_input(page).click()
+    page.keyboard.type("How many ")
+
+    let_models_through_to_setup(page, held, functions_requests)
+    page.keyboard.type("puffins ")
+    functions_requests[1].continue_()
+    expect(model_selector(page).first).to_be_visible()
+    page.keyboard.type("nest here?")
+
+    expect(chat_input(page)).to_have_text("How many puffins nest here?")
+    question = "How many puffins nest here?"
+    upstream.queue(reply.text("Forty.", match=reply.answering(question)))
+    page.keyboard.press("Enter")
+    expect_reply(page, "Forty.")
 
 
 def saved_draft(page: Page, text: str) -> None:
