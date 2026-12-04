@@ -150,6 +150,44 @@ def test_patch_adds_and_removes_members(scim_instance, directory):
     assert admin_panel_group(scim_instance, group["id"])[1] == {bob["id"]}
 
 
+def test_one_patch_adds_many_members_and_applies_its_operations_in_order(scim_instance, directory):
+    alice = provision(directory)
+    newcomers = [provision(directory) for _ in range(5)]
+    bob, carol = newcomers[0], newcomers[1]
+    group = create_group(directory, alice)
+
+    # Alice is already in, Bob is listed twice, Carol is added and then removed again.
+    patched = patch_group(
+        directory,
+        group["id"],
+        {"op": "add", "path": "members", "value": members(alice, *newcomers, bob)},
+        {"op": "remove", "path": f'members[value eq "{carol["id"]}"]'},
+        {"op": "add", "path": "members", "value": members(alice)},
+    )
+
+    assert patched.status_code == 200, patched.text
+    expected = {alice["id"]} | {person["id"] for person in newcomers} - {carol["id"]}
+    answered = [member["value"] for member in patched.json()["members"]]
+    assert sorted(answered) == sorted(expected), "each member is listed once"
+    assert admin_panel_group(scim_instance, group["id"])[1] == expected
+    read_back = directory.get(f"/Groups/{group['id']}").json()["members"]
+    assert sorted(member["value"] for member in read_back) == sorted(expected)
+
+
+def test_a_patch_adding_an_unknown_member_changes_nothing(scim_instance, directory):
+    alice, bob = provision(directory), provision(directory)
+    group = create_group(directory, alice)
+
+    refused = patch_group(
+        directory,
+        group["id"],
+        {"op": "add", "path": "members", "value": members(bob) + [{"value": str(uuid.uuid4())}]},
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert admin_panel_group(scim_instance, group["id"])[1] == {alice["id"]}
+
+
 def test_patch_replaces_the_name_and_the_member_list(scim_instance, directory):
     alice, bob = provision(directory), provision(directory)
     group = create_group(directory, alice)
