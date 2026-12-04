@@ -17,11 +17,20 @@ The test runs in the main chat and in a side chat. On dev c15f28649 the side cha
 and green on head e791cbdde (fix PR open-webui/open-webui#34064): a New Chat tab beside an empty
 chat sent the side conversation instruction ahead of the summary, as open-webui/open-webui#34029
 describes for a tab opened from a pinned model.
+
+When the model call right after a compaction inside a reply failed (a rate limit, mid-stream or as
+a 429 before streaming), the slash command list and the Status panel still counted the rounds the
+summary replaced, from the provider's count before the compaction, and showed the chat over its
+threshold where the history left was about 1% of it (open-webui/open-webui#35644, the page's side
+of fix PR open-webui/open-webui#35649).
+Discriminates: on dev f1bcf9369 both failing cases fail (100% full and 110% used, live and after a
+reload) and pass with the page's own count fixed; the answered case passes on both.
 """
 
 from __future__ import annotations
 
 import itertools
+import re
 import uuid
 
 import pytest
@@ -32,7 +41,8 @@ from harness.prompt_caching import prefix_break
 from harness.python_tools import python_tool
 from harness.upstream import Reply
 from utils.cached_chat import turn_on_tool
-from utils.chat_ui import conversation, expect_reply, send
+from utils.chat_surface import MAIN_CHAT
+from utils.chat_ui import chat_input, conversation, expect_reply, send
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -41,6 +51,11 @@ THRESHOLD = 2_400
 ROUNDS = 6
 ANSWER = "The harbour log is clean."
 SUMMARIES = ("SUMMARY OF ROUNDS ONE TO THREE", "SUMMARY OF ROUNDS THREE TO FIVE")
+# the run estimates at a few thousand tokens, far under it
+COUNTED_THRESHOLD = 100_000
+# the provider's count per request: the third passes it, as a long reasoning trace does
+COUNTED_OVER = (8_000, 30_000, 110_000)
+COUNTED_AFTER_COMPACTION = 12_000
 CALL_IDS = itertools.count(1)
 
 TOOL_SOURCE = '''
@@ -189,3 +204,74 @@ def test_a_long_tool_run_is_compacted_mid_reply_and_the_chat_carries_on(
     chat = chat.reload()
     expect_reply(chat, "They were all the same.")
     expect(conversation(chat).get_by_text(ANSWER)).to_be_visible()
+
+
+def counted(scripted: Reply, prompt_tokens: int) -> Reply:
+    """`scripted` carrying the provider's token count of the request it answers."""
+    scripted.usage = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": 40,
+        "total_tokens": prompt_tokens + 40,
+    }
+    return scripted
+
+
+def gauge_percents(chat) -> tuple[int, int]:
+    """The share of the context the slash command list and the Status panel show as used."""
+    chat_input(chat).click()
+    chat.page.keyboard.type("/")
+    full = chat.page.get_by_text(re.compile(r"^\d+% full$"))
+    expect(full).to_be_visible()
+    slash_percent = int(full.text_content().split("%")[0])
+    chat.page.keyboard.type("status")
+    chat.page.keyboard.press("Enter")
+    used = chat.panel.get_by_text(re.compile(r"^Context\s*\d+% used"))
+    expect(used).to_be_visible()
+    status_percent = int(re.search(r"(\d+)% used", used.text_content()).group(1))
+    return slash_percent, status_percent
+
+
+@pytest.mark.chat_surfaces(MAIN_CHAT)
+@pytest.mark.parametrize("after_compaction", ["fails-mid-stream", "refused", "answers"])
+def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compaction_fails(
+    chat_for, make_user, upstream, compaction, log_tool, after_compaction
+):
+    """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
+    failed, mid-stream or with a 429 before streaming, the gauge kept the provider's count from
+    before the compaction and showed the chat over its threshold. A call that answers keeps its
+    count."""
+    compaction(threshold=COUNTED_THRESHOLD)
+    chat = chat_for(make_user())
+    prompt = f"read the whole harbour log [{uuid.uuid4().hex[:6]}]"
+    rounds = [
+        counted(tool_round(number), prompt_tokens)
+        for number, prompt_tokens in zip((1, 2, 3), COUNTED_OVER)
+    ]
+    last_call = {
+        "fails-mid-stream": reply.failed_stream(),
+        "refused": reply.error(429, "Rate limit reached for requests."),
+    }.get(after_compaction) or counted(reply.text(ANSWER), COUNTED_AFTER_COMPACTION)
+    for scripted in [*rounds, last_call]:
+        scripted.match = answering(prompt)
+        upstream.queue(scripted)
+    upstream.queue(reply.text(SUMMARIES[0], match=is_summary_request))
+    turn_on_tool(chat, "Harbour log")
+    send(chat, prompt)
+    expect(chat.page.get_by_text("Context compacted").first).to_be_visible(timeout=30_000)
+    fails = after_compaction != "answers"
+    expect_reply(chat, "Rate limit reached" if fails else ANSWER)
+
+    # the summary and the rounds after it are about 1% of the threshold
+    expected = 1 if fails else 12
+    shown = gauge_percents(chat)
+    assert shown == (expected, expected), (
+        f"live: the slash command list and the Status panel show {shown}% of the "
+        f"context, not {expected}%"
+    )
+    chat = chat.reload()
+    expect_reply(chat, "Rate limit reached" if fails else ANSWER)
+    shown = gauge_percents(chat)
+    assert shown == (expected, expected), (
+        f"after a reload: the slash command list and the Status panel show {shown}% of the "
+        f"context, not {expected}%"
+    )
