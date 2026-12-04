@@ -16,10 +16,13 @@ foreign file test red; `head` dropping its "showing" note turned the head test r
 executor handing piped text to no command turned the pipe tests red; `_kb_sed` accepting a
 reversed range turned the range test red; the ambiguity check returning the first match
 turned the ambiguous name test red; and `_get_subdirs` returning no folder below the top level
-and `_get_files_in_dir` returning no file inside a folder each turned the tree test red.
+and `_get_files_in_dir` returning no file inside a folder each turned the tree test red. A
+folder's tree ending with the counts of the whole knowledge base (open-webui#35634) is red there.
 """
 
 from __future__ import annotations
+
+import re
 
 import pytest
 
@@ -124,6 +127,12 @@ def test_a_file_in_a_folder_is_named_by_its_path(kb_exec):
     assert hit.endswith("  api.md:1: GET /herons lists herons"), hit
 
 
+def _counts(summary: str) -> tuple[int, int] | None:
+    """The folder and file counts of a tree's summary line, singular or plural."""
+    counted = re.fullmatch(r"  (\d+) director(?:y|ies), (\d+) files?", summary)
+    return (int(counted[1]), int(counted[2])) if counted else None
+
+
 def test_tree_draws_nested_folders_of_the_readable_knowledge_bases(kb_exec):
     tree = kb_exec("tree").splitlines()
 
@@ -141,14 +150,20 @@ def test_tree_draws_nested_folders_of_the_readable_knowledge_bases(kb_exec):
         "  2 directories, 6 files",
     ], "tree drew the Handbook wrong, or showed the ledger the reader cannot open"
 
+    # open-webui#35634: a folder's tree ended with the counts of the whole knowledge base
     subtree = kb_exec("tree docs/").splitlines()
-    assert subtree[1:6] == [
+    assert subtree[1:-1] == [
         "  docs/",
         "  ├── 📁 guides/",
         "  │   └── setup.md",
         "  ├── api.md",
         "  └── notes.md",
+        "",
     ], subtree
+    assert _counts(subtree[-1]) == (1, 3), subtree
+    deeper = kb_exec("tree docs/guides/").splitlines()
+    assert deeper[1:-1] == ["  docs/guides/", "  └── setup.md", ""], deeper
+    assert _counts(deeper[-1]) == (0, 1), deeper
     assert kb_exec("tree missing/").splitlines()[1:] == ["  Directory not found: missing"]
 
 
