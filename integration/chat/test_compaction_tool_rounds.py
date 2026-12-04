@@ -57,12 +57,12 @@ was judged far under the threshold and resent the result (open-webui/open-webui#
 Discriminates: on dev fcff23152 the context-limit test fails (no summary, the result resent)
 and passes with fix e1b835769.
 
-When the model call right after a compaction inside a reply failed mid-stream (a rate limit), the
-reply kept the provider's count from before the compaction, so the context gauge counted the cut
-rounds and the next message was compacted again although the history after the summary was small
-(open-webui/open-webui#35644).
-Discriminates: on dev f1bcf9369 the failing-call case fails (the gauge reads the count from before
-the compaction) and passes with the fix; the answered case passes on both.
+When the model call right after a compaction inside a reply failed (a rate limit, mid-stream or
+as a 429 before streaming), the reply kept the provider's count from before the compaction, so the
+context gauge counted the cut rounds and the next message was compacted again although the history
+after the summary was small (open-webui/open-webui#35644).
+Discriminates: on dev f1bcf9369 both failing cases fail (the gauge reads the count from before the
+compaction) and pass with the fix; the two answered cases pass on both.
 """
 
 from __future__ import annotations
@@ -653,24 +653,31 @@ def test_the_next_message_compacts_a_reply_whose_tool_result_hit_the_context_lim
     assert f"[CONVERSATION SUMMARY]\n{SUMMARIES[0]}" in sent["messages"][0]["content"]
 
 
-@pytest.mark.parametrize("after_compaction", ["fails", "answers"])
+@pytest.mark.parametrize(
+    "after_compaction",
+    ["fails-mid-stream", "refused", "answers", "answers-after-an-uncounted-round"],
+)
 def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_message(
     user, upstream, compaction, log_tool, after_compaction
 ):
     """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
-    failed, the reply kept the provider's count from before the compaction, so the context gauge
-    still counted the cut rounds and the next message was compacted again."""
+    failed, mid-stream or with a 429 before streaming, the reply kept the provider's count from
+    before the compaction, so the context gauge still counted the cut rounds and the next message
+    was compacted again. A call that answers keeps its count, also when an earlier round of the
+    run reported none."""
     compaction(threshold=COUNTED_THRESHOLD)
     prompt = f"read the whole harbour log [{uuid.uuid4().hex[:6]}]"
     rounds = [
         counted(tool_round(number), prompt_tokens, "usage")
         for number, prompt_tokens in zip((1, 2, 3), COUNTED_OVER)
     ]
-    last_call = (
-        reply.failed_stream()
-        if after_compaction == "fails"
-        else counted(reply.text(ANSWER), COUNTED_OVER[3], "usage")
-    )
+    if after_compaction == "answers-after-an-uncounted-round":
+        rounds[0].usage = None
+    fails = after_compaction in ("fails-mid-stream", "refused")
+    last_call = {
+        "fails-mid-stream": reply.failed_stream(),
+        "refused": reply.error(429, "Rate limit reached for requests."),
+    }.get(after_compaction) or counted(reply.text(ANSWER), COUNTED_OVER[3], "usage")
     for scripted in [*rounds, last_call]:
         scripted.match = answering(prompt)
         upstream.queue(scripted)
@@ -678,8 +685,8 @@ def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_messa
     with user.client() as client:
         run, message = ask(client, prompt, tool_ids=[log_tool], timeout=90)
         assert len(summary_requests(upstream)) == 1, "control: the run was not compacted"
-        assert bool(message.get("error")) == (after_compaction == "fails"), (
-            f"control: the call after the compaction did not {after_compaction[:-1]}"
+        assert bool(message.get("error")) == fails, (
+            f"control: the call after the compaction did not go as scripted: {message.get('error')}"
         )
         usage = client.get(f"/api/v1/chats/{run.chat_id}").json()["context_usage"]
         follow_up(client, upstream, log_tool, run)
@@ -687,7 +694,7 @@ def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_messa
     assert usage["tokens"] < COUNTED_THRESHOLD, (
         f"the context gauge still counts the compacted rounds: {usage['tokens']} tokens"
     )
-    if after_compaction == "answers":
+    if not fails:
         assert usage["tokens"] >= COUNTED_OVER[3], (
             "the provider's count after the compaction was ignored"
         )
