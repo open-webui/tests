@@ -24,9 +24,10 @@ summary replaced, from the provider's count before the compaction, and showed th
 threshold where the history left was about 1% of it (open-webui/open-webui#35644, the page's side
 of fix PR open-webui/open-webui#35649).
 Discriminates: on dev f1bcf9369 both failing cases fail (100% full and 110% used, live and after a
-reload) and the answered case fails while its answer streams (100% and 111%); all pass with the
+reload) and both answered cases fail while their answer streams (100% and 111%); all pass with the
 page's own count fixed. With the cleared count dropped when /compact summarizes the failed reply,
-the failing cases fail after the /compact (110% again).
+the failing cases fail after the /compact (110% again). With the finished reasoning taken as an
+answer, the reasoning case fails while the answer streams (111% again).
 """
 
 from __future__ import annotations
@@ -260,15 +261,17 @@ def compact_by_hand(chat, account, upstream) -> None:
 
 
 @pytest.mark.chat_surfaces(MAIN_CHAT)
-@pytest.mark.parametrize("after_compaction", ["fails-mid-stream", "refused", "answers"])
+@pytest.mark.parametrize(
+    "after_compaction", ["fails-mid-stream", "refused", "answers", "answers-after-reasoning"]
+)
 def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compaction_fails(
     chat_for, make_user, upstream, compaction, log_tool, after_compaction
 ):
     """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
     failed, mid-stream or with a 429 before streaming, the gauge kept the provider's count from
     before the compaction and showed the chat over its threshold, also after a /compact of that
-    reply. While an answer after the compaction streams, the old count does not apply either; once
-    the answer ends its own count does."""
+    reply. While an answer after the compaction streams, the old count does not apply either, also
+    once a reasoning model has finished thinking; once the answer ends its own count does."""
     compaction(threshold=COUNTED_THRESHOLD)
     account = make_user()
     chat = chat_for(account)
@@ -278,18 +281,25 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
         for number, prompt_tokens in zip((1, 2, 3), COUNTED_OVER)
     ]
     answer_held = threading.Event()
+    reasoning = after_compaction == "answers-after-reasoning"
     last_call = {
         "fails-mid-stream": reply.failed_stream(),
         "refused": reply.error(429, "Rate limit reached for requests."),
     }.get(after_compaction) or counted(
-        reply.text(["The harbour ", "log is clean."], hold=answer_held, hold_after=2),
+        reply.text(
+            ["The harbour ", "log is clean."],
+            reasoning="Checking the remaining pages." if reasoning else None,
+            hold=answer_held,
+            # the first piece of the answer, after the role and the reasoning
+            hold_after=3 if reasoning else 2,
+        ),
         COUNTED_AFTER_COMPACTION,
     )
     for scripted in [*rounds, last_call]:
         scripted.match = answering(prompt)
         upstream.queue(scripted)
     upstream.queue(reply.text(SUMMARIES[0], match=is_summary_request))
-    fails = after_compaction != "answers"
+    fails = not after_compaction.startswith("answers")
     try:
         turn_on_tool(chat, "Harbour log")
         send(chat, prompt)
