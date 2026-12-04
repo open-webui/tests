@@ -59,6 +59,12 @@ Regression open-webui/open-webui#35056: deleting a folder with its chats, or all
 their sub-agents running, and a running one kept the only background slot, so the next
 delegation was refused. Red on dev 893584700 for those two cases until the fix merges; deleting
 the chat itself passes there.
+
+`test_the_report_reply_keeps_the_chats_controls_and_the_subagent_keeps_its_own`: the lead's reply
+to a finished sub-agent's report dropped the chat's Chat Controls, so the temperature and max
+tokens set there never reached the provider (open-webui/open-webui#35667). Red on dev f1bcf9369,
+green with the fix of #35667. The sub-agent itself, which may run another model, keeps its own
+model's settings on both; it turns red with the chat's settings handed to the sub-agent as well.
 """
 
 from __future__ import annotations
@@ -711,3 +717,39 @@ def test_a_concurrent_limit_of_one_does_not_hold_background_subagents_back(insta
         wait_for_reply(client, turn)
 
     assert len(started) == 2
+
+
+def test_the_report_reply_keeps_the_chats_controls_and_the_subagent_keeps_its_own(
+    background_on, make_user, upstream
+):
+    background_on()
+    prompt, task = unique("hand this over"), unique("count the crates")
+    controls = {"temperature": 0.33, "max_tokens": 777}
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.text("forty crates", match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("Forty it is.", match=report_of(task)),
+    )
+    with make_user().client() as client:
+        turn, _ = ask(client, prompt, params=controls)
+        wait_for_message(client, turn.chat_id, finished_reply("Forty it is."))
+
+    def sent(match) -> list[dict]:
+        bodies = [body for body in upstream.chat_requests() if match(body)]
+        return [{name: body.get(name) for name in controls} for body in bodies]
+
+    lead, report, subagent = (
+        sent(reply.answering(prompt)),
+        sent(report_of(task)),
+        sent(delegated(task)),
+    )
+    assert lead and report and subagent, f"lead {lead}, report {report}, sub-agent {subagent}"
+    assert all(values == controls for values in lead), f"the lead's own turn sent {lead}"
+    assert all(values == controls for values in report), (
+        f"the chat sets {controls} in its Controls, but the reply to the sub-agent's report "
+        f"sent {report} (#35667)"
+    )
+    assert all(values == {"temperature": None, "max_tokens": None} for values in subagent), (
+        f"the sub-agent, which may run another model, was sent the lead chat's settings: {subagent}"
+    )
