@@ -34,6 +34,12 @@ chat before checking whether it was busy. Five timers waiting on a busy 50 MB ch
 busy for most of every second (open-webui/open-webui#35645). Discriminates: red on dev
 f1bcf9369 (7.5 CPU seconds in the 10 s window), green with the fix that drops the read before
 the busy check; the timers still fire once each after the reply ends on both.
+
+`test_a_timer_turn_keeps_the_chats_own_controls`: a turn started by a timer dropped the chat's
+Chat Controls (open-webui/open-webui#35667). The chat's temperature and max tokens never reached
+the provider, and the chat's own compaction threshold gave way to the global one, so a long
+unattended timer loop never compacted at the chat's limit. Red on dev f1bcf9369 (the timer turns
+send neither value and nothing is compacted), green with the fix of #35667.
 """
 
 from __future__ import annotations
@@ -53,7 +59,12 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
+CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 TIMER_PROMPT = "The tea has steeped."
+SECOND_TIMER_PROMPT = "Check the tea once more."
+# what the web client sends for a chat whose Controls set these
+CHAT_CONTROLS = {"temperature": 0.33, "max_tokens": 777, "compact_token_threshold": 50}
+SUMMARY = "SUMMARY OF THE EARLIER TURNS"
 # due after three seconds and polled every second
 FIRE_WAIT = 30.0
 
@@ -83,15 +94,15 @@ def _create_preset(client) -> str:
     return model_id
 
 
-def _set_timer(client, upstream, model: str) -> str:
+def _set_timer(client, upstream, model: str, **options) -> str:
     arguments = {"prompt": TIMER_PROMPT, "at": "3s"}
     upstream.queue(reply.tool_call("timer", arguments), reply.text("Timer set."))
-    turn, message = ask(client, "tell me when the tea is ready", model=model)
+    turn, message = ask(client, "tell me when the tea is ready", model=model, **options)
     assert message["content"].endswith("Timer set."), message
     return turn.chat_id
 
 
-def _timer_reply(client, chat_id: str) -> dict:
+def _timer_reply(client, chat_id: str, prompt: str = TIMER_PROMPT) -> dict:
     """The reply to the timer's prompt once it is done or has an error, else as the wait ends."""
     deadline = time.monotonic() + FIRE_WAIT
     reply_message: dict = {}
@@ -100,7 +111,7 @@ def _timer_reply(client, chat_id: str) -> dict:
         prompts = [
             message
             for message in messages.values()
-            if message.get("role") == "user" and message.get("content") == TIMER_PROMPT
+            if message.get("role") == "user" and message.get("content") == prompt
         ]
         if prompts and prompts[0].get("childrenIds"):
             reply_message = messages.get(prompts[0]["childrenIds"][0], {})
@@ -282,3 +293,74 @@ def _timer_answers(client, chat_id: str, prompts: list[str]) -> dict[str, list[s
             return answers
         time.sleep(0.5)
     return answers
+
+
+def _is_chat_request(body: dict) -> bool:
+    return bool(body.get("stream"))
+
+
+def _is_summary_request(body: dict) -> bool:
+    return not body.get("stream")
+
+
+def _answering_in_chat(prompt: str):
+    """A chat request answering `prompt`; a summary request replays the same messages."""
+    answering = reply.answering(prompt)
+    return lambda body: _is_chat_request(body) and answering(body)
+
+
+def test_a_timer_turn_keeps_the_chats_own_controls(
+    timers_enabled, admin, preserve, make_user, upstream
+):
+    preserve(CHAT_CONFIG)
+    with admin.client() as client:
+        current = client.get(CHAT_CONFIG[0]).json()
+        updated = client.post(
+            CHAT_CONFIG[1],
+            json={
+                **current,
+                "ENABLE_CONTEXT_COMPACTION": True,
+                "CONTEXT_COMPACTION_TOKEN_THRESHOLD": 100000,
+                "CONTEXT_COMPACTION_TOKEN_CAP": 100000,
+            },
+        )
+        assert updated.status_code == 200, updated.text
+    # the first timer sets a second one, so the second timer turn has an earlier turn to compact
+    second_timer = {"prompt": SECOND_TIMER_PROMPT, "at": "3s"}
+    upstream.queue(
+        reply.text(SUMMARY, match=_is_summary_request),
+        reply.tool_call("timer", second_timer, match=_answering_in_chat(TIMER_PROMPT)),
+        reply.text("Checking again soon.", match=_answering_in_chat(TIMER_PROMPT)),
+        reply.text("Pour it now.", match=_answering_in_chat(SECOND_TIMER_PROMPT)),
+    )
+    owner = make_user(role="admin")
+    with owner.client() as client:
+        chat_id = _set_timer(client, upstream, MOCK_MODEL_ID, params=CHAT_CONTROLS)
+        timer_reply = _timer_reply(client, chat_id, SECOND_TIMER_PROMPT)
+        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    assert timer_reply["content"] == "Pour it now.", timer_reply
+
+    chat_requests = [body for body in upstream.chat_requests() if _is_chat_request(body)]
+    timer_turns = [
+        body
+        for body in chat_requests
+        if reply.answering(TIMER_PROMPT)(body) or reply.answering(SECOND_TIMER_PROMPT)(body)
+    ]
+    user_turns = [body for body in chat_requests if body not in timer_turns]
+    assert user_turns and timer_turns, f"requests: {chat_requests}"
+    sent = [
+        {name: body.get(name) for name in ("temperature", "max_tokens")}
+        for body in [*user_turns, *timer_turns]
+    ]
+    expected = {"temperature": 0.33, "max_tokens": 777}
+    assert all(values == expected for values in sent), (
+        f"the chat sets {expected} in its Controls, but its turns sent {sent}, the user's "
+        f"turns first and then the {len(timer_turns)} timer turns (#35667)"
+    )
+    summaries = [body for body in upstream.chat_requests() if _is_summary_request(body)]
+    compacted = [message for message in messages.values() if message.get("contextSummary")]
+    assert summaries and compacted, (
+        "the timer turns grew past the chat's own compaction threshold of "
+        f"{CHAT_CONTROLS['compact_token_threshold']} tokens and were never compacted, only the "
+        "global threshold applied (#35667)"
+    )
