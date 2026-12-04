@@ -7,9 +7,15 @@ on. The second browser is still in the chat after a reload. Signing out everywhe
 admin's "Sign out all devices" (e2e/admin/test_user_list.py) or a password change
 (e2e/security/test_password_change_revokes_sessions.py).
 
+Issue open-webui/open-webui#35648: a second tab of the same browser, open on a chat, shares the
+signed-out token. It reconnected a few times, drew a burst of refused requests and then showed New
+Chat as if still signed in. It has to go to the sign-in page and stay there, without the burst.
+
 Discriminates: on dev ebc6add67, a backend copy whose sign-out route skips revoking the token
 turns the test red (the signed-out session still answers), and one whose sign-out revokes every
-session of the account turns it red as well (the second browser is sent to sign in).
+session of the account turns it red as well (the second browser is sent to sign in). The second-tab
+test fails on the dev f1bcf9369 build (the tab ends on New Chat after about 20 refused requests)
+and passes with the #35648 fix compiled into that build.
 """
 
 from __future__ import annotations
@@ -80,6 +86,21 @@ def _sign_in(page: Page, account: Actor) -> str:
     return page.evaluate("localStorage.token")
 
 
+def _open_chat(instance: LaunchedInstance, token: str) -> str:
+    chat = {
+        "title": "Puffin counts",
+        "messages": [],
+        "history": {"messages": {}, "currentId": None},
+    }
+    created = httpx.post(
+        f"{instance.base_url}/api/v1/chats/new",
+        json={"chat": chat},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
 def _session_status(instance: LaunchedInstance, token: str) -> int:
     return httpx.get(
         f"{instance.base_url}/api/v1/auths/", headers={"Authorization": f"Bearer {token}"}
@@ -107,3 +128,28 @@ def test_signing_out_in_one_browser_ends_its_session_and_leaves_the_other(
     staying.reload()
     expect(chat_input(staying)).to_be_visible()
     assert _session_status(redis_instance, staying_session) == 200
+
+
+def test_signing_out_in_one_tab_sends_the_other_tab_to_sign_in(redis_instance, new_browser):
+    account = create_user(redis_instance)
+    first_tab = new_browser()
+    session = _sign_in(first_tab, account)
+    second_tab = first_tab.context.new_page()
+    second_tab.goto(f"/c/{_open_chat(redis_instance, session)}")
+    expect(chat_input(second_tab)).to_be_visible()
+    refused: list[str] = []
+    second_tab.on(
+        "response", lambda response: response.status == 401 and refused.append(response.url)
+    )
+
+    first_tab.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
+    first_tab.get_by_role("menuitem", name="Sign Out").click()
+
+    expect(first_tab).to_have_url(SIGN_IN_URL)
+    expect(second_tab).to_have_url(SIGN_IN_URL)
+    expect(second_tab.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    # nothing should move the tab off the sign-in page once it is there
+    second_tab.wait_for_timeout(2000)
+    expect(second_tab).to_have_url(SIGN_IN_URL)
+    expect(chat_input(second_tab)).to_have_count(0)
+    assert len(refused) <= 2, f"the second tab drew {len(refused)} refused requests: {refused}"
