@@ -8,13 +8,18 @@ mode. An Office archive that unpacks far larger than the file is refused before 
 A sheet of many small tables reads about as fast as the same rows as one table (`e9cb194f4`, PR
 #33770, issue #33768: the spreadsheet reader looked for each table on the sheet, which took
 minutes on a large sparse sheet and stalled the server).
+A long text of many paragraphs is chunked about as fast as the same lines as one paragraph
+(issue #35613: the Markdown header splitter grew each chunk one paragraph at a time, which took
+seconds per megabyte and stalled every other request while it ran).
 The stored file text and its chunks are what a chat later retrieves from.
 
 Discriminates: in a backend copy, the CSV loader joining values without their column turned the
 CSV test red; the PDF loader ignoring `PDF_LOADER_MODE` turned the single mode test red; the
 archive size check skipped turned the oversized archive test red; and the spreadsheet branch
 sent to the plain text loader turned the spreadsheet test red. Reverting e9cb194f4 on dev
-f659c0d12 turned the small tables test red (19.7s against 4.4s for one table).
+f659c0d12 turned the small tables test red (19.7s against 4.4s for one table). The paragraphs
+test fails on dev f1bcf9369 (23.1s against 0.8s for one paragraph) and passes with the fix for
+#35613.
 """
 
 from __future__ import annotations
@@ -194,6 +199,44 @@ def test_html_is_read_without_its_markup(local_loaders, make_user):
 
     assert "<" not in content and "Herons" in content, content
     assert "They wait very still." in content
+
+
+# one short line per paragraph; on the pre-fix ref each paragraph copied the chunk built so far
+PARAGRAPHS = 60_000
+
+
+def timed_text_read(client: httpx.Client, filename: str, text: str) -> tuple[float, dict]:
+    started = time.monotonic()
+    stored = upload(client, filename, text.encode(), "text/plain")
+    return time.monotonic() - started, stored
+
+
+def test_a_text_of_many_paragraphs_is_read_as_fast_as_one_paragraph(local_loaders, make_user):
+    # one chunk per file, so embedding takes no part of the timing
+    local_loaders(
+        ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER=True, CHUNK_SIZE=10_000_000, CHUNK_OVERLAP=100
+    )
+    lines = [f"Heron {number} waits in the reeds by the old jetty." for number in range(PARAGRAPHS)]
+    one_paragraph, paragraphs = "\n".join(lines), "\n\n".join(lines)
+    with make_user().client() as client:
+        flat_seconds, flat = timed_text_read(client, "one-paragraph.txt", one_paragraph)
+        paragraph_seconds, stored = timed_text_read(client, "paragraphs.txt", paragraphs)
+        found = client.post(
+            "/api/v1/retrieval/query/doc",
+            json={"collection_name": f"file-{stored['id']}", "query": "heron", "k": 3},
+        )
+
+    for read in (flat, stored):
+        assert read["data"].get("status") == "completed", read["data"]
+    assert stored["data"]["content"] == paragraphs
+    assert found.status_code == 200, found.text
+    chunks = found.json()["documents"][0]
+    assert chunks and all("Heron" in chunk for chunk in chunks), chunks
+    # bounded: the pre-fix ref takes several times as long at this size, not minutes
+    assert paragraph_seconds < 2 * flat_seconds + 2, (
+        f"a text of {PARAGRAPHS} paragraphs took {paragraph_seconds:.1f}s to read, "
+        f"the same lines as one paragraph {flat_seconds:.1f}s"
+    )
 
 
 # --- office documents ---------------------------------------------------------------------------
