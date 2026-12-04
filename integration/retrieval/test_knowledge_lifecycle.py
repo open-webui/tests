@@ -29,6 +29,10 @@
   knowledge base, and each base may set its own count and size limit; the stricter one applies.
   A file past a limit is refused with the reason, by every way in (add, batch add, upload into the
   base, the preflight check), and the base keeps exactly the files it had.
+- Following an upload on its status stream (journey; #35613 changes the read behind each event):
+  the stream starts pending or processing and ends `completed` for a file that finishes, which a
+  chat it is attached to then reads, `failed` with the reason for a file the embedder refuses, and
+  `not_found` for a file deleted while it waits.
 
 Twin of unit/retrieval/test_knowledge_lifecycle.py.
 
@@ -43,15 +47,20 @@ waits no longer hold a thread; 41e5c17b3, knowledge base uploads are capped at h
 pool) and fails on dev f1d735d80 (upload 42 of 45 gets no answer).
 Every file limit case fails on v0.12.5 (no limits, the extra file is linked),
 and on v0.13.0 letting a base's own limit replace the global one fails both stricter-global cases.
+The status stream journey passes on dev f1bcf9369 with and without the fix of #35613; dropping
+the error from the failed event, dropping the `not_found` event or ending the stream after its
+first status each fail it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -60,6 +69,7 @@ import pytest
 from harness import upstream as reply
 from harness.actors import admin_of
 from harness.chat import ask
+from harness.file_context import file_context_ticked
 from harness.listener import json_answer, listening
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
@@ -520,6 +530,8 @@ POOL_OF_ELEVEN = {
 }
 WATCHERS = 20
 STUCK_TEXT = "a file the embedder never finishes"
+# a stuck file carrying this is embedded once released, instead of refused
+FINISHES = "until it is let go"
 
 
 @pytest.fixture(scope="module")
@@ -528,9 +540,12 @@ def stalled_embedding():
     released = threading.Event()
 
     def held(request):
-        if STUCK_TEXT not in request.body.decode():
+        text = request.body.decode()
+        if STUCK_TEXT not in text:
             return four_dimensional(request)
         released.wait(timeout=120)
+        if FINISHES in text:
+            return four_dimensional(request)
         return json_answer({"error": "released"}, status=500)
 
     with listening() as service:
@@ -700,6 +715,94 @@ def test_a_backlog_of_files_waiting_on_embedding_leaves_the_instance_answering(h
 
     assert listed.status_code == 200, listed.text
     assert last.json() in STILL_PROCESSING, f"the backlog had already drained: {last.json()}"
+
+
+# --- following a file's processing on its status stream ---------------------------------------
+
+# the stream sends one event a second, so this bounds a stream that never ends
+MOST_EVENTS = 60
+
+
+def status_events(stream) -> Iterator[dict]:
+    for line in stream.iter_lines():
+        if line.startswith("data: "):
+            yield json.loads(line.removeprefix("data: "))
+
+
+@pytest.mark.slow
+@pytest.mark.journey
+def test_the_status_stream_follows_an_upload_until_it_is_done(held_embedding, stalled_embedding):
+    instance, service = held_embedding
+    _, released = stalled_embedding
+    owner = admin_of(instance)
+    texts = {
+        "finishes": f"{STUCK_TEXT} {FINISHES}: the heron colony counts 412 nests",
+        "fails": f"{STUCK_TEXT}: the embedder refuses it",
+        "deleted": f"{STUCK_TEXT}: deleted while it waits",
+    }
+    stuck_before = len(stuck_embeddings(service))
+    with contextlib.ExitStack() as streams, owner.client() as client:
+        file_ids, events, first = {}, {}, {}
+        for name, text in texts.items():
+            uploaded = client.post(
+                "/api/v1/files/", files={"file": (f"{name}.txt", text.encode(), "text/plain")}
+            )
+            assert uploaded.status_code == 200, uploaded.text
+            file_ids[name] = uploaded.json()["id"]
+            stream = streams.enter_context(
+                client.stream(
+                    "GET",
+                    f"/api/v1/files/{file_ids[name]}/process/status",
+                    params={"stream": "true"},
+                    timeout=30,
+                )
+            )
+            events[name] = status_events(stream)
+            first[name] = next(events[name])
+        deadline = time.monotonic() + 30
+        while len(stuck_embeddings(service)) < stuck_before + len(texts):
+            assert time.monotonic() < deadline, "the uploads never reached the embedding service"
+            time.sleep(0.2)
+        deleted = client.delete(f"/api/v1/files/{file_ids['deleted']}")
+        released.set()
+        rest = {
+            name: list(itertools.islice(remaining, MOST_EVENTS))
+            for name, remaining in events.items()
+        }
+        stored = {name: client.get(f"/api/v1/files/{file_ids[name]}") for name in texts}
+        instance.upstream.queue(reply.text("412 nests"))
+        with file_context_ticked(owner):
+            ask(
+                client,
+                "how many heron nests are there?",
+                chat_files=[{"type": "file", "id": file_ids["finishes"]}],
+            )
+
+    assert all(event in STILL_PROCESSING for event in first.values()), (
+        f"a stream did not start out pending or processing: {first}"
+    )
+    assert deleted.status_code == 200, deleted.text
+    early = [event for received in rest.values() for event in received[:-1]]
+    assert all(event in STILL_PROCESSING for event in early), (
+        f"a stream reported something else before the file finished: {rest}"
+    )
+    last = {name: received[-1] if received else None for name, received in rest.items()}
+    assert last["finishes"] == {"status": "completed"}, (
+        f"the stream of a file that finished did not end completed: {rest['finishes']}"
+    )
+    assert stored["finishes"].json()["data"]["status"] == "completed", stored["finishes"].text
+    assert "412 nests" in str(instance.upstream.chat_requests()[-1]["messages"]), (
+        "the finished file added nothing to the chat it was attached to"
+    )
+    failed = last["fails"] or {}
+    assert failed.get("status") == "failed" and failed.get("error"), (
+        f"a failed file's stream did not end with the reason it failed: {failed}"
+    )
+    assert stored["fails"].json()["data"]["error"] == failed["error"], stored["fails"].text
+    assert last["deleted"] == {"status": "not_found"}, (
+        f"the stream of a file deleted while processing did not say so: {rest['deleted']}"
+    )
+    assert stored["deleted"].status_code == 404, stored["deleted"].text
 
 
 # --- attaching a shared chat -------------------------------------------------------------------
