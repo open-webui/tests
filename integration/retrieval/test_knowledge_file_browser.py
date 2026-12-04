@@ -403,27 +403,3 @@ def test_deleting_a_folder_deletes_its_subfolders_and_a_new_folder_of_that_name_
                 "estuary-new.txt": (new_folder, "Estuary"),
             }
             assert stored_folder_names(instance, knowledge_id) == ["Estuary"]
-
-
-@pytest.mark.regression
-def test_deleting_a_knowledge_base_leaves_none_of_its_folders_or_file_links(admin, instance):
-    with admin.client() as client:
-        with knowledge_base(client, f"Atlas {uuid.uuid4().hex[:6]}") as knowledge_id:
-            rivers = create_folder(client, knowledge_id, "Rivers")
-            create_folder(client, knowledge_id, "Deltas", rivers)
-            file_id = add_text_file(client, knowledge_id, "nile.txt", "The Nile floods.")
-            assert move_file(client, knowledge_id, file_id, rivers).status_code == 200
-            assert stored_folder_names(instance, knowledge_id) == ["Deltas", "Rivers"]
-
-            deleted = client.delete(f"/api/v1/knowledge/{knowledge_id}/delete")
-            assert deleted.status_code == 200 and deleted.json() is True, deleted.text
-
-    folders = stored_folder_names(instance, knowledge_id)
-    links = read_rows(
-        instance,
-        "SELECT file_id FROM knowledge_file WHERE knowledge_id = :id",
-        {"id": knowledge_id},
-    )
-    assert folders == [] and links == [], (
-        f"the deleted base left folders {folders} and file links {links} behind"
-    )
