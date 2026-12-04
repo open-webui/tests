@@ -1,5 +1,7 @@
 """Regressions in model resolution and provider routing, seen through the HTTP API.
 
+* Switching models off hides them from the admin's and every user's model list, and the models
+  still on keep the provider's order and their saved names; switching one back on returns it.
 * `5cecb7dbfa`: switching off a model removed it with `list.remove`; an Ollama base name and its
   tagged id resolve to the same entry, so switching both off removed it twice and the
   `ValueError` took the whole model list down.
@@ -127,6 +129,60 @@ def test_switching_off_both_aliases_of_an_ollama_model_keeps_the_model_list(
     model_ids = [model["id"] for model in listed.json()["data"]]
     assert "llama3:latest" not in model_ids
     assert reply.MOCK_MODEL_ID in model_ids
+
+
+# --- switched-off models leave every model list, the rest keep their order --------------
+
+CATALOG = ["catalog-a", "catalog-b", "catalog-c", "catalog-d", "catalog-e"]
+PUBLIC_READ = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+
+
+def _listed_catalog(client) -> list[tuple[str, str]]:
+    listed = client.get("/api/models")
+    assert listed.status_code == 200, listed.text
+    return [(m["id"], m["name"]) for m in listed.json()["data"] if m["id"] in CATALOG]
+
+
+def _shared(*model_ids: str) -> list[tuple[str, str]]:
+    return [(model_id, f"Shared {model_id}") for model_id in model_ids]
+
+
+def test_switched_off_models_leave_the_admins_and_users_model_lists(
+    admin, user, second_connection, delete_after
+):
+    provider = second_connection()
+    catalog = {"object": "list", "data": [{"id": model_id} for model_id in CATALOG]}
+    provider.route("GET", "/v1/models", json_answer(catalog))
+    with admin.client() as client:
+        client.get("/api/models", params={"refresh": True}).raise_for_status()
+        for model_id in CATALOG:
+            delete_after.append(model_id)
+            form = _model_form(model_id, None, access_grants=PUBLIC_READ)
+            form["name"] = f"Shared {model_id}"
+            created = client.post("/api/v1/models/create", json=form)
+            assert created.status_code == 200, created.text
+        for model_id in ("catalog-b", "catalog-d"):
+            switched = client.post("/api/v1/models/model/toggle", params={"id": model_id})
+            assert switched.json()["is_active"] is False, switched.text
+
+    expected = _shared("catalog-a", "catalog-c", "catalog-e")
+    for actor in (admin, user):
+        with actor.client() as client:
+            assert _listed_catalog(client) == expected, (
+                f"{actor.email} should see every model that is on, in the provider's order, "
+                "and none that the admin switched off"
+            )
+
+    with admin.client() as client:
+        switched = client.post("/api/v1/models/model/toggle", params={"id": "catalog-d"})
+        assert switched.json()["is_active"] is True, switched.text
+
+    expected = _shared("catalog-a", "catalog-c", "catalog-d", "catalog-e")
+    for actor in (admin, user):
+        with actor.client() as client:
+            assert _listed_catalog(client) == expected, (
+                f"{actor.email} should see the model again once the admin switches it back on"
+            )
 
 
 # --- eadce55e34: a model is never stored as based on itself --------------------------------
