@@ -1,19 +1,22 @@
 """Journey: the model reads knowledge files through `kb_exec` like a small read-only shell.
 
 On an instance with `ENABLE_KB_EXEC`, a chat is offered `kb_exec`, which runs `cat`, `head`,
-`tail`, `sed`, `wc`, `stat`, `ls`, `grep` and `find` over the knowledge bases the account can
-read, joined with pipes. Files are named by id, file name or folder path; a name two files share
-is refused as ambiguous, and a file in a knowledge base the account cannot read is not found by
-any name. Unknown commands list the ones that exist, and output past the cap is cut with a note.
+`tail`, `sed`, `wc`, `stat`, `ls`, `tree`, `grep` and `find` over the knowledge bases the
+account can read, joined with pipes. `tree` draws each level's folders before its files. Files
+are named by id, file name or folder path; a name two files share is refused as ambiguous, and a
+file in a knowledge base the account cannot read is not found by any name. Unknown commands list
+the ones that exist, and output past the cap is cut with a note.
 
 The grep, ls, tree and find orderings are pinned by test_knowledge_file_search and
-test_knowledge_fs_sort_flags; this module covers the other commands and the pipes.
+test_knowledge_fs_sort_flags; this module covers the other commands, the pipes and the shape of
+a tree with nested folders.
 
 Discriminates: in a backend copy, `_resolve_file` skipping its access check for an id turned the
 foreign file test red; `head` dropping its "showing" note turned the head test red; the pipe
 executor handing piped text to no command turned the pipe tests red; `_kb_sed` accepting a
-reversed range turned the range test red; and the ambiguity check returning the first match
-turned the ambiguous name test red.
+reversed range turned the range test red; the ambiguity check returning the first match
+turned the ambiguous name test red; and `_get_subdirs` returning no folder below the top level
+and `_get_files_in_dir` returning no file inside a folder each turned the tree test red.
 """
 
 from __future__ import annotations
@@ -37,7 +40,8 @@ API = "GET /herons lists herons\nPOST /herons adds one"
 
 @pytest.fixture(scope="module")
 def handbook(instance_with):
-    """A reader of the Handbook (readme.md, docs/api.md and two notes.md), and a hidden ledger."""
+    """A reader of the Handbook (readme.md, docs/api.md, docs/guides/setup.md and two notes.md),
+    and a hidden ledger."""
     launched = instance_with(KB_EXEC)
     reader = create_user(launched)
     grant = {"principal_type": "user", "principal_id": reader.id, "permission": "read"}
@@ -56,6 +60,17 @@ def handbook(instance_with):
                 json={"file_id": file_id, "directory_id": docs.json()["id"]},
             )
             assert moved.status_code == 200, moved.text
+        guides = client.post(
+            f"/api/v1/knowledge/{handbook_id}/dirs/create",
+            json={"name": "guides", "parent_id": docs.json()["id"]},
+        )
+        assert guides.status_code == 200, guides.text
+        setup_id = add_text_file(client, handbook_id, "setup.md", "install the herons")
+        moved = client.post(
+            f"/api/v1/knowledge/{handbook_id}/file/move",
+            json={"file_id": setup_id, "directory_id": guides.json()["id"]},
+        )
+        assert moved.status_code == 200, moved.text
         add_text_file(client, handbook_id, "notes.md", "notes at the root")
         add_text_file(client, handbook_id, "big.txt", "x" * 31_000)
         ledger_file = add_text_file(client, ledger_id, "ledger.md", "secret balance 4000")
@@ -107,6 +122,34 @@ def test_a_file_in_a_folder_is_named_by_its_path(kb_exec):
     assert "api.md" in listing and "readme.md" not in listing, listing
     [hit] = kb_exec('grep "GET" docs/').splitlines()
     assert hit.endswith("  api.md:1: GET /herons lists herons"), hit
+
+
+def test_tree_draws_nested_folders_of_the_readable_knowledge_bases(kb_exec):
+    tree = kb_exec("tree").splitlines()
+
+    assert tree[0].startswith("Knowledge Base: Handbook ("), tree
+    assert tree[1:] == [
+        "  ├── 📁 docs/",
+        "  │   ├── 📁 guides/",
+        "  │   │   └── setup.md",
+        "  │   ├── api.md",
+        "  │   └── notes.md",
+        "  ├── big.txt",
+        "  ├── notes.md",
+        "  └── readme.md",
+        "",
+        "  2 directories, 6 files",
+    ], "tree drew the Handbook wrong, or showed the ledger the reader cannot open"
+
+    subtree = kb_exec("tree docs/").splitlines()
+    assert subtree[1:6] == [
+        "  docs/",
+        "  ├── 📁 guides/",
+        "  │   └── setup.md",
+        "  ├── api.md",
+        "  └── notes.md",
+    ], subtree
+    assert kb_exec("tree missing/").splitlines()[1:] == ["  Directory not found: missing"]
 
 
 def test_a_name_two_files_share_is_ambiguous(kb_exec):
