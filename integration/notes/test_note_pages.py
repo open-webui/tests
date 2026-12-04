@@ -8,14 +8,17 @@ refused with 409. The default page (`main`) stays first and cannot be moved or d
 cannot be nested inside itself or its subpages, deleting a page moves its subpages up a level,
 and a duplicate copies the page with its subpages. A new page id must be a UUID, and a create
 retried with the same id adds nothing. Text is written page by page through `/update` with
-`page_id`, and the notes search answers with the page holding the match.
+`page_id`, and the notes search answers with the page holding the match. Every note list (the
+Notes page, the pinned notes, the chat's note picker and a folder) previews the first 1000
+characters of the default page with the page count, for the owner and a reader alike.
 
 Discriminates: journey, no fix. In backend copies of dev 05e115366: skipping the revision check
 turned the stale-revision test red; dropping the guard on `main` turned the default-page test
 red; dropping the subtree check on move together with the cycle check when the pages are
 ordered (the move check alone stays green) turned the nesting test red; deleting the subpages
 with their parent turned the delete test red; copying only the page turned the duplicate test
-red; `matching_page` always answering the first page turned the search test red.
+red; `matching_page` always answering the first page turned the search test red; the lists cutting
+the default page at 999 characters turned the list preview test red.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import uuid
 import httpx
 import pytest
 
+from harness.access import grant
 from harness.actors import Actor
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -360,3 +364,78 @@ def test_the_notes_search_answers_with_the_page_holding_the_match(outline):
     assert (data["page_id"], data["page_title"]) == (ids["budget"], "Budget"), data
     assert word in data["content"]["md"], data
     assert data["page_count"] == 4
+
+
+def test_every_note_list_previews_the_opening_of_the_default_page(outline, make_user):
+    """The Notes page, pinned notes, the chat's note picker and a folder show one preview."""
+    owner, note_id, ids = outline
+    reader, stranger = make_user(), make_user()
+    opening = "x" * 998 + "🦭🦭🦭 and the rest of the first page"
+    _write_page(owner, note_id, ids["main"], opening)
+    _write_page(owner, note_id, ids["budget"], "budget text that no list previews")
+    with owner.client() as client:
+        folder = client.post("/api/v1/folders/", json={"name": f"Trips {uuid.uuid4().hex[:6]}"})
+        assert folder.status_code == 200, folder.text
+        folder_id = folder.json()["id"]
+        for answered in (
+            client.post(f"/api/v1/notes/{note_id}/folder", json={"folder_id": folder_id}),
+            client.post(f"/api/v1/notes/{note_id}/pin"),
+            client.post(
+                f"/api/v1/notes/{note_id}/access/update",
+                json={"access_grants": [grant("user", reader.id, "read")]},
+            ),
+        ):
+            assert answered.status_code == 200, answered.text
+    with reader.client() as client:
+        pinned = client.post(f"/api/v1/notes/{note_id}/pin")
+    assert pinned.status_code == 200, pinned.text
+
+    expected = {
+        "content": {"md": opening[:1000]},
+        "page_count": 4,
+        "page_id": "main",
+        "page_title": "Trip",
+    }
+    lists = [
+        (
+            owner,
+            {
+                "Notes page": ("/api/v1/notes/search", {}),
+                "pinned notes": ("/api/v1/notes/pinned", {}),
+                "note picker": ("/api/v1/notes/", {"page": 1}),
+                "folder": (f"/api/v1/folders/{folder_id}/notes", {}),
+            },
+        ),
+        (
+            reader,
+            {
+                "Notes page, read only": ("/api/v1/notes/search", {"permission": "read_only"}),
+                "pinned notes": ("/api/v1/notes/pinned", {}),
+                "note picker": ("/api/v1/notes/", {"page": 1}),
+            },
+        ),
+    ]
+    for actor, views in lists:
+        with actor.client() as client:
+            for view, (path, params) in views.items():
+                answered = client.get(path, params=params)
+                assert answered.status_code == 200, f"{view}: {answered.text}"
+                body = answered.json()
+                rows = [
+                    row
+                    for row in (body["items"] if isinstance(body, dict) else body)
+                    if row["id"] == note_id
+                ]
+                assert len(rows) == 1, f"the {view} does not list the note once: {body}"
+                assert rows[0]["data"] == expected, (
+                    f"the {view} previews the note as {rows[0]['data']}"
+                )
+
+    with stranger.client() as client:
+        listed = [
+            client.get("/api/v1/notes/").json(),
+            client.get("/api/v1/notes/search").json()["items"],
+        ]
+    assert all(note_id not in [row["id"] for row in rows] for rows in listed), (
+        "an account the note was never shared with sees it listed"
+    )
