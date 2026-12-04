@@ -24,13 +24,17 @@ summary replaced, from the provider's count before the compaction, and showed th
 threshold where the history left was about 1% of it (open-webui/open-webui#35644, the page's side
 of fix PR open-webui/open-webui#35649).
 Discriminates: on dev f1bcf9369 both failing cases fail (100% full and 110% used, live and after a
-reload) and pass with the page's own count fixed; the answered case passes on both.
+reload) and the answered case fails while its answer streams (100% and 111%); all pass with the
+page's own count fixed. With the cleared count dropped when /compact summarizes the failed reply,
+the failing cases fail after the /compact (110% again).
 """
 
 from __future__ import annotations
 
 import itertools
 import re
+import threading
+import time
 import uuid
 
 import pytest
@@ -42,7 +46,7 @@ from harness.python_tools import python_tool
 from harness.upstream import Reply
 from utils.cached_chat import turn_on_tool
 from utils.chat_surface import MAIN_CHAT
-from utils.chat_ui import chat_input, conversation, expect_reply, send
+from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -231,6 +235,30 @@ def gauge_percents(chat) -> tuple[int, int]:
     return slash_percent, status_percent
 
 
+def assert_gauge(chat, expected: int, moment: str) -> None:
+    shown = gauge_percents(chat)
+    assert shown == (expected, expected), (
+        f"{moment}: the slash command list and the Status panel show {shown}% of the "
+        f"context, not {expected}%"
+    )
+
+
+def compact_by_hand(chat, account, upstream) -> None:
+    """/compact, then wait until the summary is stored."""
+    upstream.queue(reply.text(SUMMARIES[1], match=is_summary_request))
+    chat_input(chat).click()
+    chat.page.keyboard.type("/compact")
+    chat.page.keyboard.press("Enter")
+    deadline = time.monotonic() + 30
+    with account.client() as client:
+        while time.monotonic() < deadline:
+            messages = client.get(f"/api/v1/chats/{chat.chat_id}").json()["chat"]["history"]
+            if any(m.get("contextSummary") for m in messages["messages"].values()):
+                return
+            time.sleep(0.2)
+    raise AssertionError("/compact stored no summary")
+
+
 @pytest.mark.chat_surfaces(MAIN_CHAT)
 @pytest.mark.parametrize("after_compaction", ["fails-mid-stream", "refused", "answers"])
 def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compaction_fails(
@@ -238,40 +266,48 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
 ):
     """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
     failed, mid-stream or with a 429 before streaming, the gauge kept the provider's count from
-    before the compaction and showed the chat over its threshold. A call that answers keeps its
-    count."""
+    before the compaction and showed the chat over its threshold, also after a /compact of that
+    reply. While an answer after the compaction streams, the old count does not apply either; once
+    the answer ends its own count does."""
     compaction(threshold=COUNTED_THRESHOLD)
-    chat = chat_for(make_user())
+    account = make_user()
+    chat = chat_for(account)
     prompt = f"read the whole harbour log [{uuid.uuid4().hex[:6]}]"
     rounds = [
         counted(tool_round(number), prompt_tokens)
         for number, prompt_tokens in zip((1, 2, 3), COUNTED_OVER)
     ]
+    answer_held = threading.Event()
     last_call = {
         "fails-mid-stream": reply.failed_stream(),
         "refused": reply.error(429, "Rate limit reached for requests."),
-    }.get(after_compaction) or counted(reply.text(ANSWER), COUNTED_AFTER_COMPACTION)
+    }.get(after_compaction) or counted(
+        reply.text(["The harbour ", "log is clean."], hold=answer_held, hold_after=2),
+        COUNTED_AFTER_COMPACTION,
+    )
     for scripted in [*rounds, last_call]:
         scripted.match = answering(prompt)
         upstream.queue(scripted)
     upstream.queue(reply.text(SUMMARIES[0], match=is_summary_request))
-    turn_on_tool(chat, "Harbour log")
-    send(chat, prompt)
-    expect(chat.page.get_by_text("Context compacted").first).to_be_visible(timeout=30_000)
     fails = after_compaction != "answers"
+    try:
+        turn_on_tool(chat, "Harbour log")
+        send(chat, prompt)
+        expect(chat.page.get_by_text("Context compacted").first).to_be_visible(timeout=30_000)
+        if not fails:
+            expect(last_reply(chat)).to_contain_text("The harbour")
+            # the summary and the rounds after it are about 1% of the threshold
+            assert_gauge(chat, 1, "while the answer after the compaction streams")
+    finally:
+        answer_held.set()
     expect_reply(chat, "Rate limit reached" if fails else ANSWER)
 
-    # the summary and the rounds after it are about 1% of the threshold
     expected = 1 if fails else 12
-    shown = gauge_percents(chat)
-    assert shown == (expected, expected), (
-        f"live: the slash command list and the Status panel show {shown}% of the "
-        f"context, not {expected}%"
-    )
+    assert_gauge(chat, expected, "live")
     chat = chat.reload()
     expect_reply(chat, "Rate limit reached" if fails else ANSWER)
-    shown = gauge_percents(chat)
-    assert shown == (expected, expected), (
-        f"after a reload: the slash command list and the Status panel show {shown}% of the "
-        f"context, not {expected}%"
-    )
+    assert_gauge(chat, expected, "after a reload")
+    if fails:
+        compact_by_hand(chat, account, upstream)
+        chat = chat.reload()
+        assert_gauge(chat, 1, "after /compact of the failed reply")
