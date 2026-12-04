@@ -27,7 +27,10 @@ Discriminates: on dev f1bcf9369 both failing cases fail (100% full and 110% used
 reload) and both answered cases fail while their answer streams (100% and 111%); all pass with the
 page's own count fixed. With the cleared count dropped when /compact summarizes the failed reply,
 the failing cases fail after the /compact (110% again). With the finished reasoning taken as an
-answer, the reasoning case fails while the answer streams (111% again).
+answer, the reasoning case fails while the answer streams (111% again). A call that fails after
+some text leaves that text completed and a stopped one leaves it incomplete, both with the count
+from before the compaction: on dev both cases fail (110% and 111%), and with the error left out of
+the check the failure after some text fails (110%).
 """
 
 from __future__ import annotations
@@ -47,7 +50,14 @@ from harness.python_tools import python_tool
 from harness.upstream import Reply
 from utils.cached_chat import turn_on_tool
 from utils.chat_surface import MAIN_CHAT
-from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
+from utils.chat_ui import (
+    chat_input,
+    conversation,
+    expect_reply,
+    last_reply,
+    send,
+    stop_button,
+)
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -262,16 +272,25 @@ def compact_by_hand(chat, account, upstream) -> None:
 
 @pytest.mark.chat_surfaces(MAIN_CHAT)
 @pytest.mark.parametrize(
-    "after_compaction", ["fails-mid-stream", "refused", "answers", "answers-after-reasoning"]
+    "after_compaction",
+    [
+        "fails-mid-stream",
+        "refused",
+        "fails-after-some-text",
+        "stopped-after-some-text",
+        "answers",
+        "answers-after-reasoning",
+    ],
 )
 def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compaction_fails(
     chat_for, make_user, upstream, compaction, log_tool, after_compaction
 ):
     """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
-    failed, mid-stream or with a 429 before streaming, the gauge kept the provider's count from
-    before the compaction and showed the chat over its threshold, also after a /compact of that
-    reply. While an answer after the compaction streams, the old count does not apply either, also
-    once a reasoning model has finished thinking; once the answer ends its own count does."""
+    failed, mid-stream, with a 429 before streaming or after some text, or was stopped, the gauge
+    kept the provider's count from before the compaction and showed the chat over its threshold,
+    also after a /compact of that reply. While an answer after the compaction streams, the old
+    count does not apply either, also once a reasoning model has finished thinking; once the answer
+    ends its own count does."""
     compaction(threshold=COUNTED_THRESHOLD)
     account = make_user()
     chat = chat_for(account)
@@ -285,6 +304,14 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
     last_call = {
         "fails-mid-stream": reply.failed_stream(),
         "refused": reply.error(429, "Rate limit reached for requests."),
+        "fails-after-some-text": Reply(
+            content=["The harbour ", "log is"],
+            stream_error={
+                "message": "Rate limit reached for requests.",
+                "type": "rate_limit_error",
+                "code": "429",
+            },
+        ),
     }.get(after_compaction) or counted(
         reply.text(
             ["The harbour ", "log is clean."],
@@ -299,25 +326,31 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
         scripted.match = answering(prompt)
         upstream.queue(scripted)
     upstream.queue(reply.text(SUMMARIES[0], match=is_summary_request))
-    fails = not after_compaction.startswith("answers")
+    answers = after_compaction.startswith("answers")
+    stopped = after_compaction == "stopped-after-some-text"
     try:
         turn_on_tool(chat, "Harbour log")
         send(chat, prompt)
         expect(chat.page.get_by_text("Context compacted").first).to_be_visible(timeout=30_000)
-        if not fails:
+        if answers or stopped:
             expect(last_reply(chat)).to_contain_text("The harbour")
+        if answers:
             # the summary and the rounds after it are about 1% of the threshold
             assert_gauge(chat, 1, "while the answer after the compaction streams")
+        if stopped:
+            stop_button(chat).click()
+            expect(stop_button(chat)).to_be_hidden()
     finally:
         answer_held.set()
-    expect_reply(chat, "Rate limit reached" if fails else ANSWER)
+    shown_reply = ANSWER if answers else "The harbour" if stopped else "Rate limit reached"
+    expect_reply(chat, shown_reply)
 
-    expected = 1 if fails else 12
+    expected = 12 if answers else 1
     assert_gauge(chat, expected, "live")
     chat = chat.reload()
-    expect_reply(chat, "Rate limit reached" if fails else ANSWER)
+    expect_reply(chat, shown_reply)
     assert_gauge(chat, expected, "after a reload")
-    if fails:
+    if not answers and not stopped:
         compact_by_hand(chat, account, upstream)
         chat = chat.reload()
         assert_gauge(chat, 1, "after /compact of the failed reply")
