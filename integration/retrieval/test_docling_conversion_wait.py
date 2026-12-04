@@ -8,8 +8,8 @@ pool, and the whole app stops answering.
 
 A conversion now fails the upload once it runs past the Docling API Timeout of Admin Settings >
 Documents (`DOCLING_API_TIMEOUT`, 300 seconds by default), and a call to Docling that gets no
-answer fails after 30 seconds. The instance here sets the limit to 8 seconds through the env var
-and a thread pool of 3, so three stuck uploads would hold every thread.
+answer fails after that same timeout. The instance here sets the limit to 8 seconds through the
+env var and a thread pool of 3, so three stuck uploads would hold every thread.
 
 Discriminates: fails on dev f1bcf9369 (the three stuck uploads hold every thread and the instance
 stops answering, the silent upload is still processing at the deadline, the config API has no
