@@ -27,17 +27,26 @@ the same way. The nearby test passes on both.
 IP header placeholders (#33833) with 127.0.0.1, the address of the request timers build for
 themselves (issue open-webui/open-webui#33882). Red on dev 1fc5b8f6d (sends 127.0.0.1), green with
 fix 2ea13e650 (branch fix/user-ip-empty-for-automations).
+
+`test_timers_waiting_on_a_busy_long_chat_leave_the_server_idle`: a timer due while its chat is
+still answering goes back to waiting and is tried again every second, and each try read the whole
+chat before checking whether it was busy. Five timers waiting on a busy 50 MB chat kept the server
+busy for most of every second (open-webui/open-webui#35645). Discriminates: red on dev
+f1bcf9369 (7.5 CPU seconds in the 10 s window), green with the fix that drops the read before
+the busy check; the timers still fire once each after the reply ends on both.
 """
 
 from __future__ import annotations
 
+import json
+import threading
 import time
 import uuid
 
 import pytest
 
 from harness import upstream as reply
-from harness.chat import ask
+from harness.chat import ask, send_message, wait_for_reply
 from harness.second_provider import OPENAI_CONFIG
 from harness.upstream import MOCK_MODEL_ID
 
@@ -164,3 +173,112 @@ def test_a_timer_run_has_no_client_address_for_the_ip_placeholders(
     )
     # a timer fires with no client, so no address may stand in for one (#33882)
     assert fired == [""], f"a timer run sent {{{{USER_IP}}}} as {fired}"
+
+
+BUSY_WINDOW = 10.0
+
+
+def _wait_until_asked(upstream, prompt: str, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not any(map(reply.answering(prompt), upstream.chat_requests())):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the provider never received the request for {prompt!r}")
+        time.sleep(0.05)
+
+
+def _waiting_timers(client, chat_id: str) -> list[dict]:
+    children = client.get(f"/api/v1/chats/{chat_id}/children")
+    assert children.status_code == 200, children.text
+    return [child for child in children.json() if child["type"] == "timer"]
+
+
+def test_timers_waiting_on_a_busy_long_chat_leave_the_server_idle(
+    timers_enabled, instance, make_user, fat_chat, upstream
+):
+    owner = make_user(role="admin")
+    fat = fat_chat(owner, "fat-50mb")
+    tag = uuid.uuid4().hex[:8]
+    prompts = [f"check on job {index} {tag}" for index in range(5)]
+    calls = [
+        {
+            "id": f"call_{index}",
+            "type": "function",
+            "function": {"name": "timer", "arguments": json.dumps({"prompt": prompt, "at": "3s"})},
+        }
+        for index, prompt in enumerate(prompts)
+    ]
+    setter, long_answer = f"set the checks {tag}", f"write the long report {tag}"
+    released = threading.Event()
+    upstream.queue(
+        reply.Reply(tool_calls=calls, match=reply.answering(setter)),
+        reply.text("Checks set.", match=reply.answering(setter)),
+        reply.text("The report.", hold=released, match=reply.answering(long_answer)),
+    )
+    for prompt in prompts:
+        upstream.queue(reply.text(f"done: {prompt}", match=reply.answering(prompt)))
+
+    try:
+        with owner.client() as client:
+            turn, message = ask(
+                client, setter, chat_id=fat.chat_id, parent_id=fat.manifest["last_reply"]
+            )
+            assert message["content"].endswith("Checks set."), message
+            due_at = max(timer["due_at"] for timer in _waiting_timers(client, fat.chat_id))
+            busy_turn = send_message(
+                client, long_answer, chat_id=fat.chat_id, parent_id=turn.assistant_message_id
+            )
+            _wait_until_asked(upstream, long_answer)
+            while time.time() < due_at + 1:
+                time.sleep(0.2)
+
+            cpu_before = instance.cpu_seconds()
+            # the timers are due and the chat is busy: the server should only wait
+            time.sleep(BUSY_WINDOW)
+            busy_cpu = instance.cpu_seconds() - cpu_before
+            fired_while_busy = [
+                prompt
+                for prompt in prompts
+                if any(map(reply.answering(prompt), upstream.chat_requests()))
+            ]
+
+            released.set()
+            wait_for_reply(client, busy_turn)
+            answers = _timer_answers(client, fat.chat_id, prompts)
+    finally:
+        released.set()
+
+    assert busy_cpu < 0.1 * BUSY_WINDOW, (
+        f"five timers waiting on a busy long chat kept the server busy for {busy_cpu:.1f} CPU "
+        f"seconds in {BUSY_WINDOW:.0f} s; each retry reads the whole chat (#35645)"
+    )
+    assert fired_while_busy == [], f"timers fired while the chat was answering: {fired_while_busy}"
+    for prompt in prompts:
+        asked = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+        assert len(asked) == 1, (
+            f"the timer {prompt!r} fired {len(asked)} times once the chat was free"
+        )
+        assert answers[prompt] == [f"done: {prompt}"], (
+            f"the timer {prompt!r} left the replies {answers[prompt]}"
+        )
+
+
+def _timer_answers(client, chat_id: str, prompts: list[str]) -> dict[str, list[str]]:
+    """The finished replies to each timer prompt, once every prompt has one or the wait ends."""
+    deadline = time.monotonic() + FIRE_WAIT
+    answers: dict[str, list[str]] = {}
+    while time.monotonic() < deadline:
+        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        answers = {
+            prompt: [
+                messages.get(child_id, {}).get("content")
+                for message in messages.values()
+                if message.get("role") == "user" and message.get("content") == prompt
+                for child_id in message.get("childrenIds") or []
+                if messages.get(child_id, {}).get("done")
+            ]
+            for prompt in prompts
+        }
+        if all(answers.values()):
+            return answers
+        time.sleep(0.5)
+    return answers
