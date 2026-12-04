@@ -15,9 +15,10 @@ Issue open-webui/open-webui#35647: the message box vanished for a moment as the 
 Firefox then took the cursor out of it, so whatever was typed next went nowhere. Typing on through
 the arrival has to keep the box on screen, focused and holding all of the text.
 
-A space typed last before the list arrived was dropped as the chat finished setting itself up, so
-the next word ran into the one before ("puffinsnest"), and what was typed while the set-up waited
-was lost. Both have to stay as typed, and the message sent has to be the text on screen.
+Issue open-webui/open-webui#35670: a space typed last before the list arrived was dropped when
+the list finished loading, so the next word ran into the one before ("puffinsnest"), and what was
+typed while the chat still set itself up was lost, whether the box was empty then or not. All of
+it has to stay as typed, and the message sent has to be the text on screen.
 
 The rest pin what keeping the picks must not break: typed text stays, two files still uploading
 stay two, a saved draft's file shows once and a file attached early joins it, a draft's tools give
@@ -28,8 +29,9 @@ Discriminates: the seven pick tests and the draft-join test fail on the dev dc98
 pick is gone once the list is in) and pass with the fix. The typed-text test fails on the dev
 f1bcf9369 build (what is typed as the list arrives is lost) and passes with the #35647 fix
 compiled into that build. The typed-text test and the set-up test fail with the #35647 fix alone
-(the space, and what was typed during set-up, are gone) and pass with the dropped-space fix compiled
-in as well, in Chromium and Firefox. The others pass on dev; the failed-upload
+(the space, and what was typed during set-up, are gone) and pass with the #35670 fix compiled in
+as well, in Chromium and Firefox; the empty-box case also fails on a first #35670 fix that kept
+only what was typed before the list arrived. The others pass on dev; the failed-upload
 test fails on a build that puts back every early file, failed ones included (the file comes back
 stuck and blocks sending).
 """
@@ -328,7 +330,8 @@ def test_text_typed_before_the_model_list_is_in_stays(page_for, make_user, upstr
     )
 
 
-def test_text_typed_while_the_chat_sets_itself_up_stays(page_for, make_user, upstream):
+@pytest.mark.parametrize("before", ["How many ", ""], ids=["after typing", "into an empty box"])
+def test_text_typed_while_the_chat_sets_itself_up_stays(page_for, make_user, upstream, before):
     page = page_for(make_user())
     functions_requests: list[Route] = []
 
@@ -341,10 +344,10 @@ def test_text_typed_while_the_chat_sets_itself_up_stays(page_for, make_user, ups
     page.route(FUNCTIONS, functions)
     held = new_chat_waiting_for_models(page)
     chat_input(page).click()
-    page.keyboard.type("How many ")
+    page.keyboard.type(before)
 
     let_models_through_to_setup(page, held, functions_requests)
-    page.keyboard.type("puffins ")
+    page.keyboard.type("How many puffins "[len(before) :])
     functions_requests[1].continue_()
     expect(model_selector(page).first).to_be_visible()
     page.keyboard.type("nest here?")
