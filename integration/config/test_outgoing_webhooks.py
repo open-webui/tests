@@ -11,7 +11,11 @@ receives the event when the admin adds an account, with the event's envelope: it
 actor, the new account as subject and its role. Since 0.13.1 (3a4e4fdb4, titled `refac`) one
 subscribed to `model.available` and `model.unavailable` receives each once when a model appears
 in or drops out of the fetched model list, naming the model; a fetch that finds the same list
-announces nothing.
+announces nothing. Adding a connection of 300 models and narrowing it to one announces every
+one of them, and the server keeps only a few files open on its SQLite database afterwards; on
+dev each announcement took a database connection of its own at once, so two such saves left
+over 1000 open files and, at the default limit of 1024, every later request failed until a
+restart (open-webui/open-webui#35638, stays red until that is fixed).
 
 Dev 1c59e41e5 (titled `refac`) renamed fourteen events (`auth.signup` became `auth.signed_up`,
 and so on). An event webhook an admin saved under the old names, as 0.13.5 stores it, keeps
@@ -43,7 +47,9 @@ switched-off test red (HTTP 200) and skipping the permission turns the permissio
 `_normalize_target` skipping `validate_url` turns the loopback test red (the target is saved),
 `test_target` sending an empty payload turns the delivery test red, `add_user` publishing
 `user.updated` in place of `user.created` turns the event delivery test red, `get_all_models` no
-longer publishing the availability events turns the model test red,
+longer publishing the availability events turns the model test red, the many-models test
+fails on dev f1bcf9369 (1035 open files on the database) and passes with the event
+delivery's database reads capped,
 `dispatch_notification_event` skipping every `away` target turns the idle-user test red (nothing
 is called) and ignoring a target's events turns the unsubscribed test red (the other target is
 called); publishing `chat.failed` where a chat ends in an error turns the failed-reply test green.
@@ -57,8 +63,11 @@ the members of those channels as recipients.
 
 from __future__ import annotations
 
+import os
+import sys
 import time
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -332,6 +341,100 @@ def test_a_model_appearing_and_disappearing_is_delivered_to_an_event_webhook(
         assert event["subject"] == {"type": "model", "id": model_id}, event
         assert event["source"] == "system", event
         assert event["data"] == {"name": model_id}, event
+
+
+MANY_MODELS = 300
+
+
+def _database_handles(instance) -> int:
+    """Files the server holds open on its SQLite database, its write-ahead log included."""
+    database = str(instance.data_dir / "webui.db")
+    count = 0
+    for descriptor in Path(f"/proc/{instance.pid}/fd").iterdir():
+        try:
+            target = os.readlink(descriptor)
+        except OSError:
+            continue  # closed while listing
+        count += target.startswith(database)
+    return count
+
+
+def _save_connection(client, connections: dict, base_url: str, model_ids: list[str]) -> None:
+    index = str(len(connections["OPENAI_API_BASE_URLS"]))
+    updated = {
+        **connections,
+        "OPENAI_API_BASE_URLS": [*connections["OPENAI_API_BASE_URLS"], base_url],
+        "OPENAI_API_KEYS": [*connections["OPENAI_API_KEYS"], "sk-many"],
+        "OPENAI_API_CONFIGS": {
+            **connections["OPENAI_API_CONFIGS"],
+            index: {"enable": True, "model_ids": model_ids},
+        },
+    }
+    client.post(OPENAI_CONFIG[1], json=updated).raise_for_status()
+    # the admin page reads the model list again after a save
+    client.get("/api/models").raise_for_status()
+
+
+@pytest.mark.regression
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the server's open files from /proc")
+def test_narrowing_a_connection_of_many_models_delivers_every_event_and_keeps_few_files_open(
+    fetching_instance, listener, preserve
+):
+    """open-webui/open-webui#35638: each saved change to a big model list left ~500 database
+    connections open, and at the default limit of 1024 open files every later request failed."""
+    if not fetching_instance.database_url.startswith("sqlite"):
+        pytest.skip("counts open files on the SQLite database; Postgres connections are not files")
+    preserve(OPENAI_CONFIG, on=fetching_instance)
+    prefix = f"many-{uuid.uuid4().hex[:6]}"
+    model_ids = [f"{prefix}-{index:03d}" for index in range(MANY_MODELS)]
+    listener.route("POST", "/events", json_answer({}))
+    listener.route(
+        "GET",
+        "/v1/models",
+        json_answer({"object": "list", "data": [{"id": model_id} for model_id in model_ids]}),
+    )
+
+    def delivered(event_name: str) -> set[str]:
+        events = [request.json() for request in listener.requests_to("/events")]
+        return {
+            event["subject"]["id"]
+            for event in events
+            if event["event"] == event_name and event["subject"]["id"].startswith(prefix)
+        }
+
+    with admin_of(fetching_instance).client() as client:
+        created = client.post(
+            EVENT_WEBHOOKS,
+            json={
+                "url": f"{listener.base_url}/events",
+                "events": ["model.available", "model.unavailable"],
+            },
+        )
+        assert created.status_code == 200, created.text
+        try:
+            client.get("/api/models", params={"refresh": True}).raise_for_status()
+            connections = client.get(OPENAI_CONFIG[0]).json()
+            _save_connection(client, connections, f"{listener.base_url}/v1", [])
+            assert _wait_for(lambda: len(delivered("model.available")) == MANY_MODELS, 60), (
+                f"{len(delivered('model.available'))} of {MANY_MODELS} new models were announced"
+            )
+            _save_connection(client, connections, f"{listener.base_url}/v1", model_ids[:1])
+            assert _wait_for(lambda: len(delivered("model.unavailable")) == MANY_MODELS - 1, 60), (
+                f"{len(delivered('model.unavailable'))} of {MANY_MODELS - 1} removed models "
+                "were announced"
+            )
+            listed = client.get("/api/models")
+        finally:
+            client.delete(f"{EVENT_WEBHOOKS}/{created.json()['id']}")
+
+    assert listed.status_code == 200, listed.text
+    served = [model["id"] for model in listed.json()["data"] if model["id"].startswith(prefix)]
+    assert served == model_ids[:1], f"the narrowed connection serves {served}"
+    handles = _database_handles(fetching_instance)
+    assert handles < MANY_MODELS // 2, (
+        f"after two saves the server holds {handles} open files on its database; at the default "
+        "limit of 1024 open files a few more saves make every request fail"
+    )
 
 
 RENAMED_EVENTS = {
