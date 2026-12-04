@@ -29,7 +29,7 @@ from harness import upstream as reply
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 GATED_MODEL = "task-gated-model"
-TASK_CONFIG = ("/api/v1/tasks/config", "/api/v1/tasks/config/update")
+TASK_CONFIG = ("/api/v1/system_model/config", "/api/v1/system_model/config/update")
 TASKS_ON = {
     "ENABLE_TITLE_GENERATION": True,
     "ENABLE_FOLLOW_UP_GENERATION": True,
@@ -44,21 +44,21 @@ MESSAGES = [
 
 # task: (path, body without the model)
 TASKS = {
-    "title": ("/api/v1/tasks/title/completions", {"messages": MESSAGES}),
-    "follow-up": ("/api/v1/tasks/follow_up/completions", {"messages": MESSAGES}),
-    "tags": ("/api/v1/tasks/tags/completions", {"messages": MESSAGES}),
-    "image prompt": ("/api/v1/tasks/image_prompt/completions", {"messages": MESSAGES}),
+    "title": ("/api/v1/system_model/title/completions", {"messages": MESSAGES}),
+    "follow-up": ("/api/v1/system_model/follow_up/completions", {"messages": MESSAGES}),
+    "tags": ("/api/v1/system_model/tags/completions", {"messages": MESSAGES}),
+    "image prompt": ("/api/v1/system_model/image_prompt/completions", {"messages": MESSAGES}),
     "search queries": (
-        "/api/v1/tasks/queries/completions",
+        "/api/v1/system_model/queries/completions",
         {"type": "web_search", "messages": MESSAGES},
     ),
     "autocompletion": (
-        "/api/v1/tasks/auto/completions",
+        "/api/v1/system_model/auto/completions",
         {"type": "general", "prompt": "herons", "messages": MESSAGES},
     ),
-    "emoji": ("/api/v1/tasks/emoji/completions", {"prompt": "herons fishing"}),
+    "emoji": ("/api/v1/system_model/emoji/completions", {"prompt": "herons fishing"}),
     "mixture of agents": (
-        "/api/v1/tasks/moa/completions",
+        "/api/v1/system_model/moa/completions",
         {"prompt": "how do herons fish?", "responses": ["they wait", "they strike"]},
     ),
 }
@@ -161,7 +161,7 @@ def test_autocompletion_in_an_agent_chat_runs_on_the_task_model(
 ):
     with admin.client() as client:
         current = client.get(TASK_CONFIG[0]).json()
-        saved = client.post(TASK_CONFIG[1], json={**current, "TASK_MODEL_EXTERNAL": "mock-model"})
+        saved = client.post(TASK_CONFIG[1], json={**current, "SYSTEM_MODEL_EXTERNAL": "mock-model"})
     assert saved.status_code == 200, saved.text
     upstream.queue(reply.text('{"text": " stand still"}'))
 
@@ -177,7 +177,7 @@ def test_autocompletion_in_an_agent_chat_without_a_task_model_is_skipped(
     with admin.client() as client:
         current = client.get(TASK_CONFIG[0]).json()
         saved = client.post(
-            TASK_CONFIG[1], json={**current, "TASK_MODEL": "", "TASK_MODEL_EXTERNAL": ""}
+            TASK_CONFIG[1], json={**current, "SYSTEM_MODEL": "", "SYSTEM_MODEL_EXTERNAL": ""}
         )
     assert saved.status_code == 200, saved.text
 

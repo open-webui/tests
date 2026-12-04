@@ -40,7 +40,7 @@ QUIET_TASKS = {
 SETTINGS = {
     "permissions": ("/api/v1/users/default/permissions", "/api/v1/users/default/permissions"),
     "admin_config": ("/api/v1/auths/admin/config", "/api/v1/auths/admin/config"),
-    "tasks": ("/api/v1/tasks/config", "/api/v1/tasks/config/update"),
+    "tasks": ("/api/v1/system_model/config", "/api/v1/system_model/config/update"),
     "connections": ("/api/v1/configs/connections", "/api/v1/configs/connections"),
 }
 

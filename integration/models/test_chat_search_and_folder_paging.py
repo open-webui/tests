@@ -260,7 +260,7 @@ def test_postgres_search_still_finds_legacy_messages_and_nothing_of_other_accoun
 # The writes below happen in the background of a live reply, so each is timed to land seconds
 # after the last write that may move the chat: a write that moves it shows as a later updated_at.
 LATE_BY = 2.5
-TASKS_CONFIG = ("/api/v1/tasks/config", "/api/v1/tasks/config/update")
+TASKS_CONFIG = ("/api/v1/system_model/config", "/api/v1/system_model/config/update")
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 
 

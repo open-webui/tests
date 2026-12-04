@@ -631,9 +631,9 @@ def test_a_second_account_can_neither_open_nor_stop_the_subagent_of_another(
         sub_id = _dispatch_handle(stored)["subagent_chat_id"]
 
         opened = theirs.get(f"/api/v1/chats/{sub_id}")
-        stopped = theirs.post(f"/api/tasks/chat/{sub_id}/stop")
-        listed = theirs.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"]
-        still_running = mine.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"]
+        stopped = theirs.post(f"/api/v1/chats/{sub_id}/runs/cancel")
+        listed = theirs.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
+        still_running = mine.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
         owners_view = mine.get(f"/api/v1/chats/{sub_id}")
 
         finished = wait_for_sub_answer(mine, sub_id)

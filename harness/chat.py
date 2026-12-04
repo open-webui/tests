@@ -1,7 +1,7 @@
 """Send chat messages the way the web client does, and wait for the stored reply.
 
 The client posts the user message with a fresh assistant message id and a socket session id;
-the server creates or extends the chat, answers `{"chat_id", "task_ids"}` at once and streams
+the server creates or extends the chat, answers `{"chat_id", "run_ids"}` at once and streams
 the reply into the database in the background. `wait_for_reply` reads that stored message, so
 a test asserts on what a user reloading the chat would see.
 """

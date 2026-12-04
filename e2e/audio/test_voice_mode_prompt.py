@@ -81,9 +81,9 @@ def test_a_switched_off_voice_mode_prompt_sends_no_voice_instructions(
     page_for, voice_page_for, admin, make_user, speech_engine, upstream, tasks_restored
 ):
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         client.post(
-            "/api/v1/tasks/config/update",
+            "/api/v1/system_model/config/update",
             json={**current, "ENABLE_VOICE_MODE_PROMPT": True, "VOICE_MODE_PROMPT_TEMPLATE": ""},
         ).raise_for_status()
     settings = open_task_settings(page_for(admin))

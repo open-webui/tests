@@ -21,7 +21,7 @@ import pytest
 
 @pytest.fixture(scope="session")
 def tasks_module(owui_module):
-    return owui_module("open_webui.tasks")
+    return owui_module("open_webui.runs")
 
 
 async def _noop(): ...
@@ -30,7 +30,7 @@ async def _noop(): ...
 @pytest.mark.asyncio
 @pytest.mark.parametrize("item_id", ["", None])
 async def test_a_finished_task_without_an_item_id_is_not_tracked(tasks_module, item_id):
-    task_id, task = await tasks_module.create_task(redis=None, coroutine=_noop(), id=item_id)
+    task_id, task = await tasks_module.create_run(redis=None, coroutine=_noop(), id=item_id)
     await task
 
-    assert task_id not in await tasks_module.list_task_ids_by_item_id(redis=None, id=item_id)
+    assert task_id not in await tasks_module.list_run_ids_by_item_id(redis=None, id=item_id)

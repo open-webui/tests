@@ -30,7 +30,7 @@ ANSWER = "The Mur runs through Graz."
 # the JSON key the default follow-up prompt asks for
 FOLLOW_UP_TASK = '"follow_ups"'
 FOLLOW_UPS = ["How long is the Mur?", "Can you raft on it?"]
-TASKS_CONFIG = ("/api/v1/tasks/config", "/api/v1/tasks/config/update")
+TASKS_CONFIG = ("/api/v1/system_model/config", "/api/v1/system_model/config/update")
 # the follow-up request goes out right after the reply is stored
 QUIET_PERIOD = 3.0
 ARRIVAL_TIMEOUT = 30.0

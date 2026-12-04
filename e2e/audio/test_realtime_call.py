@@ -526,13 +526,13 @@ def smart_router(admin, preserve, targets, decider) -> Target:
     preserve(ROUTER_MODELS_CONFIG)
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         updated = client.post(
-            "/api/v1/tasks/config/update",
+            "/api/v1/system_model/config/update",
             json={
                 **current,
-                "TASK_MODEL": "",
-                "TASK_MODEL_EXTERNAL": "",
+                "SYSTEM_MODEL": "",
+                "SYSTEM_MODEL_EXTERNAL": "",
                 "ENABLE_TITLE_GENERATION": True,
                 "ENABLE_TAGS_GENERATION": True,
             },
@@ -634,9 +634,9 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_task_model(
     tasks = task_model["tasks"]
     try:
         with admin.client() as client:
-            current = client.get("/api/v1/tasks/config").json()
+            current = client.get("/api/v1/system_model/config").json()
             updated = client.post(
-                "/api/v1/tasks/config/update", json={**current, "TASK_MODEL_EXTERNAL": tasks.id}
+                "/api/v1/system_model/config/update", json={**current, "SYSTEM_MODEL_EXTERNAL": tasks.id}
             )
             assert updated.status_code == 200, updated.text
         decider.scores = {LEGAL: 0.9}

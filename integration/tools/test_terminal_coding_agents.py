@@ -950,7 +950,7 @@ def test_stopping_an_agent_reply_cancels_the_turn_and_the_chat_goes_on(
     with person.client() as client, connected(person) as tab:
         turn = ask_agent(client, terminal["id"], "[slow] big refactor", session_id=tab.sid)
         tab.wait_for(turn.chat_id, "chat:completion", content="Working on it... still going")
-        stopped = client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, f"stopping the reply failed: {stopped.text}"
         reply = wait_for_reply(client, turn, REPLY_TIMEOUT)
         follow = ask_agent(
@@ -1033,10 +1033,10 @@ def test_an_agent_chat_the_page_created_is_titled_by_the_task_model(
 ):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         client.post(
-            "/api/v1/tasks/config/update",
-            json={**current, "ENABLE_TITLE_GENERATION": True, "TASK_MODEL_EXTERNAL": MOCK_MODEL_ID},
+            "/api/v1/system_model/config/update",
+            json={**current, "ENABLE_TITLE_GENERATION": True, "SYSTEM_MODEL_EXTERNAL": MOCK_MODEL_ID},
         ).raise_for_status()
     person = make_user()
     terminal = connect(person)

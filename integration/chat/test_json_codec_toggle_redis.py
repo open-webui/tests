@@ -168,15 +168,15 @@ def test_a_stop_sent_to_the_other_codec_ends_the_reply(pair, writer, reader):
     with account.client() as client, _on(account, stopper).client() as other:
         turn = start_slow_reply(client, upstream, chunk_delay=0.3)
         _wait_until(lambda: "part-0" in _content_so_far(client, turn), timeout=10)
-        listed_by_runner = client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
-        listed_by_stopper = other.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
-        stopped = other.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        listed_by_runner = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        listed_by_stopper = other.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        stopped = other.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
         content = wait_for_reply(client, turn, timeout=30)["content"]
         drained = _wait_until(
             lambda: (
-                client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"] == []
-                and other.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"] == []
+                client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"] == []
+                and other.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"] == []
             ),
             timeout=10,
         )

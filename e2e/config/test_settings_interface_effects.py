@@ -207,9 +207,9 @@ def test_copy_formatted_text_puts_html_on_the_clipboard(page_for, make_user, ups
 def title_generation_on(admin, preserve):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/tasks/config/update", json={**current, "ENABLE_TITLE_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**current, "ENABLE_TITLE_GENERATION": True}
         )
     saved.raise_for_status()
 
@@ -332,9 +332,9 @@ def test_display_chat_title_in_tab_off_keeps_the_app_name_as_tab_title(
 def follow_ups_on(admin, preserve):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/tasks/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
         )
     saved.raise_for_status()
 

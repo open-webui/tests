@@ -71,9 +71,9 @@ def chat_title(client, chat_id: str, expected: str) -> str:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         enabled = {**current, "ENABLE_TITLE_GENERATION": True}
-        client.post("/api/v1/tasks/config/update", json=enabled).raise_for_status()
+        client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
 
 def test_a_new_chat_gets_its_title_without_an_error(instance, user, upstream, title_generation_on):

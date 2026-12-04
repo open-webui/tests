@@ -334,16 +334,16 @@ def test_titles_tags_and_follow_ups_come_from_the_model_that_answered(
 ):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         enabled = {
             **current,
-            "TASK_MODEL": "",
-            "TASK_MODEL_EXTERNAL": "",
+            "SYSTEM_MODEL": "",
+            "SYSTEM_MODEL_EXTERNAL": "",
             "ENABLE_TITLE_GENERATION": True,
             "ENABLE_TAGS_GENERATION": True,
             "ENABLE_FOLLOW_UP_GENERATION": True,
         }
-        client.post("/api/v1/tasks/config/update", json=enabled).raise_for_status()
+        client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
     prompt = f"can I break my rental contract early {uuid.uuid4().hex[:4]}"
     decider.scores = {LEGAL: 0.9}
@@ -440,14 +440,14 @@ def test_autocomplete_in_a_router_chat_is_routed_on_the_typed_text_like_a_messag
 ):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         enabled = {
             **current,
-            "TASK_MODEL": "",
-            "TASK_MODEL_EXTERNAL": "",
+            "SYSTEM_MODEL": "",
+            "SYSTEM_MODEL_EXTERNAL": "",
             "ENABLE_AUTOCOMPLETE_GENERATION": True,
         }
-        client.post("/api/v1/tasks/config/update", json=enabled).raise_for_status()
+        client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
     tag = uuid.uuid4().hex[:4]
     code_text, plain_text = f"and how do I write def load_lease( {tag}", f"and for a dog {tag}"
@@ -475,7 +475,7 @@ def test_autocomplete_in_a_router_chat_is_routed_on_the_typed_text_like_a_messag
         for text in (code_text, plain_text):
             # what the chat input sends while the user types in a chat with history
             suggested = client.post(
-                "/api/v1/tasks/auto/completions",
+                "/api/v1/system_model/auto/completions",
                 json={
                     "model": smart_router.id,
                     "prompt": text,
@@ -511,7 +511,7 @@ def test_a_call_emoji_in_a_router_chat_is_routed_on_the_spoken_sentence(
         for sentence in (plain_sentence, code_sentence):
             # what a call sends for each sentence it speaks with Show emoji in call on
             answered = client.post(
-                "/api/v1/tasks/emoji/completions",
+                "/api/v1/system_model/emoji/completions",
                 json={"model": smart_router.id, "prompt": sentence},
             )
             assert answered.status_code == 200, answered.text
@@ -545,7 +545,7 @@ def test_merged_responses_in_a_router_chat_are_routed_on_the_question_and_the_re
             merged.append(
                 streamed_text(
                     client,
-                    "/api/v1/tasks/moa/completions",
+                    "/api/v1/system_model/moa/completions",
                     {
                         "model": smart_router.id,
                         "prompt": question,

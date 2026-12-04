@@ -149,7 +149,7 @@ def test_a_finished_reply_leaves_its_chat_task_list(make_user, upstream):
 
 
 def _running_tasks(client, chat_id: str) -> list[str]:
-    return client.get(f"/api/tasks/chat/{chat_id}").json()["task_ids"]
+    return client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]
 
 
 @pytest.mark.regression

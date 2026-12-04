@@ -509,9 +509,9 @@ def test_a_background_title_task_writes_model_usage_naming_its_task(observed, pr
     preserve("tasks", on=observed)
     owner = admin_of(observed)
     with owner.client() as client:
-        tasks = client.get("/api/v1/tasks/config").json()
+        tasks = client.get("/api/v1/system_model/config").json()
         enabled = client.post(
-            "/api/v1/tasks/config/update", json={**tasks, "ENABLE_TITLE_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**tasks, "ENABLE_TITLE_GENERATION": True}
         )
     assert enabled.status_code == 200, enabled.text
     prompt = f"title me {uuid.uuid4().hex[:8]}"

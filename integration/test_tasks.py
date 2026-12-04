@@ -1,4 +1,4 @@
-"""API integration tests for /api/v1/tasks/*.
+"""API integration tests for /api/v1/system_model/*.
 
 Targets known regressions in the task-orchestration endpoints — title
 generation, follow-ups, tags, etc.
@@ -13,9 +13,9 @@ def title_generation_on(admin, preserve) -> None:
     """The shared instance keeps title generation off; this test needs the endpoint live."""
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         enabled = {**current, "ENABLE_TITLE_GENERATION": True}
-        client.post("/api/v1/tasks/config/update", json=enabled).raise_for_status()
+        client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
 
 @pytest.mark.api
@@ -27,7 +27,7 @@ def test_generate_title_does_not_404_on_empty_model(
     """Regression for open-webui/open-webui#24604.
 
     In v0.9.4-v0.9.5 (before e5c8f8110), the Sidebar's title-regenerate
-    button could send an empty `model` to /api/v1/tasks/title/completions
+    button could send an empty `model` to /api/v1/system_model/title/completions
     when the active branch of an edited chat referenced a model the
     sidebar couldn't resolve. The backend then fell through to the
     `if model_id not in models:` check and returned
@@ -51,7 +51,7 @@ def test_generate_title_does_not_404_on_empty_model(
         assertion.
     """
     resp = api_client.post(
-        "/api/v1/tasks/title/completions",
+        "/api/v1/system_model/title/completions",
         json={
             "model": "",
             "messages": [{"role": "user", "content": "ping"}],

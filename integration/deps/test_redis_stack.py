@@ -121,13 +121,13 @@ def test_a_reply_running_on_one_instance_is_listed_by_the_other(pair):
 
     with account.client() as client, _on(second, account).client() as elsewhere:
         turn = start_slow_reply(client, first.upstream, chunk_delay=0.2)
-        listed = elsewhere.get(f"/api/tasks/chat/{turn.chat_id}")
+        listed = elsewhere.get(f"/api/v1/chats/{turn.chat_id}/runs")
         wait_for_reply(client, turn, timeout=30)
-        after = elsewhere.get(f"/api/tasks/chat/{turn.chat_id}")
+        after = elsewhere.get(f"/api/v1/chats/{turn.chat_id}/runs")
 
     assert listed.status_code == 200, listed.text
-    assert len(listed.json()["task_ids"]) == 1, listed.json()
-    assert after.json()["task_ids"] == [], "the finished reply is still listed"
+    assert len(listed.json()["run_ids"]) == 1, listed.json()
+    assert after.json()["run_ids"] == [], "the finished reply is still listed"
 
 
 def test_a_note_edited_through_one_instance_opens_edited_through_the_other(pair):

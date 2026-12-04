@@ -450,9 +450,9 @@ def test_every_generated_query_adds_its_best_points_to_the_chat(
     _each_search_answering(listener, COLLECTION, [gate_points, visitor_points])
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         switched = client.post(
-            "/api/v1/tasks/config/update",
+            "/api/v1/system_model/config/update",
             json={**current, "ENABLE_RETRIEVAL_QUERY_GENERATION": True},
         )
         assert switched.status_code == 200, switched.text

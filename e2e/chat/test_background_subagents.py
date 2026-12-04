@@ -126,7 +126,7 @@ def expect_in_chat(chat: Chat, text: str) -> None:
 
 def running_task_ids(admin) -> set[str]:
     with admin.client() as client:
-        return set(client.get("/api/tasks").json()["tasks"])
+        return set(client.get("/api/v1/runs").json()["runs"])
 
 
 def two_dispatches(tasks: list[str], prompt: str) -> reply.Reply:

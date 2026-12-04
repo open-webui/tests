@@ -191,7 +191,7 @@ def test_an_accepted_ask_user_call_waits_for_the_user(make_user, upstream):
             sent = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
         finally:
             # the open question would otherwise wait two minutes on the shared instance
-            client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+            client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
 
     arguments = json.loads(call["arguments"])
     assert call["name"] == "ask_user"
@@ -219,7 +219,7 @@ def test_questions_sent_as_json_text_are_asked(make_user, upstream):
             call = pending_ask_user(client, turn)
         finally:
             # the open question would otherwise wait two minutes on the shared instance
-            client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+            client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
 
     questions = json.loads(call["arguments"])["questions"]
     assert [entry["header"] for entry in questions] == ["Harbour"], (

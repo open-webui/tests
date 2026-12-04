@@ -105,7 +105,7 @@ def test_a_late_reload_answer_keeps_the_new_generation_tracked(
     wait_until_held(chat.page, held)
     with account.client() as client:
         stale = client.get(f"/api/v1/chats/{chat_id}").json()
-    assert not stale.get("task_ids"), stale.get("task_ids")
+    assert not stale.get("run_ids"), stale.get("run_ids")
 
     send(chat, second)
     expect_reply(chat, PIECES[1])

@@ -68,9 +68,9 @@ def saved_title(client, chat_id: str, expected: str) -> str:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         client.post(
-            "/api/v1/tasks/config/update", json={**current, "ENABLE_TITLE_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**current, "ENABLE_TITLE_GENERATION": True}
         ).raise_for_status()
 
 

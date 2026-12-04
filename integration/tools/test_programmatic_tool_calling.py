@@ -648,9 +648,9 @@ for harbour in {harbours!r}:
         while not logged(ledger):
             assert time.monotonic() < deadline, "the program never read a gauge"
             time.sleep(0.1)
-        stopped = client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
-        while client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]:
+        while client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]:
             assert time.monotonic() < deadline, "the stopped reply's task never ended"
             time.sleep(0.1)
         # long enough for two more slow readings, had the program kept going

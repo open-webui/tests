@@ -689,9 +689,9 @@ def test_a_side_chat_reply_can_be_rated(page_for, make_user, upstream, side_chat
 def follow_up_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/tasks/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
         )
     assert saved.status_code == 200, saved.text
 

@@ -134,9 +134,9 @@ def test_a_reply_of_only_whitespace_is_stored_empty(make_user, upstream):
 def test_an_admin_stops_a_reply_and_keeps_what_arrived(admin, upstream):
     with admin.client() as client, connected(admin) as tab:
         turn = start_slow_reply(client, upstream, chunk_delay=0.2)
-        [task_id] = client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
+        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
         wait_until_streaming(tab, turn.chat_id)
-        stopped = client.post(f"/api/tasks/stop/{task_id}")
+        stopped = client.post(f"/api/v1/runs/{task_id}/cancel")
         assert stopped.status_code == 200, stopped.text
         assert stopped.json()["status"] is True
         # with Redis the stop answers before the stopped reply is saved
@@ -150,8 +150,8 @@ def test_an_admin_stops_a_reply_and_keeps_what_arrived(admin, upstream):
 def test_only_an_admin_may_stop_a_task_by_id(make_user, upstream):
     with make_user().client() as client:
         turn = start_slow_reply(client, upstream, chunk_delay=0.05)
-        [task_id] = client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
-        refused = client.post(f"/api/tasks/stop/{task_id}")
+        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        refused = client.post(f"/api/v1/runs/{task_id}/cancel")
 
     assert refused.status_code in (401, 403), refused.text
 

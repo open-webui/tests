@@ -499,9 +499,9 @@ def test_a_stopped_reply_keeps_whole_pieces(streaming, owner):
     with connected(owner, in_order=True) as socket, owner.client() as client:
         turn = send_message(client, "go slow")
         _wait_for_deltas(socket, turn.chat_id, 3)
-        stopped = client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         message = wait_for_reply(client, turn)
-        socket.wait_for(turn.chat_id, "chat:tasks:cancel")
+        socket.wait_for(turn.chat_id, "chat:runs:cancel")
         streamed = "".join(text for _, text in _deltas(socket, turn.chat_id))
 
     assert stopped.status_code == 200, stopped.text

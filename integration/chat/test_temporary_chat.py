@@ -36,7 +36,7 @@ ANSWER = "That is the Millstatter See."
 FOLLOW_UPS = ["How deep is the Millstatter See?", "Can you swim in it?"]
 # the JSON key the default follow-up prompt asks for
 FOLLOW_UP_TASK = '"follow_ups"'
-TASKS_CONFIG = ("/api/v1/tasks/config", "/api/v1/tasks/config/update")
+TASKS_CONFIG = ("/api/v1/system_model/config", "/api/v1/system_model/config/update")
 
 
 @pytest.fixture

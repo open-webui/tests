@@ -106,9 +106,9 @@ def prompt_field(settings: Locator, label: str) -> Locator:
 
 
 def set_title_generation(admin_client, turn_on: bool) -> None:
-    current = admin_client.get("/api/v1/tasks/config").json()
+    current = admin_client.get("/api/v1/system_model/config").json()
     saved = admin_client.post(
-        "/api/v1/tasks/config/update", json={**current, "ENABLE_TITLE_GENERATION": turn_on}
+        "/api/v1/system_model/config/update", json={**current, "ENABLE_TITLE_GENERATION": turn_on}
     )
     saved.raise_for_status()
 
@@ -353,9 +353,9 @@ def test_a_switched_off_retrieval_query_generation_searches_the_upload_with_the_
     page_for, admin, make_user, upstream, tasks_restored
 ):
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         client.post(
-            "/api/v1/tasks/config/update",
+            "/api/v1/system_model/config/update",
             json={**current, "ENABLE_RETRIEVAL_QUERY_GENERATION": True},
         ).raise_for_status()
     settings = open_task_settings(page_for, admin)

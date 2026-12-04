@@ -76,9 +76,9 @@ def _tags_arrive_late(admin, preserve, upstream) -> None:
     """Rating tags are generated again, and their reply lands a few seconds after it is asked."""
     preserve("tasks")
     with admin.client() as client:
-        tasks = client.get("/api/v1/tasks/config").json()
+        tasks = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/tasks/config/update", json={**tasks, "ENABLE_TAGS_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**tasks, "ENABLE_TAGS_GENERATION": True}
         )
     assert saved.status_code == 200, saved.text
     upstream.queue(

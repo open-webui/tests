@@ -55,7 +55,7 @@ async def _drive_until_exit(coroutine) -> None:
 
 @pytest.fixture(scope="session")
 def tasks_module(owui_module):
-    return owui_module("open_webui.tasks")
+    return owui_module("open_webui.runs")
 
 
 # --- a5ea8b0b8: stop-generation across instances on a Redis Cluster ----------------------
@@ -92,11 +92,11 @@ async def _listen_on(tasks_module, cluster) -> None:
     app = FastAPI()
     app.state.redis = cluster
     with patch.object(asyncio, "sleep", _sleep_until(20, [])):
-        await _drive_until_exit(tasks_module.redis_task_command_listener(app))
+        await _drive_until_exit(tasks_module.redis_run_command_listener(app))
 
 
 def _command(action: str, task_id: str) -> dict:
-    return {"type": "message", "data": json.dumps({"action": action, "task_id": task_id})}
+    return {"type": "message", "data": json.dumps({"action": action, "run_id": task_id})}
 
 
 @pytest.mark.asyncio
@@ -104,7 +104,7 @@ async def test_a_stop_sent_through_the_cluster_cancels_the_local_task(tasks_modu
     running = asyncio.get_running_loop().create_task(asyncio.Event().wait())
     cluster, pubsubs = _cluster_carrying([_command("stop", "task-1")], subscriptions=1)
 
-    with patch.dict(tasks_module.tasks, {"task-1": running}):
+    with patch.dict(tasks_module.runs, {"task-1": running}):
         await _listen_on(tasks_module, cluster)
         await asyncio.wait([running], timeout=0.5)
 

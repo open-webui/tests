@@ -117,14 +117,14 @@ def test_the_owners_delete_still_stops_their_reply(delete, admin, make_user, ups
     with make_user().client() as owner_client, admin.client() as admin_client:
         # streams for six seconds, so a reply left running is still listed after the delete
         turn = start_slow_reply(owner_client, upstream, chunk_delay=0.3)
-        running = owner_client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
+        running = owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
         assert running, "the slow reply has no task to stop"
 
         deleted = delete(owner_client, turn.chat_id)
         assert deleted.status_code == 200 and deleted.json() is True, deleted.text
         assert owner_client.get(f"/api/v1/chats/{turn.chat_id}").status_code != 200
 
-        still_running = set(admin_client.get("/api/tasks").json()["tasks"]) & set(running)
+        still_running = set(admin_client.get("/api/v1/runs").json()["runs"]) & set(running)
         assert not still_running, (
             f"the deleted chat's reply kept running: tasks {sorted(still_running)} still listed"
         )
@@ -136,14 +136,14 @@ def test_deleting_a_user_stops_their_reply(admin, make_user, upstream):
     with owner.client() as owner_client, admin.client() as admin_client:
         # streams for six seconds, so a reply left running is still listed after the delete
         turn = start_slow_reply(owner_client, upstream, chunk_delay=0.3)
-        running = owner_client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
+        running = owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
         assert running, "the slow reply has no task to stop"
 
         deleted = admin_client.delete(f"/api/v1/users/{owner.id}")
         assert deleted.status_code == 200 and deleted.json() is True, deleted.text
         assert admin_client.get(f"/api/v1/chats/{turn.chat_id}").status_code != 200
 
-        still_running = set(admin_client.get("/api/tasks").json()["tasks"]) & set(running)
+        still_running = set(admin_client.get("/api/v1/runs").json()["runs"]) & set(running)
         assert not still_running, (
             f"the deleted user's reply kept running: tasks {sorted(still_running)} still listed"
         )
@@ -179,7 +179,7 @@ def test_deprovisioning_a_user_over_scim_stops_their_reply(instance_with):
         token = sign_in(launched, email, "userpassword123")
         with launched.client(token) as owner_client:
             turn = start_slow_reply(owner_client, launched.upstream, chunk_delay=0.3)
-            running = owner_client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
+            running = owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
             assert running, "the slow reply has no task to stop"
 
         deprovisioned = httpx.delete(
@@ -190,7 +190,7 @@ def test_deprovisioning_a_user_over_scim_stops_their_reply(instance_with):
         assert deprovisioned.status_code == 204, deprovisioned.text
         assert admin_client.get(f"/api/v1/chats/{turn.chat_id}").status_code != 200
 
-        still_running = set(admin_client.get("/api/tasks").json()["tasks"]) & set(running)
+        still_running = set(admin_client.get("/api/v1/runs").json()["runs"]) & set(running)
         assert not still_running, (
             f"the removed user's reply kept running: tasks {sorted(still_running)} still listed"
         )

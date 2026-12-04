@@ -82,7 +82,7 @@ def _stop_mid_stream(instance) -> str:
     with account.client() as client, connected(account) as tab:
         turn = start_slow_reply(client, instance.upstream, chunk_delay=0.3)
         wait_until_streaming(tab, turn.chat_id)
-        stopped = client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
         return wait_for_reply(client, turn, timeout=30)["content"]
 
@@ -123,8 +123,8 @@ def test_only_a_stop_command_cancels_the_reply(redis_instance, restartable_redis
     publisher = redis.Redis.from_url(restartable_redis.url)
     with account.client() as client:
         turn = start_slow_reply(client, redis_instance.upstream, chunk_delay=0.1)
-        [task_id] = client.get(f"/api/tasks/chat/{turn.chat_id}").json()["task_ids"]
-        publisher.publish(STOP_CHANNEL, json.dumps({"action": "ping", "task_id": task_id}))
+        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        publisher.publish(STOP_CHANNEL, json.dumps({"action": "ping", "run_id": task_id}))
         publisher.publish(STOP_CHANNEL, b"not json")
         content = wait_for_reply(client, turn, timeout=30)["content"]
     publisher.close()

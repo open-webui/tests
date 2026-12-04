@@ -30,7 +30,7 @@ from utils.chat_ui import chat_input
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 AUTOCOMPLETE_MARKER = "You are an autocompletion system"
-AUTOCOMPLETE_ROUTE = "/api/v1/tasks/auto/completions"
+AUTOCOMPLETE_ROUTE = "/api/v1/system_model/auto/completions"
 # twice the input's typing pause before it asks
 QUIET_MS = 2_500
 
@@ -41,9 +41,9 @@ def switch_autocomplete(admin, preserve):
 
     def switch(turn_on: bool, max_length: int = -1) -> None:
         with admin.client() as client:
-            current = client.get("/api/v1/tasks/config").json()
+            current = client.get("/api/v1/system_model/config").json()
             saved = client.post(
-                "/api/v1/tasks/config/update",
+                "/api/v1/system_model/config/update",
                 json={
                     **current,
                     "ENABLE_AUTOCOMPLETE_GENERATION": turn_on,

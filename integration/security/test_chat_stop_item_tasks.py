@@ -62,7 +62,7 @@ class Tools:
 
 
 def _running_tasks(client, chat_id: str) -> list[str]:
-    return client.get(f"/api/tasks/chat/{chat_id}").json()["task_ids"]
+    return client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]
 
 
 def _wait_until(condition, what: str, timeout: float = 30) -> None:
@@ -88,7 +88,7 @@ def test_stopping_a_chat_stops_all_three_replies_in_flight(make_user, upstream):
             start_slow_reply(client, upstream, chunk_delay=0.2, chat_id=first.chat_id)
         assert len(_running_tasks(client, first.chat_id)) == 3
 
-        stopped = client.post(f"/api/tasks/chat/{first.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{first.chat_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
 
         # The replies stream for four seconds, so a skipped one is still running at two.
@@ -104,11 +104,11 @@ def test_stopping_a_chat_with_nothing_in_flight_is_harmless(make_user, upstream)
     with make_user().client() as client:
         created = client.post("/api/v1/chats/new", json={"chat": {"title": "idle"}}).json()
 
-        stopped = client.post(f"/api/tasks/chat/{created['id']}/stop")
+        stopped = client.post(f"/api/v1/chats/{created['id']}/runs/cancel")
 
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["status"] is True
-    assert "No tasks" in stopped.json()["message"]
+    assert "No runs" in stopped.json()["message"]
 
 
 def test_a_stranger_cannot_stop_someone_elses_chat(make_user, upstream):
@@ -116,7 +116,7 @@ def test_a_stranger_cannot_stop_someone_elses_chat(make_user, upstream):
     with owner.client() as owner_client, stranger.client() as stranger_client:
         turn = start_slow_reply(owner_client, upstream)
 
-        refused = stranger_client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        refused = stranger_client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
 
         assert refused.status_code == 404, refused.text
         assert _running_tasks(owner_client, turn.chat_id)
@@ -158,7 +158,7 @@ def test_a_reply_finishing_during_the_stop_does_not_end_it_early(
             assert len(_running_tasks(client, first.chat_id)) == 3
 
             stopping = background.submit(
-                stopping_client.post, f"/api/tasks/chat/{first.chat_id}/stop"
+                stopping_client.post, f"/api/v1/chats/{first.chat_id}/runs/cancel"
             )
             _wait_until(lambda: listener.requests_to("/stopping"), "the first reply is stopping")
             second_may_finish.set()
@@ -181,4 +181,4 @@ def test_a_reply_finishing_during_the_stop_does_not_end_it_early(
         finally:
             first_may_stop.set()
             second_may_finish.set()
-            client.post(f"/api/tasks/chat/{first.chat_id}/stop")
+            client.post(f"/api/v1/chats/{first.chat_id}/runs/cancel")

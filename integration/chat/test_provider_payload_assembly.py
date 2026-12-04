@@ -475,10 +475,10 @@ def task_model(admin, upstream, preserve):
     time.sleep(1.1)  # the provider model list is cached for a second
     with admin.client() as client:
         assert TASK_MODEL_ID in {model["id"] for model in client.get("/api/models").json()["data"]}
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         client.post(
-            "/api/v1/tasks/config/update",
-            json={**current, "TASK_MODEL": TASK_MODEL_ID, "TASK_MODEL_EXTERNAL": TASK_MODEL_ID},
+            "/api/v1/system_model/config/update",
+            json={**current, "SYSTEM_MODEL": TASK_MODEL_ID, "SYSTEM_MODEL_EXTERNAL": TASK_MODEL_ID},
         ).raise_for_status()
     return TASK_MODEL_ID
 

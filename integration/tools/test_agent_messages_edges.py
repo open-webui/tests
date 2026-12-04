@@ -313,7 +313,7 @@ def test_deleting_a_chat_stops_its_running_sub_agent_and_removes_its_thread(
             assert client.delete(f"/api/v1/chats/{turn.chat_id}").status_code == 200
             # still held, so only the delete can end the sub-agent's task
             wait_for(
-                lambda: client.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"] == [],
+                lambda: client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] == [],
                 "the deleted chat's sub-agent to stop",
                 timeout=20.0,
             )
@@ -413,7 +413,7 @@ def test_a_deleted_chat_gets_no_report_from_its_stopped_sub_agent(sub_agents, ma
             )
             assert client.delete(f"/api/v1/chats/{turn.chat_id}").status_code == 200
             wait_for(
-                lambda: client.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"] == [],
+                lambda: client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] == [],
                 "the deleted chat's sub-agent to stop",
                 timeout=20.0,
             )

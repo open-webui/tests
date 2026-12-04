@@ -123,7 +123,7 @@ def open_chat(tab: SocketSession, chat_id: str) -> None:
 
 def resume_temporary_chat(client, tab: SocketSession, chat_id: str):
     """What the page sends for its temporary chat once its connection is back."""
-    return client.post(f"/api/tasks/chat/{chat_id}/resume", json={"session_id": tab.sid})
+    return client.post(f"/api/v1/chats/{chat_id}/runs/resume", json={"session_id": tab.sid})
 
 
 def tool_results(upstream, prompt: str) -> list[str]:

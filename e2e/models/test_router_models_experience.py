@@ -261,13 +261,13 @@ def tasks_on_the_chat_model(admin, preserve):
     """No task model set, so a chat's title is written by the model the user chats with."""
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         updated = client.post(
-            "/api/v1/tasks/config/update",
+            "/api/v1/system_model/config/update",
             json={
                 **current,
-                "TASK_MODEL": "",
-                "TASK_MODEL_EXTERNAL": "",
+                "SYSTEM_MODEL": "",
+                "SYSTEM_MODEL_EXTERNAL": "",
                 "ENABLE_TITLE_GENERATION": True,
             },
         )

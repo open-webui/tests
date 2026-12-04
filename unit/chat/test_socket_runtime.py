@@ -54,7 +54,7 @@ async def _drive_until_exit(coroutine) -> None:
 
 @pytest.fixture(scope="session")
 def tasks_module(owui_module):
-    return owui_module("open_webui.tasks")
+    return owui_module("open_webui.runs")
 
 
 # --- 108 + 109: the lifespan keeps and cancels its background task handles ----------------
@@ -85,7 +85,7 @@ def _stored_and_cancelled_tasks(main_tree: ast.Module) -> tuple[dict[str, str], 
         "periodic_usage_pool_cleanup",
         "periodic_session_pool_cleanup",
         "scheduler_worker_loop",
-        "redis_task_command_listener",
+        "redis_run_command_listener",
     ],
 )
 def test_the_lifespan_keeps_and_cancels_each_background_task(open_webui_backend, coroutine):
@@ -135,7 +135,7 @@ async def test_reconnects_back_off_while_the_cache_stays_down(tasks_module):
     client, _ = _redis_whose_pubsubs(fail_subscribe=True, limit=3)
     sleeps: list[float] = []
     with patch.object(asyncio, "sleep", _sleep_until(20, sleeps)):
-        await _drive_until_exit(tasks_module.redis_task_command_listener(_listener_app(client)))
+        await _drive_until_exit(tasks_module.redis_run_command_listener(_listener_app(client)))
 
     first = tasks_module.REDIS_PUBSUB_RECONNECT_INTERVAL
     assert sleeps == [first, first * 2, first * 4]

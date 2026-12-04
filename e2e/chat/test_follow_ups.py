@@ -63,9 +63,9 @@ EVERY_LASTING_PLACE = tuple(place for place in EVERYWHERE if place != TEMPORARY_
 def follow_up_generation_on(admin, preserve):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/tasks/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
+            "/api/v1/system_model/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
         )
     saved.raise_for_status()
 

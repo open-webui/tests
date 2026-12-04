@@ -39,7 +39,7 @@ def wait_for_provider_request(upstream, timeout: float = 15.0) -> None:
 
 def wait_until_stopped(client, chat_id: str, timeout: float = 15.0) -> None:
     deadline = time.monotonic() + timeout
-    while client.get(f"/api/tasks/chat/{chat_id}").json()["task_ids"]:
+    while client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]:
         assert time.monotonic() < deadline, "the stopped reply's task never ended"
         time.sleep(0.1)
 
@@ -49,7 +49,7 @@ def test_a_reply_stopped_before_any_text_is_not_replayed(make_user, upstream):
     with make_user().client() as client:
         turn = send_message(client, "first question")
         wait_for_provider_request(upstream)
-        stopped = client.post(f"/api/tasks/chat/{turn.chat_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         wait_until_stopped(client, turn.chat_id)
         stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]["history"]
         upstream.queue(reply.text("here you go", match=reply.answering("second question")))

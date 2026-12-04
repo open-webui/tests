@@ -202,12 +202,12 @@ def test_the_reply_ends_with_a_dispatch_handle_while_the_subagent_runs_on(
         )
         assert stored["content"] == "Handed over."
         sub_id = handle["subagent_chat_id"]
-        assert client.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"] != []
+        assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] != []
         assert reports_in(client, turn.chat_id) == []
         assert [chat["id"] for chat in client.get("/api/v1/chats/").json()] == [turn.chat_id]
 
         wait_for_message(client, turn.chat_id, finished_reply("The audit is in."))
-        assert client.get(f"/api/tasks/chat/{sub_id}").json()["task_ids"] == []
+        assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] == []
 
 
 def test_the_finished_report_follows_the_reply_that_dispatched_it_and_the_model_continues(
@@ -461,14 +461,14 @@ def test_deleting_the_chat_stops_its_subagent_and_frees_the_background_slot(
             turn, stored = ask(client, prompt)
             [handle] = dispatch_handles(stored)
             wait_for_request(upstream, delegated(task))
-            running = client.get(f"/api/tasks/chat/{handle['subagent_chat_id']}").json()
-            assert running["task_ids"], "the sub-agent has no task to stop"
+            running = client.get(f"/api/v1/chats/{handle['subagent_chat_id']}/runs").json()
+            assert running["run_ids"], "the sub-agent has no task to stop"
 
             deleted = delete(client, turn.chat_id)
             assert deleted.status_code == 200 and deleted.json() is True, deleted.text
 
-            listed = set(admin_client.get("/api/tasks").json()["tasks"])
-            still_running = listed & set(running["task_ids"])
+            listed = set(admin_client.get("/api/v1/runs").json()["runs"])
+            still_running = listed & set(running["run_ids"])
             assert not still_running, (
                 f"the deleted chat's sub-agent kept running: tasks {sorted(still_running)} listed"
             )
@@ -509,15 +509,15 @@ def test_deleting_a_user_stops_their_subagent_and_frees_the_background_slot(
             turn, stored = ask(client, prompt)
             [handle] = dispatch_handles(stored)
             wait_for_request(upstream, delegated(task))
-            running = client.get(f"/api/tasks/chat/{handle['subagent_chat_id']}").json()
-            assert running["task_ids"], "the sub-agent has no task to stop"
+            running = client.get(f"/api/v1/chats/{handle['subagent_chat_id']}/runs").json()
+            assert running["run_ids"], "the sub-agent has no task to stop"
 
             deleted = admin_client.delete(f"/api/v1/users/{leaving.id}")
             assert deleted.status_code == 200 and deleted.json() is True, deleted.text
             assert admin_client.get(f"/api/v1/chats/{turn.chat_id}").status_code != 200
 
-            listed = set(admin_client.get("/api/tasks").json()["tasks"])
-            still_running = listed & set(running["task_ids"])
+            listed = set(admin_client.get("/api/v1/runs").json()["runs"])
+            still_running = listed & set(running["run_ids"])
             assert not still_running, (
                 f"the deleted user's sub-agent kept running: tasks {sorted(still_running)} listed"
             )
@@ -619,7 +619,7 @@ def test_a_stopped_background_subagent_is_reported_as_interrupted_and_the_chat_c
         # stopped earlier, the parent's report (which names the task) would take the helper's reply
         wait_for_request(upstream, reply.answering(task))
 
-        stopped = client.post(f"/api/tasks/chat/{sub_id}/stop")
+        stopped = client.post(f"/api/v1/chats/{sub_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
         wait_for_message(client, turn.chat_id, finished_reply("It was stopped."))
         [report] = reports_in(client, turn.chat_id)

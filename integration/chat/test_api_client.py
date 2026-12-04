@@ -436,7 +436,7 @@ def run_in_chat(client: httpx.Client, chat_id: str, message_id: str, prompt: str
 
 def wait_until_idle(client: httpx.Client, chat_id: str) -> None:
     deadline = time.monotonic() + 60
-    while client.get(f"/api/tasks/chat/{chat_id}").json()["task_ids"]:
+    while client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]:
         assert time.monotonic() < deadline, "the chat's task never finished"
         time.sleep(0.2)
 
@@ -469,7 +469,7 @@ def test_a_saved_chat_runs_the_tool_loop_and_stores_the_answer(
             wait_until_idle(client, chat_id)
             answer = stored_answer(client, chat_id, message_id)
 
-    assert accepted.json()["chat_id"] == chat_id and accepted.json()["task_ids"]
+    assert accepted.json()["chat_id"] == chat_id and accepted.json()["run_ids"]
     assert answer["done"] is True
     assert answer["content"] == "Yes, T-17 is still open."
     follow_up = upstream.chat_requests()[1]

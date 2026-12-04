@@ -37,9 +37,9 @@ EMPTY_CALLS = {"dict", "list", "set"}
 KNOWN = {
     "_parent_locks": "utils/subagents.py, unbounded: one Lock per chat id that got a reply",
     "_timer_locks": "utils/timers.py, unbounded: one Lock per timer id ever executed",
-    "item_tasks": "tasks.py, in-flight tasks per item (#29980 dropped the empty id)",
-    "tasks": "tasks.py, in-flight tasks, popped by cleanup_task",
-    "response_streams": "tasks.py, in-flight tasks, popped by cleanup_task",
+    "item_runs": "runs.py, in-flight runs per item (#29980 dropped the empty id)",
+    "runs": "runs.py, in-flight runs, popped by cleanup_run",
+    "response_streams": "runs.py, in-flight runs, popped by cleanup_run",
     "SESSION_POOL": "socket/main.py, live sockets, reaped by periodic_session_pool_cleanup",
     "USAGE_POOL": "socket/main.py, models x live sockets, reaped on disconnect",
     "_background_active": "utils/subagents.py, discarded when done; capped unless max_async -1",

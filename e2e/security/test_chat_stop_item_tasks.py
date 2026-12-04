@@ -55,7 +55,7 @@ def three_models(admin):
 
 
 def _running_tasks(client, chat_id: str) -> list[str]:
-    return client.get(f"/api/tasks/chat/{chat_id}").json()["task_ids"]
+    return client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]
 
 
 def _reply_texts(page: Page) -> list[str]:

@@ -267,7 +267,7 @@ def test_send_now_in_a_saved_chat_stops_the_answer_and_answers_the_whole_queue(
             "the page never asked which replies run once the queue was sent",
         )
         late_answer = held_lookups[0].fetch()
-        assert late_answer.json()["task_ids"], "the queue's answer was not running yet"
+        assert late_answer.json()["run_ids"], "the queue's answer was not running yet"
         ended_before = page.evaluate("window.replyEnds")
     finally:
         queue_answered.set()

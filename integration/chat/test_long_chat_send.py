@@ -110,14 +110,14 @@ def test_a_reply_is_stored_with_the_task_that_writes_it_and_its_start(
         held.set()
 
     assert len(running) == 1, f"the running reply was listed as {running}"
-    assert (while_running.get("meta") or {}).get("task_id") == running[0], (
+    assert (while_running.get("meta") or {}).get("run_id") == running[0], (
         f"the running reply was stored with the task {while_running.get('meta')}, not {running[0]}"
     )
     assert finished["content"] == f"answer to {prompt}", (
         f"the stored reply reads {finished['content']!r}"
     )
     meta = finished.get("meta") or {}
-    assert meta.get("task_id") == running[0], f"the finished reply lost its task: {meta}"
+    assert meta.get("run_id") == running[0], f"the finished reply lost its task: {meta}"
     started, ended = meta.get("response_started_at"), meta.get("response_ended_at")
     assert started and ended and started <= ended, (
         f"the reply's start and end were stored as {meta}"
@@ -160,7 +160,7 @@ def test_a_message_sent_while_the_reply_runs_is_answered_after_it(make_user, fat
         "the message sent while the reply ran was answered without that reply in its context"
     )
     meta = answer.get("meta") or {}
-    assert meta.get("task_id") and meta.get("response_started_at"), (
+    assert meta.get("run_id") and meta.get("response_started_at"), (
         f"the answer to the held message was stored without its task or start: {meta}"
     )
 
@@ -186,9 +186,9 @@ def test_in_a_shared_chat_each_person_sees_and_stops_only_their_own_reply(make_u
             )
             seen_by_member = _running(member_client, first.chat_id)
             seen_by_owner = _running(owner_client, first.chat_id)
-            stopped_by_owner = owner_client.post(f"/api/tasks/chat/{first.chat_id}/stop")
+            stopped_by_owner = owner_client.post(f"/api/v1/chats/{first.chat_id}/runs/cancel")
             still_running = _running(member_client, first.chat_id)
-            stopped_by_member = member_client.post(f"/api/tasks/chat/{first.chat_id}/stop")
+            stopped_by_member = member_client.post(f"/api/v1/chats/{first.chat_id}/runs/cancel")
             stored = wait_for_reply(member_client, turn)
     finally:
         held.set()
@@ -217,9 +217,9 @@ def _share(client, chat_id: str, member) -> None:
 
 
 def _running(client, chat_id: str) -> list[str]:
-    listed = client.get(f"/api/tasks/chat/{chat_id}")
+    listed = client.get(f"/api/v1/chats/{chat_id}/runs")
     assert listed.status_code == 200, listed.text
-    return listed.json()["task_ids"]
+    return listed.json()["run_ids"]
 
 
 def _stored_reply(client, turn) -> dict:

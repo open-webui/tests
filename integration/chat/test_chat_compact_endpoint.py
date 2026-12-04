@@ -238,10 +238,10 @@ def test_the_task_model_settings_still_reach_the_summary(
 ):
     preserve("tasks")
     with make_user(role="admin").client() as admin_client:
-        current = admin_client.get("/api/v1/tasks/config").json()
+        current = admin_client.get("/api/v1/system_model/config").json()
         saved = admin_client.post(
-            "/api/v1/tasks/config/update",
-            json={**current, "TASK_MODEL_PARAMS": {"max_tokens": 4321}},
+            "/api/v1/system_model/config/update",
+            json={**current, "SYSTEM_MODEL_PARAMS": {"max_tokens": 4321}},
         )
         assert saved.status_code == 200, saved.text
     upstream.queue(reply.text(SUMMARY, match=is_summary_request))

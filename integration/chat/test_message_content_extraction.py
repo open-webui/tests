@@ -74,9 +74,9 @@ def output_text(*texts: str) -> list[dict]:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/tasks/config").json()
+        current = client.get("/api/v1/system_model/config").json()
         enabled = {**current, "ENABLE_TITLE_GENERATION": True}
-        client.post("/api/v1/tasks/config/update", json=enabled).raise_for_status()
+        client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
 
 def title_prompt_for(user, upstream, messages: list[dict]) -> str:
@@ -88,7 +88,7 @@ def title_prompt_for(user, upstream, messages: list[dict]) -> str:
         listed_ids = [model["id"] for model in listed.json()["data"]]
         assert MOCK_MODEL_ID in listed_ids, f"{MOCK_MODEL_ID} is not listed for the user"
         response = client.post(
-            "/api/v1/tasks/title/completions",
+            "/api/v1/system_model/title/completions",
             json={"model": MOCK_MODEL_ID, "messages": messages},
         )
     assert response.status_code == 200, response.text
