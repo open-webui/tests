@@ -11,13 +11,19 @@ tool ticked once the chat is ready does.
 Each test holds the model list back, makes its pick while the chat still waits for it, then lets
 the list through. The pick has to show as picked afterwards and reach the model with the message.
 
+Issue open-webui/open-webui#35647: the message box vanished for a moment as the list arrived, and
+Firefox then took the cursor out of it, so whatever was typed next went nowhere. Typing on through
+the arrival has to keep the box on screen, focused and holding all of the text.
+
 The rest pin what keeping the picks must not break: typed text stays, two files still uploading
 stay two, a saved draft's file shows once and a file attached early joins it, a draft's tools give
 way to the defaults of the model the chat reopens on, and a file whose upload fails while the chat
 sets itself up does not come back.
 
 Discriminates: the seven pick tests and the draft-join test fail on the dev dc9886799 build (the
-pick is gone once the list is in) and pass with the fix. The others pass on dev; the failed-upload
+pick is gone once the list is in) and pass with the fix. The typed-text test fails on the dev
+f1bcf9369 build (what is typed as the list arrives is lost) and passes with the #35647 fix
+compiled into that build. The others pass on dev; the failed-upload
 test fails on a build that puts back every early file, failed ones included (the file comes back
 stuck and blocks sending).
 """
@@ -288,15 +294,31 @@ def test_two_files_still_uploading_when_the_model_list_is_in_both_stay_attached(
     assert all(name in listing for name in names), listing
 
 
+# Notes whether the box ever leaves the screen; Firefox takes the cursor out of a box that does.
+WATCH_BOX = """box => {
+    window.boxLeftScreen = false;
+    new MutationObserver(() => {
+        if (!box.isConnected || !box.checkVisibility()) window.boxLeftScreen = true;
+    }).observe(document.body, { subtree: true, childList: true, attributes: true });
+}"""
+
+
 def test_text_typed_before_the_model_list_is_in_stays(page_for, make_user, upstream):
     page = page_for(make_user())
     held = new_chat_waiting_for_models(page)
     chat_input(page).click()
-    page.keyboard.type("How many puffins nest here?")
+    page.keyboard.type("How many puffins")
+    chat_input(page).evaluate(WATCH_BOX)
 
     let_models_through(page, held)
+    page.keyboard.type(" nest here?")
 
     expect(chat_input(page)).to_have_text("How many puffins nest here?")
+    expect(chat_input(page)).to_be_focused()
+    assert not page.evaluate("window.boxLeftScreen"), (
+        "the message box left the screen as the model list arrived, "
+        "so Firefox drops what is typed next (#35647)"
+    )
 
 
 def saved_draft(page: Page, text: str) -> None:
