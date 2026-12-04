@@ -39,6 +39,13 @@ stopped the toast of a reply finished in another chat and of a channel message
 
 Discriminates: passes on the fix branch fix/android-notification-toast (e2a33755f); on dev
 4a5172623 the reply's toast never shows, and with the reply left out the channel message's neither.
+
+The desktop app since 0.1.0 turns down the page's question whether its window has focus, and the
+page took that refusal for a window in the background, so every finished reply showed a toast, the
+one read in view too (open-webui/open-webui#35622).
+
+Discriminates: passes on the fix branch fix/desktop-toast-visible-chat (5a0d2c072); on dev
+f1bcf9369 the reply read in view shows a toast.
 """
 
 from __future__ import annotations
@@ -65,7 +72,7 @@ from utils.chat_surface import (
     SIDE_CHAT,
     TEMPORARY_SIDE,
 )
-from utils.chat_ui import chat_input, conversation, expect_reply, send
+from utils.chat_ui import chat_input, conversation, expect_reply, send, stop_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -205,6 +212,51 @@ def test_a_reply_that_finishes_while_the_window_is_in_the_background_shows_a_not
     assert [notification["body"] for notification in shown] == [ANSWER], (
         f"the {chat.place} notified {shown}"
     )
+    expect(page.get_by_role("status").filter(has_text=ANSWER).last).to_be_visible()
+
+
+# the desktop app since 0.1.0 answers the startup requests with nothing and turns down the rest,
+# the question whether its window has focus among them
+DESKTOP_APP = """
+window.electronAPI = {
+    onEvent: () => {},
+    send: async (request) =>
+        ['app:info', 'getAppInfo', 'app:data'].includes(request?.type)
+            ? null
+            : { error: 'Desktop request rejected' }
+};
+"""
+
+
+def test_the_desktop_app_shows_no_toast_for_a_reply_read_in_view(page_for, make_user, upstream):
+    """Red: in the desktop app every finished reply shows a toast, also the one read in view
+    (open-webui/open-webui#35622); passes on the fix branch fix/desktop-toast-visible-chat and
+    fails on dev f1bcf9369.
+    """
+    page = recording_page(page_for, make_user(), allow=False)
+    page.add_init_script(DESKTOP_APP)
+    load(page, "/")
+
+    in_view = f"When does the ferry leave? ({uuid.uuid4().hex[:6]})"
+    upstream.queue(reply.text("At nine.", match=reply.answering(in_view)))
+    send(page, in_view)
+    expect_reply(page, "At nine.")
+    expect(stop_button(page)).to_be_hidden(timeout=REPLY_TIMEOUT_MS)
+    # the toast shows as the reply ends, so a second is ample for one to appear
+    page.wait_for_timeout(1000)
+    in_view_toast = page.get_by_role("status").filter(has_text="At nine.")
+    expect(in_view_toast, "a reply read in view showed a toast (#35622)").to_have_count(0)
+
+    left_the_chat = threading.Event()
+    away = f"When does the tide turn? ({uuid.uuid4().hex[:6]})"
+    upstream.queue(reply.text(ANSWER, hold=left_the_chat, match=reply.answering(away)))
+    page.get_by_role("link", name="New Chat").click()
+    expect(conversation(page)).to_have_count(0)
+    send(page, away)
+    expect(conversation(page)).to_contain_text(away)
+    page.get_by_role("link", name="New Chat").click()
+    expect(conversation(page)).to_have_count(0)
+    left_the_chat.set()
     expect(page.get_by_role("status").filter(has_text=ANSWER).last).to_be_visible()
 
 
