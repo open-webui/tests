@@ -31,9 +31,10 @@ f1bcf9369 build (what is typed as the list arrives is lost) and passes with the 
 compiled into that build. The typed-text test and the set-up test fail with the #35647 fix alone
 (the space, and what was typed during set-up, are gone) and pass with the #35670 fix compiled in
 as well, in Chromium and Firefox; the empty-box case also fails on a first #35670 fix that kept
-only what was typed before the list arrived. The others pass on dev; the failed-upload
-test fails on a build that puts back every early file, failed ones included (the file comes back
-stuck and blocks sending).
+only what was typed before the list arrived. The draft test, a new chat's draft shown again when
+the new chat is opened from a saved chat on a desktop and a phone, passes on dev and with the fix.
+The others pass on dev; the failed-upload test fails on a build that puts back every early file,
+failed ones included (the file comes back stuck and blocks sending).
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from harness.python_tools import EVERYONE_READS, python_tool
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
 from utils.cached_chat import attach, turn_on_tool
+from utils.chat_surface import open_sidebar
 from utils.chat_ui import (
     chat_input,
     close_menu,
@@ -62,6 +64,7 @@ from utils.chat_ui import (
     send,
     turn_on_integration,
 )
+from utils.phone import PHONE, send_by_tapping
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -517,3 +520,28 @@ def test_a_file_attached_before_the_model_list_is_in_joins_a_saved_draft(
     expect(chat_input(page)).to_have_text("Notes from the cliff")
     expect(form.get_by_text(name)).to_have_count(1)
     assert name in attached_files(ask(page, upstream))
+
+
+@pytest.mark.parametrize("screen", [{}, PHONE], ids=["desktop", "phone"])
+def test_a_new_chats_draft_shows_when_it_is_opened_from_a_saved_chat(
+    page_for, make_user, upstream, screen
+):
+    page = page_for(make_user(), **screen)
+    question = f"Where do puffins nest? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("On cliffs.", match=reply.answering(question)))
+    (send_by_tapping if screen else send)(page, question)
+    expect_reply(page, "On cliffs.")
+    page.wait_for_url(re.compile(r"/c/"))
+    saved_chat = page.url.split("/c/")[1]
+
+    open_sidebar(page).get_by_role("link", name="New Chat").first.click()
+    expect(chat_input(page)).to_have_text("")
+    chat_input(page).click()
+    page.keyboard.type("Notes from the cliff")
+    saved_draft(page, "Notes from the cliff")
+
+    open_sidebar(page).locator(f'a[href="/c/{saved_chat}"]').first.click()
+    expect(page.get_by_text("On cliffs.").first).to_be_visible()
+    open_sidebar(page).get_by_role("link", name="New Chat").first.click()
+
+    expect(chat_input(page)).to_have_text("Notes from the cliff")
