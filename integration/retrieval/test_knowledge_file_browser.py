@@ -19,10 +19,9 @@ that lets everyone through fails the reader test.
 
 Regression open-webui/open-webui#35636: on SQLite, deleting a folder left its subfolders behind
 as rows no listing shows, so a later upload of a folder with one of their names put its files into
-the hidden folder, where browsing never reached them, and deleting a whole base left its folders
-and file links behind. Discriminates: fails on dev f1bcf9369 on SQLite (the deleted folders'
-subfolders and the deleted base's folders and file links are still stored, and the uploaded file
-sits in no folder the browser shows) and passes there on Postgres, whose foreign keys cascade.
+the hidden folder, where browsing never reached them. Discriminates: fails on dev f1bcf9369 on
+SQLite (the deleted folders' subfolders are still stored, and the uploaded file sits in no folder
+the browser shows) and passes there on Postgres, whose foreign keys cascade.
 """
 
 from __future__ import annotations
