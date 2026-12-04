@@ -20,6 +20,12 @@ The failed-reply test pins open-webui/open-webui#34434: compacting a chat whose 
 failed stored the summary on that empty reply, which the next turn does not send, so the next
 turn resent the whole chat. It fails on dev fcff23152 (the next turn carries every earlier
 message and no summary) and passes with fix f1f7bec4b.
+
+The replaced-usage test pins stale context usage after compacting on demand: the summary goes
+on the last reply, whose reported usage still counted the whole chat, so the context usage kept
+the size from before the compaction and, once later replies reported no usage, a turn compacted
+the short chat again. It fails on dev f1bcf9369 (120,500 tokens after the compaction and a
+second summary request) and passes with the fix that leaves that reply's usage out of the count.
 """
 
 from __future__ import annotations
@@ -61,10 +67,7 @@ def turns(count: int) -> list[dict]:
     return [{**message, "id": str(uuid.uuid4())} for message in messages]
 
 
-@pytest.fixture
-def compaction_on(admin, preserve):
-    """Compaction switched on with a threshold no turn in these tests reaches by itself."""
-    preserve(CHAT_CONFIG)
+def switch_compaction_on(admin, threshold: int) -> None:
     with admin.client() as client:
         current = client.get(CHAT_CONFIG[0]).json()
         updated = client.post(
@@ -72,11 +75,18 @@ def compaction_on(admin, preserve):
             json={
                 **current,
                 "ENABLE_CONTEXT_COMPACTION": True,
-                "CONTEXT_COMPACTION_TOKEN_THRESHOLD": 1_000_000,
-                "CONTEXT_COMPACTION_TOKEN_CAP": 1_000_000,
+                "CONTEXT_COMPACTION_TOKEN_THRESHOLD": threshold,
+                "CONTEXT_COMPACTION_TOKEN_CAP": threshold,
             },
         )
     assert updated.status_code == 200, updated.text
+
+
+@pytest.fixture
+def compaction_on(admin, preserve):
+    """Compaction switched on with a threshold no turn in these tests reaches by itself."""
+    preserve(CHAT_CONFIG)
+    switch_compaction_on(admin, 1_000_000)
 
 
 def compact(client: httpx.Client, chat_id: str, **form) -> dict:
@@ -155,6 +165,46 @@ def test_compacting_after_a_failed_reply_shrinks_the_next_turn(make_user, upstre
         f"the next turn has no summary: {sent[0]}"
     )
     assert [message["content"] for message in sent[1:]] == ["question 3", "question 4"]
+
+
+@pytest.mark.regression
+def test_compacting_drops_the_usage_of_the_history_it_replaced(
+    make_user, admin, upstream, compaction_on
+):
+    """The summary went on a reply whose usage still counted the whole chat, so the context
+    usage kept the size from before the compaction and, with replies that report no usage,
+    a later turn compacted the short chat again."""
+    switch_compaction_on(admin, 100_000)
+    history = turns(3)
+    history[-1]["usage"] = {"prompt_tokens": 120_000, "completion_tokens": 500}
+    upstream.queue(
+        reply.text(SUMMARY, match=is_summary_request),
+        reply.text("answer 4", match=reply.answering("question 4")),
+        reply.text("answer 5", match=reply.answering("question 5")),
+    )
+    with make_user().client() as client:
+        chat_id, last_id = seed_chat(client, history)
+        before = client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]
+        result = compact(client, chat_id)
+        after = client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]
+        turn, _ = ask(client, "question 4", chat_id=chat_id, parent_id=last_id)
+        ask(client, "question 5", chat_id=chat_id, parent_id=turn.assistant_message_id)
+
+    assert before["tokens"] == 120_500, f"control: the reported usage was not counted: {before}"
+    assert result["compacted"] is True
+    assert result["context_usage"]["tokens"] < 100, (
+        f"the compact answer still counts the replaced history: {result['context_usage']}"
+    )
+    assert after["tokens"] < 100, f"the reopened chat still counts the replaced history: {after}"
+    assert len(summary_prompts(upstream)) == 1, "a later turn compacted the short chat again"
+    sent = conversation([body for body in upstream.chat_requests() if body.get("stream")][-1])
+    assert f"[CONVERSATION SUMMARY]\n{SUMMARY}" in sent[0]["content"]
+    assert [message["content"] for message in sent[1:]] == [
+        "answer 3",
+        "question 4",
+        "answer 4",
+        "question 5",
+    ]
 
 
 def test_a_second_compaction_builds_on_the_previous_summary(make_user, upstream, compaction_on):
