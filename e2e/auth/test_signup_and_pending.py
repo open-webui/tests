@@ -1,15 +1,16 @@
 """Journey: a visitor signs up on the auth page, and an admin lets a pending account in.
 
 With sign-up on and the default role `user`, the sign-up form lands the visitor in the chat; with
-the default role `admin` the newcomer's user menu offers the Admin Panel. An email already
-registered (in any letter case) or one the server cannot read as an address is refused on the form
-with the server's own message, and no account appears. With the default role `pending` the form
-lands on the activation screen, which shows the admin's own title and text when they set one, and
-once the admin changes the role in Admin > Users the account gets in with Check Again. A pending
-visitor can also sign out from that screen: signing in again before the admin acts shows the
-screen again, and after it the same credentials go straight to the chat. With sign-up switched
-off the auth page offers no sign-up form and the API refuses one. An address with letters beyond
-ASCII before the @ signs up like any other (open-webui/open-webui#33681).
+the default role `admin` the newcomer's user menu offers User Management, which opens Users in
+Settings. An email already registered (in any letter case) or one the server cannot read as an
+address is refused on the form with the server's own message, and no account appears. With the
+default role `pending` the form lands on the activation screen, which shows the admin's own title
+and text when they set one, and once the admin changes the role in Settings > Users the account
+gets in with Check Again. A pending visitor can also sign out from that screen: signing in again
+before the admin acts shows the screen again, and after it the same credentials go straight to the
+chat. With sign-up switched off the auth page offers no sign-up form and the API refuses one. An
+address with letters beyond ASCII before the @ signs up like any other
+(open-webui/open-webui#33681).
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, showing the auth page's sign-up switch
 whatever the sign-up setting turns the sign-up-off test red, the pending overlay ignoring the
@@ -20,7 +21,8 @@ duplicate and format tests red, and one whose pending screen's Sign Out does not
 signed-out pending test red; a backend copy whose admin settings refuse the default role `admin`
 turns the admin role test red (the newcomer gets the activation screen). On dev f659c0d12, a
 frontend copy with 3bc0ca1cb (#33693) undone, where the browser's own email check blocks such an
-address, turns the default role test red (the form never submits).
+address, turns the default role test red (the form never submits). Passes on dev 22fbeabe5, where
+Users moved into the Settings dialog (dev ca16f2c57).
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ from playwright.sync_api import Page, expect
 
 from harness.actors import Actor
 from harness.plain_http import loopback_url
+from utils.admin_areas import USERS, user_row, users
 from utils.chat_ui import chat_input
+from utils.user_menu import user_management_item, user_menu_trigger
 from utils.user_roles import expect_role, role_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -139,10 +143,10 @@ def test_a_pending_visitor_gets_in_once_an_admin_activates_the_account(
     _sign_up(page, name, email)
     expect(page.get_by_text("Account Activation Pending")).to_be_visible(timeout=PAGE_TIMEOUT_MS)
 
-    admin_page = page_for(make_user(role="admin"), path="/admin/users")
-    users = admin_page.get_by_role("main")
-    users.get_by_role("textbox", name="Search").fill(email)
-    row = users.get_by_role("row").filter(has_text=email)
+    admin_page = page_for(make_user(role="admin"), path=USERS)
+    user_list = users(admin_page)
+    user_list.get_by_role("textbox", name="Search").fill(email)
+    row = user_row(user_list, email)
     expect_role(row, "pending")
     role_button(row).click()
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
@@ -202,7 +206,7 @@ def test_an_email_the_server_cannot_read_is_refused_with_the_format_message(
     assert _accounts_with(admin, undotted) == []
 
 
-def test_with_the_admin_default_role_a_newcomer_is_offered_the_admin_panel(page, signup_settings):
+def test_with_the_admin_default_role_a_newcomer_is_offered_user_management(page, signup_settings):
     signup_settings(ENABLE_SIGNUP=True, DEFAULT_USER_ROLE="admin")
     name, email = _new_visitor()
 
@@ -216,9 +220,9 @@ def test_with_the_admin_default_role_a_newcomer_is_offered_the_admin_panel(page,
     )
     page.reload()
 
-    page.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
-    page.get_by_role("menuitem", name="Admin Panel").click()
-    expect(page.get_by_role("main").get_by_role("button", name="Add User")).to_be_visible()
+    user_menu_trigger(page).click()
+    user_management_item(page).click()
+    users(page)
     expect(page.get_by_text("Account Activation Pending")).to_be_hidden()
 
 
