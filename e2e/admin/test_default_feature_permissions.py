@@ -1,6 +1,6 @@
 """Journey: the feature permissions an admin switches off in the defaults leave a user's app.
 
-Admin Panel > Users > Groups > Default permissions holds, under Features, a switch for Notes,
+Settings > Groups > Default permissions holds, under Features, a switch for Notes,
 Calendar, Channels, Folders and Memories. With the feature on for the instance and the switch on,
 a user finds it (Notes and Calendar in the user menu, Channels and Folders in the sidebar,
 Memories as the Personalization tab of Settings); switched off in the dialog and saved, it is gone
@@ -25,6 +25,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.tool_calls import offered_tools
+from utils.admin_areas import open_default_permissions
 from utils.chat_ui import chat_input, close_menu
 from utils.user_menu import settings_item
 
@@ -52,9 +53,7 @@ def features_on(admin, preserve):
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog and save once."""
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
