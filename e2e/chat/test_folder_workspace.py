@@ -25,6 +25,10 @@ and no longer reaches the folder's chats, and a reading member sees the list wit
 Remove buttons. Chats, which the 0.13.4 changelog also names, cannot be folder knowledge: the docs
 list only knowledge bases, notes and files, and the folder refuses any other entry.
 
+Since dev ccc46ec0c the section switch is a row of tabs and the page opens on Overview, so each
+test opens the Chats, Automations or Knowledge tab the way a person does, and the chat search is a
+box on the Chats tab.
+
 0.13.4 coverage of the board, the badge, tag colours and folder automations: on a board with
 statuses as columns and tags as rows each card sits in its status column and in its tag's lane (an
 untagged one under Untagged), a card dragged to another column takes that status and keeps its
@@ -96,7 +100,7 @@ from utils.automations_page import (
 )
 from utils.chat_surface import open_sidebar, start_on_folder_page
 from utils.chat_ui import expect_reply
-from utils.folder_page import folder_chat, folder_page
+from utils.folder_page import folder_chat, folder_page, show_folder_section
 from utils.menus import late_menu_entry
 from utils.sidebar_folders import folder_row
 from utils.tag_picker import open_tag_picker, tag_entry
@@ -167,6 +171,13 @@ def _saved_statuses(owner: Actor, folder_id: str) -> list[dict]:
     return [entry for entry in entries if entry.get("id") != "none"]
 
 
+def _chats_tab(page_for, account: Actor, folder_id: str) -> Page:
+    """The folder's page on its Chats tab, which lists the chats; the page opens on Overview."""
+    page = page_for(account, path=f"/folders/{folder_id}")
+    show_folder_section(page, "Chats")
+    return page
+
+
 def _status_button(page: Page, title: str) -> Locator:
     return page.get_by_role("button", name=re.compile(f"^Status for {re.escape(title)}: "))
 
@@ -181,7 +192,7 @@ def test_a_status_added_in_the_dialog_is_picked_for_a_chat_and_kept(page_for, ma
     owner = make_user()
     folder_id = _folder(owner, [])
     chat_id = _chat(owner, folder_id, "Hull survey")
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
 
     _status_button(page, "Hull survey").click()
     late_menu_entry(page, "Edit statuses…").click()
@@ -210,7 +221,7 @@ def test_a_card_dragged_to_another_column_on_the_board_takes_its_status(page_for
     folder_id = _folder(owner, [TODO, DONE])
     chat_id = _chat(owner, folder_id, "Pier repair")
     _file(owner, folder_id, chat_id, TODO["id"])
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Pier repair")).to_be_visible()
 
     page.get_by_role("button", name="Display options").click()
@@ -241,7 +252,7 @@ def test_a_tag_added_on_a_row_is_stored_and_filters_the_list(page_for, make_user
     folder_id = _folder(owner)
     chat_id = _chat(owner, folder_id, "Anchor log")
     _chat(owner, folder_id, "Buoy log")
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Buoy log")).to_be_visible()
 
     page.get_by_role("button", name="Edit tags for Anchor log").click()
@@ -271,11 +282,10 @@ def test_the_folder_search_narrows_the_list_to_matching_chats(page_for, make_use
     folder_id = _folder(owner)
     _chat(owner, folder_id, "Keeper rota", text=f"who minds the {word} tonight?")
     _chat(owner, folder_id, "Supply run")
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Supply run")).to_be_visible()
 
-    folder_page(page).get_by_role("button", name="Search", exact=True).click()
-    search = page.get_by_label("Search this folder")
+    search = folder_page(page).get_by_role("textbox", name="Search Chats", exact=True)
     search.fill(word)
     search.press("Enter")
 
@@ -301,9 +311,9 @@ def test_a_reading_member_gets_no_status_menu_or_tag_control_on_the_owners_chat(
         )
     assert shared.status_code == 200, shared.text
 
-    owners_page = page_for(owner, path=f"/folders/{folder_id}")
+    owners_page = _chats_tab(page_for, owner, folder_id)
     expect(_status_button(owners_page, "Harbour dues")).to_be_visible()
-    members_page = page_for(member, path=f"/folders/{folder_id}")
+    members_page = _chats_tab(page_for, member, folder_id)
     expect(folder_chat(members_page, "Harbour dues")).to_be_visible()
 
     expect(_status_button(members_page, "Harbour dues")).to_have_count(0)
@@ -314,7 +324,7 @@ def test_a_new_folders_statuses_dialog_suggests_the_ready_made_statuses(page_for
     owner = make_user()
     folder_id = _folder(owner)
     chat_id = _chat(owner, folder_id, "Net mending")
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
 
     _status_button(page, "Net mending").click()
     expect(page.get_by_role("menuitemradio", name="No status")).to_be_visible()
@@ -387,8 +397,7 @@ def _automation(owner: Actor, folder_id: str, name: str) -> Iterator[dict]:
 
 
 def _show_automations(page: Page) -> Locator:
-    folder_page(page).get_by_role("button", name="Switch section").click()
-    page.get_by_role("menuitemradio", name=re.compile("^Automations")).click()
+    show_folder_section(page, "Automations")
     return folder_page(page).get_by_role("list", name="Automations")
 
 
@@ -444,7 +453,7 @@ def test_a_chat_made_by_an_automation_is_marked_in_the_folders_list(
             started = client.post(f"/api/v1/automations/{automation['id']}/run")
             assert started.status_code == 200, started.text
         _wait_for_run(owner, automation["id"])
-        page = page_for(owner, path=f"/folders/{folder_id}")
+        page = _chats_tab(page_for, owner, folder_id)
 
         expect(folder_chat(page, "Hand written")).to_be_visible()
         expect(folder_chat(page, name)).to_be_visible()
@@ -522,9 +531,8 @@ def _stored_knowledge(owner: Actor, folder_id: str) -> dict[tuple[str, str], str
 
 
 def _show_knowledge(page: Page) -> Locator:
-    """Switch the folder page to its Knowledge section; returns the section."""
-    folder_page(page).get_by_role("button", name="Switch section").click()
-    page.get_by_role("menuitemradio", name=re.compile("^Knowledge")).click()
+    """Switch the folder page to its Knowledge tab; returns the section."""
+    show_folder_section(page, "Knowledge")
     return folder_page(page).get_by_role("region", name="Knowledge")
 
 
@@ -560,9 +568,8 @@ def _knowledge_sent(upstream, question: str) -> str:
 
 
 def _ask_in_folder(page: Page, upstream, question: str) -> None:
-    """Back on the Chats section, where the folder page has its message box, start a chat."""
-    folder_page(page).get_by_role("button", name="Switch section").click()
-    page.get_by_role("menuitemradio", name=re.compile("^Chats")).click()
+    """Back on the Chats tab, where the folder page has its message box, start a chat."""
+    show_folder_section(page, "Chats")
     upstream.queue(reply.text("Noted.", match=reply.answering(question)))
     chat = start_on_folder_page(page, question)
     expect_reply(chat, "Noted.")
@@ -582,7 +589,7 @@ def test_knowledge_added_on_the_folder_page_is_listed_kept_and_reaches_a_new_cha
         section = _show_knowledge(page)
         expect(section.get_by_text("No knowledge yet")).to_be_visible()
         section.get_by_role("button", name="Add knowledge").click()
-        page.get_by_placeholder("Search knowledge").fill(tag)
+        page.get_by_role("menu").get_by_placeholder("Search knowledge").fill(tag)
         page.get_by_role("menuitem", name=base_name).click()
         expect(_knowledge_row(section, base_name)).to_be_visible()
         _settled(section)
@@ -783,7 +790,7 @@ def test_a_board_with_tag_rows_files_each_card_by_status_and_tag(page_for, make_
         _file(owner, folder_id, chat_id, status["id"])
     _tag(owner, rope, rigging)
     _tag(owner, sail, canvas)
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Varnish the oar")).to_be_visible()
 
     board = _show_board(page)
@@ -829,7 +836,7 @@ def test_one_drag_on_a_priority_by_status_board_sets_both(page_for, make_user):
     _file(owner, folder_id, chat_id, TODO["id"])
     # the board shows a status's row only while some chat holds it
     _file(owner, folder_id, _chat(owner, folder_id, "Bail the bilge"), DONE["id"])
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Caulk the deck")).to_be_visible()
 
     board = _show_board(page)
@@ -901,7 +908,7 @@ def test_a_chat_waiting_for_approval_shows_on_the_sidebar_badge_and_in_its_board
         assert client.post("/api/v1/chats/read").status_code == 200
         fresh = _chat(owner, folder_id, "Fresh catch")
         assert client.post(f"/api/v1/chats/{fresh}/unread").status_code == 200
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
 
     sidebar = open_sidebar(page)
     section = sidebar.get_by_role("button", name="Folders", exact=True)
@@ -948,7 +955,7 @@ def test_the_sidebars_chat_menu_archives_from_a_row_and_archives_and_renames_fro
     row_chat = _chat(owner, folder_id, "Old ferry timetable")
     card_chat = _chat(owner, folder_id, "Old harbour map")
     renamed_chat = _chat(owner, folder_id, "Current charts")
-    page = page_for(owner, path=f"/folders/{folder_id}")
+    page = _chats_tab(page_for, owner, folder_id)
     expect(folder_chat(page, "Current charts")).to_be_visible()
 
     row = (
@@ -1056,6 +1063,7 @@ def test_a_tag_made_and_coloured_in_the_chat_menu_shows_its_colour_on_the_folder
     with owner.client() as client:
         folder_name = client.get(f"/api/v1/folders/{folder_id}").json()["name"]
     folder.get_by_role("tab", name=folder_name, exact=True).click()
+    show_folder_section(folder, "Chats")
     for title in ("Trim the boat", "Load the hold"):
         pill = folder.get_by_role("button", name=f"Edit tags for {title}").get_by_title(tag)
         expect(pill).to_be_visible()
