@@ -17,8 +17,9 @@ The model's task tools find, create and change tasks with the same rights as the
 offered only with Tasks on.
 
 Known bug (dev 22fbeabe5, from 7de92922f): removing someone from the group that gave them write
-access leaves them assigned (`test_an_assignee_who_loses_access_is_no_longer_assigned[removal from
-the group]`, issue #35707).
+access, or deleting that group, leaves them assigned
+(`test_an_assignee_who_loses_access_is_no_longer_assigned[removal from the group]` and `[the group
+deleted]`, issue #35707).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 one backend copy: task access always granted turned the access, comments, move and model tool tests
@@ -587,13 +588,15 @@ def test_tasks_are_assigned_to_people_who_can_edit_the_folder(crew):
     [
         "the share taken back",
         "removal from the group",
+        "the group deleted",
         "deleting the account",
         "moving the folder out of the shared one",
     ],
 )
 def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_user, lost_by):
-    """Known bug, see issue #35707: removal from the group that gave write access leaves the
-    person assigned (dev 7de92922f clears assignees only on share and folder moves)."""
+    """Known bug, see issue #35707: removal from the group that gave write access, or deleting
+    that group, leaves the person assigned (dev 7de92922f clears assignees only on share and folder
+    moves)."""
     owner, reader, _, _ = crew
     assignee = make_user()
     shared_folder = _folder(owner)
@@ -621,6 +624,8 @@ def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_us
                     json={"user_ids": [assignee.id]},
                 )
             )
+        elif lost_by == "the group deleted":
+            _ok(client.delete(f"/api/v1/groups/id/{group_id}/delete"))
         elif lost_by == "deleting the account":
             _ok(client.delete(f"/api/v1/users/{assignee.id}"))
         else:
