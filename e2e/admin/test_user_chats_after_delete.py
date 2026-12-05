@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from harness.actors import Actor
+from utils.admin_areas import USERS, choose_user_action, user_row, users
 from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -29,12 +30,9 @@ def _seed_chats(owner: Actor, titles: list[str]) -> None:
 
 
 def _open_user_chats(page: Page, owner: Actor):
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
-    users.get_by_role("textbox", name="Search").fill(owner.email)
-    users.get_by_role("row").filter(has_text=owner.email).get_by_role(
-        "button", name="Chats"
-    ).click()
+    user_list = users(page)
+    user_list.get_by_role("textbox", name="Search").fill(owner.email)
+    choose_user_action(user_row(user_list, owner.email), "Chats")
     chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
     # the list has asked for its next page and found the end
     expect(chats.get_by_text("Loading...")).to_have_count(0)
@@ -51,7 +49,7 @@ def _delete_from_list(page: Page, chats, title: str) -> None:
 def test_the_remaining_chats_stay_listed_after_a_delete(page_for, make_user):
     owner = make_user()
     _seed_chats(owner, ["Kept chat alpha", "Deleted chat beta"])
-    page = page_for(make_user(role="admin"))
+    page = page_for(make_user(role="admin"), path=USERS)
     chats = _open_user_chats(page, owner)
     expect(chats.get_by_role("link", name="Kept chat alpha")).to_be_visible()
 
