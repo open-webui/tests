@@ -26,7 +26,7 @@ are read as written, and .epub, .odt, .doc, legacy .ppt and Outlook .msg uploads
 reason naming the `unstructured` package they need; `harness/outlook_message.py` builds the message.
 
 A legacy binary .ppt failed with python-pptx's "Package not found at" and the server's own path to
-the upload in place of that reason (issue pending): python-pptx only reads the zipped format.
+the upload in place of that reason (issue #35709): python-pptx only reads the zipped format.
 
 A PDF is read page by page, each page keeping its label from the page label tree and the
 document's title, author and creation date from its info dictionary, or as one document split
@@ -534,7 +534,7 @@ def _outlook_message() -> bytes:
         pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
         # the name decides, so a Word file saved under a legacy name is refused as well
         pytest.param("notes.doc", _docx, "application/msword", id="doc"),
-        # python-pptx reads only the zipped format (issue pending)
+        # python-pptx reads only the zipped format (issue #35709)
         pytest.param("slides.ppt", _ppt, "application/vnd.ms-powerpoint", id="ppt"),
         pytest.param("budget.msg", _outlook_message, "application/vnd.ms-outlook", id="msg"),
     ],
