@@ -16,7 +16,11 @@ tool and filter were saved with plain def methods. Since dev 6a9c33768 Open WebU
 as async def when it loads or saves them, so after the upgrade the tool still runs in a chat and
 keeps its readers, the filter stays on and global through a chat with its valves, and both save
 as they are. With the load-time rewrite removed in a copy of 6a9c33768, both tests fail (each is
-switched off on first load). The Postgres
+switched off on first load). The preset's switch for the
+model's own checklist is unticked under its old name `tasks` before the boot, as every one of
+these releases saved it; since dev 0d8eac0eb the checklist is called to-dos and `tasks`
+switches the folder Tasks tools, so the upgrade has to carry the unticked switch over to
+`todos`. The Postgres
 data sets restore a `pg_dump` into an embedded server first. `scripts/seed_upgrade_data.py`
 regenerates the data sets; the browser twin, `e2e/migrations/test_upgrade_from_release.py`,
 opens the same data in the app.
@@ -29,22 +33,26 @@ the settings test (default user role back to `pending`); with `b0018471bbbe` no 
 sets still pass. Every old group is top-level after the upgrade and can then be nested under a new
 group, whose grants its members inherit; with `b8e4f0a3c752` not adding the `parent_group_id`
 column in a copy of it, the two group tests error at setup on every set (the admin cannot sign
-in).
+in). With `b7e4c2a9d1f3` (tasks to todos) leaving model meta alone in a copy of it, the to-do
+test fails on every set (the switch still reads `tasks`, the preset is offered the to-do tools).
 """
 
 from __future__ import annotations
 
+import json
 from typing import Iterator
 
 import httpx
 import pytest
+import sqlalchemy
 
 from harness import upstream as reply
 from harness.access import grant
 from harness.chat import ask
 from harness.knowledge_bases import knowledge_base
+from harness.prepared_data import ReleaseData, run_sql
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
-from harness.upstream import conversation
+from harness.upstream import MOCK_MODEL_ID, conversation
 
 pytestmark = [
     pytest.mark.journey,
@@ -54,10 +62,34 @@ pytestmark = [
 ]
 
 
+TODO_TOOLS = {"create_todos", "update_todo"}
+
+
+def _untick_the_checklist(release: ReleaseData) -> None:
+    """Untick the preset's checklist switch under `tasks`, the name releases saved it as."""
+    model_id = release.manifest["model"]["id"]
+    engine = sqlalchemy.create_engine(release.database_url)
+    try:
+        with engine.connect() as connection:
+            meta = connection.execute(
+                sqlalchemy.text("SELECT meta FROM model WHERE id = :id"), {"id": model_id}
+            ).scalar_one()
+    finally:
+        engine.dispose()
+    meta = {**json.loads(meta or "{}"), "builtinTools": {"tasks": False}}
+    run_sql(
+        release.database_url,
+        "UPDATE model SET meta = :meta WHERE id = :id",
+        {"id": model_id, "meta": json.dumps(meta)},
+    )
+
+
 @pytest.fixture(scope="module", params=data_set_params())
 def upgraded(request, tmp_path_factory) -> Iterator[Upgraded]:
     name = request.param
-    with upgraded_release(name, tmp_path_factory.mktemp(name)) as release:
+    with upgraded_release(
+        name, tmp_path_factory.mktemp(name), prepare=_untick_the_checklist
+    ) as release:
         yield release
 
 
@@ -402,6 +434,29 @@ def test_the_model_preset_keeps_its_prompt_and_its_reader(upgraded):
     for who in ("alice", "carol"):
         opened = upgraded.get(who, "/api/v1/models/model", params={"id": model["id"]})
         assert _refused(opened), f"{who} can now open the preset shared with bob only"
+
+
+def _offered_tools(upgraded: Upgraded, model_id: str, question: str) -> set[str]:
+    upgraded.provider.queue(reply.text("Noted.", match=reply.answering(question)))
+    with upgraded.client("admin") as client:
+        ask(client, question, model=model_id)
+    request = next(
+        body for body in upgraded.provider.chat_requests() if reply.answering(question)(body)
+    )
+    return {tool["function"]["name"] for tool in request.get("tools") or []}
+
+
+def test_the_presets_unticked_checklist_still_withholds_the_todo_tools(upgraded):
+    model_id = upgraded.manifest["model"]["id"]
+    stored = upgraded.get("admin", "/api/v1/models/model", params={"id": model_id}).json()
+    switches = stored["meta"].get("builtinTools")
+    # a `tasks` left over would now switch off the folder Tasks tools instead
+    assert switches == {"todos": False}, f"the preset's built-in tool switches read {switches}"
+
+    on_the_base_model = _offered_tools(upgraded, MOCK_MODEL_ID, "a checklist for the move?")
+    on_the_preset = _offered_tools(upgraded, model_id, "a checklist for the handbook?")
+    assert TODO_TOOLS <= on_the_base_model, f"not offered by default: {sorted(on_the_base_model)}"
+    assert not TODO_TOOLS & on_the_preset, f"offered once unticked: {sorted(on_the_preset)}"
 
 
 def test_memories_are_kept_for_their_owner(upgraded):

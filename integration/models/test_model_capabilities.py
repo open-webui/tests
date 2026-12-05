@@ -63,7 +63,7 @@ CATEGORIES = {
         "view_knowledge_file",
         "display_file",
     },
-    "tasks": {"create_tasks", "update_task"},
+    "todos": {"create_todos", "update_todo"},
     "automations": {
         "create_automation",
         "update_automation",
