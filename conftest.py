@@ -21,7 +21,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 # Load environment variables
 load_dotenv()
 
-pytest_plugins = ["harness.fixtures"]
+pytest_plugins = ["harness.fixtures", "harness.sharding"]
 
 from harness import coverage_run, fresh_connections, plain_http, slow_machine  # noqa: E402
 
