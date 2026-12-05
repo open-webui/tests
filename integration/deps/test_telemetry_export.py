@@ -42,7 +42,8 @@ no trace to the server log fails the log trace test, `SystemMetricsInstrumentor`
 the host metrics test and headers left off the gRPC span exporter fail the gRPC test. With
 `psutil.Process.memory_info` patched to report a tenth of the memory the host metrics test fails.
 The route test fails on dev f3ef8b949, which labels the unmatched request with its raw path, and
-passes with the fix for #33576.
+passes with the fix for #33576. It fails again on dev 22fbeabe5, where FastAPI 0.163.2 drops the
+router prefix from the label (`/{user_id}`), and passes with the fix for #35724.
 """
 
 from __future__ import annotations
