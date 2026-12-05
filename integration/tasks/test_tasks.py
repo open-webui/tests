@@ -16,10 +16,11 @@ Twin of the browser journeys in e2e/tasks/test_tasks.py.
 The model's task tools find, create and change tasks with the same rights as the person, and are
 offered only with Tasks on.
 
-Known bug (dev 22fbeabe5, from 7de92922f): removing someone from the group that gave them write
-access, or deleting that group, leaves them assigned
-(`test_an_assignee_who_loses_access_is_no_longer_assigned[removal from the group]` and `[the group
-deleted]`, issue #35707).
+Known bug (dev 22fbeabe5, from 7de92922f): losing write access through a group leaves the person
+assigned, whether they are removed from the group, the group is deleted or moved under another
+parent, or a SCIM directory or an SSO sign-in drops them from it
+(`test_an_assignee_who_loses_access_is_no_longer_assigned` and
+`test_an_assignee_the_directory_drops_from_the_group_is_no_longer_assigned`, issue #35707).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 one backend copy: task access always granted turned the access, comments, move and model tool tests
@@ -37,8 +38,17 @@ import httpx
 import pytest
 
 from harness.access import grant, make_group
-from harness.actors import Actor
+from harness.actors import Actor, admin_of, create_user
 from harness.comments import comment, switch_comments, thread
+from harness.oidc_provider import (
+    group_named,
+    oauth_settings,
+    session_user,
+    shared_provider,
+    sign_in,
+    sso_env,
+)
+from harness.scim import PATCH_SCHEMA, SCIM_ENV, scim_client
 from harness.tool_calls import offered_tools, run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -589,30 +599,35 @@ def test_tasks_are_assigned_to_people_who_can_edit_the_folder(crew):
         "the share taken back",
         "removal from the group",
         "the group deleted",
+        "the group moved under another parent",
         "deleting the account",
         "moving the folder out of the shared one",
     ],
 )
 def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_user, lost_by):
-    """Known bug, see issue #35707: removal from the group that gave write access, or deleting
-    that group, leaves the person assigned (dev 7de92922f clears assignees only on share and folder
-    moves)."""
+    """Known bug, see issue #35707: losing write access through a group (removed from it, the
+    group deleted or moved under another parent) leaves the person assigned (dev 7de92922f clears
+    assignees only on share and folder moves)."""
     owner, reader, _, _ = crew
     assignee = make_user()
     shared_folder = _folder(owner)
     folder_id = _folder(owner, parent_id=shared_folder)
-    group_id = make_group(admin, [assignee])
+    # For the move, the folder is shared with a parent group the assignee's group inherits from.
+    parent_id = make_group(admin, []) if lost_by == "the group moved under another parent" else None
+    group_id = make_group(admin, [assignee], parent_id=parent_id)
+    shared_group_id = parent_id or group_id
     _share(
         owner,
         shared_folder,
         [
             grant("user", reader.id, "read"),
-            grant("group", group_id, "read"),
-            grant("group", group_id, "write"),
+            grant("group", shared_group_id, "read"),
+            grant("group", shared_group_id, "write"),
         ],
     )
     task = _task(owner, folder_id, f"Handed over {_tag()}", assignee_id=assignee.id)
     assert _read(owner, task["id"])["assignee"]["id"] == assignee.id
+    assert _get(assignee, task["id"]).status_code == 200, "the group member cannot open the task"
 
     with admin.client() as client:
         if lost_by == "the share taken back":
@@ -626,6 +641,18 @@ def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_us
             )
         elif lost_by == "the group deleted":
             _ok(client.delete(f"/api/v1/groups/id/{group_id}/delete"))
+        elif lost_by == "the group moved under another parent":
+            group = _ok(client.get(f"/api/v1/groups/id/{group_id}"))
+            _ok(
+                client.post(
+                    f"/api/v1/groups/id/{group_id}/update",
+                    json={
+                        "name": group["name"],
+                        "description": group["description"],
+                        "parent_group_id": make_group(admin, []),
+                    },
+                )
+            )
         elif lost_by == "deleting the account":
             _ok(client.delete(f"/api/v1/users/{assignee.id}"))
         else:
@@ -648,6 +675,124 @@ def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_us
     assert task["id"] in _listed_ids(owner, folder_id=folder_id, assignee_id="none"), (
         f"after {lost_by} the task is not among the unassigned ones"
     )
+
+
+@pytest.mark.parametrize("lost_by", ["removal from the group", "the group deleted"])
+def test_an_assignee_who_still_edits_through_another_group_stays_assigned(
+    admin, crew, make_user, lost_by
+):
+    owner, _, _, _ = crew
+    assignee = make_user()
+    folder_id = _folder(owner)
+    group_id = make_group(admin, [assignee])
+    other_group_id = make_group(admin, [assignee])
+    _share(
+        owner,
+        folder_id,
+        [
+            grant("group", group_id, "read"),
+            grant("group", group_id, "write"),
+            grant("group", other_group_id, "read"),
+            grant("group", other_group_id, "write"),
+        ],
+    )
+    task = _task(owner, folder_id, f"Handed over {_tag()}", assignee_id=assignee.id)
+
+    with admin.client() as client:
+        if lost_by == "removal from the group":
+            _ok(
+                client.post(
+                    f"/api/v1/groups/id/{group_id}/users/remove",
+                    json={"user_ids": [assignee.id]},
+                )
+            )
+        else:
+            _ok(client.delete(f"/api/v1/groups/id/{group_id}/delete"))
+
+    assert _get(assignee, task["id"]).status_code == 200, (
+        f"after {lost_by} the assignee lost a task they still edit through another group"
+    )
+    assert _read(owner, task["id"])["assignee_id"] == assignee.id, (
+        f"after {lost_by} the task was unassigned from someone who still edits it"
+    )
+
+
+@pytest.fixture
+def idp():
+    return shared_provider()
+
+
+@pytest.fixture
+def directory(instance_with, idp):
+    """An instance whose groups a directory manages, through SCIM and the SSO groups claim."""
+    managed = instance_with({**SCIM_ENV, **sso_env(idp)})
+    # SSO accounts start as users, so they can use what their groups give them.
+    _set_config(admin_of(managed), ENABLE_TASKS=True, ENABLE_FOLDERS=True, DEFAULT_USER_ROLE="user")
+    return managed
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("dropped_by", ["a SCIM removal", "an SSO sign-in without the group"])
+def test_an_assignee_the_directory_drops_from_the_group_is_no_longer_assigned(
+    directory, idp, dropped_by
+):
+    """Known bug, see issue #35707: the person stays assigned after the directory drops them."""
+    owner = create_user(directory)
+    make_group(admin_of(directory), [owner], FOLDER_SHARING)
+    with (
+        group_named(directory, f"editors-{_tag()}") as editors,
+        group_named(directory, f"elsewhere-{_tag()}") as elsewhere,
+        oauth_settings(directory, ENABLE_OAUTH_GROUP_MANAGEMENT=True),
+    ):
+        person = idp.sign_in_as(groups=[editors["name"]])
+        signed_in = sign_in(directory)
+        assert signed_in.token, f"the SSO sign-in failed: {signed_in.error}"
+        account = session_user(directory, signed_in.token)
+        assignee = Actor(
+            id=account["id"],
+            name=account["name"],
+            email=account["email"],
+            password="",
+            role=account["role"],
+            token=signed_in.token,
+            base_url=directory.base_url,
+        )
+        folder_id = _folder(owner)
+        _share(
+            owner,
+            folder_id,
+            [grant("group", editors["id"], "read"), grant("group", editors["id"], "write")],
+        )
+        task = _task(owner, folder_id, f"Handed over {_tag()}", assignee_id=assignee.id)
+        assert _get(assignee, task["id"]).status_code == 200, (
+            "the group member cannot open the task"
+        )
+
+        if dropped_by == "a SCIM removal":
+            with scim_client(directory) as scim:
+                removed = scim.patch(
+                    f"/Groups/{editors['id']}",
+                    json={
+                        "schemas": [PATCH_SCHEMA],
+                        "Operations": [
+                            {"op": "remove", "path": f'members[value eq "{assignee.id}"]'}
+                        ],
+                    },
+                )
+            assert removed.status_code == 200, f"the SCIM removal failed: {removed.text}"
+        else:
+            idp.sign_in_as(**{**person, "groups": [elsewhere["name"]]})
+            again = sign_in(directory)
+            assert again.token, f"the second SSO sign-in failed: {again.error}"
+
+        assert _get(assignee, task["id"]).status_code == 404, (
+            f"after {dropped_by} the task still opens"
+        )
+        stored = _read(owner, task["id"])
+        assert stored["assignee_id"] is None, (
+            f"after {dropped_by} the task is still assigned to someone who cannot edit it: "
+            f"{stored['assignee_id']}"
+        )
 
 
 def test_moving_a_task_to_another_folder_renumbers_it_and_keeps_only_a_valid_assignee(crew):
