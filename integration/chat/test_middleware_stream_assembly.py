@@ -16,6 +16,9 @@
   unawaited upsert, so the error vanished on reload.
 * #29053 / #29035 (`3749e7dc7`): a delta carrying reasoning text and `reasoning_details`, as
   OpenRouter sends, had its reasoning event dropped, so no reasoning streamed to the client.
+* #35684: with a Stream Delta Chunk Size above 1, the pieces of a batch not yet full were held
+  until the provider sent more, so a provider that paused (Ollama writing a tool call after its
+  reasoning) kept the last reasoning hidden for the whole pause.
 * #29052 / #29040 (`87bed3f0b`) only showed live in the page (its e2e twin); the stored thinking
   blocks after tool rounds are pinned here as nearby.
 
@@ -24,12 +27,16 @@ Twin of unit/chat/test_middleware_stream_assembly.py.
 Discriminates: passes on dev `bbfa876af`; each narrow test fails with its fix reverted (the outlet
 deepcopy, the late-reasoning placement, the contentless-details guard, the system prompt
 capture, the skill sort, the tool-call continuation's error report, the awaited upsert and the
-kept reasoning delta, one mutation each).
+kept reasoning delta, one mutation each). The #35684 test fails on dev 22fbeabe5 (the fourth piece
+reaches the tab only once the provider resumes) and passes with the fix that flushes a held batch
+when the provider goes quiet.
 """
 
 from __future__ import annotations
 
 import contextlib
+import threading
+import time
 import uuid
 
 import pytest
@@ -403,3 +410,49 @@ def test_every_tool_round_keeps_its_own_thinking_block(make_user, upstream):
     thoughts = [_text(item) for item in _items(message, "reasoning")]
     assert thoughts == ["step 0", "step 1", "step 2", "done"]
     assert _text(_items(message, "message")[-1]) == "42"
+
+
+# --- #35684: a batch the chat is still filling reaches the tab when the provider pauses ---
+
+PAUSED_PIECES = ["one ", "two ", "three ", "four ", "five."]
+
+
+def _streamed_text(socket, chat_id: str) -> list[str]:
+    return [
+        event["data"]["delta"]
+        for event in socket.events_of(chat_id)
+        if event.get("type") == "response:completion"
+        and event["data"].get("type") == "response.output_text.delta"
+    ]
+
+
+def test_a_batched_piece_reaches_the_tab_while_the_provider_pauses(make_user, upstream):
+    account = make_user()
+    prompt = "think, then pause"
+    resume = threading.Event()
+    # the provider goes quiet after "four ", as Ollama does while it writes a tool call
+    upstream.queue(
+        reply.text(PAUSED_PIECES, hold=resume, hold_after=5, match=reply.answering(prompt))
+    )
+    try:
+        with connected(account, in_order=True) as socket, account.client() as client:
+            turn = send_message(client, prompt, params={"stream_delta_chunk_size": 3})
+            deadline = time.monotonic() + 10
+            while "four " not in "".join(_streamed_text(socket, turn.chat_id)):
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+            shown_during_pause = "".join(_streamed_text(socket, turn.chat_id))
+            resume.set()
+            message = wait_for_reply(client, turn)
+            socket.wait_for(turn.chat_id, "chat:completion", done=True)
+            batches = _streamed_text(socket, turn.chat_id)
+    finally:
+        resume.set()
+
+    assert shown_during_pause == "one two three four ", (
+        "with Stream Delta Chunk Size 3 the piece after the first full batch was held back for "
+        f"as long as the provider paused; the tab had only {shown_during_pause!r} (#35684)"
+    )
+    assert batches == ["one two three ", "four ", "five."]
+    assert message["content"] == "".join(PAUSED_PIECES)
