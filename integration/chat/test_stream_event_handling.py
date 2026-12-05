@@ -18,6 +18,10 @@ Six 0.11.1 repairs on the path that turns a provider stream into the stored `out
 open-webui/open-webui#33615: a stream ending in `response.incomplete` (cut off at the token limit)
 was not taken as the end of the reply, so its usage never reached the stored reply or analytics.
 
+open-webui/open-webui#35677: vLLM opens a reasoning item with `content: null`, and copying that
+list raised, so every event of the reasoning body was dropped and the Thinking block stayed empty
+until the item finished. An item opened with `[]` or without `content` (LiteLLM) streamed.
+
 The Responses streams come from a listener registered as a Responses-API connection; the tool
 cases run on the scripted provider through the web client's chat path.
 
@@ -29,7 +33,9 @@ branch, the delta branch returning an unbound `new_output` (on dev d22c4449c the
 name cuts the stream with an error frame; a leading delta now opens its own item since de73bb830),
 `started_at` read unguarded, every tool result stamped completed, and the
 >= 400 follow-up branch removed (both follow-up error tests). The #33615 test fails on dev
-fe2219d6f (the reply's usage is stored as only `incomplete`) and passes with its fix.
+fe2219d6f (the reply's usage is stored as only `incomplete`) and passes with its fix. The #35677
+test fails on dev 22fbeabe5 and v0.13.5 for `content: null` (no reasoning reaches the socket
+before the answer) and passes there for `[]` and a left-out `content`.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ import json
 
 import pytest
 
+from harness import responses_provider as responses_api
 from harness import second_provider
 from harness import upstream as reply
 from harness.chat import ask, send_message, wait_for_reply
@@ -230,6 +237,65 @@ def test_a_stream_ending_in_reasoning_finishes_cleanly(admin, responses_connecti
     assert closed["status"] == "completed"
     assert closed["summary"][0]["text"] == "thinking it over"
     assert "duration" not in closed
+
+
+REASONING_ITEM = {"type": "reasoning", "id": "rs_1", "status": "in_progress", "summary": []}
+
+
+def _reasoning_body_then_answer(opened_item: dict) -> list[dict]:
+    """A reasoning body streamed in parts, then the answer, in the order vLLM sends them."""
+    position = {"item_id": "rs_1", "output_index": 0, "content_index": 0}
+    part = {"type": "reasoning_text", "text": ""}
+    finished_part = {**part, "text": "weighing the options"}
+    finished = {**REASONING_ITEM, "status": "completed", "content": [finished_part]}
+    return [
+        {"type": "response.output_item.added", "output_index": 0, "item": opened_item},
+        {"type": "response.content_part.added", **position, "part": part},
+        {"type": "response.reasoning_text.delta", **position, "delta": "weighing "},
+        {"type": "response.reasoning_text.delta", **position, "delta": "the options"},
+        {"type": "response.reasoning_text.done", **position, "text": "weighing the options"},
+        {"type": "response.content_part.done", **position, "part": finished_part},
+        {"type": "response.output_item.done", "output_index": 0, "item": finished},
+        *responses_api.message("42", index=1),
+        _completed(),
+    ]
+
+
+@pytest.mark.parametrize(
+    "opened_item",
+    [{**REASONING_ITEM, "content": None}, {**REASONING_ITEM, "content": []}, REASONING_ITEM],
+    ids=["content-null-as-vllm-sends", "content-empty", "content-left-out-as-litellm-sends"],
+)
+def test_reasoning_streams_live_however_its_item_opens(admin, responses_connection, opened_item):
+    responses_connection(_reasoning_body_then_answer(opened_item))
+
+    with admin.client() as client, connected(admin, in_order=True) as socket:
+        turn = send_message(client, "think aloud", model=RESPONSES_MODEL, session_id=socket.sid)
+        message = wait_for_reply(client, turn)
+        socket.wait_for(turn.chat_id, "chat:completion", done=True)
+        streamed = [
+            event["data"]
+            for event in socket.events_of(turn.chat_id)
+            if event.get("type") == "response:completion"
+        ]
+
+    kinds = [event.get("type") for event in streamed]
+    assert "response.output_text.delta" in kinds, f"the answer never streamed: {kinds}"
+    before_answer = streamed[: kinds.index("response.output_text.delta")]
+    thinking = "".join(
+        event["delta"]
+        for event in before_answer
+        if event.get("type") == "response.reasoning_text.delta"
+    )
+    assert thinking == "weighing the options", (
+        "the reasoning did not stream into the Thinking block before the answer, so it stayed "
+        f"empty while the model reasoned (#35677): {thinking!r}"
+    )
+    [thought] = [
+        item for item in without_hidden_calls(message["output"]) if item["type"] == "reasoning"
+    ]
+    assert thought["content"] == [{"type": "reasoning_text", "text": "weighing the options"}]
+    assert message["content"] == "42"
 
 
 def test_a_plain_responses_reply_is_stored(admin, responses_connection):
