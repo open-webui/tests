@@ -42,10 +42,10 @@ shows on both.
 When a message compacted the chat before its reply and that reply failed with a 429 or was
 stopped, the gauge kept the count of an earlier reply kept after the summary, which still counted
 the history the summary replaced: 101% where a few dozen tokens were left
-(open-webui/open-webui#35704). The fix keeps the compaction in the reply as a hidden marker.
-Discriminates: on dev 22fbeabe5 the failed and stopped cases fail (100% full and 101% used); with
-the server fixed and the page not, they still fail and the answered case shows the compaction a
-second time, on the reply; all pass with both fixed.
+(open-webui/open-webui#35704). Regenerating the refused reply showed the same old count.
+Discriminates: on dev 22fbeabe5 the failed and stopped cases fail (100% full and 101% used) before
+the Regenerate step, which the integration twin pins at the server; with the server fixed and the
+page not they still fail; all pass with both fixed. The answered case passes on all.
 """
 
 from __future__ import annotations
@@ -70,6 +70,7 @@ from utils.chat_ui import (
     conversation,
     expect_reply,
     last_reply,
+    regenerate_buttons,
     send,
     stop_button,
 )
@@ -411,8 +412,8 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_reply_after_a_compa
 ):
     """open-webui/open-webui#35704: when a message compacted the chat before its reply and that
     reply failed with a 429 or was stopped, the gauge kept the count of an earlier reply, which
-    still counted the history the summary replaced. A reply that answers shows its own count. The
-    compaction shows once, on the message that holds the summary."""
+    still counted the history the summary replaced, also after Regenerate. A reply that answers
+    shows its own count. The compaction shows once, on the message that holds the summary."""
     compaction(threshold=COUNTED_THRESHOLD)
     account = make_user()
     chat = chat_for(account)
@@ -455,3 +456,9 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_reply_after_a_compa
     expect_reply(chat, shown_reply[reply_after])
     assert_gauge(chat, expected, "after a reload")
     expect(conversation(chat).get_by_text("Context compacted")).to_have_count(1)
+    if reply_after == "refused":
+        upstream.queue(reply.text("Back again.", match=answering(questions[2])))
+        regenerate_buttons(chat).last.click()
+        chat.page.get_by_text("Try Again").click()
+        expect_reply(chat, "Back again.")
+        assert_gauge(chat, 0, "after Regenerate")

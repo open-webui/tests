@@ -52,7 +52,8 @@ turns.
 13. Reply after a compaction (open-webui/open-webui#35704): when a turn compacted the chat before
    its reply and that reply failed or reported no usage, the context usage fell back to the count
    of an earlier kept reply, which still counted the history the summary replaced. The chat read
-   102% where about 40% was left, and the next message compacted it again.
+   102% where about 40% was left, and the next message compacted it again. Regenerating the
+   refused reply, editing and resending its question, or a Continue that compacted did the same.
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -87,6 +88,8 @@ on as off, on SQLite and Postgres) and passes with the fix of open-webui/open-we
 The reply-after-a-compaction cases fail on dev 22fbeabe5 for a refused and an uncounted reply
 (101,507 tokens after the compaction and a second summary on the next short message) and pass with
 the fix of open-webui/open-webui#35704; a reply that answers with its own count passes on both.
+The try-again cases (Regenerate, edit and resend, Continue) fail on dev 22fbeabe5 (a second summary
+and about 101,500 tokens) and pass with the same fix.
 """
 
 from __future__ import annotations
@@ -103,7 +106,7 @@ import pytest
 
 from harness import backends
 from harness import upstream as reply
-from harness.chat import ChatTurn, ask, send_message
+from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, ask, send_message, wait_for_reply
 from harness.chat_history import seed_chat
 from harness.plugins import installed_function
 from harness.prepared_data import serving, snapshot_database
@@ -878,3 +881,107 @@ def test_the_reply_after_a_compaction_is_measured_without_the_replaced_history(
     assert len(summary_requests(upstream)) == 2, (
         "a message that really took the chat past the threshold was not compacted"
     )
+
+
+def try_again(client: httpx.Client, turn: ChatTurn, *, continuing: bool) -> ChatTurn:
+    """Regenerate the reply to `turn`, or continue it, as the web client sends them."""
+    stored = stored_messages(client, turn.chat_id)
+    question = stored[turn.user_message_id]
+    assistant_id = turn.assistant_message_id if continuing else str(uuid.uuid4())
+    payload = {
+        "model": MOCK_MODEL_ID,
+        "messages": [{"role": "user", "content": question["content"]}],
+        "stream": True,
+        "chat_id": turn.chat_id,
+        "parent_id": question["parentId"],
+        "id": assistant_id,
+        "user_message": {
+            **question,
+            "childrenIds": sorted({turn.assistant_message_id, assistant_id}),
+        },
+        "session_id": f"harness-{uuid.uuid4().hex[:8]}",
+        "background_tasks": NO_BACKGROUND_TASKS,
+    }
+    if continuing:
+        payload["assistant_message_id"] = assistant_id
+    accepted = client.post("/api/chat/completions", json=payload)
+    assert accepted.status_code == 200, accepted.text
+    tried = ChatTurn(turn.chat_id, turn.user_message_id, assistant_id)
+    deadline = time.monotonic() + 60
+    while continuing and time.monotonic() < deadline:
+        # a continued reply is already marked done, so wait for the new text
+        if "continued" in str(stored_messages(client, turn.chat_id)[assistant_id].get("content")):
+            return tried
+        time.sleep(0.1)
+    wait_for_reply(client, tried)
+    return tried
+
+
+@pytest.mark.parametrize("next_step", ["regenerate", "edit-and-resend", "continue"])
+def test_trying_a_message_again_after_a_compaction_does_not_compact_it_again(
+    make_user, upstream, compaction, next_step
+):
+    """open-webui/open-webui#35704: regenerating a reply refused right after a compaction, editing
+    and resending its question, or a Continue that compacted counted the chat at its size from
+    before the compaction, so it was compacted again and lost the kept document."""
+    continuing = next_step == "continue"
+    # a Continue compacts only once the threshold is lowered after the reply it continues
+    compaction(threshold=1_000_000 if continuing else 100_000)
+    tag = uuid.uuid4().hex[:6]
+    questions = [f"question {number} [{tag}] " for number in range(1, 6)]
+    fourth_reply = reply.text("answer 4 part") if continuing else reply.error(429, "Rate limit")
+    fourth_reply.match = reply.answering(questions[3])
+    upstream.queue(
+        reply.text("answer 1", usage=counted(30_000), match=reply.answering(questions[0])),
+        reply.text("answer 2", usage=counted(60_000), match=reply.answering(questions[1])),
+        reply.text("answer 3", usage=counted(91_000), match=reply.answering(questions[2])),
+        fourth_reply,
+    )
+    if not continuing:
+        upstream.queue(reply.text(SUMMARY, match=is_summary_request))
+    with make_user().client() as client:
+        turn, _ = ask(client, questions[0] + DOCUMENT)
+        for question in (questions[1] + DOCUMENT, questions[2] + DOCUMENT):
+            turn, _ = ask(
+                client, question, chat_id=turn.chat_id, parent_id=turn.assistant_message_id
+            )
+        third = turn
+        fourth, _ = ask(
+            client, questions[3] + NOTE, chat_id=turn.chat_id, parent_id=third.assistant_message_id
+        )
+        if not continuing:
+            assert len(summary_requests(upstream)) == 1, (
+                "control: the fourth message did not compact"
+            )
+        if continuing:
+            compaction(threshold=100_000)
+            upstream.queue(
+                reply.text(SUMMARY, match=is_summary_request),
+                reply.text(" continued", match=reply.answering(questions[3])),
+            )
+            tried = try_again(client, fourth, continuing=True)
+        elif next_step == "regenerate":
+            upstream.queue(reply.text("answer 4", match=reply.answering(questions[3])))
+            tried = try_again(client, fourth, continuing=False)
+        else:
+            upstream.queue(reply.text("answer 4", match=reply.answering("edited")))
+            tried, _ = ask(
+                client,
+                "edited " + questions[3] + NOTE,
+                chat_id=turn.chat_id,
+                parent_id=third.assistant_message_id,
+            )
+        assert summary_requests(upstream), "control: the Continue did not compact"
+        compactions_after_try = len(summary_requests(upstream))
+        after = context_tokens(client, turn.chat_id)
+        upstream.queue(reply.text("answer 5", match=reply.answering(questions[4])))
+        ask(client, questions[4], chat_id=turn.chat_id, parent_id=tried.assistant_message_id)
+
+    assert compactions_after_try == 1, f"{next_step} compacted the chat again"
+    assert len(summary_requests(upstream)) == 1, f"the message after {next_step} compacted again"
+    # the summary, the third document and the note are left, about 40,000 tokens
+    assert 30_000 < after < 50_000, (
+        f"after {next_step} the chat counts {after} tokens, not what is left of it"
+    )
+    kept = [entry["content"][:10] for entry in main_call(upstream)[1:]]
+    assert kept[:2] == ["question 3", "answer 3"], f"the kept document was summarized away: {kept}"
