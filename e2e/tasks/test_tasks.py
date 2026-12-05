@@ -15,8 +15,9 @@ the integration twin, integration/tasks/test_tasks.py.
 
 Known bugs (dev 22fbeabe5, from 7de92922f): the folder owner gets no Delete for a task a member
 created, though the server lets them delete it
-(`test_the_folder_owner_may_delete_a_task_a_member_created`), and New Chat on a task starts a chat
-that is never linked to it (`test_a_chat_started_from_a_task_is_listed_on_it`); issues pending.
+(`test_the_folder_owner_may_delete_a_task_a_member_created`, #35708), and New Chat on a task
+starts a chat that is never linked to it (`test_a_chat_started_from_a_task_is_listed_on_it`, issue
+pending).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 backend copies of it: task access always granted turned the stranger test red; Assigned to me
@@ -288,7 +289,7 @@ def test_a_reading_member_sees_a_task_read_only_and_a_stranger_sees_it_gone(page
 
 
 def test_the_folder_owner_may_delete_a_task_a_member_created(page_for, crew):
-    """Known bug, see issue (pending): dev 7de92922f offers Delete only to the task's creator and
+    """Known bug, see issue #35708: dev 7de92922f offers Delete only to the task's creator and
     admins, while the folder owner may delete it over the API."""
     owner, reader, writer, _ = crew
     folder_id = _shared_folder(owner, f"Team {_tag()}", reader, writer)
