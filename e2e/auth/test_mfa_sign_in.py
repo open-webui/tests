@@ -57,6 +57,8 @@ from harness.mfa import (
 )
 from harness.oidc_provider import shared_provider, sso_env
 from harness.plain_http import serve_at_lan_host
+from utils.admin_areas import USERS, choose_user_action, user_row
+from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
 from utils.clipboard import write_text
 from utils.setting_rows import setting_button
@@ -92,11 +94,12 @@ def secured(instance_with, idp):
 def open_page(browser: Browser, secured) -> Iterator[Callable[..., Page]]:
     """`open_page(token)` opens the app in a browser of its own, signed in when given a token.
 
-    Each browser signs in from an address of its own; further keywords go to the browser context.
+    A signed-in browser opens `path`, the chat by default. Each browser signs in from an address
+    of its own; further keywords go to the browser context.
     """
     contexts = []
 
-    def opened(token: str | None = None, **context_options) -> Page:
+    def opened(token: str | None = None, path: str = "/", **context_options) -> Page:
         options = {
             "viewport": {"width": 1920, "height": 1080},
             "extra_http_headers": {"X-Forwarded-For": new_address()},
@@ -110,7 +113,7 @@ def open_page(browser: Browser, secured) -> Iterator[Callable[..., Page]]:
             page.add_init_script(
                 f"try {{ localStorage.setItem('token', {json.dumps(token)}); }} catch (e) {{}}"
             )
-            page.goto("/")
+            page.goto(path)
         else:
             page.goto("/auth")
         return page
@@ -531,10 +534,9 @@ def test_an_ldap_sign_in_sets_up_an_authenticator_and_asks_for_it_next_time(
 
 
 def edit_user(admin_page: Page, email: str) -> Locator:
-    admin_page.goto("/admin/users")
-    users = admin_page.get_by_role("main")
+    users = users_tab(admin_page)
     users.get_by_role("textbox", name="Search").fill(email)
-    users.get_by_role("row").filter(has_text=email).get_by_role("button", name="Edit User").click()
+    choose_user_action(user_row(users, email), "Edit User")
     return admin_page.get_by_role("dialog").filter(has_text="Edit User")
 
 
@@ -544,8 +546,7 @@ def test_the_admins_new_password_and_sign_out_still_leave_the_second_step(secure
     quiet_changelog(secured, secured.admin_token)
     accounts_page = open_page(account.token)
     expect(chat_input(accounts_page)).to_be_visible()
-    admin_page = open_page(secured.admin_token)
-    expect(chat_input(admin_page)).to_be_visible()
+    admin_page = open_page(secured.admin_token, path=USERS)
 
     editing = edit_user(admin_page, account.email)
     editing.get_by_role("button", name="Sign out all devices").click()
