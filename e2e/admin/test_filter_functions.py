@@ -1,10 +1,10 @@
 """Journey: filters as an admin sets them up and a person chatting meets them.
 
 A filter attached to one model changes what that model is sent and leaves the base model alone,
-until the admin switches Global on in its menu in Admin Panel > Functions; from then on the base
-model is sent the change too. Two global filters that sign every reply sign it in the order of
-their `priority` valve, and an admin who raises one filter's priority in its Valves dialog flips
-the order on the next reply. A filter's user valve, set by each person in the chat's Controls
+until the admin switches Global on in its menu in the admin Functions tab of Settings; from then
+on the base model is sent the change too. Two global filters that sign every reply sign it in the
+order of their `priority` valve, and an admin who raises one filter's priority in its Valves dialog
+flips the order on the next reply. A filter's user valve, set by each person in the chat's Controls
 (in the chat input's Model controls) under Valves > Functions, signs that person's replies and
 nobody else's. A filter a person can switch on shows a chip in the message input once on, and the
 chip opens the filter's user valves, whose value then stamps the reply.
@@ -31,6 +31,7 @@ from harness.actors import Actor
 from harness.plugins import installed_function
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
+from utils.admin_areas import FUNCTIONS, function_row, functions
 from utils.chat_controls import open_chat_controls, open_section
 from utils.chat_ui import (
     chat_input,
@@ -43,7 +44,6 @@ from utils.chat_ui import (
 )
 from utils.tooltips import tooltip_button
 from utils.valves import customise, valve
-from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -152,9 +152,10 @@ def sent_text(page: Page, upstream, question: str) -> str:
 
 
 def function_card(page: Page, kind: str, function_id: str) -> Locator:
-    page.goto("/admin/functions")
-    page.get_by_placeholder("Search Functions").fill(function_id)
-    card = item_row(page, function_id).filter(has_text=kind)
+    """The row of `function_id` in the admin Functions tab open in `page`, shown as a `kind`."""
+    settings = functions(page)
+    settings.get_by_role("textbox", name="Search Functions").fill(function_id)
+    card = function_row(settings, function_id).filter(has_text=kind)
     expect(card).to_be_visible()
     return card
 
@@ -172,7 +173,7 @@ def test_a_filter_on_one_model_reaches_the_others_once_made_global(
             open_chat_on(page, MOCK_MODEL_ID, MOCK_MODEL_ID)
             assert sent_text(page, upstream, "may I moor there?") == "may I moor there?"
 
-            admin_page = page_for(admin)
+            admin_page = page_for(admin, path=FUNCTIONS)
             function_card(admin_page, "filter", filter_id).get_by_role(
                 "button", name="Function Menu"
             ).first.click()
@@ -201,7 +202,7 @@ def test_filters_sign_the_reply_in_the_order_of_their_priority_valve(
         page = page_for(make_user())
         expect_signed_reply(page, upstream, "when does the tide turn?", " [north] [south]")
 
-        admin_page = page_for(admin)
+        admin_page = page_for(admin, path=FUNCTIONS)
         function_card(admin_page, "filter", north).get_by_role("button", name="Valves").click()
         dialog = admin_page.get_by_role("dialog").filter(has_text="Valves")
         priority = valve(dialog, "Priority", "Lower signs first")
