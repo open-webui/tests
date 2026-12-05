@@ -1,21 +1,26 @@
 """Journey: an admin previews what an account can reach, changes its role and reads its chats.
 
-In Admin Panel > Users the eye button on a row opens the account's access preview: the groups it
-belongs to and the models and knowledge bases it can reach. A private model and a knowledge base
-shared with a group show for a member and not for an account outside the group. The role button
-opens the edit dialog, and setting the role to Pending there sends that account to the "Account
-Activation Pending" screen on its next load. The Chats button lists the account's chats by title,
-its search narrows them, and a chat opened from it shows the conversation to the admin. A group
-named in the edit dialog links to that group's editor. Rotating the account's API key in the edit
-dialog (360d81dfe, fdaa240d4) shows the new working key until the dialog closes, and deleting it
-there clears the shown key and revokes it. Each test works as a fresh admin on accounts of its own.
+In Settings > Users, Preview Access in a row's More menu opens the account's access preview: the
+groups it belongs to and the models and knowledge bases it can reach. A private model and a
+knowledge base shared with a group show for a member and not for an account outside the group. The
+role button opens the edit dialog, and setting the role to Pending there sends that account to the
+"Account Activation Pending" screen on its next load. Chats in the More menu lists the account's
+chats by title, its search narrows them, and a chat opened from it shows the conversation to the
+admin. A group named in the edit dialog, opened by Edit User in the More menu, links to that
+group's editor. Rotating the account's API key in the edit dialog (360d81dfe, fdaa240d4) shows the
+new working key until the dialog closes, and deleting it there clears the shown key and revokes
+it. Each test works as a fresh admin on accounts of its own.
 
 Discriminates: passes on dev ebc6add67; in a frontend copy, the preview modal dropping the groups
 and models it loaded turns both preview tests red, the edit dialog saving the stored role turns the
 pending test red (the account stays in the chat), the chats modal sending no search query and
 linking every chat to the home page turns the chats tests red, and the group names in the edit
 dialog being plain text turns the group link test red. On dev 05e115366, a frontend copy keeping
-the rotated key across closing the dialog and after a delete turns both API key tests red.
+the rotated key across closing the dialog and after a delete turns both API key tests red. On dev
+22fbeabe5, where the Users list moved into Settings and its row actions into the More menu, the
+group link test is red because the address drops to the chat once the group editor opens
+(open-webui/open-webui#35728); it passes with the fix branch fix/settings-address-on-refresh
+(8bb3c06d1).
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor
+from utils.admin_areas import choose_user_action, open_users, user_row
 from utils.chat_ui import chat_input
 from utils.user_roles import expect_role, role_button
 
@@ -64,14 +70,13 @@ def _group_grant(group_id: str) -> list[dict]:
 
 
 def _user_row(page: Page, account: Actor) -> Locator:
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
+    users = open_users(page)
     users.get_by_role("textbox", name="Search").fill(account.email)
-    return users.get_by_role("row").filter(has_text=account.email)
+    return user_row(users, account.email)
 
 
 def _preview(page: Page, account: Actor) -> Locator:
-    _user_row(page, account).get_by_role("button", name="Preview Access").click()
+    choose_user_action(_user_row(page, account), "Preview Access")
     preview = page.get_by_role("dialog").filter(has_text="User Preview")
     expect(preview.get_by_text("Knowledge", exact=True)).to_be_visible()
     return preview
@@ -107,7 +112,7 @@ def _seed_chat(owner: Actor, title: str, answer: str) -> str:
 
 
 def _user_chats(page: Page, owner: Actor) -> Locator:
-    _user_row(page, owner).get_by_role("button", name="Chats").click()
+    choose_user_action(_user_row(page, owner), "Chats")
     chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
     expect(chats.get_by_text("Loading...")).to_have_count(0)
     return chats
@@ -242,13 +247,17 @@ def test_a_group_in_the_edit_dialog_links_to_that_groups_editor(admin_page, crew
     member, _, group_name, group_id = crew
     row = _user_row(admin_page, member)
     with admin_page.expect_response(lambda response: response.url.endswith(f"/{member.id}/groups")):
-        row.get_by_role("button", name="Edit User").click()
+        choose_user_action(row, "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
 
-    editing.get_by_role("link", name=group_name).click()
+    group_link = editing.get_by_role("link", name=group_name)
+    expect(group_link).to_have_attribute("href", f"/settings/admin/groups/{group_id}")
+    group_link.click()
 
-    expect(admin_page).to_have_url(re.compile(rf"/admin/users/groups\?id={group_id}"))
-    expect(admin_page.get_by_role("dialog").filter(has_text="Edit User Group")).to_be_visible()
+    group_editor = admin_page.get_by_role("dialog", name="Edit User Group")
+    expect(group_editor.get_by_role("textbox", name="Name")).to_have_value(group_name)
+    # open Settings names only its tab; on dev the chat's address replaces it (#35728)
+    expect(admin_page).to_have_url(re.compile(r"/settings/admin/groups$"))
 
 
 @pytest.fixture
@@ -267,7 +276,7 @@ def api_keys_on(admin, preserve):
 def _edit_user(page: Page, account: Actor, row: Locator | None = None) -> Locator:
     row = row or _user_row(page, account)
     with page.expect_response(lambda response: response.url.endswith(f"/{account.id}/groups")):
-        row.get_by_role("button", name="Edit User").click()
+        choose_user_action(row, "Edit User")
     editing = page.get_by_role("dialog").filter(has_text="Edit User")
     expect(editing.get_by_role("combobox", name="Role")).to_be_visible()
     return editing
