@@ -1,42 +1,35 @@
 """Dependency smoke: every document format Open WebUI reads, uploaded through the API.
 
 An upload with `process=true` runs through `retrieval/loaders/main.py`, which hands each format to a
-third-party library: .pdf to pypdf, .docx to docx2txt, .pptx, .xlsx, .xls, .xml, .rst, .epub and
-.odt to unstructured's partitioners (python-pptx; pandas on openpyxl or xlrd behind a msoffcrypto
-encryption check, or on pyxlsb for a binary .xlsb workbook sent as an Excel file; pypandoc and the
-pandoc binary), .html to BeautifulSoup, plain text through chardet's encoding hint, and every result
-through ftfy, which repairs mojibake and drops control characters. With `PDF_EXTRACT_IMAGES` on, a
-PDF's images are opened by Pillow (or, kept as raw pixels Pillow cannot open, turned into a picture
-by pypdf first) and read by rapidocr on onnxruntime and OpenCV, built from the models its wheel
-carries (that instance has every download refused); an image without text adds nothing, so a blank
-scan is reported as empty. A dependency bump that breaks one of those paths fails the upload or
-loses the text, which `GET /api/v1/files/{id}/data/content` shows. With the Azure Document
+third-party library: .pdf to pypdf, .docx to docx2txt, .pptx to python-pptx, .xlsx and .xls to
+pandas (on openpyxl or xlrd, or on pyxlsb for a binary .xlsb workbook sent as an Excel file), .html
+to BeautifulSoup, plain text (.xml and .rst included) through chardet's encoding hint, and every
+result through ftfy, which repairs mojibake and drops control characters. With `PDF_EXTRACT_IMAGES`
+on, a PDF's images are opened by Pillow (or, kept as raw pixels Pillow cannot open, turned into a
+picture by pypdf first) and read by rapidocr on onnxruntime and OpenCV, built from the models its
+wheel carries (that instance has every download refused); an image without text adds nothing, so a
+blank scan is reported as empty. A dependency bump that breaks one of those paths fails the upload
+or loses the text, which `GET /api/v1/files/{id}/data/content` shows. With the Azure Document
 Intelligence engine a PDF goes to azure-ai-documentintelligence instead, here against a local
 stand-in of the analyze API: the key header, the markdown output format and the polled result are
 what it relies on (twin of unit/deps/test_azure_ai_documentintelligence.py). The library contracts
 are in unit/deps/.
 
-A workbook is read sheet by sheet in order, numbers included: unstructured's `partition_xlsx`
-hands it to pandas' `read_excel` on openpyxl. `pip install open-webui` leaves `unstructured` out,
-and an instance booted that way (`harness.missing_packages`) reads spreadsheets with pandas
-itself (`ExcelFile`, `read_excel` per sheet on openpyxl or xlrd, `to_string` without the row
-index) and slides with python-pptx (twin of unit/deps/test_pandas.py and
-unit/deps/test_openpyxl.py). A legacy .xls reaches pandas on xlrd either way: every sheet, its
-numbers and its dates, and on the pandas path xlrd's own reason for a workbook it cannot parse
-(twin of unit/deps/test_xlrd.py).
-
-Legacy Word (.doc) and PowerPoint (.ppt) files go to unstructured's `partition_doc` and
-`partition_ppt`, which convert them with LibreOffice, and a modern file under a legacy name is
-told apart by `detect_filetype` and read without it. An Outlook message goes to `partition_msg`,
-which reads its body (twin of unit/deps/test_unstructured.py); `harness/outlook_message.py` builds
-one.
+The default install (the image installs `backend/requirements.lock`) leaves out the optional
+`unstructured` extra since dev d426c4485, so the suite runs without it, as the CI installs it.
+A workbook is read sheet by sheet in order, numbers included, by pandas itself (`ExcelFile`,
+`read_excel` per sheet on openpyxl or xlrd, `to_string` without the row index) and slides by
+python-pptx, also under a legacy .ppt name (twin of unit/deps/test_pandas.py and
+unit/deps/test_openpyxl.py). A legacy .xls gets every sheet, its numbers and its dates, and
+xlrd's own reason for a workbook it cannot parse (twin of unit/deps/test_xlrd.py). .xml and .rst
+are read as written, and .epub, .odt, .doc and Outlook .msg uploads fail with the reason naming
+the `unstructured` package they need; `harness/outlook_message.py` builds the message.
 
 A PDF is read page by page, each page keeping its label from the page label tree and the
 document's title, author and creation date from its info dictionary, or as one document split
 at page breaks in single mode. pypdf opens a PDF locked only against editing and refuses one
-that needs a password to open, and anything else named .pdf fails its upload. Without the
-pandoc program, a document unstructured converts through pypandoc names the missing program.
-pandas keeps a workbook's text columns in pyarrow arrays, with unstructured and without it.
+that needs a password to open, and anything else named .pdf fails its upload. pandas keeps a
+workbook's text columns in pyarrow arrays.
 
 Windows-1251 Cyrillic is decoded with the codec chardet names, which ftfy could not repair
 after a latin-1 fallback.
@@ -62,46 +55,43 @@ the fix reverted the server burned 6.5 to 7.1 cores on a 16 thread host; on a ho
 physical core the old pools had nothing to spread over, so the case only discriminates on
 machines with more.
 
-Discriminates: passes on dev bbfa876af (.rst, .epub and .odt with a pandoc binary on PATH). One
-backend copy broke pypdf's `extract_text`, `docx2txt.process`, the xlsx, rst and epub partitions and
-`chardet.detect`; another broke rapidocr's `RapidOCR`, the pptx, xml and odt partitions,
-BeautifulSoup's `get_text` and `ftfy.fix_text`. Each copy turned exactly its own formats red and
-left the others green. Mapping cp949 in a third copy makes the EUC-KR case pass. A fourth copy whose
-`chardet.detect` names no encoding fails the Big5, EUC-KR, Shift-JIS and Windows-1251 cases. On dev
-ef67cc3fa, dropping `output_content_format='markdown'` from the Document Intelligence loader fails
-its test; msoffcrypto's `OfficeFile` answering "not encrypted" (patched in at import) fails the
-password-protected workbook test, one that accepts any bytes fails the test of a file that only
-claims to be a workbook, and OpenCV's `minAreaRect` answering an empty box or onnxruntime refusing
-to build a session fails the PDF image test; `RapidOCR` answering every image with the same text
-fails both OCR tests, as does one that fetches its models before building. pyxlsb reading every
-number as zero fails the binary workbook numbers test, and its strings read as empty fail the .xlsb
-upload. A docx2txt result cut to its first paragraph or to ASCII fails the Word paragraphs test,
-`ftfy.fix_text` left out fails the mojibake, smart quote and control character tests, `fix_text`
-without `unescape_html=False` fails the literal entity test and one that fails on empty text fails
-the blank page test (and the empty Word document one). An openpyxl whose `load_workbook` raises
-fails both workbook uploads; the pandas loader printing the row index or reading only the first
-sheet fails the pandas test, a python-pptx loader that skips text frames fails the slides test, and
-a PDF loader that no longer hands an image Pillow cannot open (`UnidentifiedImageError`) to pypdf
-fails the raw-pixel OCR case while the JPEG case passes. Also on ef67cc3fa, one copy that drops the
-PDF info dictionary, joins single-mode pages with a plain newline, refuses every encrypted PDF (with
-a message that fails the password test too), no longer recognises pypandoc's "No pandoc was found"
-and has a pyarrow that cannot build an array (patched in at import) fails the page-by-page,
-single-mode, editing-lock, pandoc and every workbook test; a copy that opens a locked PDF with its
-owner password fails the password test. A non-PDF fails its upload whether or not pypdf raises, so
-that test only shows the refusal. An xlrd that lists only a workbook's first sheet and shifts every
-date by a day (patched in at import) fails both legacy workbook tests, and one whose parse error is
-replaced by a generic one fails the broken record test. A `detect_filetype` answering "unknown" for
-every file (patched in at import) fails the legacy Word, legacy PowerPoint and Outlook tests, and a
-loader that takes every .doc and .ppt for legacy Office fails the tests of modern files under those
-names.
+Discriminates: passes on dev 22fbeabe5 without the `unstructured` extra; with the extra importable
+the .xml and .rst case (read without their markup) and every refusal case (the file is read) fail.
+On dev bbfa876af one backend copy broke pypdf's `extract_text`, `docx2txt.process` and
+`chardet.detect`; another broke rapidocr's `RapidOCR`, BeautifulSoup's `get_text` and
+`ftfy.fix_text`. Each copy turned exactly its own formats red and left the others green. Mapping
+cp949 in a third copy makes the EUC-KR case pass. A fourth copy whose `chardet.detect` names no
+encoding fails the Big5, EUC-KR, Shift-JIS and Windows-1251 cases. On dev ef67cc3fa, dropping
+`output_content_format='markdown'` from the Document Intelligence loader fails its test; on the
+unstructured path msoffcrypto's `OfficeFile` answering "not encrypted" (patched in at import) failed
+the password-protected workbook test, which the default install fails since d426c4485 (no encryption
+check on the pandas path). On dev 22fbeabe5 an Excel loader that names openpyxl as its engine fails
+the test of a file that only claims to be a workbook, and OpenCV's `minAreaRect` answering an empty
+box or onnxruntime refusing to build a session fails the PDF image test; `RapidOCR` answering every
+image with the same text fails both OCR tests, as does one that fetches its models before building.
+pyxlsb reading every number as zero fails the binary workbook numbers test, and its strings read as
+empty fail the .xlsb upload. A docx2txt result cut to its first paragraph or to ASCII fails the Word
+paragraphs test, `ftfy.fix_text` left out fails the mojibake, smart quote and control character
+tests, `fix_text` without `unescape_html=False` fails the literal entity test and one that fails on
+empty text fails the blank page test (and the empty Word document one). An openpyxl whose
+`load_workbook` raises fails both workbook uploads; the pandas loader printing the row index or
+reading only the first sheet fails the pandas test, a python-pptx loader that skips text frames
+fails the slides test, and a PDF loader that no longer hands an image Pillow cannot open
+(`UnidentifiedImageError`) to pypdf fails the raw-pixel OCR case while the JPEG case passes. Also on
+ef67cc3fa, one copy that drops the PDF info dictionary, joins single-mode pages with a plain
+newline, refuses every encrypted PDF (with a message that fails the password test too) and has a
+pyarrow that cannot build an array (patched in at import) fails the page-by-page, single-mode,
+editing-lock and every workbook test; a copy that opens a locked PDF with its owner password fails
+the password test. A non-PDF fails its upload whether or not pypdf raises, so that test only shows
+the refusal. An xlrd that lists only a workbook's first sheet and shifts every date by a day
+(patched in at import) fails both legacy workbook tests, and one whose parse error is replaced by a
+generic one fails the broken record test.
 """
 
 from __future__ import annotations
 
 import io
-import shutil
 import struct
-import subprocess
 import time
 import zipfile
 import zlib
@@ -110,9 +100,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.actors import admin_of, create_user
+from harness.actors import admin_of
 from harness.listener import json_answer
-from harness.missing_packages import without_packages_env
 from harness.outlook_message import outlook_message
 
 pytestmark = [pytest.mark.depcheck, pytest.mark.api, pytest.mark.requires_source]
@@ -471,15 +460,6 @@ def _odt() -> bytes:
     )
 
 
-def _require_pandoc() -> None:
-    import pypandoc
-
-    try:
-        pypandoc.get_pandoc_version()
-    except OSError:
-        pytest.skip("no pandoc binary; unstructured converts .rst, .epub and .odt with it")
-
-
 # ---------------------------------------------------------------- one upload per format
 
 
@@ -497,7 +477,6 @@ def _require_pandoc() -> None:
             "application/vnd.ms-excel",
             id="xlsb",
         ),
-        pytest.param("notes.xml", _xml, "application/xml", id="xml"),
         pytest.param("notes.html", _html, "text/html", id="html"),
     ],
 )
@@ -512,132 +491,60 @@ def test_an_uploaded_document_is_read_as_text(make_user, filename, build, conten
 @pytest.mark.parametrize(
     ("filename", "build", "content_type"),
     [
+        pytest.param("notes.xml", _xml, "application/xml", id="xml"),
         pytest.param("notes.rst", _rst, "text/x-rst", id="rst"),
-        pytest.param("notes.epub", _epub, "application/epub+zip", id="epub"),
-        pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
     ],
 )
-def test_a_document_pandoc_converts_is_read_as_text(make_user, filename, build, content_type):
-    _require_pandoc()
+def test_xml_and_restructured_text_are_read_as_written(make_user, filename, build, content_type):
+    # their parsers come with the unstructured extra, which the default install leaves out
     with make_user().client() as client:
         content = _upload_and_read(client, filename, build(), content_type)
 
-    assert MARKER in content, f"{filename} was read as {content!r}"
+    assert content == build().decode(), f"{filename} was read as {content!r}"
 
 
-def test_every_sheet_of_a_workbook_is_read_in_order(make_user):
-    with make_user().client() as client:
-        content = _upload_and_read(client, "budget.xlsx", _workbook(), XLSX_TYPE)
-
-    for row in ("lighthouse 1250", "ferry 80.5", "Mara keeper"):
-        assert row in content, f"{row!r} is missing from {content!r}"
-    assert content.index("lighthouse") < content.index("Mara")
-
-
-def test_every_sheet_of_a_legacy_workbook_is_read_with_its_numbers_and_dates(make_user):
-    with make_user().client() as client:
-        content = _upload_and_read(client, "ledger.xls", _ledger_xls(), "application/vnd.ms-excel")
-
-    for row in [*LEDGER_ROWS, ["Mara", "keeper"]]:
-        assert " ".join(row) in content, f"{row} is missing from {content!r}"
-    assert content.index("lighthouse") < content.index("Mara")
-
-
-# ---------------------------------------------------------------- legacy Office and Outlook
-
-
-@pytest.fixture(scope="module")
-def legacy_office(tmp_path_factory):
-    """(.doc, .ppt) saved by LibreOffice, which unstructured also converts them back with."""
-    soffice = shutil.which("soffice")
-    if soffice is None:
-        pytest.skip("no soffice binary; unstructured reads .doc and .ppt through LibreOffice")
-    directory = tmp_path_factory.mktemp("legacy-office")
-    for name, build in (("notes.docx", _docx), ("slides.pptx", _pptx)):
-        (directory / name).write_bytes(build())
-        legacy = name[:-1]
-        subprocess.run(
-            [
-                soffice,
-                f"-env:UserInstallation=file://{directory}/profile",
-                "--headless",
-                "--convert-to",
-                legacy.rsplit(".", 1)[1],
-                "--outdir",
-                str(directory),
-                str(directory / name),
-            ],
-            check=True,
-            capture_output=True,
-            timeout=120,
-        )
-    return (directory / "notes.doc").read_bytes(), (directory / "slides.ppt").read_bytes()
-
-
-@pytest.mark.parametrize(
-    ("filename", "content_type", "which"),
-    [
-        pytest.param("notes.doc", "application/msword", 0, id="doc"),
-        pytest.param("slides.ppt", "application/vnd.ms-powerpoint", 1, id="ppt"),
-    ],
+NEEDS_UNSTRUCTURED = (
+    "Processing .{} files requires the 'unstructured' package. "
+    "Install it with: pip install unstructured"
 )
-def test_a_legacy_office_document_is_read(make_user, legacy_office, filename, content_type, which):
-    with make_user().client() as client:
-        content = _upload_and_read(client, filename, legacy_office[which], content_type)
-
-    assert MARKER in content, f"{filename} was read as {content!r}"
 
 
-@pytest.fixture(scope="module")
-def without_soffice(instance_with, tmp_path_factory):
-    """An instance on a host without LibreOffice: nothing on its PATH."""
-    return instance_with({"PATH": str(tmp_path_factory.mktemp("empty-path"))})
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    ("filename", "build", "content_type"),
-    [
-        pytest.param("notes.doc", _docx, "application/msword", id="docx-as-doc"),
-        pytest.param("slides.ppt", _pptx, "application/vnd.ms-powerpoint", id="pptx-as-ppt"),
-    ],
-)
-def test_a_modern_office_file_under_a_legacy_name_is_read_by_its_content(
-    without_soffice, filename, build, content_type
-):
-    # only a file taken for legacy Office needs LibreOffice
-    with create_user(without_soffice).client() as client:
-        content = _upload_and_read(client, filename, build(), content_type)
-
-    assert MARKER in content, f"{filename} was read as {content!r}"
-
-
-def test_an_outlook_message_is_read_as_its_body(make_user):
-    message = outlook_message(
+def _outlook_message() -> bytes:
+    return outlook_message(
         subject="Harbour budget",
         body=f"{SENTENCE}\nRegards, Ingrid",
         sender_name="Ingrid Holm",
         sender_address="ingrid@harbour.example",
     )
+
+
+@pytest.mark.parametrize(
+    ("filename", "build", "content_type"),
+    [
+        pytest.param("notes.epub", _epub, "application/epub+zip", id="epub"),
+        pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
+        # the name decides, so a Word file saved under a legacy name is refused as well
+        pytest.param("notes.doc", _docx, "application/msword", id="doc"),
+        pytest.param("budget.msg", _outlook_message, "application/vnd.ms-outlook", id="msg"),
+    ],
+)
+def test_a_format_only_the_unstructured_extra_reads_is_refused_by_name(
+    make_user, filename, build, content_type
+):
     with make_user().client() as client:
-        content = _upload_and_read(client, "budget.msg", message, "application/vnd.ms-outlook")
+        file_id = _upload(client, filename, build(), content_type)
+        stored = client.get(f"/api/v1/files/{file_id}").json()
 
-    assert content == f"{SENTENCE}\n\nRegards, Ingrid", content
-
-
-# ---------------------------------------------------------------- without unstructured
-
-
-@pytest.fixture(scope="module")
-def without_unstructured(instance_with, tmp_path_factory):
-    """An instance installed without the optional `unstructured` extra."""
-    directory = tmp_path_factory.mktemp("without-unstructured")
-    return instance_with(without_packages_env(directory, ["unstructured"]))
+    assert stored["data"].get("status") == "failed", stored["data"]
+    extension = filename.rsplit(".", 1)[1]
+    assert stored["data"].get("error") == NEEDS_UNSTRUCTURED.format(extension), stored["data"]
 
 
-@pytest.mark.slow
-def test_without_unstructured_every_sheet_is_read_by_pandas(without_unstructured):
-    with create_user(without_unstructured).client() as client:
+# ---------------------------------------------------------------- spreadsheets and slides
+
+
+def test_every_sheet_of_a_workbook_is_read_by_pandas(make_user):
+    with make_user().client() as client:
         content = _upload_and_read(client, "budget.xlsx", _workbook(), XLSX_TYPE)
 
     sheets = content.split("\n\n")
@@ -651,18 +558,16 @@ def test_without_unstructured_every_sheet_is_read_by_pandas(without_unstructured
     ]
 
 
-@pytest.mark.slow
-def test_without_unstructured_an_xls_is_read_by_pandas_on_xlrd(without_unstructured):
-    with create_user(without_unstructured).client() as client:
+def test_an_xls_is_read_by_pandas_on_xlrd(make_user):
+    with make_user().client() as client:
         content = _upload_and_read(client, "budget.xls", _xls(), "application/vnd.ms-excel")
 
     assert content.startswith("Sheet: Budget\n"), content
     assert MARKER in content
 
 
-@pytest.mark.slow
-def test_without_unstructured_a_legacy_workbook_is_read_sheet_by_sheet(without_unstructured):
-    with create_user(without_unstructured).client() as client:
+def test_every_sheet_of_a_legacy_workbook_is_read_with_its_numbers_and_dates(make_user):
+    with make_user().client() as client:
         content = _upload_and_read(client, "ledger.xls", _ledger_xls(), "application/vnd.ms-excel")
 
     sheets = content.split("\n\n")
@@ -681,9 +586,8 @@ def _without_first_bof(workbook: bytes) -> bytes:
     return workbook[:start] + b"\x00\x00" + workbook[start + 2 :]
 
 
-@pytest.mark.slow
-def test_without_unstructured_a_legacy_workbook_xlrd_cannot_parse_is_refused(without_unstructured):
-    with create_user(without_unstructured).client() as client:
+def test_a_legacy_workbook_xlrd_cannot_parse_is_refused(make_user):
+    with make_user().client() as client:
         uploaded = _upload(
             client, "ledger.xls", _without_first_bof(_ledger_xls()), "application/vnd.ms-excel"
         )
@@ -693,10 +597,17 @@ def test_without_unstructured_a_legacy_workbook_xlrd_cannot_parse_is_refused(wit
     assert "Expected BOF record" in stored["data"].get("error", ""), stored["data"]
 
 
-@pytest.mark.slow
-def test_without_unstructured_slides_are_read_by_python_pptx(without_unstructured):
-    with create_user(without_unstructured).client() as client:
-        content = _upload_and_read(client, "slides.pptx", _pptx(), PPTX_TYPE)
+@pytest.mark.parametrize(
+    ("filename", "content_type"),
+    [
+        pytest.param("slides.pptx", PPTX_TYPE, id="pptx"),
+        # a modern file under a legacy name is read by its content
+        pytest.param("slides.ppt", "application/vnd.ms-powerpoint", id="pptx-as-ppt"),
+    ],
+)
+def test_slides_are_read_by_python_pptx(make_user, filename, content_type):
+    with make_user().client() as client:
+        content = _upload_and_read(client, filename, _pptx(), content_type)
 
     assert content == f"Slide 1:\nHarbour review\n{SENTENCE}", content
 
@@ -706,7 +617,12 @@ def test_a_binary_workbook_keeps_its_numbers(make_user):
     with make_user().client() as client:
         content = _upload_and_read(client, "tides.xlsb", _xlsb(rows), "application/vnd.ms-excel")
 
-    assert "Northgate 4.25" in content and "Southpier 17.5" in content, content
+    # pandas pads the columns and prints every number of one with the same decimals
+    read = {line.split()[0]: line.split()[1] for line in content.splitlines()[2:]}
+    assert {name: float(value) for name, value in read.items()} == {
+        "Northgate": 4.25,
+        "Southpier": 17.5,
+    }, content
 
 
 # ---------------------------------------------------------------- text encodings
@@ -1016,7 +932,7 @@ def test_a_file_that_only_claims_to_be_a_workbook_is_refused(make_user):
     with make_user().client() as client:
         error = _processing_error(client, "fake.xlsx", b"not a workbook, only its name")
 
-    assert "Not a valid XLSX file" in error, error
+    assert "Excel file format cannot be determined" in error, error
 
 
 # ---------------------------------------------------------------- PDFs, page by page
@@ -1102,27 +1018,3 @@ def test_a_file_that_only_claims_to_be_a_pdf_is_refused(make_user):
 
     assert stored["data"].get("status") == "failed", stored["data"]
     assert stored["data"].get("error"), stored["data"]
-
-
-# ---------------------------------------------------------------- without pandoc
-
-PANDOC_MISSING = (
-    "Pandoc is not installed on the server. Please contact your administrator for assistance."
-)
-
-
-def test_without_pandoc_a_document_it_converts_names_the_missing_program(make_user):
-    import pypandoc
-
-    try:
-        pypandoc.get_pandoc_version()
-    except OSError:
-        pass
-    else:
-        pytest.skip("pandoc is installed; this is the answer an install without it gives")
-    with make_user().client() as client:
-        file_id = _upload(client, "notes.rst", _rst(), "text/x-rst")
-        stored = client.get(f"/api/v1/files/{file_id}").json()
-
-    assert stored["data"].get("status") == "failed", stored["data"]
-    assert stored["data"]["error"] == PANDOC_MISSING, stored["data"]

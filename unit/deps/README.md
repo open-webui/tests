@@ -64,10 +64,9 @@ OPEN_WEBUI_SOURCE_DIR=../open-webui/backend pytest -m depcheck unit/deps integra
 
 | Library | Feature smoke test |
 |---|---|
-| pypdf, docx2txt, unstructured with python-pptx, pandas on pyarrow, openpyxl, xlrd and msoffcrypto, pypandoc, beautifulsoup4, chardet, ftfy | `integration/deps/test_document_extraction.py` (one upload per format, legacy Word, PowerPoint and Excel files, an Outlook message, PDF pages, labels, metadata and locks, pandoc missing, and a password-protected workbook) and `e2e/retrieval/test_attached_document_warnings.py` |
+| pypdf, docx2txt, python-pptx, pandas on pyarrow, openpyxl, xlrd and msoffcrypto, beautifulsoup4, chardet, ftfy | `integration/deps/test_document_extraction.py` (one upload per format, legacy Excel files, the formats that need the `unstructured` extra refused by name, PDF pages, labels, metadata and locks, and a password-protected workbook) and `e2e/retrieval/test_attached_document_warnings.py` |
 | azure-ai-documentintelligence | `integration/deps/test_document_extraction.py` (a PDF read by a local stand-in of the analyze API) |
 | rapidocr with onnxruntime, OpenCV and Pillow | `integration/deps/test_document_extraction.py` (PDF image OCR) |
-| pandas, openpyxl, xlrd and python-pptx without unstructured | `integration/deps/test_document_extraction.py` (an instance installed without the extra) |
 | langchain-text-splitters, langchain-core, langchain-classic, tiktoken, transformers (`AutoTokenizer`), rank-bm25 | `integration/deps/test_chunking_and_search.py` |
 | transformers, datasets, sentencepiece, soundfile (local text-to-speech on a tiny voice) | `integration/deps/test_local_text_to_speech.py`, `e2e/audio/test_local_read_aloud.py` |
 | langchain-core | `integration/deps/test_tool_specs.py` (a workspace tool's spec) |
@@ -103,9 +102,7 @@ OPEN_WEBUI_SOURCE_DIR=../open-webui/backend pytest -m depcheck unit/deps integra
 | youtube-transcript-api | `integration/deps/test_video_transcripts.py`, `integration/retrieval/test_youtube_transcripts.py` |
 | httpx | every instance boot and request |
 
-The .rst, .epub and .odt uploads skip without a `pandoc` binary (the test of
-the missing-pandoc message skips with one), legacy .doc and .ppt without
-LibreOffice (`soffice`), the pydub tests skip without ffmpeg (the conversion
+The pydub tests skip without ffmpeg (the conversion
 test also without ffprobe), and the token splitter skips when its tiktoken BPE
 file is not cached, since none of them may be downloaded during a run. The
 local Whisper tests build their model with torch, transformers and CTranslate2

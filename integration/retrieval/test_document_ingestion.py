@@ -1,9 +1,5 @@
 """Document ingestion regressions fixed in v0.11.0, seen through uploads and embedding calls.
 
-* A `.msg` upload failed: the loader used `OutlookMessageLoader`, which needs `extract_msg`, a
-  package that cannot be installed next to `beautifulsoup4>=4.14` (PR #26704, `e17db990a`,
-  issue #26690). `.msg` files now go through unstructured, which also reads an RFC 822 mail
-  saved under that name.
 * With the token splitter, a document containing `<|endoftext|>` failed: the tiktoken splitter
   kept its `disallowed_special="all"` default and raised (`33cf3fb`, issue #27094).
 * With PaddleOCR-VL as the extraction engine every file type went to the OCR endpoint, which
@@ -19,11 +15,14 @@
 
 Twin of unit/retrieval/test_document_ingestion.py.
 
-Discriminates: passes on dev bbfa876af; fails with each fix reverted (the Outlook loader back for
-`.msg`, the splitter built without `disallowed_special`, PaddleOCR-VL taking every file type, the
-knowledge link written first with its failure swallowed, media extraction gated on `external`,
-the prefixes dropped): the upload fails or reaches the wrong service, the duplicate file is
-linked, and the embedded texts carry no prefix.
+A `.msg` upload went through `OutlookMessageLoader` and failed (PR #26704, issue #26690); since dev
+d426c4485 `.msg` needs the optional `unstructured` extra, which the default install leaves out, and
+integration/deps/test_document_extraction.py pins the refusal that names it.
+
+Discriminates: passes on dev bbfa876af; fails with each fix reverted (the splitter built without
+`disallowed_special`, PaddleOCR-VL taking every file type, the knowledge link written first with its
+failure swallowed, media extraction gated on `external`, the prefixes dropped): the upload fails or
+reaches the wrong service, the duplicate file is linked, and the embedded texts carry no prefix.
 """
 
 from __future__ import annotations
@@ -55,16 +54,6 @@ PIXEL_PNG = base64.b64decode(
 )
 PIXEL_GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 
-MAIL = (
-    b"From: Alice <alice@example.com>\n"
-    b"To: Bob <bob@example.com>\n"
-    b"Subject: Quarterly numbers\n"
-    b"MIME-Version: 1.0\n"
-    b'Content-Type: text/plain; charset="utf-8"\n'
-    b"\n"
-    b"The harbour lighthouse budget was approved.\n"
-)
-
 
 def _upload(client: httpx.Client, name: str, content: bytes, content_type: str, **metadata) -> dict:
     """Upload a file, process it before answering, and return it as stored."""
@@ -92,19 +81,6 @@ def retrieval_settings(preserve, admin):
 
     yield update
     client.close()
-
-
-# ---------------------------------------------------------------- .msg uploads
-
-
-def test_a_msg_upload_is_read(retrieval_settings, make_user):
-    with make_user().client() as client:
-        stored = _upload(client, "mail.msg", MAIL, "application/vnd.ms-outlook")
-
-    assert stored["data"].get("status") == "completed", (
-        f"a .msg upload failed (#26690): {stored['data'].get('error')}"
-    )
-    assert "harbour lighthouse budget" in stored["data"]["content"]
 
 
 # ---------------------------------------------------------------- special tokens

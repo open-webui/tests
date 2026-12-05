@@ -238,39 +238,11 @@ jobs:
         run: |
           . tests/scripts/fallback.sh
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
-          retry 10 uv pip install --system -r open-webui/backend/requirements.txt
+          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]"
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" "open-terminal @ git+https://github.com/open-webui/open-terminal@$OPEN_TERMINAL_COMMIT"
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
-      # The Playwright web loader's spaCy model is installed up front; an instance behind the
-      # suite's proxy cannot download it.
-      - name: Name the spaCy model
-        id: spacy-model
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          minor=$(python -c 'import spacy; from spacy.util import get_minor_version; print(get_minor_version(spacy.__version__))')
-          version=$(gh api repos/explosion/spacy-models/contents/compatibility.json -H 'Accept: application/vnd.github.raw' --jq ".spacy[\"$minor\"].en_core_web_sm[0]")
-          echo "release=en_core_web_sm-$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the spaCy model
-        id: spacy-model-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/spacy-model
-          key: spacy-model-${{ steps.spacy-model.outputs.release }}
-
-      # Through the API with the job's token; anonymous release downloads can fail with a 504.
-      - name: Download the spaCy model
-        if: steps.spacy-model-cache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tests/scripts/fallback.sh retry 5 gh release download "${{ steps.spacy-model.outputs.release }}" -R explosion/spacy-models -p '*.whl' -D ~/.cache/spacy-model --clobber
-
-      - name: Install the spaCy model
-        run: uv pip install --system ~/.cache/spacy-model/*.whl
 
       - name: Download the embedding model
         if: steps.embedding-model.outputs.cache-hit != 'true'
@@ -386,39 +358,11 @@ jobs:
           . tests/scripts/fallback.sh
           apt_install redis-server
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
-          retry 10 uv pip install --system -r open-webui/backend/requirements.txt
+          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]"
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" "open-terminal @ git+https://github.com/open-webui/open-terminal@$OPEN_TERMINAL_COMMIT"
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
-      # The Playwright web loader's spaCy model is installed up front; an instance behind the
-      # suite's proxy cannot download it.
-      - name: Name the spaCy model
-        id: spacy-model
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          minor=$(python -c 'import spacy; from spacy.util import get_minor_version; print(get_minor_version(spacy.__version__))')
-          version=$(gh api repos/explosion/spacy-models/contents/compatibility.json -H 'Accept: application/vnd.github.raw' --jq ".spacy[\"$minor\"].en_core_web_sm[0]")
-          echo "release=en_core_web_sm-$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the spaCy model
-        id: spacy-model-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/spacy-model
-          key: spacy-model-${{ steps.spacy-model.outputs.release }}
-
-      # Through the API with the job's token; anonymous release downloads can fail with a 504.
-      - name: Download the spaCy model
-        if: steps.spacy-model-cache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tests/scripts/fallback.sh retry 5 gh release download "${{ steps.spacy-model.outputs.release }}" -R explosion/spacy-models -p '*.whl' -D ~/.cache/spacy-model --clobber
-
-      - name: Install the spaCy model
-        run: uv pip install --system ~/.cache/spacy-model/*.whl
 
       - name: Download the embedding model
         if: steps.embedding-model.outputs.cache-hit != 'true'
@@ -601,39 +545,11 @@ jobs:
           . tests/scripts/fallback.sh
           apt_install redis-server
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
-          retry 10 uv pip install --system -r open-webui/backend/requirements.txt
+          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e ./tests
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" "open-terminal @ git+https://github.com/open-webui/open-terminal@$OPEN_TERMINAL_COMMIT"
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
-      # The Playwright web loader's spaCy model is installed up front; an instance behind the
-      # suite's proxy cannot download it.
-      - name: Name the spaCy model
-        id: spacy-model
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          minor=$(python -c 'import spacy; from spacy.util import get_minor_version; print(get_minor_version(spacy.__version__))')
-          version=$(gh api repos/explosion/spacy-models/contents/compatibility.json -H 'Accept: application/vnd.github.raw' --jq ".spacy[\"$minor\"].en_core_web_sm[0]")
-          echo "release=en_core_web_sm-$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the spaCy model
-        id: spacy-model-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/spacy-model
-          key: spacy-model-${{ steps.spacy-model.outputs.release }}
-
-      # Through the API with the job's token; anonymous release downloads can fail with a 504.
-      - name: Download the spaCy model
-        if: steps.spacy-model-cache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tests/scripts/fallback.sh retry 5 gh release download "${{ steps.spacy-model.outputs.release }}" -R explosion/spacy-models -p '*.whl' -D ~/.cache/spacy-model --clobber
-
-      - name: Install the spaCy model
-        run: uv pip install --system ~/.cache/spacy-model/*.whl
 
       - name: Name the Playwright build
         id: playwright
@@ -755,39 +671,11 @@ jobs:
           . tests/scripts/fallback.sh
           apt_install redis-server
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
-          retry 10 uv pip install --system -r open-webui/backend/requirements.txt
+          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]"
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" "open-terminal @ git+https://github.com/open-webui/open-terminal@$OPEN_TERMINAL_COMMIT"
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
-      # The Playwright web loader's spaCy model is installed up front; an instance behind the
-      # suite's proxy cannot download it.
-      - name: Name the spaCy model
-        id: spacy-model
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          minor=$(python -c 'import spacy; from spacy.util import get_minor_version; print(get_minor_version(spacy.__version__))')
-          version=$(gh api repos/explosion/spacy-models/contents/compatibility.json -H 'Accept: application/vnd.github.raw' --jq ".spacy[\"$minor\"].en_core_web_sm[0]")
-          echo "release=en_core_web_sm-$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the spaCy model
-        id: spacy-model-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/spacy-model
-          key: spacy-model-${{ steps.spacy-model.outputs.release }}
-
-      # Through the API with the job's token; anonymous release downloads can fail with a 504.
-      - name: Download the spaCy model
-        if: steps.spacy-model-cache.outputs.cache-hit != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tests/scripts/fallback.sh retry 5 gh release download "${{ steps.spacy-model.outputs.release }}" -R explosion/spacy-models -p '*.whl' -D ~/.cache/spacy-model --clobber
-
-      - name: Install the spaCy model
-        run: uv pip install --system ~/.cache/spacy-model/*.whl
 
       - name: Download the embedding model
         if: steps.embedding-model.outputs.cache-hit != 'true'
