@@ -68,6 +68,7 @@ GET /api/v1/pipelines/{pipeline_id}/valves
 GET /api/v1/pipelines/{pipeline_id}/valves/spec
 GET /api/v1/retrieval/config
 GET /api/v1/retrieval/embedding
+GET /api/v1/teams/all
 GET /api/v1/users/
 GET /api/v1/users/all
 GET /api/v1/users/default/permissions

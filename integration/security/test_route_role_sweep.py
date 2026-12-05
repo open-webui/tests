@@ -6,7 +6,8 @@ module defines. A plain user is then refused on every admin-only route, and a pe
 and a signed-out client on every route that wants a verified user. The request carries a body
 that fails validation, so a route that skipped its check answers 422 or better, never 401.
 Saving a chat's view checked its body first and answered both with 422
-(open-webui/open-webui#33883).
+(open-webui/open-webui#33883). Teams, off by default, answer every request 404 before any role
+check, so the sweeps switch them on to reach the team routes' own checks.
 
 A route the classifier cannot read, and a route with no auth dependency at all, fail unless
 the short tables below name them with a reason, and must still refuse a signed-out client.
@@ -18,7 +19,9 @@ a module-local dependency that checks nothing turns the same two red (no role th
 and so does dropping `get_human_user` from `GET /api/v1/auths/sessions`, a router auths mounts;
 letting `get_admin_user` pass a user and `get_verified_user` pass a pending account turns the
 user and pending sweeps red; switching `/api/v1/models/base` to `get_verified_user` leaves the
-user sweep green and turns `test_no_pinned_admin_route_was_opened_to_users` red. On dev
+user sweep green and turns `test_no_pinned_admin_route_was_opened_to_users` red, as it does for
+`/api/v1/teams/all`; importing `get_verified_user` as `get_admin_user` in the teams router turns
+the user sweep red (HTTP 200 for `/api/v1/teams/all`). On dev
 d22c4449c, a browser ticket check that takes any token the instance signed turns the session case
 of `test_a_terminal_browser_frame_wants_a_browser_ticket` red, and no ticket check turns both red.
 """
@@ -33,6 +36,7 @@ import httpx
 import pytest
 
 from harness.instance import resolve_backend
+from harness.teams import enable_teams
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -272,6 +276,12 @@ def live_routes(instance) -> dict[tuple[str, str], dict]:
     }
 
 
+@pytest.fixture
+def teams_on(admin, preserve) -> None:
+    preserve("admin_config")
+    enable_teams(admin)
+
+
 def _placeholder_path(path: str, operation: dict) -> str:
     """The path with every parameter filled; the role check runs before any lookup."""
     for parameter in operation.get("parameters", []):
@@ -356,21 +366,25 @@ def test_the_exception_tables_name_live_routes(source_routes, live_routes):
     assert not stale, f"exception entries naming nothing the instance serves: {stale}"
 
 
-def test_a_user_is_refused_every_admin_route(source_routes, live_routes, make_user):
+def test_a_user_is_refused_every_admin_route(source_routes, live_routes, make_user, teams_on):
     with make_user().client() as client:
         reached = _not_refused(client, live_routes, {"admin"}, source_routes)
 
     assert not reached, f"admin-only routes a plain user was not refused on: {reached}"
 
 
-def test_a_pending_account_is_refused_every_verified_route(source_routes, live_routes, make_user):
+def test_a_pending_account_is_refused_every_verified_route(
+    source_routes, live_routes, make_user, teams_on
+):
     with make_user(role="pending").client() as client:
         reached = _not_refused(client, live_routes, {"verified", "admin"}, source_routes)
 
     assert not reached, f"routes a pending account was not refused on: {reached}"
 
 
-def test_a_signed_out_client_is_refused_every_signed_in_route(source_routes, live_routes, instance):
+def test_a_signed_out_client_is_refused_every_signed_in_route(
+    source_routes, live_routes, instance, teams_on
+):
     with httpx.Client(base_url=instance.base_url, timeout=60.0) as client:
         reached = _not_refused(
             client, live_routes, {"signed_in", "verified", "admin"}, source_routes
