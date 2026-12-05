@@ -1,6 +1,6 @@
 """Journey: the permissions an admin sets on a group in its editor, as members and others see them.
 
-In Admin Panel > Users > Groups an admin opens a group, switches permissions in its Permissions tab
+In Settings > Admin > Groups an admin opens a group, switches permissions in its Permissions tab
 and saves. Each section reaches the group's members and nobody else: Prompts Access with Import
 Prompts gives a member the Prompts workspace with Import JSON while an outsider is refused;
 Notes Sharing with Notes Public Sharing offers a member Add Access and Public on their own note
@@ -15,8 +15,11 @@ switched on puts Workspace in their user menu and switched off takes it away aga
 agrees), Reset to Defaults takes back what the group granted, and unticking them in the Users tab
 takes both the group's permission and a model shared only with the group out of the open tab.
 Default models set in the group's General tab start the member's next new chat on that model.
-The sidebar's Workspace entry does not follow: it stays missing until a reload, so that test is
-red on dev (open-webui/open-webui#32020, fixed by 88b3f68a1).
+The sidebar's Workspace entry follows as well; it stayed missing until a reload before 88b3f68a1
+(open-webui/open-webui#32020).
+
+Since dev ca16f2c57 Groups is a tab of the Settings dialog. A group row is named by the group alone
+(dbbb048d1), and the editor's sections are tabs whose name heads the editor (8808e58a8).
 
 Discriminates: passes on dev ebc6add67 except the sidebar test, which a frontend copy whose
 sidebar re-checks its entries when the account changes turns green. In a backend copy, groups
@@ -28,7 +31,8 @@ config as they were, the open-tab, reset and default model tests go red, and wit
 remain enabled" note the file upload test does; Reset to Defaults keeping the switches as they
 were turns the reset test red. The notes sharing test was retargeted for ac12b04aa (#32979),
 which hides the Access button from users without the sharing permission; it passes on dev
-72d86c6b1 and fails on ac12b04aa^ (the outsider's note shows the button).
+72d86c6b1 and fails on ac12b04aa^ (the outsider's note shows the button). Retargeted at Groups in
+Settings for dev 22fbeabe5, where all ten pass, the sidebar test included.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.access import grant
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
+from utils import admin_areas
 from utils.chat_controls import controls_entry
 from utils.chat_ui import chat_input
 from utils.model_selector import model_options, select_model
@@ -112,11 +117,10 @@ def make_named_group(admin) -> Iterator[Callable[..., str]]:
 
 
 def open_group(page: Page, name: str, tab: str) -> Locator:
-    page.goto("/admin/users/groups")
-    page.get_by_role("main").get_by_role("textbox", name="Search Groups").fill(name)
-    page.get_by_role("button", name=re.compile(rf"^{name} \d+ direct members")).click()
-    editing = page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name=tab, exact=True).click()
+    editing = admin_areas.open_group(page, name)
+    section = editing.get_by_role("tab", name=tab, exact=True)
+    section.click()
+    expect(section).to_have_attribute("aria-selected", "true")
     return editing
 
 
@@ -400,7 +404,9 @@ def test_default_models_set_in_the_editor_start_the_members_next_new_chat(
     editing = open_group(admin_page, group, "General")
     editing.get_by_role("button", name="Inherit", exact=True).click()
     select_model(admin_page, model["name"])
-    editing.get_by_text("Edit User Group").click()
+    # the picker stays open for more models; a click elsewhere in the editor closes it
+    editing.get_by_role("tab", name="General", exact=True).click()
+    expect(admin_page.get_by_role("listbox", name="Available models")).to_be_hidden()
     with member_page.expect_response(lambda response: response.url.endswith("/api/config")):
         save_group(admin_page, editing)
 
