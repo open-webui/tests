@@ -33,6 +33,7 @@ from harness import upstream as reply
 from harness.chat_history import seed_chat
 from harness.plain_http import loopback_url
 from harness.upstream import MOCK_MODEL_ID
+from utils.folder_page import folder_tab, show_folder_section
 
 REPLY_TIMEOUT_MS = 30_000
 MAIN_CHAT = "main chat"
@@ -287,19 +288,17 @@ def ask_aside(
 def show_the_folders_chat(page: Page, folder_name: str, directory: str | None = None) -> None:
     """Show the chat input of a folder page that just opened.
 
-    A folder on a machine opens its page on the Files section, browsing its `directory` (or the
-    machine's home), with the chat input below it (24f49bf46; a Files tab in front of the folder's
-    own tab before, 1fbb42be9)."""
+    A folder opens its page on the Overview, headed by its name, with the chat input below it
+    (ccc46ec0c; on the Files section before). With a `directory`, switch to the Files tab and see
+    it browse that directory (or the machine's home)."""
     folder = page.get_by_role("main").get_by_role("region", name="Folder")
-    expect(folder.get_by_role("button", name=folder_name, exact=True)).to_be_visible(
+    expect(folder.get_by_role("heading", name=folder_name, exact=True)).to_be_visible(
         timeout=REPLY_TIMEOUT_MS
     )
     if directory is not None:
-        # the folder page reads the folder and its machine before it shows Files, a cold load;
-        # the switch is named by the section it shows, then "Switch section" (4799c6ccc)
-        expect(folder.get_by_role("button", name="Files Switch section", exact=True)).to_be_visible(
-            timeout=REPLY_TIMEOUT_MS
-        )
+        # the Files tab shows once the page has read the folder's machine, a cold load
+        expect(folder_tab(page, "Files")).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        show_folder_section(page, "Files")
         path = folder.get_by_role("region", name="File browser").get_by_role("textbox", name="Path")
         shown = directory.rstrip("/").rsplit("/", 1)[-1] or "Home"
         expect(path.get_by_role("button", name=shown, exact=True)).to_be_visible(

@@ -36,9 +36,9 @@ as a base model, while it offers and edits the provider's model.
 Discriminates: these three pass on the dev c15f28649 build. The effort test fails in a backend
 copy that builds no model controls from the catalog (no Model controls row); the folder test
 fails in a backend copy whose `/api/models` does not pass the directory on (the folder's chat is
-offered the agent of the terminal's own directory). The folder test is red on dev 53d741157:
-since 06b47d455 the folder page sends a new chat from a tab beside it, and that tab takes the
-default model in place of the picked agent model (it passes on dev d74882eee; finding
+offered the agent of the terminal's own directory). The folder test was red on dev 53d741157:
+since 06b47d455 the folder page sends a new chat from a tab beside it, and that tab took the
+default model in place of the picked agent model (it passes on dev d74882eee and 22fbeabe5; finding
 `open-webui-folder-page-agent-model-dropped`). The edit and base model test fails on a
 frontend build with the `terminal` checks of the model item menu and the base model list undone.
 
@@ -423,7 +423,7 @@ def test_a_folders_new_chat_offers_the_agents_of_its_terminal_and_directory(
         inside = page_for(person, path=f"/folders/{created.json()['id']}")
         show_the_folders_chat(inside, folder_name, "/srv/atlas")
         select_model(inside, "opencode/model-of-atlas")
-        # red on dev 53d741157: the chat tab the folder page opens takes the default model
+        # red on dev 53d741157 (passes again on 22fbeabe5): the chat tab took the default model
         # (finding open-webui-folder-page-agent-model-dropped)
         folder_chat = start_on_folder_page(inside, "map the coast")
         expect_reply(folder_chat, "Scripted agent heard: map the coast")
