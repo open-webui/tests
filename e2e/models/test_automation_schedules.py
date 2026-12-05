@@ -23,6 +23,11 @@ fixed start (a Monday) and reads it back on the page.
 Since 7d205a86d the list words a schedule with weekdays as the Schedule menu names them ("Mo, Th
 at 8:15 AM", "Monthly 15 at 6:00 PM").
 
+Since dev 3fe26a867 the Create dialog opens from New automation's Create manually, and since dev
+d69c8ee94 its dates are picked from a month and read from the date field's name. The folder's page
+lists the run's chat on its Chats tab (ccc46ec0c), as a button that still links to it
+(d773f8fad).
+
 Bugs, both red on dev ebc6add67:
 
 * The Once schedule fills its date with today's date in UTC and its time with the browser's
@@ -78,12 +83,12 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import (
     automation_page,
     automation_row,
+    create_manually,
     dialog_name_box,
     dialog_trigger_kind,
     expect_instructions,
     expect_trigger,
     name_box,
-    new_automation_button,
     pick_trigger_kind,
     property_row,
     run_entries,
@@ -92,6 +97,8 @@ from utils.automations_page import (
     wait_until_loaded,
 )
 from utils.chat_ui import chat_input, conversation, expect_reply
+from utils.date_field import date_field, full_date, pick_date
+from utils.folder_page import folder_chat, show_folder_section
 from utils.menus import late_menu_entry
 from utils.page_tabs import page_tab
 
@@ -104,6 +111,7 @@ MARCH_FIRST = dt.date(NEXT_YEAR, 3, 1)
 # a Monday, so a weekly rule's own weekday is one of the days picked
 START = MARCH_FIRST + dt.timedelta(days=(7 - MARCH_FIRST.weekday()) % 7)
 DTSTART = f"DTSTART:{START:%Y%m%d}"
+ONCE_DAY = dt.date(NEXT_YEAR, 3, 3)
 UNITS = {"Hourly": "hour", "Daily": "day", "Weekly": "week", "Monthly": "month"}
 HARBOUR_PROMPT = "Answer as the harbour master of Port Ellen."
 
@@ -114,8 +122,7 @@ def unique(label: str) -> str:
 
 def open_create_dialog(page: Page) -> Locator:
     page.goto("/automations")
-    new_automation_button(page).click()
-    dialog = page.get_by_role("dialog")
+    dialog = create_manually(page)
     expect(dialog.get_by_role("textbox", name="Instructions")).to_be_visible()
     # a model picked before the dialog finished loading is cleared again
     wait_until_loaded(dialog)
@@ -159,7 +166,7 @@ def stored(owner, automation_id: str) -> dict:
 
 
 def set_start(page: Page, dialog: Locator) -> None:
-    dialog.get_by_label("Start date", exact=True).fill(START.isoformat())
+    pick_date(date_field(dialog, "Start date"), START)
 
 
 def set_daily(page: Page, dialog: Locator) -> None:
@@ -197,7 +204,7 @@ def set_custom(page: Page, dialog: Locator) -> None:
 
 
 def set_once(page: Page, dialog: Locator) -> None:
-    dialog.get_by_label("Date", exact=True).fill(f"{NEXT_YEAR}-03-03")
+    pick_date(date_field(dialog, "Date"), ONCE_DAY)
     dialog.get_by_label("Time", exact=True).fill("10:45")
 
 
@@ -206,13 +213,13 @@ SCHEDULE_KINDS = {
         set_once,
         f"DTSTART:{NEXT_YEAR}0303T104500\nRRULE:FREQ=DAILY;COUNT=1",
         "Once · Mar 3 10:45 AM",
-        ("Once", {"Date": f"{NEXT_YEAR}-03-03", "Time": "10:45"}),
+        ("Once", {"Date": ONCE_DAY, "Time": "10:45"}),
     ),
     "Hourly": (
         set_start,
         f"{DTSTART}T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
         "Hourly",
-        ("Schedule", {"Start date": START.isoformat(), "Interval": "1", "Repeat": "hour"}),
+        ("Schedule", {"Start date": START, "Interval": "1", "Repeat": "hour"}),
     ),
     "Daily": (
         set_daily_from_start,
@@ -221,7 +228,7 @@ SCHEDULE_KINDS = {
         (
             "Schedule",
             {
-                "Start date": START.isoformat(),
+                "Start date": START,
                 "Interval": "1",
                 "Repeat": "day",
                 "Days": "all days",
@@ -236,7 +243,7 @@ SCHEDULE_KINDS = {
         (
             "Schedule",
             {
-                "Start date": START.isoformat(),
+                "Start date": START,
                 "Interval": "1",
                 "Repeat": "week",
                 "Days": "Mo, Th",
@@ -251,7 +258,7 @@ SCHEDULE_KINDS = {
         (
             "Schedule",
             {
-                "Start date": START.isoformat(),
+                "Start date": START,
                 "Interval": "1",
                 "Repeat": "month",
                 "Day": "15",
@@ -322,10 +329,10 @@ def test_the_once_schedule_starts_on_the_browsers_own_day(page_for, scheduler):
     choose_schedule(page, dialog, "Once")
 
     expect(
-        dialog.get_by_label("Date", exact=True),
+        date_field(dialog, "Date"),
         "the Once date starts on today's date in UTC, not the browser's own day "
         "(open-webui/open-webui#31999)",
-    ).to_have_value(local_today.isoformat())
+    ).to_have_accessible_name(f"Date: {full_date(local_today)}")
 
 
 def run_now_and_open_the_chat(page: Page, owner, automation_id: str) -> None:
@@ -379,9 +386,9 @@ def test_an_automation_filed_in_a_folder_runs_into_it_under_its_prompt(
 
     page.goto(f"/folders/{folder_id}")
     expect(chat_input(page)).to_be_visible()
-    # the folder's list links each chat by its title
-    listed = page.get_by_role("region", name="Folder").get_by_text(re.compile(re.escape(title)))
-    expect(listed).to_have_attribute("href", f"/c/{chat_id}")
+    # the folder's Chats tab links each chat by its title
+    show_folder_section(page, "Chats")
+    expect(folder_chat(page, title)).to_have_attribute("href", f"/c/{chat_id}")
     [request] = requests_for(upstream, prompt)
     assert system_text(request).startswith(HARBOUR_PROMPT), system_text(request)
 

@@ -30,12 +30,14 @@ The Create dialog's and the page's Terminal dropdown: `terminal_button`, `open_t
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 
 from playwright.sync_api import Locator, Page, expect
 
 from harness import automations
 from harness.backends import wait_until
+from utils.date_field import date_field, full_date
 from utils.workspace_list import item_rows
 
 RUN_ENTRY = re.compile(r"^\s*(Ran|Checked|Failed)\b")
@@ -242,12 +244,16 @@ def repeat_units(page: Page) -> Locator:
     return automation_page(page).get_by_role("combobox", name="Repeat").locator("option:checked")
 
 
-def expect_trigger(page: Page, kind: str, fields: dict[str, str], index: int = 0) -> None:
+def expect_trigger(page: Page, kind: str, fields: dict[str, str | dt.date], index: int = 0) -> None:
     """The trigger at `index` is of `kind` and shows each field (by its label) as given: the
-    picked unit of Repeat, the text of Days, the value of every field typed into."""
+    picked unit of Repeat, the text of Days, the day a date field holds, the value of every field
+    typed into."""
     expect(trigger_kinds(page).nth(index)).to_have_text(kind)
     card = trigger_card(page, index)
     for label, value in fields.items():
+        if isinstance(value, dt.date):
+            expect(date_field(card, label)).to_have_accessible_name(f"{label}: {full_date(value)}")
+            continue
         field = card.get_by_label(label, exact=True)
         if label == "Repeat":
             expect(field.locator("option:checked")).to_have_text(value)
