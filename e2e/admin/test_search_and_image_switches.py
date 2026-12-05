@@ -1,14 +1,15 @@
 """Journey: the Web Search and Image Generation switches decide what the Integrations menu offers.
 
-The Web Search switch in Admin Settings > Web Search and the Image Generation switch in Admin
-Settings > Images, with an engine set up behind each, put Web Search and Image in a user's
+The Web Search switch in the Web Search tab and the Image Generation switch in the Images & Videos
+tab of Settings, with an engine set up behind each, put Web Search and Image in a user's
 Integrations menu of the chat input; switched off and saved, the entry is gone. With the switch
-on, the Web Search and Image Generation switches of the default permissions take the entry away
-from users while an admin keeps it.
+on, the Web Search and Image Generation switches of the default permissions (Settings > Groups)
+take the entry away from users while an admin keeps it.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Web Search and Images forms
 send the stored settings back in place of the edited ones and whose Default permissions dialog
-saves the permissions it opened with, every test but the admin one fails.
+saves the permissions it opened with, every test but the admin one fails. Retargeted for the
+Settings dialog admin tabs (ca16f2c57) and passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from playwright.sync_api import Page, expect
 
 from harness.image_engines import IMAGES_CONFIG, save_image_settings, serve_gemini
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
+from utils.admin_areas import admin_tab, open_default_permissions
 from utils.admin_settings import save
 from utils.chat_ui import integration_switch
 
@@ -43,13 +45,15 @@ def switch_on_instance(admin, entry: str) -> None:
             save_image_settings(client, ENABLE_IMAGE_GENERATION=True)
 
 
-TABS = {"Web Search": ("web", "Web Search"), "Image": ("images", "Image Generation")}
+TABS = {
+    "Web Search": ("/settings/admin/web", "Web Search", "Web Search"),
+    "Image": ("/settings/admin/images", "Images & Videos", "Image Generation"),
+}
 
 
-def save_tab_switch(page: Page, entry: str, turn_on: bool) -> None:
-    tab, switch_name = TABS[entry]
-    page.goto(f"/admin/settings/{tab}")
-    settings = page.get_by_role("dialog")
+def save_tab_switch(page_for, admin, entry: str, turn_on: bool) -> None:
+    path, tab, switch_name = TABS[entry]
+    settings = admin_tab(page_for(admin, path=path), tab)
     switch = settings.get_by_role("switch", name=switch_name, exact=True)
     expect(switch).to_have_attribute("aria-checked", "false" if turn_on else "true")
     switch.click()
@@ -58,9 +62,7 @@ def save_tab_switch(page: Page, entry: str, turn_on: bool) -> None:
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch, exact=True)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -73,7 +75,7 @@ def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
 def test_a_switched_on_feature_is_offered_in_the_integrations_menu(
     entry, page_for, admin, make_user, engines
 ):
-    save_tab_switch(page_for(admin), entry, turn_on=True)
+    save_tab_switch(page_for, admin, entry, turn_on=True)
 
     page = page_for(make_user())
 
@@ -85,7 +87,7 @@ def test_a_switched_off_feature_leaves_the_integrations_menu(
     entry, page_for, admin, make_user, engines
 ):
     switch_on_instance(admin, entry)
-    save_tab_switch(page_for(admin), entry, turn_on=False)
+    save_tab_switch(page_for, admin, entry, turn_on=False)
 
     page = page_for(make_user())
 
@@ -97,7 +99,7 @@ def test_the_default_permission_withdraws_the_feature_from_users(
     entry, page_for, admin, make_user, engines
 ):
     switch_on_instance(admin, entry)
-    save_default_permission(page_for(admin), TABS[entry][1], turn_on=False)
+    save_default_permission(page_for(admin), TABS[entry][2], turn_on=False)
 
     page = page_for(make_user())
 
