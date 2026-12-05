@@ -45,6 +45,7 @@ def pick_date(field: Locator, day: dt.date) -> None:
         arrow.click()
         expect(heading).not_to_have_text(before)
     expect(heading).to_have_text(f"{day:%B %Y}")
-    month.get_by_role("menuitem", name=full_date(day), exact=True).click()
+    # by its name alone: a day of the month is a grid cell, it was a menu item before #35727
+    month.get_by_label(full_date(day), exact=True).click()
     expect(month).to_be_hidden()
     expect(field).to_have_accessible_name(re.compile(rf": {re.escape(full_date(day))}$"))

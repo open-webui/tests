@@ -20,6 +20,13 @@
   show. Since dev 00bc5c3dc an automation keeps its schedules among its triggers.
 * Saving a later occurrence of a repeating event moved the whole series to that day, issue
   #30970, fixed by PR #30971.
+* The date field's month is a grid a person moves through by keyboard alone, issue
+  open-webui/open-webui#35727: focus starts on the field's day, the arrows step a day or a week
+  and Home and End to the week's ends, Page Down a month, across the month's edges, and Enter
+  picks the day, which is saved on that day in a zone fourteen hours ahead of UTC. Screen readers
+  get rows of named day cells under the weekday headers. On dev 22fbeabe5 focus started on
+  Previous month, Left and Right did nothing, Up and Down stepped through every button in turn
+  and the days were menu items with no rows.
 * An event created from the header after 23:00 is saved ending a day late, issue
   open-webui/open-webui#31994. The editor starts from now until an hour later, which ends on the
   next day, and since PR #31303 (6fdbe3ab6) the end keeps that one day offset from whatever day
@@ -38,6 +45,7 @@ the browser's zone and the calendar toggle ignored, the matching test went red a
 stayed green; in a backend copy with the calendar tool reading times as UTC the model's event
 test went red, and with calendars listed to their owners only the sharing test went red at the
 reader. The occurrence test fails on dev 176d31d1d, before PR #30971.
+The keyboard test is red on dev 22fbeabe5 (open-webui/open-webui#35727) and passes with the fix.
 The late evening test is red on dev ebc6add67 (open-webui/open-webui#31994, fixed by 69a1c5732).
 Both refusal tests are red on dev ca8f451cc, whose page shows the calendar
 (open-webui/open-webui#32834). The rename test passes on dev 485103cde and fails in a frontend build
@@ -52,6 +60,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
+from calendar import monthrange
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -80,13 +89,14 @@ from utils.calendar_menu import (
 )
 from utils.calendar_month import day_button, days_showing
 from utils.calendar_time_grid import hour_slot
-from utils.date_field import date_field, pick_date
+from utils.date_field import date_field, full_date, pick_date
 from utils.page_tabs import expect_no_permission
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TOKYO = ZoneInfo("Asia/Tokyo")
 IN_TOKYO = {"timezone_id": "Asia/Tokyo", "locale": "en-US"}
+KIRITIMATI = ZoneInfo("Pacific/Kiritimati")
 
 
 def _title(label: str) -> str:
@@ -247,6 +257,79 @@ def test_an_event_created_late_in_the_evening_ends_on_its_own_day(page_for, make
         "the editor's default end on the next day keeps its offset (open-webui/open-webui#31994)"
     )
     assert _days_showing(page, title) == [21]
+
+
+@pytest.mark.regression
+def test_a_date_two_months_ahead_is_picked_with_the_keyboard_alone(page_for, make_user):
+    owner = make_user()
+    title = _title("Visa")
+    page = page_for(owner, timezone_id=KIRITIMATI.key, locale="en-US")
+
+    editor = _open_editor(page, zone=KIRITIMATI)
+    today = dt.datetime.now(KIRITIMATI).date()
+    editor.get_by_placeholder("Event title").fill(title)
+    field = date_field(editor, "Start date")
+    expect(field).to_have_accessible_name(f"Start date: {full_date(today)}")
+    field.focus()
+    page.keyboard.press("Enter")
+
+    grid = page.get_by_role("grid", name=f"{today:%B %Y}")
+    first_weekday, days = monthrange(today.year, today.month)
+    weeks = -(-(first_weekday + days) // 7)
+    expect(grid.get_by_role("columnheader")).to_have_count(7)
+    expect(grid.get_by_role("row")).to_have_count(weeks + 1)
+    expect(grid.get_by_role("gridcell")).to_have_count(weeks * 7)
+    expect(page.get_by_role("menuitem", name=full_date(today), exact=True)).to_have_count(0)
+    _expect_focused_day(page, today)
+
+    monday = today - dt.timedelta(days=today.weekday())
+    for key, day in [
+        ("ArrowRight", today + dt.timedelta(days=1)),
+        ("ArrowLeft", today),
+        ("ArrowDown", today + dt.timedelta(days=7)),
+        ("ArrowUp", today),
+        ("End", monday + dt.timedelta(days=6)),
+        ("Home", monday),
+        ("PageDown", _months_later(monday, 1)),
+        ("PageDown", _months_later(monday, 2)),
+    ]:
+        page.keyboard.press(key)
+        _expect_focused_day(page, day)
+    target = day
+    # a week at a time over the end of the month and back
+    weeks_left = (monthrange(target.year, target.month)[1] - target.day) // 7 + 1
+    for key in ["ArrowDown"] * weeks_left + ["ArrowUp"] * weeks_left:
+        day += dt.timedelta(days=7 if key == "ArrowDown" else -7)
+        page.keyboard.press(key)
+        _expect_focused_day(page, day)
+    page.keyboard.press("Enter")
+
+    expect(grid).to_be_hidden()
+    expect(field).to_have_accessible_name(f"Start date: {full_date(target)}")
+    editor.locator('input[type="time"]').first.fill("10:30")
+    editor.locator('input[type="time"]').last.fill("11:45")
+    _save(editor, "Create")
+
+    day_start = to_ns(dt.datetime.combine(target, dt.time(), KIRITIMATI))
+    with owner.client() as client:
+        listed = events_between(client, day_start, day_start + DAY_NS)
+    saved = [event for event in listed if event["title"] == title]
+    assert [event["start_at"] for event in saved] == [
+        to_ns(dt.datetime.combine(target, dt.time(10, 30), KIRITIMATI))
+    ], "the day picked by keyboard was not saved on that day (open-webui/open-webui#35727)"
+
+
+def _months_later(day: dt.date, months: int) -> dt.date:
+    """The same day `months` later, or that month's last day when it has fewer days."""
+    index = day.month - 1 + months
+    year, month = day.year + index // 12, index % 12 + 1
+    return day.replace(year=year, month=month, day=min(day.day, monthrange(year, month)[1]))
+
+
+def _expect_focused_day(page: Page, day: dt.date) -> None:
+    """Focus is on the day's cell, in a month that shows the day's own month."""
+    expect(page.get_by_role("grid", name=f"{day:%B %Y}")).to_be_visible()
+    expect(page.get_by_role("gridcell", name=full_date(day), exact=True)).to_be_focused()
 
 
 def test_clicking_an_empty_day_opens_it_and_its_nine_oclock_slot_starts_an_event(
