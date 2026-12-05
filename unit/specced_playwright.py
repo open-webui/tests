@@ -21,6 +21,7 @@ import playwright.async_api
 import playwright.sync_api
 
 PAGE_HTML = "<html><body><p>page text</p></body></html>"
+PAGE_TEXT = "page text"
 
 
 @dataclass
@@ -86,6 +87,8 @@ def specced_browser(
         page = create_autospec(api.Page, instance=True)
         _enters_as(page, page, asynchronous)
         page.content.return_value = PAGE_HTML
+        # the loader reads the rendered text with a script
+        page.evaluate.return_value = PAGE_TEXT
         response = create_autospec(api.Response, instance=True)
         if asynchronous:
 

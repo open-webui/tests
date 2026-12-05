@@ -28,7 +28,7 @@ Discriminates: passes on dev bbfa876af; dispatching on the env `WEB_LOADER_ENGIN
 engine cases, dropping `loader_config` at the search call site fails the search engine case,
 pacing the search at a fixed 10 pages a second fails the pacing case, logging the vector write
 failure fails the embedding case and keeping the first page's parser fails both batch orders.
-On dev ef67cc3fa, opening each Playwright page outside its `async with` block (94b1b7e6b
+On dev 22fbeabe5, opening each Playwright page outside its `async with` block (94b1b7e6b
 reverted for the search path) fails both page cases: the first page keeps pinging.
 """
 
@@ -234,8 +234,10 @@ def test_each_search_result_is_parsed_as_its_own_type(fetching_admin, listener, 
 
 # --- 94b1b7e6b: each Playwright page is closed once its result is read ----------------------
 
+# the first ping holds up the load, so it lands however fast the loader reads and closes the page
 PINGING_PAGE = """<html><body><p>first result</p>
-<script>setInterval(() => fetch("/ping").catch(() => {}), 100);</script>{extra}</body></html>"""
+<script>const ping = new XMLHttpRequest(); ping.open("GET", "/ping", false); ping.send();
+setInterval(() => fetch("/ping").catch(() => {}), 100);</script>{extra}</body></html>"""
 # each frame arrives within the fetch budget, the whole chain well past the page timeout
 FRAME_CHAIN = '<iframe src="/frame?depth=1"></iframe>'
 
@@ -315,6 +317,10 @@ def test_a_loaded_search_result_page_is_closed_before_the_next_one(playwright_se
     watch, result = playwright_search()
 
     assert [doc["metadata"]["source"] for doc in result["docs"]] == watch.pages
+    page_texts = [doc["content"] for doc in result["docs"]]
+    assert "first result" in page_texts[0] and "second result" in page_texts[1], (
+        f"the search results lost their page text: {page_texts}"
+    )
     assert watch.pings, "the first page never ran its script"
     assert watch.pings_while_the_second_page_loaded() == [], (
         "the first result's page stayed open while the next one loaded (#25880)"
