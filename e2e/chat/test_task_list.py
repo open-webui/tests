@@ -1,16 +1,20 @@
-"""Journey: the task list a model keeps while it works shows above the message box.
+"""Journey: the to-do list a model keeps while it works shows above the message box.
 
-A model with the builtin tools plans its work with `create_tasks` and ticks a task off with
-`update_task`. While the reply is still being written the chat shows the list above its message
-box, with how many tasks are done and each task's text, and the list goes once the reply ends.
+A model with the builtin tools plans its work with `create_todos` and ticks a to-do off with
+`update_todo` (renamed from `create_tasks` and `update_task` in 0d8eac0eb). While the reply is still
+being written the chat shows the list above its message box, with how many to-dos are done and
+each to-do's text. The count follows each tick as it happens, the list comes back after a reload
+while the model still works, and it goes once the reply ends.
 
 Runs in the main chat and in every way a side chat starts and every state it can be in but a
-temporary one (`utils/chat_surface.py`): a task list is stored with its chat, so a temporary chat
+temporary one (`utils/chat_surface.py`): a to-do list is stored with its chat, so a temporary chat
 has none. A side chat never shows the list (open-webui/open-webui#34015, fix PR
 open-webui/open-webui#34064), so the test is red there on dev c15f28649.
 
 Discriminates: the side chat variants fail on dev c15f28649 (#34015) and pass on the build of
-#34064; the main chat variant fails in a frontend build that never shows the task list.
+#34064; the main chat variant fails in a frontend build that never shows the to-do list, with
+the live event of `update_todo` dropped (the count stays at 0) and with `todos` left out of the
+chat the page loads (the list is gone after the reload), all on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from utils.chat_ui import REPLY_TIMEOUT_MS, expect_reply, send, start_from_link
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
-TASKS = [
+TODOS = [
     {"id": "ticket", "content": "Buy a ferry ticket"},
     {"id": "pack", "content": "Pack a rain jacket"},
 ]
@@ -53,8 +57,8 @@ def planning_model(admin):
         client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-# several models: each answer's tasks belong to the one chat, the list shows above its message box;
-# a temporary chat keeps no task list, in the main chat either (the tasks are stored with the chat)
+# several models: each answer's to-dos belong to the one chat, the list shows above its message box;
+# a temporary chat keeps no to-do list, in the main chat either (to-dos are stored with the chat)
 @pytest.mark.chat_surfaces(*(place for place in EVERYWHERE if place != TEMPORARY_SIDE))
 def test_the_task_list_shows_above_the_message_box_while_the_model_works(
     chat_for, make_user, upstream, planning_model
@@ -62,25 +66,39 @@ def test_the_task_list_shows_above_the_message_box_while_the_model_works(
     """In a side chat: open-webui/open-webui#34015."""
     chat = chat_for(make_user())
     question = f"plan my trip to the island ({uuid.uuid4().hex[:6]})"
-    planned = threading.Event()
+    listed = threading.Event()
+    reloaded = threading.Event()
     upstream.queue(
-        reply.tool_call("create_tasks", {"tasks": TASKS}, match=reply.answering(question)),
+        reply.tool_call("create_todos", {"todos": TODOS}, match=reply.answering(question)),
         reply.tool_call(
-            "update_task",
+            "update_todo",
             {"id": "ticket", "status": "completed"},
             call_id="call_2",
+            hold=listed,
             match=reply.answering(question),
         ),
-        reply.text("The ticket is bought.", hold=planned, match=reply.answering(question)),
+        reply.text("The ticket is bought.", hold=reloaded, match=reply.answering(question)),
     )
     start_from_link(chat, f"/?models={planning_model}")
     send(chat, question)
 
-    task_list = chat.panel.get_by_text("1 out of 2 tasks completed")
-    expect(task_list, f"the {chat.place} shows no task list while it works").to_be_visible(
+    expect(
+        chat.panel.get_by_text("0 out of 2 to-dos completed"),
+        f"the {chat.place} shows no to-do list while it works",
+    ).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(chat.panel.get_by_text("2. Pack a rain jacket", exact=True)).to_be_visible()
+    listed.set()
+    expect(
+        chat.panel.get_by_text("1 out of 2 to-dos completed"),
+        f"the {chat.place} does not count the ticked to-do",
+    ).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+
+    chat = chat.reload()
+    todo_list = chat.panel.get_by_text("1 out of 2 to-dos completed")
+    expect(todo_list, f"the {chat.place} lost its to-do list on a reload").to_be_visible(
         timeout=REPLY_TIMEOUT_MS
     )
-    expect(chat.panel.get_by_text("2. Pack a rain jacket", exact=True)).to_be_visible()
-    planned.set()
+    expect(chat.panel.get_by_text("1. Buy a ferry ticket", exact=True)).to_be_visible()
+    reloaded.set()
     expect_reply(chat, "The ticket is bought.")
-    expect(task_list).to_have_count(0)
+    expect(todo_list).to_have_count(0)
