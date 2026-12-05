@@ -30,7 +30,9 @@ public-to-private tests. The group switch test was retargeted for ac12b04aa (#32
 the Access button from users without the sharing permission; it passes on dev 72d86c6b1 and fails
 on ac12b04aa^ (the outsider's base shows the button). The public model and revoked model tests
 were retargeted for 5f95008ab, where a saved model's Access dialog saves each change itself through
-the sharing route; they pass on dev 8889e8d6a.
+the sharing route; they pass on dev 8889e8d6a. The group switch test was retargeted for ca16f2c57,
+which moves Groups into the Settings dialog, where a group row is named by the group alone and the
+group editor's sections are tabs (8808e58a8); it passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ from harness.actors import Actor
 from harness.knowledge_bases import add_text_file
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
+from utils import admin_areas
 from utils.access_control import (
     choose_visibility,
     expect_visibility,
@@ -307,14 +310,13 @@ def test_a_model_revoked_while_its_chat_is_open_refuses_the_next_message(
 # ---------------------------------------------------------------- sharing switches
 
 
-def _open_group_permissions(page: Page, group_name: str) -> Locator:
-    page.goto("/admin/users/groups")
-    page.get_by_role("main").get_by_role("textbox", name="Search Groups").fill(group_name)
-    page.get_by_label("Group hierarchy").get_by_role(
-        "group", name=group_name, exact=True
-    ).get_by_role("button", name=re.compile(rf"^{group_name} \d+ direct members")).click()
-    editing = page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name="Permissions", exact=True).click()
+def _group_permissions(page: Page, group_name: str) -> Locator:
+    """The Permissions tab of the group's editor, from the Groups tab already open in `page`."""
+    groups = admin_areas.groups(page)
+    groups.get_by_role("textbox", name="Search Groups").fill(group_name)
+    admin_areas.group_row(groups, group_name).click()
+    editing = page.get_by_role("dialog", name="Edit User Group")
+    editing.get_by_role("tab", name="Permissions", exact=True).click()
     return editing
 
 
@@ -343,11 +345,13 @@ def test_a_groups_knowledge_sharing_switch_offers_its_members_add_access_and_pub
     with admin.client() as client:
         group_name = client.get(f"/api/v1/groups/id/{group_id}").json()["name"]
 
-    admin_page = page_for(make_user(role="admin"))
-    editing = _open_group_permissions(admin_page, group_name)
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
+    editing = _group_permissions(admin_page, group_name)
+    sharing_switch = editing.get_by_role("switch", name="Knowledge Sharing", exact=True)
     public_switch = editing.get_by_role("switch", name="Knowledge Public Sharing", exact=True)
+    expect(sharing_switch).to_have_attribute("aria-checked", "false")
     expect(public_switch).to_have_count(0)
-    editing.get_by_role("switch", name="Knowledge Sharing", exact=True).click()
+    sharing_switch.click()
     public_switch.click()
     expect(public_switch).to_have_attribute("aria-checked", "true")
     editing.get_by_role("button", name="Save").click()
