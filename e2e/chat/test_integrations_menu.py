@@ -1,11 +1,11 @@
 """Journey: what the chat input's Integrations menu offers, and to whom.
 
 With web search on for the instance, the menu offers Web Search to every account; the admin's Web
-Search switch under Default permissions > Features takes it from users (an admin keeping it is
-pinned in e2e/admin/test_search_and_image_switches.py), and a model whose Web Search capability is
-off is offered no Web Search either. Tools and Skills each open a list with a search box that
-narrows it by name or description and says when nothing matches; a tool picked from the narrowed
-list is offered to the model with the next message.
+Search switch under Default permissions > Features (the Everyone row of Settings > Groups) takes it
+from users (an admin keeping it is pinned in e2e/admin/test_search_and_image_switches.py), and a
+model whose Web Search capability is off is offered no Web Search either. Tools and Skills each
+open a list with a search box that narrows it by name or description and says when nothing
+matches; a tool picked from the narrowed list is offered to the model with the next message.
 
 Since dev 834c47ee0 the integrations sit in the chat input's + (More) menu, under its own entries,
 and the Integrations button is gone. The Tools and Skills rows count what is picked ("2 selected"),
@@ -23,9 +23,9 @@ whose Tools and Skills rows show no count the count test fails. The count test a
 no Integrations button sits beside +; in an e8c0ad85e build with such a button put back it fails.
 
 Since cdbe9788c (#34085) the Tools list is grouped by source: the workspace's tools under
-Workspace and an admin's tool server under Tool Servers, with no heading while every tool comes
-from one source. The grouping test passes on dev 485103cde and fails on a build of it whose Tools
-list has no groups.
+Workspace and an admin's tool server under Connectors (Tool Servers until 4f6072c85), with no
+heading while every tool comes from one source. The grouping test passes on dev 485103cde and fails
+on a build of it whose Tools list has no groups. Both retargeted tests pass on dev 22fbeabe5.
 
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`). A tool picked in a
 side chat reaches the model on dev c15f28649 as well, in every way a side chat starts; what a chat
@@ -48,6 +48,7 @@ from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import openapi_connection, serve_openapi
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
+from utils.admin_areas import open_default_permissions
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
     chat_input,
@@ -96,9 +97,7 @@ def web_search_on(admin, preserve, listener):
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch, exact=True)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -368,6 +367,6 @@ def test_the_tools_list_groups_workspace_tools_apart_from_tool_servers(
     expect(tool_group_of(workspace_tool)).to_have_text("Workspace")
     expect(tool_group_of(tide_tool)).to_have_text("Workspace")
     server_group = tool_group_of(server_tool)
-    expect(server_group, "the tool server is not listed under Tool Servers").to_have_text(
-        "Tool Servers"
+    expect(server_group, "the tool server is not listed under Connectors").to_have_text(
+        "Connectors"
     )
