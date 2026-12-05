@@ -7,7 +7,7 @@ answered, and a typed answer reaches it, also when the action ran a script in th
 dialog was open (open-webui/open-webui#32744, fix 2d9852c60). An action with sub-actions shows
 one button per sub-action, each running its own branch, and the buttons are ordered by each
 action's `priority` valve, so raising one in its Valves dialog moves its buttons to the end. An
-action switched off in Admin Panel > Functions leaves the reply.
+action switched off in the admin Functions tab of Settings leaves the reply.
 
 A confirmation longer than a phone's screen scrolls inside its dialog, so its Confirm button can be
 reached and the action goes ahead. The dialog had no scrolling of its own and the page behind it
@@ -40,11 +40,11 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.plugins import installed_function
+from utils.admin_areas import function_row, open_functions
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import expect_reply, last_reply, send, start_from_link
 from utils.phone import PHONE, expect_reachable, send_by_tapping, tap_on_screen
 from utils.valves import customise, valve
-from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -178,9 +178,10 @@ def action_button(chat: ChatSurface, name: str) -> Locator:
 
 
 def function_card(page: Page, kind: str, function_id: str) -> Locator:
-    page.goto("/admin/functions")
-    page.get_by_placeholder("Search Functions").fill(function_id)
-    card = item_row(page, function_id).filter(has_text=kind)
+    """The row of `function_id` in the admin Functions tab, showing it as a `kind`."""
+    settings = open_functions(page)
+    settings.get_by_role("textbox", name="Search Functions").fill(function_id)
+    card = function_row(settings, function_id).filter(has_text=kind)
     expect(card).to_be_visible()
     return card
 
