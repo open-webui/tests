@@ -1,7 +1,7 @@
 """Journey: Settings > Account, the profile and the API key.
 
 A name and a Bio saved in the account tab show where people see them after a reload: the name in
-the user menu and in Admin Panel > Users, the Bio on the profile card that opens from the avatar
+the user menu and in Settings > Users, the Bio on the profile card that opens from the avatar
 in that list. With the admin's API Keys switch on and the default permission for API Keys on, the
 tab offers a key: one created there answers `/api/models` over HTTP, and once it is deleted in
 the tab the same key is refused. Copy API Key puts exactly the key shown on the clipboard, and
@@ -29,6 +29,8 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor
+from utils.admin_areas import USERS, open_default_permissions, user_row
+from utils.admin_areas import users as users_tab
 from utils.clipboard import read_text
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
@@ -40,9 +42,7 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -74,10 +74,10 @@ def _save(page: Page, settings: Locator) -> None:
 
 
 def _user_row(page: Page, account: Actor) -> Locator:
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
+    """The account's row in the Users tab open in `page`, found through the search box."""
+    users = users_tab(page)
     users.get_by_role("textbox", name="Search").fill(account.email)
-    return users.get_by_role("row").filter(has_text=account.email)
+    return user_row(users, account.email)
 
 
 def _models_status(key: str, base_url: str) -> int:
@@ -108,7 +108,8 @@ def test_a_changed_name_shows_in_the_user_menu_and_the_admin_user_list_after_a_r
 
     page.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
     expect(page.get_by_role("menuitem", name=new_name)).to_be_visible()
-    expect(_user_row(page_for(make_user(role="admin")), account)).to_contain_text(new_name)
+    admin_page = page_for(make_user(role="admin"), path=USERS)
+    expect(_user_row(admin_page, account)).to_contain_text(new_name)
 
 
 def test_a_saved_bio_shows_on_the_profile_card_in_the_admin_user_list(page_for, make_user):
@@ -119,7 +120,7 @@ def test_a_saved_bio_shows_on_the_profile_card_in_the_admin_user_list(page_for, 
     settings.get_by_role("textbox", name="Bio").fill(bio)
     _save(page, settings)
 
-    row = _user_row(page_for(make_user(role="admin")), account)
+    row = _user_row(page_for(make_user(role="admin"), path=USERS), account)
     row.get_by_role("img", name="user").hover()
 
     expect(row.page.get_by_text(bio)).to_be_visible()
