@@ -20,6 +20,7 @@ Discriminates: passes on the dev f80a4f782 build. In a backend copy whose `gener
 its files off the chat message the setup test fails (no video in the reply), whose
 `video_generations` never loads the starting image the attached picture test fails, and whose
 `/api/config` reports video generation on whatever the admin chose the switch test fails.
+Retargeted for Groups as a Settings dialog admin tab (ca16f2c57) and passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from harness.video_providers import (
     video_connection,
     video_settings,
 )
+from utils.admin_areas import open_group
 from utils.admin_settings import save
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
@@ -96,11 +98,10 @@ def switch_on(region: Locator, name: str) -> None:
 
 def grant_video_generation(page: Page, group_name: str) -> None:
     """Switch Video Generation on in the group's Permissions tab and save."""
-    page.goto("/admin/users/groups")
-    page.get_by_role("main").get_by_role("textbox", name="Search Groups").fill(group_name)
-    page.get_by_role("button", name=re.compile(rf"^{group_name} \d+ direct members")).click()
-    editing = page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name="Permissions", exact=True).click()
+    editing = open_group(page, group_name)
+    permissions = editing.get_by_role("tab", name="Permissions", exact=True)
+    permissions.click()
+    expect(permissions).to_have_attribute("aria-selected", "true")
     switch_on(editing, "Video Generation")
     editing.get_by_role("button", name="Save").click()
     expect(page.get_by_text("Group updated successfully")).to_be_visible()
