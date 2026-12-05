@@ -21,6 +21,8 @@ Retargeted for 37138282f, where the rewritten prompt editor names its fields Pro
 Prompt Content: the tests that fill the Create Prompt dialog pass on that build.
 Retargeted for 9d1b4ef36, whose prompt list no longer shows each prompt's command: the created
 prompt is found by its name in the list.
+Retargeted for ca16f2c57, which moves Groups into the Settings dialog: the group editor opens
+from the group's row there, and the editor test passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from harness.actors import Actor
 from harness.channel_quotes import enable_channels
 from harness.group_tree import move_group
 from harness.python_tools import EVERYONE_READS
+from utils import admin_areas
 from utils.chat_ui import chat_input, open_integrations_menu
 from utils.member_picker import pick_member
 from utils.notes_page import choose, note_rows
@@ -422,16 +425,12 @@ def test_moving_a_group_under_the_parent_in_the_editor_gives_its_member_the_pare
     member_page = page_for(member)
     expect(_offered_prompt(member_page, token, f"watch-{token}")).to_have_count(0)
 
-    admin_page = page_for(make_user(role="admin"), path="/admin/users/groups")
-    hierarchy = admin_page.get_by_label("Group hierarchy")
-    admin_page.get_by_role("main").get_by_role("textbox", name="Search Groups").fill(loose_name)
-    hierarchy.get_by_role("group", name=loose_name, exact=True).get_by_role(
-        "button", name=re.compile(rf"^{loose_name} \d+ direct members")
-    ).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User Group")
+    admin_page = page_for(make_user(role="admin"))
+    editing = admin_areas.open_group(admin_page, loose_name)
     editing.get_by_label("Parent group").click()
     admin_page.get_by_role("textbox", name="Search parent groups").fill(parent_name)
     admin_page.get_by_role("menuitemradio", name=parent_name).click()
+    expect(editing.get_by_label("Parent group")).to_have_text(parent_name)
     editing.get_by_role("button", name="Save").click()
     expect(admin_page.get_by_text("Group updated successfully")).to_be_visible()
     expect(_offered_prompt(member_page, token, f"watch-{token}")).to_be_visible()
