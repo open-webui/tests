@@ -31,8 +31,8 @@ Since dev 0f3bd0a7e Admin Settings offers a search engine for Tool Search (under
 3572930d3): picking the Decisions API shows its address, key, model, relevance threshold and prompt
 fields (the prompt showing the default until one is typed); they are saved, shown again on a fresh
 load and used by the next search. A decisions address with credentials is refused with the server's
-message and nothing is saved. Picking Embeddings names the Documents embedding model with a link to
-its settings and is kept.
+message and nothing is saved. Picking Embeddings names the Documents embedding model and is kept;
+its link opens the Documents tab of Settings showing that model.
 
 Discriminates: passes on dev 6276e81ce; in a backend copy without the streaming handler's unwrap
 the display and approval tests fail (the reply shows call_tool), without the replay of the
@@ -91,6 +91,7 @@ from harness.web_retrieval import (
     save_web_settings,
     serve_search_results,
 )
+from utils.admin_areas import admin_tab
 from utils.admin_settings import save, submit
 from utils.chat_surface import MAIN_CHAT, ChatOpener, ChatSurface
 from utils.chat_ui import (
@@ -110,6 +111,7 @@ from utils.model_selector import select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
+FEATURES = "/settings/admin/features"
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 REJECTED = "Error: tool call rejected by user."
 SHOUTING_TOOL = '''
@@ -880,7 +882,7 @@ def feature_settings(admin, tool_search_on, page_for) -> Locator:
             CHAT_CONFIG[1],
             json={**current, "TOOL_SEARCH_ENGINE": "bm25", "ENABLE_TOOL_PERMISSIONS_AUTO": False},
         ).raise_for_status()
-    return open_feature_settings(page_for(admin, path="/admin/settings/features"))
+    return open_feature_settings(page_for(admin, path=FEATURES))
 
 
 def open_feature_settings(page: Page) -> Locator:
@@ -944,7 +946,7 @@ def test_an_admin_picks_the_decisions_engine_and_it_is_kept_and_used(
         "TOOL_SEARCH_DECISIONS_PROMPT": DECISIONS_PROMPT,
     }
 
-    settings = open_feature_settings(page_for(admin, path="/admin/settings/features"))
+    settings = open_feature_settings(page_for(admin, path=FEATURES))
     expect(settings.get_by_label("Search engine")).to_have_value("decisions")
     expect(decisions_field(settings, "API Base URL")).to_have_value(f"{listener.base_url}/v1")
     expect(decisions_field(settings, "Model")).to_have_value("judge-2")
@@ -994,12 +996,14 @@ def test_the_embeddings_engine_names_the_documents_embedding_model_and_is_kept(
     settings = feature_settings
     settings.get_by_label("Search engine").select_option(label="Embeddings")
     expect(settings).to_contain_text(f"Uses the Documents embedding model: {model}.")
-    link = settings.get_by_role("link", name="Configure in Documents settings")
-    expect(link).to_have_attribute("href", "/admin/settings/documents")
     save(settings)
     assert stored_chat_config(admin)["TOOL_SEARCH_ENGINE"] == "embeddings"
 
-    reopened = open_feature_settings(page_for(admin, path="/admin/settings/features"))
+    settings.get_by_role("link", name="Configure in Documents settings").click()
+    documents = admin_tab(settings.page, "Documents")
+    expect(documents.get_by_label("Embedding Model", exact=True)).to_have_value(model)
+
+    reopened = open_feature_settings(page_for(admin, path=FEATURES))
     expect(reopened.get_by_label("Search engine")).to_have_value("embeddings")
 
 
