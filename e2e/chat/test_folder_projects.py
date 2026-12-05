@@ -45,6 +45,8 @@ loaded and refresh them in the background, and both lists follow a chat renamed,
 deleted from the sidebar at once, without a reload; folded shut and open again, the sidebar folder
 lists the chats it holds now. Passes on dev 485103cde; in a frontend build whose folder lists ignore
 the updates sent after a chat changes it fails (the archived chat stays listed).
+Since dev ccc46ec0c a folder's page opens on its Overview, so the tests that read its chat list
+switch to its Chats tab first.
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ from harness.image_engines import PNG_BASE64
 from harness.knowledge_bases import knowledge_base
 from utils.chat_surface import open_chat_tab_from
 from utils.chat_ui import expect_reply, send
-from utils.folder_page import folder_chat
+from utils.folder_page import folder_chat, show_folder_section
 from utils.menus import late_menu_entry
 from utils.sidebar_chats import chat_menu
 from utils.sidebar_chats import chat_row as sidebar_chat_row
@@ -455,6 +457,7 @@ def test_the_folder_page_lists_its_chats_and_files_a_new_chat_there(page_for, ma
     filed_chat_id = create_chat(owner, "Bread starter", folder_id)
     create_chat(owner, "Unfiled musings")
     page = page_for(owner, path=f"/folders/{folder_id}")
+    show_folder_section(page, "Chats")
 
     expect(page.get_by_text("Recipes", exact=True).first).to_be_visible()
     expect(folder_chat(page, "Bread starter")).to_have_attribute("href", f"/c/{filed_chat_id}")
@@ -468,8 +471,10 @@ def test_the_folder_page_lists_its_chats_and_files_a_new_chat_there(page_for, ma
     assert stored_chat(owner, new_chat_id)["folder_id"] == folder_id
 
     page.goto(f"/folders/{folder_id}")
-    # since 1fbb42be9 a folder opens on the tab it was left on, here the new chat
-    page.get_by_role("tab", name="Recipes", exact=True).click()
+    # since 1fbb42be9 a folder opens on the tab it was left on, here the new chat; the folder's tab
+    # names its open section after the folder since ccc46ec0c
+    page.get_by_role("tab", name=re.compile("^Recipes")).click()
+    show_folder_section(page, "Chats")
     expect(folder_chat(page, "how long to knead?")).to_have_attribute("href", f"/c/{new_chat_id}")
 
 
@@ -553,6 +558,7 @@ def test_deleting_another_folder_keeps_the_open_folders_page(page_for, make_user
     expect(
         folder_icon, "deleting another folder closed the open folder's page (#32696)"
     ).to_be_visible()
+    show_folder_section(page, "Chats")
     expect(folder_chat(page, "Bread starter")).to_be_visible()
     question = f"how long to prove? {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("Two hours", match=reply.answering(question)))
@@ -644,6 +650,7 @@ def test_the_folder_lists_follow_a_rename_an_archive_and_a_delete_at_once(page_f
     for title in (kept, archived, deleted):
         create_chat(owner, title, folder_id)
     page = page_for(owner, path=f"/folders/{folder_id}")
+    show_folder_section(page, "Chats")
     sidebar = open_sidebar(page)
     in_folder = folder_content(sidebar, folder_id)
     for title in (kept, archived, deleted):
