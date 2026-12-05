@@ -1,14 +1,15 @@
 """Journey: two people hold a temporary end-to-end encrypted chat inside their direct message.
 
-An admin turns on "Encrypted channels" in Admin Settings > General and the Encrypted Channels
-feature permission in the default permissions; until both are on, a user's conversation menu has
-no Encrypted Chat. One person picks Encrypted Chat from the direct message's options menu, the
-other sees "Encrypted chat in progress" with a Join link in the conversation, and once both are in
-what each writes shows on both screens, while the conversation itself keeps no copy. Each person's
-verification code in Participants reads the same on both screens. A message over 16 KiB cannot be
-sent. Reloading the page clears that device's chat and leaves the other person in it; when the
-host leaves, the chat ends and the Join link goes away. In a private group of three, started from
-the group's Channel options, all three see "3 participants" and everyone's messages.
+An admin turns on "Encrypted channels" in Settings > Features and the Encrypted Channels feature
+permission in the Default permissions of Settings > Groups; until both are on, a user's
+conversation menu has no Encrypted Chat. One person picks Encrypted Chat from the direct message's
+options menu, the other sees "Encrypted chat in progress" with a Join link in the conversation, and
+once both are in what each writes shows on both screens, while the conversation itself keeps no
+copy. Each person's verification code in Participants reads the same on both screens. A message
+over 16 KiB cannot be sent. Reloading the page clears that device's chat and leaves the other
+person in it; when the host leaves, the chat ends and the Join link goes away. In a private group
+of three, started from the group's Channel options, all three see "3 participants" and everyone's
+messages.
 
 Discriminates: passes on dev f5a26f53a. One frontend build with three edits turns three tests red
 while the exchange and reload tests pass on it: a menu check that skips the permission (admin
@@ -16,7 +17,8 @@ test), a 32 KiB message limit (size test) and every code shown from the first pa
 (verification test). In a backend copy, a relay that forwards no messages or saves each one as a
 channel message turns the exchange test red, and one that keeps the session when the host leaves
 turns the reload and leave test red. The three people test passes on dev 3b8205505; a relay that
-sends a guest's messages only to the host turns it red while the exchange test passes.
+sends a guest's messages only to the host turns it red while the exchange test passes. The admin
+test was retargeted for the Settings dialog admin tabs (ca16f2c57) and passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.access import make_group
 from harness.channel_quotes import enable_channels
+from utils.admin_areas import admin_tab, open_default_permissions
 from utils.admin_settings import save
 from utils.chat_ui import chat_input
 
@@ -178,9 +181,9 @@ def test_encrypted_chat_is_offered_once_the_admin_turns_it_on_and_grants_it(
     _withhold_permission_by_default(admin)
     person, other = make_user(), make_user()
     channel_id = _direct_message(person, other)
-    admin_page = page_for(admin, path="/admin/settings/features")
+    admin_page = page_for(admin, path="/settings/admin/features")
 
-    settings = admin_page.get_by_role("dialog")
+    settings = admin_tab(admin_page, "Features")
     switch = settings.get_by_role("switch", name="Encrypted channels", exact=True)
     switch.click()
     expect(switch).to_have_attribute("aria-checked", "true")
@@ -189,9 +192,7 @@ def test_encrypted_chat_is_offered_once_the_admin_turns_it_on_and_grants_it(
     _open_conversation(page, channel_id)
     expect(_conversation_menu(page).get_by_role("menuitem", name="Encrypted Chat")).to_have_count(0)
 
-    admin_page.goto("/admin/users/groups")
-    admin_page.get_by_role("button", name="Default permissions").click()
-    dialog = admin_page.get_by_role("dialog")
+    dialog = open_default_permissions(admin_page)
     permission = dialog.get_by_role("switch", name="Encrypted Channels", exact=True)
     permission.click()
     expect(permission).to_have_attribute("aria-checked", "true")
