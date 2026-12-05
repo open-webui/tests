@@ -2,15 +2,15 @@
 
 A fresh admin's preset on the scripted model has every capability on but File Context (so a file
 attached in the chat is read through the file tools), Web Search and Image Generation as default
-features, and the admin has channels, user webhooks, web search and image generation on, so a chat
-on it offers every builtin tool category the instance has. The admin opens a chat on the preset
-with a file attached and notes what the model is offered, unticks one category under Builtin Tools
-in the model editor and asks again: that category's tools are gone and every other tool is still
-offered. The Time & Calculation category and the Builtin Tools capability as a whole are covered in
-e2e/models/test_model_editor.py, Sub-agents in e2e/admin/test_subagents_settings.py; the Code
-Interpreter is legacy and left out. Visualizations, off by default since 0.13.4, works the other
-way: ticking it offers its one tool and changes nothing else. Since dev cb19060e8 `search_users`
-has a Users category of its own, apart from Chat History.
+features, and the admin has channels, user webhooks, folder tasks, web search and image generation
+on, so a chat on it offers every builtin tool category the instance has. The admin opens a chat on
+the preset with a file attached and notes what the model is offered, unticks one category under
+Builtin Tools in the model editor and asks again: that category's tools are gone and every other
+tool is still offered. The Time & Calculation category and the Builtin Tools capability as a whole
+are covered in e2e/models/test_model_editor.py, Sub-agents in e2e/admin/test_subagents_settings.py;
+the Code Interpreter is legacy and left out. Visualizations, off by default since 0.13.4, works the
+other way: ticking it offers its one tool and changes nothing else. Since dev cb19060e8
+`search_users` has a Users category of its own, apart from Chat History.
 
 Discriminates: passes on the dev ebc6add67 build. In a backend copy whose builtin tools ignore the
 model's unticked categories every case fails (the category's tools are still offered); in a
@@ -24,6 +24,10 @@ in a backend copy of dev 485103cde that offers Visualizations to every model. On
 (test drift in the shared `utils/model_editor` helper, which still expects the models list).
 Retargeted for cb19060e8, which moves `search_users` from Chat History to a Users category: the
 chat history and users cases pass on the dev 2e0e9f25c build (5 of 5).
+Retargeted for 0d8eac0eb, which renames the chat checklist category to To-dos (`create_todos`,
+`update_todo`) and gives the folder Tasks tools their own Tasks category, shown once folder
+tasks are on: every case passes on the dev 22fbeabe5 build (3 of 3), and the tasks case fails in a
+backend copy of it that offers the Tasks tools whether or not the category is ticked.
 """
 
 from __future__ import annotations
@@ -95,7 +99,8 @@ FAMILIES = {
     "notifications": ("Notifications", {"notify"}),
     "web search": ("Web Search", {"search_web", "fetch_url"}),
     "image generation": ("Image Generation", {"generate_image", "edit_image"}),
-    "tasks": ("Task Management", {"create_tasks", "update_task"}),
+    "todos": ("To-dos", {"create_todos", "update_todo"}),
+    "tasks": ("Tasks", {"search_tasks", "get_task", "create_task", "update_task"}),
     "automations": (
         "Automations",
         {
@@ -121,11 +126,16 @@ HARBOUR_NOTES = ("harbour.txt", "Berth 3 is reserved for the pilot boat.")
 
 @pytest.fixture
 def every_category_on(admin, preserve, listener) -> None:
-    """Channels, user webhooks, web search and image generation on for the instance."""
+    """Channels, user webhooks, folder tasks, web search and image generation on for everyone."""
     preserve("admin_config", RETRIEVAL_CONFIG, IMAGES_CONFIG)
     with admin.client() as client:
         current = client.get(ADMIN_CONFIG).json()
-        enabled = {**current, "ENABLE_CHANNELS": True, "ENABLE_USER_WEBHOOKS": True}
+        enabled = {
+            **current,
+            "ENABLE_CHANNELS": True,
+            "ENABLE_USER_WEBHOOKS": True,
+            "ENABLE_TASKS": True,
+        }
         saved = client.post(ADMIN_CONFIG, json=enabled)
         assert saved.status_code == 200, saved.text
         save_web_settings(client, **serve_search_results(listener, []))
