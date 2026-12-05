@@ -16,8 +16,8 @@ the integration twin, integration/tasks/test_tasks.py.
 Known bugs (dev 22fbeabe5, from 7de92922f): the folder owner gets no Delete for a task a member
 created, though the server lets them delete it
 (`test_the_folder_owner_may_delete_a_task_a_member_created`, #35708), and New Chat on a task
-starts a chat that is never linked to it (`test_a_chat_started_from_a_task_is_listed_on_it`, issue
-pending).
+starts a chat that is never linked to it (`test_a_chat_started_from_a_task_is_listed_on_it`,
+#35713).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 backend copies of it: task access always granted turned the stranger test red; Assigned to me
@@ -346,7 +346,7 @@ def test_the_folder_delete_dialog_says_how_many_tasks_go_with_it(page_for, make_
 
 
 def test_a_chat_started_from_a_task_is_listed_on_it(page_for, make_user, upstream, tasks_on):
-    """Known bug, see issue (pending): on dev 22fbeabe5 the folder page opened with ?task= sends the
+    """Known bug, see issue #35713: on dev 22fbeabe5 the folder page opened with ?task= sends the
     new chat without the task (from 7de92922f, estimate), so it is never linked."""
     owner = make_user()
     tag = _tag()
