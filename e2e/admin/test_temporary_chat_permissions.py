@@ -1,6 +1,6 @@
 """The default permissions decide whether accounts can use Temporary Chat or must.
 
-Admin Panel > Users > Groups > Default permissions holds Allow Temporary Chat and, once that is on,
+The Default permissions dialog of Settings > Groups holds Allow Temporary Chat and, once that is on,
 Enforce Temporary Chat. With the first off an account's header has no Temporary Chat button and its
 chats are saved. With the second on the button is gone as well and every new chat is temporary, so
 nothing it sends is stored. An admin keeps the button whatever the defaults say (the last step of
@@ -12,7 +12,8 @@ Discriminates: passes on dev 176d31d1d, fails with `is_saved_chat_id` treating a
 as saved (an enforced temporary chat is stored). The hidden Enforce test passes on dev b6534c58f
 and fails in a build of it whose new chat applies Enforce without Allow Temporary Chat. Dev
 c82884453 regressed that again (open-webui#34536): its new chat and its access refresh apply
-Enforce on its own, so the test fails there and passes with the fix.
+Enforce on its own, so the test fails there and passes with the fix. Retargeted for the Settings
+dialog Groups tab (ca16f2c57) and passes on dev 22fbeabe5.
 
 A side chat is a new chat as well, so under Enforce Temporary Chat nothing it sends may be stored
 either; that test opens it beside the new chat (`utils/chat_surface.py`). A side chat has no
@@ -28,6 +29,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from harness import upstream as reply
+from utils.admin_areas import open_default_permissions
 from utils.chat_surface import SIDE_CHAT
 from utils.chat_ui import chat_input, expect_reply, send
 
@@ -38,9 +40,7 @@ ANSWER = "The Drau runs through Villach."
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
