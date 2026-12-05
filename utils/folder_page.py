@@ -23,10 +23,14 @@ def folder_chat(scope: Locator | Page, title: str) -> Locator:
     return scope.get_by_role("button", name=title, exact=True)
 
 
-def show_folder_section(page: Page, name: str) -> None:
-    """Switch the folder's page to its tab `name` (Overview, Chats, Notes, ...)."""
-    tab = page.get_by_role("tablist", name="Folder", exact=True).get_by_role(
+def folder_tab(page: Page, name: str) -> Locator:
+    return page.get_by_role("tablist", name="Folder", exact=True).get_by_role(
         "tab", name=name, exact=True
     )
-    tab.click()
+
+
+def show_folder_section(page: Page, name: str, press=Locator.click) -> None:
+    """Switch the folder's page to its tab `name` (Overview, Chats, Notes, ...)."""
+    tab = folder_tab(page, name)
+    press(tab)
     expect(tab).to_have_attribute("aria-selected", "true")

@@ -1,25 +1,24 @@
 """Journey: notes filed in a chat folder, on the folder's page, the Notes page and the note itself.
 
-The section switch in the folder page's header offers Notes beside Chats and Knowledge, with the
-number of notes filed in the folder. New Note there, and New Note in the folder tab's menu, make a
-note filed in the folder and open it; back on the folder page it is listed, the note edited last
-first, and still after a reload. A row's menu renames a note in place and deletes it after a
-confirmation, which also takes it off the Notes page. Move in a note's menu, on the Notes page and
-in the note itself, files the note in a folder or takes it out with No folder; the Notes page names
-the note's folder on its row.
-A member of a folder shared for reading finds every note in it, opens one read-only and gets no
-New Note and no Rename, Move or Delete; a member who may write gets New Note, and the note made
-there is filed in the shared folder. On a phone the Notes view is reachable and a tap opens a note,
-and the keyboard reaches a note with Tab and opens it with Enter. Without the Notes permission the
-switch offers no Notes. The values behind these steps are pinned by the integration twin,
+The folder page's tabs offer Notes beside Chats and Knowledge. New Note there, and New Note in the
+folder tab's menu, make a note filed in the folder and open it; back on the folder page it is
+listed, the note edited last first, and still after a reload. A row's menu renames a note in place
+and deletes it after a confirmation, which also takes it off the Notes page. Move in a note's menu,
+on the Notes page and in the note itself, files the note in a folder or takes it out with No folder;
+the Notes page names the note's folder on its row.
+A member of a folder shared for reading finds every note in it, opens one read-only and gets no New
+Note and no Rename, Move or Delete; a member who may write gets New Note, and the note made there is
+filed in the shared folder. On a phone the Notes view is reachable and a tap opens a note, and the
+keyboard reaches a note with Tab and opens it with Enter. Without the Notes permission the tabs
+offer no Notes. The values behind these steps are pinned by the integration twin,
 integration/notes/test_folder_notes.py.
 
-Discriminates: journey, no fix. On dev d599f7a08 all pass, five runs in a
-row. In backend copies of it: the folder's note list always empty turns the create, menu, move,
-shared, phone and keyboard tests red; the list ignoring the folder turns the menu, move and shared
-tests red; the list sorted oldest first turns the create test red; a note no longer readable
-through its folder turns the shared test red; the session always granting Notes turns the
-permission test red.
+Discriminates: journey, no fix. On dev d599f7a08 all pass, five runs in a row, and on dev 22fbeabe5
+after the move to the folder page's tabs. In backend copies of it: the folder's note list always
+empty turns the create, menu, move, shared, phone and keyboard tests red; the list ignoring the
+folder turns the menu, move and shared tests red; the list sorted oldest first turns the create test
+red; a note no longer readable through its folder turns the shared test red; the session always
+granting Notes turns the permission test red.
 """
 
 from __future__ import annotations
@@ -33,6 +32,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.access import grant, make_group
 from harness.actors import Actor
+from utils.folder_page import folder_tab, show_folder_section
 from utils.notes_page import NOTE_URL, note_row
 from utils.phone import PHONE, expect_on_screen
 
@@ -78,21 +78,8 @@ def folder_region(page: Page) -> Locator:
     return page.get_by_role("region", name="Folder", exact=True)
 
 
-def section_switch(page: Page) -> Locator:
-    # since dev 4799c6ccc its name starts with the section it shows
-    return folder_region(page).get_by_role("button", name=re.compile(r"\bSwitch section$"))
-
-
-def section_item(page: Page, section: str) -> Locator:
-    """A section in the open section switch, named with its count when it has one."""
-    return page.get_by_role("menuitemradio", name=re.compile(rf"^{section}( \d+)?$"))
-
-
 def show_notes(page: Page, press=Locator.click) -> None:
-    """Pick Notes in the folder page's section switch."""
-    press(section_switch(page))
-    press(section_item(page, "Notes"))
-    expect(section_switch(page)).to_contain_text("Notes")
+    show_folder_section(page, "Notes", press)
 
 
 def note_link(page: Page, title: str) -> Locator:
@@ -118,8 +105,9 @@ def row_menu(page: Page, title: str, scope: Locator | None = None) -> Locator:
 def open_folder(page: Page, folder_id: str, name: str) -> None:
     page.goto(f"/folders/{folder_id}")
     # since 1fbb42be9 a folder opens on the tab it was left on, here the note
-    page.get_by_role("tab", name=name, exact=True).click()
-    expect(section_switch(page)).to_be_visible()
+    # since dev ccc46ec0c the folder's tab also names its open section, as "name › Notes"
+    page.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}( › .+)?$")).click()
+    expect(folder_tab(page, "Overview")).to_be_visible()
 
 
 def title_note(page: Page, title: str) -> str:
@@ -145,14 +133,15 @@ def wait_stored_title(actor: Actor, note_id: str, title: str) -> None:
 
 def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_for, make_user):
     """Reopening the folder saved every note open in its tabs again, so the order followed the
-    order they loaded in (open-webui/open-webui#35003). Red on dev b9e9857b1, green with the fix (branch fix-notes-reopen-save)."""
+    order they loaded in (open-webui/open-webui#35003). Red on dev b9e9857b1, green with the fix
+    (branch fix-notes-reopen-save)."""
     owner = make_user()
     tag = uuid.uuid4().hex[:6]
     folder_name = f"Harbour {tag}"
     folder_id = _folder(owner, folder_name)
     page = page_for(owner, path=f"/folders/{folder_id}")
     show_notes(page)
-    expect(folder_region(page).get_by_text("No Notes", exact=True)).to_be_visible()
+    expect(folder_region(page).get_by_text("No notes yet", exact=True)).to_be_visible()
 
     folder_region(page).get_by_role("button", name="New Note", exact=True).first.click()
     first = title_note(page, f"Tide table {tag}")
@@ -172,7 +161,6 @@ def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_f
 
     open_folder(page, folder_id, folder_name)
     show_notes(page)
-    expect(section_switch(page)).to_have_text(re.compile(r"Notes\s*2"))
     expect(note_links(page)).to_have_text([f"Berth list {tag}", f"Tide table {tag}"])
 
     note_link(page, f"Tide table {tag}").click()
@@ -213,7 +201,6 @@ def test_a_rows_menu_renames_a_note_and_deletes_it_after_confirming(page_for, ma
     dialog.get_by_role("button", name="Confirm", exact=True).click()
     expect(note_link(page, f"Doomed {tag}")).to_have_count(0)
     expect(note_links(page)).to_have_text([f"Renamed {tag}"])
-    expect(section_switch(page)).to_have_text(re.compile(r"Notes\s*1"))
     with owner.client() as client:
         assert client.get(f"/api/v1/notes/{doomed}").status_code == 404, (
             "the deleted note is still stored"
@@ -251,7 +238,7 @@ def test_move_files_a_note_in_a_folder_and_takes_it_out_again(page_for, make_use
     expect(page.get_by_role("menuitem", name="No folder", exact=True)).to_have_count(0)
     open_folder(page, folder_id, folder_name)
     show_notes(page)
-    expect(folder_region(page).get_by_text("No Notes", exact=True)).to_be_visible()
+    expect(folder_region(page).get_by_text("No notes yet", exact=True)).to_be_visible()
     page.goto("/notes")
     row = note_row(page, f"Drifter {tag}")
     expect(row).to_be_visible()
@@ -347,8 +334,7 @@ def test_without_the_notes_permission_the_folder_page_offers_no_notes(
     owner = make_user()
     folder_id = _folder(owner, f"Harbour {uuid.uuid4().hex[:6]}")
     allowed = page_for(owner, path=f"/folders/{folder_id}")
-    section_switch(allowed).click()
-    expect(section_item(allowed, "Notes")).to_be_visible()
+    expect(folder_tab(allowed, "Notes")).to_be_visible()
 
     preserve("permissions")
     with admin.client() as client:
@@ -356,6 +342,9 @@ def test_without_the_notes_permission_the_folder_page_offers_no_notes(
         permissions["features"] = {**permissions["features"], "notes": False}
         _ok(client.post(PERMISSIONS, json=permissions))
     page = page_for(owner, path=f"/folders/{folder_id}")
-    section_switch(page).click()
-    expect(section_item(page, "Chats")).to_be_visible()
-    expect(section_item(page, "Notes")).to_have_count(0)
+    expect(folder_tab(page, "Chats")).to_be_visible()
+    expect(folder_tab(page, "Notes")).to_have_count(0)
+    # nor among the tabs a person can show again from the Tabs menu
+    folder_region(page).get_by_role("button", name="Tabs", exact=True).click()
+    expect(page.get_by_role("menuitemcheckbox", name="Chats", exact=True)).to_be_visible()
+    expect(page.get_by_role("menuitemcheckbox", name="Notes", exact=True)).to_have_count(0)
