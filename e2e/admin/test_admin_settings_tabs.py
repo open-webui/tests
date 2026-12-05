@@ -17,7 +17,8 @@ ignoring `RAG_TEMPLATE` the documents test fails (the template never sticks), wi
 `/api/v1/audio/config/update` dropping the TTS voice the audio test fails (the voice is back to
 `alloy`), and with `/api/v1/images/config/update` dropping the Gemini API key the images test
 fails (the engine refuses the request and no image shows). The images test moved to the image
-connection dialog of e1d272252 and passes on the dev 00bd84944 build.
+connection dialog of e1d272252 and passes on the dev 00bd84944 build. The RAG template is found by
+its label since 0072c9974 (#35551) and passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -80,9 +81,7 @@ def test_a_saved_rag_template_wraps_an_uploaded_file(admin_page, preserve, upstr
     preserve(RETRIEVAL_CONFIG)
     marker = f"Answer from these notes only, batch {uuid.uuid4().hex[:6]}."
     settings = _open_tab(admin_page, "documents")
-    template = settings.get_by_role(
-        "textbox", name="Leave empty to use the default prompt, or enter a custom prompt"
-    )
+    template = settings.get_by_role("textbox", name="RAG Template", exact=True)
     template.fill(f"{marker}\n<context>{{{{CONTEXT}}}}</context>")
     save(settings)
 

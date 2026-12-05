@@ -4,15 +4,17 @@ On a 390 by 844 touch screen the admin settings open in the settings dialog. Its
 sideways, so each admin tab can be brought onto the screen and tapped, and opens its own panel
 within the screen's width. A switch flipped on Features and saved with the Save button on the
 screen, and since f2a30994c (#34534) with the Save of the Unsaved changes dialog it opens, is
-stored. In the user list the row's buttons sit past the screen's edge in a table that
-scrolls sideways; scrolled into view, Edit User opens a dialog that fits the screen and saves.
+stored. In the Users tab the row's More menu sits past the screen's edge in a table that
+scrolls sideways; scrolled into view, its Edit User opens a dialog that fits the screen and saves.
 
 Discriminates: passes on the ebc6add67 build. In a frontend build of ebc6add67 whose settings tab
 strip does not scroll the tabs test goes red at the first admin tab past the screen's edge. In a
 backend copy whose admin config update drops `ENABLE_COMMUNITY_SHARING` the saving test goes red,
 and in one whose user update drops the name the Edit User test. Retargeted for aae047766, which
 merges Images and Videos and puts Code Execution and Pipelines behind a Legacy row, and for
-67863f310, which removes the Evaluations tab.
+67863f310, which removes the Evaluations tab, for ca16f2c57, which moves Users, Groups and
+Functions into the settings dialog and Edit User into the row's More menu, and for 0481ad7c2, which
+renames Tasks to System Model; passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from utils.admin_areas import open_users, user_row
 from utils.admin_settings import review_dialog
 from utils.chat_ui import chat_input
 from utils.phone import PHONE, SCREEN, expect_on_screen, expect_reachable, tap_on_screen
@@ -31,8 +34,10 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ADMIN_TABS = [
     "General",
     "Authentication",
+    "Users",
+    "Groups",
     "Features",
-    "Tasks",
+    "System Model",
     "Interface",
     "Analytics",
     "Database",
@@ -40,10 +45,11 @@ ADMIN_TABS = [
     "Models",
     "Sub-agents",
     "Integrations",
-    "Web Search",
     "Documents",
+    "Web Search",
     "Images & Videos",
     "Audio",
+    "Functions",
     "Code Execution",
     "Pipelines",
 ]
@@ -118,17 +124,17 @@ def test_a_switch_saved_on_a_phone_is_stored(phone, admin, preserve):
 def test_edit_user_is_reached_by_scrolling_the_row_and_saves_from_the_phone(phone, make_user):
     account = make_user()
     new_name = f"Renamed {uuid.uuid4().hex[:6]}"
-    phone.goto("/admin/users")
-    users = phone.get_by_role("main")
+    users = open_users(phone)
     search = users.get_by_role("textbox", name="Search")
     expect_on_screen(search)
     search.fill(account.email)
-    row = users.get_by_role("row").filter(has_text=account.email)
+    row = user_row(users, account.email)
     expect(row).to_have_count(1)
 
-    edit = row.get_by_role("button", name="Edit User")
-    expect_reachable(edit)
-    edit.tap()
+    more = row.get_by_role("button", name="More", exact=True)
+    expect_reachable(more)
+    more.tap()
+    tap_on_screen(phone.get_by_role("menu").get_by_role("menuitem", name="Edit User", exact=True))
     editing = phone.get_by_role("dialog").filter(has_text="Edit User")
     expect_within_the_width(editing)
     name = editing.get_by_role("textbox", name="Name")
