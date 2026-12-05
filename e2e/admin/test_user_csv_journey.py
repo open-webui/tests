@@ -1,6 +1,6 @@
 """Journey: an admin imports accounts from a CSV file and the people in it sign in.
 
-In Admin Panel > Users, Add User > CSV Import takes a file of name, email, password and role. The
+In Settings > Users, Add User > CSV Import takes a file of name, email, password and role. The
 imported accounts show in the list with the roles the file gave them, and each signs in on the
 auth page with the password from the file: a user reaches the chat, a pending account reaches the
 "Account Activation Pending" screen and the wrong password is refused. Each test works as a fresh
@@ -18,6 +18,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from utils.admin_areas import USERS, user_row, users
 from utils.chat_ui import chat_input
 from utils.user_roles import expect_role
 
@@ -27,9 +28,8 @@ PAGE_TIMEOUT_MS = 30_000
 
 
 def _import_csv(page: Page, csv: str) -> None:
-    page.goto("/admin/users")
-    page.get_by_role("main").get_by_role("button", name="Add User").click()
-    form = page.get_by_role("dialog").filter(has_text="Add User")
+    users(page).get_by_role("button", name="Add User", exact=True).click()
+    form = page.get_by_role("dialog", name="Add User")
     form.get_by_role("button", name="CSV Import").click()
     with page.expect_file_chooser() as chooser:
         form.get_by_role("button", name="Click here to select a csv file.").click()
@@ -55,7 +55,7 @@ def test_imported_accounts_show_their_roles_and_sign_in_with_the_csv_password(
         (f"Csv Boss {suffix}", f"csv-boss-{suffix}@example.com", f"boss-pw-{suffix}", "admin"),
         (f"Csv Wait {suffix}", f"csv-wait-{suffix}@example.com", f"wait-pw-{suffix}", "pending"),
     ]
-    page = page_for(make_user(role="admin"))
+    page = page_for(make_user(role="admin"), path=USERS)
 
     _import_csv(
         page,
@@ -63,10 +63,10 @@ def test_imported_accounts_show_their_roles_and_sign_in_with_the_csv_password(
     )
     expect(page.get_by_text("Successfully imported 3 users.")).to_be_visible()
 
-    users = page.get_by_role("main")
-    users.get_by_role("textbox", name="Search").fill(suffix)
+    settings = users(page)
+    settings.get_by_role("textbox", name="Search").fill(suffix)
     for name, email, _, role in rows:
-        row = users.get_by_role("row").filter(has_text=email)
+        row = user_row(settings, email)
         expect(row).to_contain_text(name)
         expect_role(row, role)
 
