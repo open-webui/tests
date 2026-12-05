@@ -45,6 +45,9 @@ loaded and refresh them in the background, and both lists follow a chat renamed,
 deleted from the sidebar at once, without a reload; folded shut and open again, the sidebar folder
 lists the chats it holds now. Passes on dev 485103cde; in a frontend build whose folder lists ignore
 the updates sent after a chat changes it fails (the archived chat stays listed).
+Creating a subfolder from a collapsed folder's menu opens the folder and saves it open
+(open-webui/open-webui#35283, issue #35282); the subfolder test fails in the build of 4354c061d,
+just before the fix, where the parent stays shut.
 Since dev ccc46ec0c a folder's page opens on its Overview, so the tests that read its chat list
 switch to its Chats tab first.
 """
@@ -181,15 +184,21 @@ def test_a_folder_and_a_subfolder_created_in_the_sidebar_are_kept(page_for, make
     submit_folder_dialog(page, "Garden")
     expect(folder_row(sidebar, "Garden")).to_be_visible()
     folder_menu(sidebar, "Garden").get_by_role("menuitem", name="Create Folder").click()
-    submit_folder_dialog(page, "Seeds")
-    expect(page.get_by_text("Folder created successfully")).to_be_visible()
+    with page.expect_response(re.compile("/update/expanded$")) as expanded:
+        submit_folder_dialog(page, "Seeds")
+        expect(page.get_by_text("Folder created successfully")).to_be_visible()
+        expect(
+            folder_row(sidebar, "Seeds"), "the collapsed parent stayed shut over its new subfolder"
+        ).to_be_visible()
+    assert expanded.value.ok, expanded.value.text()
 
     folders = stored_folders(owner)
     assert folders["Seeds"]["parent_id"] == folders["Garden"]["id"]
+    assert folders["Garden"]["is_expanded"], "the parent opened for its subfolder was saved shut"
     reloaded(sidebar)
-    expect(folder_row(sidebar, "Seeds")).to_have_count(0)
-    expand_toggle(sidebar, "Garden").click()
     expect(folder_row(sidebar, "Seeds")).to_be_visible()
+    expand_toggle(sidebar, "Garden").click()
+    expect(folder_row(sidebar, "Seeds")).to_have_count(0)
 
 
 def test_the_folder_settings_reach_a_new_chat_started_in_the_folder(
