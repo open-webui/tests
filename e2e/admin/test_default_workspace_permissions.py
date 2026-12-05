@@ -1,6 +1,6 @@
 """Journey: the workspace and sharing switches of the default permissions reach a user's workspace.
 
-Admin Panel > Users > Groups > Default permissions holds a Workspace block and a Sharing block
+Settings > Groups > Default permissions holds a Workspace block and a Sharing block
 whose switches are all off by default (only Allow Sharing With Users / Groups start on), so a
 fresh user has no workspace and nothing to share with. An admin switches them on in the dialog
 and each shows where a person meets it:
@@ -35,7 +35,9 @@ permission; it passes on dev 72d86c6b1 and fails on ac12b04aa^ (the button is th
 dialog that can change nothing). The "switched back off" test was retargeted for da850248d, whose
 workspace tab tells the user they have no permission in place of sending them home; it passes on
 dev 99e7b89be. The tool the sharing tests create was made async for 2a01914ff (#35240), which
-refuses to save tools written with plain def; they pass on dev affe67b7d.
+refuses to save tools written with plain def; they pass on dev affe67b7d. The dialog was
+followed into Settings for ca16f2c57, which moved the Admin Panel's Groups into the Settings
+dialog; every test passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from harness.access import make_group
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from utils.access_control import visibility_choices
+from utils.admin_areas import open_default_permissions
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -80,9 +83,7 @@ SECTION_IO = {
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog, in order, and save."""
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
