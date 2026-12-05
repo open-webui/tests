@@ -53,7 +53,8 @@ turns.
    its reply and that reply failed or reported no usage, the context usage fell back to the count
    of an earlier kept reply, which still counted the history the summary replaced. The chat read
    102% where about 40% was left, and the next message compacted it again. Regenerating the
-   refused reply, editing and resending its question, or a Continue that compacted did the same.
+   refused reply, editing and resending its question, or a Continue that compacted did the same,
+   also when the continued reply already had its own count and the Continue then failed.
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -89,7 +90,9 @@ The reply-after-a-compaction cases fail on dev 22fbeabe5 for a refused and an un
 (101,507 tokens after the compaction and a second summary on the next short message) and pass with
 the fix of open-webui/open-webui#35704; a reply that answers with its own count passes on both.
 The try-again cases (Regenerate, edit and resend, Continue) fail on dev 22fbeabe5 (a second summary
-and about 101,500 tokens) and pass with the same fix.
+and about 101,500 tokens) and pass with the same fix. The Continue of a counted reply that fails
+also failed on the first version of that fix, which cleared the counts only up to the question
+(101,500 tokens and a second summary).
 """
 
 from __future__ import annotations
@@ -909,27 +912,34 @@ def try_again(client: httpx.Client, turn: ChatTurn, *, continuing: bool) -> Chat
     tried = ChatTurn(turn.chat_id, turn.user_message_id, assistant_id)
     deadline = time.monotonic() + 60
     while continuing and time.monotonic() < deadline:
-        # a continued reply is already marked done, so wait for the new text
-        if "continued" in str(stored_messages(client, turn.chat_id)[assistant_id].get("content")):
+        # a continued reply is already marked done, so wait for the new text or the error
+        continued = stored_messages(client, turn.chat_id)[assistant_id]
+        if "continued" in str(continued.get("content")) or continued.get("error"):
             return tried
         time.sleep(0.1)
     wait_for_reply(client, tried)
     return tried
 
 
-@pytest.mark.parametrize("next_step", ["regenerate", "edit-and-resend", "continue"])
+@pytest.mark.parametrize(
+    "next_step", ["regenerate", "edit-and-resend", "continue", "continue-a-counted-part-refused"]
+)
 def test_trying_a_message_again_after_a_compaction_does_not_compact_it_again(
     make_user, upstream, compaction, next_step
 ):
     """open-webui/open-webui#35704: regenerating a reply refused right after a compaction, editing
     and resending its question, or a Continue that compacted counted the chat at its size from
-    before the compaction, so it was compacted again and lost the kept document."""
-    continuing = next_step == "continue"
+    before the compaction, so it was compacted again and lost the kept document. A reply cut off
+    with its own count kept that count through a Continue that compacted and then failed."""
+    continuing = next_step.startswith("continue")
+    counted_part = next_step == "continue-a-counted-part-refused"
     # a Continue compacts only once the threshold is lowered after the reply it continues
     compaction(threshold=1_000_000 if continuing else 100_000)
     tag = uuid.uuid4().hex[:6]
     questions = [f"question {number} [{tag}] " for number in range(1, 6)]
     fourth_reply = reply.text("answer 4 part") if continuing else reply.error(429, "Rate limit")
+    if counted_part:
+        fourth_reply = reply.text("answer 4 part", usage=counted(101_000), finish_reason="length")
     fourth_reply.match = reply.answering(questions[3])
     upstream.queue(
         reply.text("answer 1", usage=counted(30_000), match=reply.answering(questions[0])),
@@ -957,7 +967,9 @@ def test_trying_a_message_again_after_a_compaction_does_not_compact_it_again(
             compaction(threshold=100_000)
             upstream.queue(
                 reply.text(SUMMARY, match=is_summary_request),
-                reply.text(" continued", match=reply.answering(questions[3])),
+                reply.error(429, "Rate limit", match=reply.answering(questions[3]))
+                if counted_part
+                else reply.text(" continued", match=reply.answering(questions[3])),
             )
             tried = try_again(client, fourth, continuing=True)
         elif next_step == "regenerate":
