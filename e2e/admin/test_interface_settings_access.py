@@ -1,12 +1,13 @@
 """Journey: the default permission Interface Settings Access decides who sees Interface settings.
 
-Admin Panel > Users > Groups > Default permissions holds Interface Settings Access. With it off an
+The Default permissions dialog of Settings > Groups holds Interface Settings Access. With it off an
 account's Settings dialog shows no Interface settings, while an admin's still does. Since dev
 3572930d3 those settings sit in Preferences under Theme and Language, with no tab of their own.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend copy, reading the permission as always
 granted for the Interface tab turns the test red (the account still gets the tab). Retargeted for
-3572930d3 and passes on dev 149d7289d.
+3572930d3 and passes on dev 149d7289d. Retargeted for the Settings dialog Groups tab (ca16f2c57) and
+passes on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from utils.admin_areas import open_default_permissions
 from utils.chat_ui import chat_input
 from utils.user_menu import open_settings
 from utils.user_settings import PREFERENCES_TAB, interface_settings
@@ -22,9 +24,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
