@@ -9,12 +9,11 @@ whether a reply of two paragraphs with two sentences each is sent as four, two o
 request; a user's Speech-to-Text Language reaches the engine with the recording; the admin's
 speech-to-text model is the one the engine is asked for; a voice the user picked is dropped when
 the admin changes the default voice; and a user who picks the Web API as their own Speech-to-Text
-Engine dictates in the browser without the engine being called. The Response Splitting select
-should be named for a screen reader as its markup asks; on dev ebc6add67 the shared select
-component drops the name it is given, so that test is red (open-webui/open-webui#32010, fixed by
-9d888fbd5).
+Engine dictates in the browser without the engine being called. A screen reader names the
+Response Splitting select by the label shown next to it (open-webui/open-webui#32010, fixed by
+9d888fbd5; since dev 8a05da96a the label names it).
 
-Discriminates: passes on the dev ebc6add67 build; in a frontend copy, the admin tab leaving the
+Discriminates: passes on the dev 22fbeabe5 build; in a frontend copy, the admin tab leaving the
 Azure Endpoint URL out of its save turns both Azure tests red, leaving out the Mistral API Base
 URL turns both Mistral tests red, leaving out the speech-to-text model turns the model test red,
 a response message that ignores the split setting turns the paragraphs and none cases red, the
@@ -43,6 +42,7 @@ from harness.audio_engine import (
 )
 from harness.chat_history import seed_chat
 from harness.listener import Listener, json_answer
+from utils.admin_areas import admin_tab
 from utils.admin_settings import save
 from utils.chat_ui import chat_input
 from utils.speech_audio import READ_ALOUD_PLAYED
@@ -56,6 +56,7 @@ AZURE_VOICE = "de-AT-IngridNeural"
 AZURE_FORMAT = "audio-16khz-32kbitrate-mono-mp3"
 MISTRAL_KEY = "mistral-key-0123456789"
 MISTRAL_VOICE = "storyteller-voice"
+RESPONSE_SPLITTING = "Response Splitting"
 COUNT_SPEECH = """() => {
     window.speechCalls = 0;
     const fetchOriginal = window.fetch;
@@ -122,8 +123,9 @@ def admin_page(make_user, page_for) -> Page:
 
 
 def open_admin_audio(page: Page) -> Locator:
-    page.goto("/admin/settings/audio")
-    settings = page.get_by_role("dialog")
+    """The admin Audio tab, freshly loaded so it shows the settings as they are stored now."""
+    page.goto("/settings/admin/audio")
+    settings = admin_tab(page, "Audio")
     expect(settings.get_by_role("combobox", name="Speech-to-Text Engine")).to_be_visible()
     return settings
 
@@ -304,16 +306,16 @@ def test_mistral_transcribes_a_dictation_through_the_admin_tab(
     assert form_field(sent.body, "model") == b"voxtral-test-model"
 
 
-def test_the_response_splitting_select_has_the_name_it_is_given(admin_page):
+def test_the_response_splitting_select_is_named_by_its_label(admin_page):
     settings = open_admin_audio(admin_page)
 
+    splitting = settings.get_by_role("combobox", name=RESPONSE_SPLITTING, exact=True)
     expect(
-        settings.get_by_role(
-            "combobox", name="Select how to split message text for TTS requests", exact=True
-        ),
-        "the Response Splitting select has no accessible name: the select component replaces "
-        "the aria-label it is passed with its own empty one (open-webui/open-webui#32010)",
+        splitting,
+        "a screen reader does not announce the Response Splitting select by its label "
+        "(open-webui/open-webui#32010)",
     ).to_be_visible()
+    expect(splitting.get_by_role("option")).to_have_text(["Punctuation", "Paragraphs", "None"])
 
 
 @pytest.mark.parametrize(
@@ -336,7 +338,7 @@ def test_response_splitting_decides_how_many_speech_requests_a_reply_makes(
         1: [f"{sentences[0]} {sentences[1]}\n{sentences[2]} {sentences[3]}"],
     }[parts]
     settings = open_admin_audio(admin_page)
-    splitting = settings.get_by_role("combobox").filter(has_text="Paragraphs")
+    splitting = settings.get_by_role("combobox", name=RESPONSE_SPLITTING, exact=True)
     splitting.select_option(label=label)
     save(settings)
 
