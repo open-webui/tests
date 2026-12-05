@@ -264,7 +264,8 @@ def page_for(
 ) -> Generator[Callable[[Actor], Page], None, None]:
     """`page_for(actor)` opens a signed-in page on the actor's instance, in a browser of its own.
 
-    `path` opens that page directly in place of the chat page, such as `path="/admin/users"`.
+    `path` opens that page directly in place of the chat page, such as
+    `path="/settings/admin/users"`.
     `init_script` runs in the page before the app does, such as `utils.shell_tab.READABLE_SHELL`.
     Further keywords go to the browser context, such as `timezone_id` for a browser in another zone
     or `utils.phone.PHONE` for a phone's screen.

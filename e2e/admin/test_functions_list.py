@@ -1,9 +1,10 @@
-"""Journey: an admin switches, deletes, exports and imports functions from Admin Panel > Functions.
+"""Journey: an admin switches, deletes, exports and imports functions from Settings > Functions.
 
 A global filter that signs every reply stops signing once its switch in the list is turned off,
 and once Global is turned off in its menu. Delete in the menu, after a confirmation, removes the
 function and its effect. Export JSON downloads every function with its source, and importing
-that file, after the warning is confirmed, brings a deleted function back.
+that file, after the warning is confirmed, brings a deleted function back. The list moved from
+the Admin Panel into the Settings dialog in dev ca16f2c57.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose list switch, Global toggle and
 delete skip their requests and whose Export JSON saves an empty list, every test but the signed
@@ -21,8 +22,8 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.plugins import installed_function
+from utils.admin_areas import function_row, open_functions
 from utils.chat_ui import expect_reply, last_reply, send
-from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -45,8 +46,7 @@ def signing_filter(admin):
 
 
 def function_card(page: Page, function_id: str) -> Locator:
-    page.goto("/admin/functions")
-    card = item_row(page, function_id)
+    card = function_row(open_functions(page), function_id)
     expect(card).to_be_visible()
     return card
 
@@ -128,7 +128,7 @@ def test_an_exported_function_comes_back_through_import(page_for, admin, make_us
         with admin.client() as client:
             client.delete(f"/api/v1/functions/id/{function_id}/delete").raise_for_status()
 
-        admin_page.goto("/admin/functions")
+        open_functions(admin_page)
         with admin_page.expect_file_chooser() as chooser:
             admin_page.get_by_label("Open create menu").click()
             admin_page.get_by_role("menuitem", name="Import JSON").click()

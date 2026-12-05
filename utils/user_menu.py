@@ -27,3 +27,9 @@ def open_settings(page: Page) -> None:
     """Open the user menu and click Settings, in the expanded sidebar or the collapsed rail."""
     user_menu_trigger(page).click()
     settings_item(page).click()
+
+
+def user_management_item(page: Page) -> Locator:
+    """The User Management entry inside the open user menu, which opens Settings on Users; it
+    replaced the Admin Panel entry in dev ca16f2c57."""
+    return page.get_by_role("menu").get_by_role("menuitem", name="User Management")
