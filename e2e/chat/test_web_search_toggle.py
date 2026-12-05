@@ -11,11 +11,14 @@ one nobody needs to reach.
 
 The chip shows only with Show Input Selections on (off by default since dev 834c47ee0), so the
 chip test turns it on for its account.
+Since dev ca16f2c57 Groups is a tab of the Settings dialog, its rows are named by the group alone
+and the group editor's sections are tabs (8808e58a8).
 Discriminates: passes on dev ebc6add67; run on a frontend build whose Web Search chip leaves the
 toggle on and whose chat sends Web Search without the permission check, against a backend copy
 that offers the web tools without the permission check and leaves the user's groups out of their
 permissions, every test fails: the chip leaves the search on, the link searches, and the member
-gets no toggle. The Always test fails on a frontend build that ignores the setting.
+gets no toggle. The Always test fails on a frontend build that ignores the setting. The group
+test, retargeted at Settings > Groups, passes on dev 22fbeabe5.
 
 Every test except the chat link one (an address parameter of the page) runs in the main chat and
 in a side chat (`utils/chat_surface.py`), the Always test in every way a side chat starts and
@@ -26,7 +29,6 @@ is the mutant.
 
 from __future__ import annotations
 
-import re
 import uuid
 from typing import Iterator
 
@@ -37,6 +39,7 @@ from harness import upstream as reply
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
+from utils import admin_areas
 from utils.chat_surface import EVERYWHERE, ChatSurface
 from utils.chat_ui import expect_reply, open_integrations_menu, send, show_input_selections
 from utils.tooltips import tooltip_button
@@ -132,12 +135,12 @@ def test_a_group_permission_gives_web_search_back_to_its_members(
     page_for, chat_for, admin, make_user, upstream, withheld_by_default, crew
 ):
     name, member = crew
-    admin_page = page_for(admin, path="/admin/users/groups")
-    groups = admin_page.get_by_role("main")
+    admin_page = page_for(admin, path=admin_areas.GROUPS)
+    groups = admin_areas.groups(admin_page)
     groups.get_by_role("textbox", name="Search Groups").fill(name)
-    groups.get_by_role("button", name=re.compile(rf"^{name} 1 direct members")).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name="Permissions", exact=True).click()
+    admin_areas.group_row(groups, name).click()
+    editing = admin_page.get_by_role("dialog", name="Edit User Group")
+    editing.get_by_role("tab", name="Permissions", exact=True).click()
     web_search = editing.get_by_role("switch", name="Web Search", exact=True)
     if web_search.get_attribute("aria-checked") != "true":
         web_search.click()
