@@ -10,7 +10,8 @@ confirmation, a sign-up whose two passwords differ says so and creates no accoun
 passwords sign in. With Login Form switched off, the auth page offers no email and password form and
 a sign-up over the API is refused, while signing in with a password over the API still works.
 
-Discriminates: passes on dev 30f3f6a8f; in a frontend copy, the page saving the endpoint list as
+Discriminates: passes on dev 22fbeabe5, where Authentication and Groups are Settings tabs; in a
+frontend copy of dev 30f3f6a8f, the page saving the endpoint list as
 an empty string turns the restriction test red (the listed endpoint is refused too), the page
 saving no group turns the Default Group test red (the group stays empty), the sign-up handler
 skipping its password comparison turns the mismatch test red (the account is created), and the
@@ -20,9 +21,8 @@ sign-in handler swallowing the error turns the wrong password test red. In a fro
 
 from __future__ import annotations
 
-import re
 import uuid
-from typing import Iterator
+from typing import Callable, Iterator
 
 import httpx
 import pytest
@@ -30,6 +30,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from harness.actors import Actor
 from harness.instance import LaunchedInstance
+from utils import admin_areas
 from utils.admin_settings import save
 from utils.chat_ui import chat_input
 
@@ -41,6 +42,7 @@ INVALID_CREDENTIALS = "The email or password provided is incorrect."
 PAGE_TIMEOUT_MS = 30_000
 PASSWORD = "signup-password-1"
 REFUSED_PATH = "/api/v1/chats/"
+AUTHENTICATION = "/settings/admin/authentication"
 
 
 def _change_admin_config(admin: Actor, **changes) -> None:
@@ -61,13 +63,6 @@ def _allow_api_keys_by_default(admin: Actor) -> None:
     assert saved.status_code == 200, saved.text
 
 
-def _authentication_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/authentication")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_text("JWT Expiration", exact=True)).to_be_visible()
-    return settings
-
-
 def _status(path: str, key: str, base_url: str) -> int:
     return httpx.get(f"{base_url}{path}", headers={"Authorization": f"Bearer {key}"}).status_code
 
@@ -80,9 +75,17 @@ def _new_api_key(account: Actor) -> str:
 
 
 @pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
+def authentication_settings(make_user, page_for) -> Callable[[], Locator]:
+    """Opens the Authentication tab for a fresh admin, so nothing here touches the shared admin's
+    settings. Call it after the test's setup: the tab reads the settings once, as it opens."""
+
+    def open_tab() -> Locator:
+        page = page_for(make_user(role="admin"), path=AUTHENTICATION)
+        settings = admin_areas.admin_tab(page, "Authentication")
+        expect(settings.get_by_text("JWT Expiration", exact=True)).to_be_visible()
+        return settings
+
+    return open_tab
 
 
 @pytest.fixture
@@ -128,20 +131,23 @@ def _new_visitor() -> tuple[str, str]:
 
 
 def _group_row(page: Page, name: str, members: int) -> Locator:
-    page.goto("/admin/users/groups")
-    groups = page.get_by_role("main")
+    """The group's row in the Groups tab already open in `page`, searched for `name`, once its
+    Members column reads `members`."""
+    groups = admin_areas.groups(page)
     groups.get_by_role("textbox", name="Search Groups").fill(name)
-    return groups.get_by_role("button", name=re.compile(rf"^{name} {members} direct members"))
+    row = admin_areas.group_row(groups, name)
+    expect(row.get_by_role("cell").nth(1)).to_have_text(str(members))
+    return row
 
 
 def test_the_endpoint_restriction_lets_the_listed_endpoint_answer_and_refuses_the_others(
-    admin_page, keyed_account
+    authentication_settings, keyed_account
 ):
     account, key = keyed_account
     base_url = account.base_url
     assert _status("/api/models", key, base_url) == 200
     assert _status(REFUSED_PATH, key, base_url) == 200, "the key is refused with no restriction set"
-    settings = _authentication_settings(admin_page)
+    settings = authentication_settings()
     settings.get_by_role("switch", name="API Key Endpoint Restrictions").click()
     settings.get_by_placeholder("e.g.) /api/v1/messages, /api/v1/channels").fill("/api/models")
 
@@ -152,10 +158,10 @@ def test_the_endpoint_restriction_lets_the_listed_endpoint_answer_and_refuses_th
 
 
 def test_the_session_of_the_same_account_still_reaches_the_refused_endpoint(
-    admin_page, keyed_account
+    authentication_settings, keyed_account
 ):
     account, key = keyed_account
-    settings = _authentication_settings(admin_page)
+    settings = authentication_settings()
     settings.get_by_role("switch", name="API Key Endpoint Restrictions").click()
     settings.get_by_placeholder("e.g.) /api/v1/messages, /api/v1/channels").fill("/api/models")
     save(settings)
@@ -164,31 +170,35 @@ def test_the_session_of_the_same_account_still_reaches_the_refused_endpoint(
     assert _status(REFUSED_PATH, account.token, account.base_url) == 200
 
 
-def test_an_account_signing_up_lands_in_the_default_group(admin_page, page, default_group):
+def test_an_account_signing_up_lands_in_the_default_group(
+    authentication_settings, page, default_group
+):
     group_name, _ = default_group
-    settings = _authentication_settings(admin_page)
+    settings = authentication_settings()
     settings.get_by_role("combobox", name="Default Group").select_option(label=group_name)
     save(settings)
+    admin_page = settings.page
     name, email = _new_visitor()
 
     _sign_up(page, name, email)
     expect(chat_input(page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
 
-    expect(_group_row(admin_page, group_name, members=1)).to_be_visible()
+    admin_areas.open_groups(admin_page)
     _group_row(admin_page, group_name, members=1).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name="Users", exact=True).click()
+    editing = admin_page.get_by_role("dialog", name="Edit User Group")
+    editing.get_by_role("tab", name="Users", exact=True).click()
     editing.get_by_role("textbox", name="Search").fill(name)
     expect(editing.get_by_role("checkbox", name=name)).to_have_attribute("aria-checked", "true")
 
 
-def test_with_no_default_group_a_newcomer_joins_no_group(admin_page, page, default_group):
+def test_with_no_default_group_a_newcomer_joins_no_group(page_for, make_user, page, default_group):
     group_name, _ = default_group
     name, email = _new_visitor()
 
     _sign_up(page, name, email)
     expect(chat_input(page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
 
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
     expect(_group_row(admin_page, group_name, members=0)).to_be_visible()
 
 
@@ -263,12 +273,12 @@ def test_a_sign_up_with_matching_passwords_creates_the_account(visitor_page, con
 
 
 def test_with_the_login_form_off_the_auth_page_offers_no_password_form(
-    admin_page, page, admin, make_user, preserve
+    authentication_settings, page, admin, make_user, preserve
 ):
     preserve("admin_config")
     _change_admin_config(admin, ENABLE_SIGNUP=True, DEFAULT_USER_ROLE="user")
     account = make_user()
-    settings = _authentication_settings(admin_page)
+    settings = authentication_settings()
     login_form = settings.get_by_role("switch", name="Login Form")
     expect(login_form).to_be_checked()
     login_form.click()
