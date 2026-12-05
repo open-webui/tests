@@ -1,6 +1,6 @@
 """Journey: the chat permissions an admin switches off in the defaults leave a user's chat page.
 
-Admin Panel > Users > Groups > Default permissions holds a switch for each chat control a user
+The Default permissions dialog of Settings > Groups holds a switch for each chat control a user
 gets: the Controls panel, sharing, downloading and deleting a chat, editing, reading aloud,
 rating, continuing, regenerating, forking and deleting a reply, dictation, Voice mode, comparing
 models and uploading files. Each switch is on by default and the control is there; switched off
@@ -49,6 +49,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.backends import wait_until
 from harness.chat import ask
+from utils.admin_areas import open_default_permissions
 from utils.chat_controls import controls_entry
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
@@ -74,9 +75,7 @@ FOLLOW_UP_ANSWER = "It climbs to 2504 metres at the Edelweissspitze."
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog and save once."""
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
@@ -266,10 +265,9 @@ def test_edit_on_the_users_own_message_follows_allow_chat_edit(
 
 
 def test_allow_side_chat_is_off_by_default(page_for, admin):
-    page = page_for(admin, path="/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
+    dialog = open_default_permissions(page_for(admin))
 
-    switch = page.get_by_role("dialog").get_by_role("switch", name="Allow Side Chat", exact=True)
+    switch = dialog.get_by_role("switch", name="Allow Side Chat", exact=True)
     expect(switch).to_have_attribute("aria-checked", "false")
 
 
@@ -335,10 +333,9 @@ def test_allow_side_chat_stays_on_offer_with_temporary_chat_off(page_for, admin,
     open-webui/open-webui#33918
     """
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Temporary Chat", turn_on=False)
-    page = page_for(admin, path="/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    admin_page = page_for(admin)
+    save_default_permission(admin_page, "Allow Temporary Chat", turn_on=False)
+    dialog = open_default_permissions(admin_page)
     expect(dialog.get_by_role("switch", name="Allow Temporary Chat", exact=True)).to_have_attribute(
         "aria-checked", "false"
     )
