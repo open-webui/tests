@@ -6528,7 +6528,7 @@
     "integration/tools/test_builtin_planning_tools.py::test_a_prompt_automation_written_as_the_model_is_shown_is_accepted": 0.894,
     "integration/tools/test_builtin_planning_tools.py::test_a_shared_calendar_takes_events_only_with_write_access": 1.609,
     "integration/tools/test_builtin_planning_tools.py::test_a_skill_is_loaded_only_when_the_account_may_read_it": 1.09,
-    "integration/tools/test_builtin_planning_tools.py::test_a_task_list_is_kept_on_the_chat": 1.11,
+    "integration/tools/test_builtin_planning_tools.py::test_a_todo_list_is_kept_on_the_chat": 1.11,
     "integration/tools/test_builtin_planning_tools.py::test_an_automation_asked_for_in_a_channel_posts_its_runs_into_that_channel": 1.167,
     "integration/tools/test_builtin_planning_tools.py::test_an_automation_is_created_paused_resumed_and_deleted": 1.7,
     "integration/tools/test_builtin_planning_tools.py::test_an_event_is_created_in_the_accounts_local_time": 0.711,

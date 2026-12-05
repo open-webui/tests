@@ -1,6 +1,6 @@
-"""Journey: the model keeps a task list, schedules automations and events, reads skills, notifies.
+"""Journey: the model keeps a to-do list, schedules automations and events, reads skills, notifies.
 
-* `create_tasks` and `update_task` keep a checklist on the saved chat; an unknown task or status
+* `create_todos` and `update_todo` keep a checklist on the saved chat; an unknown to-do or status
   is refused and leaves the list alone.
 * `create_automation` stores a schedule on the current model for an account allowed automations,
   `toggle_automation` pauses and resumes it and `delete_automation` removes it; an account
@@ -37,7 +37,7 @@ commit): switching an existing automation to continue this chat sends the next r
 chat, as saving keeps the old, empty ongoing chat
 (`test_the_model_changes_only_what_it_names_in_an_update`, open-webui#35380, fixed by 2e648b7e5).
 
-Discriminates: in a backend copy, `update_task` dropping its not-found answer turned the task
+Discriminates: in a backend copy, `update_todo` dropping its not-found answer turned the to-do
 list test red; `toggle_automation` and `delete_automation` skipping the owner check turned the
 foreign automation test red; `create_calendar_event` checking read in place of write turned the
 read-only calendar test red; `_dt_to_ns` reading times as UTC turned the local time test red;
@@ -118,12 +118,12 @@ def call_in_turn(actor, upstream, *calls: tuple[str, dict]) -> tuple[str, list]:
     return turn.chat_id, results
 
 
-# --- tasks --------------------------------------------------------------------------------------
+# --- to-dos -------------------------------------------------------------------------------------
 
 
-def test_a_task_list_is_kept_on_the_chat(make_user, upstream):
+def test_a_todo_list_is_kept_on_the_chat(make_user, upstream):
     account = make_user()
-    tasks = [
+    todos = [
         {"content": "draft"},
         {"content": "review", "status": "in_progress"},
         {"content": "   "},
@@ -133,13 +133,13 @@ def test_a_task_list_is_kept_on_the_chat(make_user, upstream):
     chat_id, (created, updated, unknown, invalid) = call_in_turn(
         account,
         upstream,
-        ("create_tasks", {"tasks": tasks}),
-        ("update_task", {"id": "1"}),
-        ("update_task", {"id": "nope"}),
-        ("update_task", {"id": "ship", "status": "done-ish"}),
+        ("create_todos", {"todos": todos}),
+        ("update_todo", {"id": "1"}),
+        ("update_todo", {"id": "nope"}),
+        ("update_todo", {"id": "ship", "status": "done-ish"}),
     )
 
-    assert [(task["id"], task["status"]) for task in created["tasks"]] == [
+    assert [(todo["id"], todo["status"]) for todo in created["todos"]] == [
         ("1", "pending"),
         ("2", "in_progress"),
         ("ship", "pending"),
@@ -151,11 +151,11 @@ def test_a_task_list_is_kept_on_the_chat(make_user, upstream):
         "completed": 1,
         "cancelled": 0,
     }
-    assert unknown == {"error": 'Task with id "nope" not found'}
+    assert unknown == {"error": 'To-do with id "nope" not found'}
     assert invalid["error"].startswith("Invalid status: done-ish")
     with account.client() as client:
-        stored = client.get(f"/api/v1/chats/{chat_id}").json()["tasks"]
-    assert [task["status"] for task in stored] == ["completed", "in_progress", "pending"]
+        stored = client.get(f"/api/v1/chats/{chat_id}").json()["todos"]
+    assert [todo["status"] for todo in stored] == ["completed", "in_progress", "pending"]
 
 
 # --- automations --------------------------------------------------------------------------------
