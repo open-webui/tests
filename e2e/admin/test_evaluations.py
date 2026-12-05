@@ -1,10 +1,11 @@
-"""Journey: ratings given while comparing two models rank them on the admin's Evaluations page.
+"""Journey: ratings given while comparing two models rank them in the admin's Analytics tab.
 
 An account with two default models sends one prompt and gets both models' replies side by side;
-rating one reply is a win or a loss against the other. The Leaderboard then lists the two models
-in Elo order with their won and lost counts, its column headers re-sort it both ways, and a model's
-row opens the tags its ratings were given in the rating form. The Feedback tab lists each rating,
-filters by model, lets the admin delete an entry and exports what the filter shows as JSON or CSV.
+rating one reply is a win or a loss against the other. The Leaderboard view of Analytics in the
+admin settings then lists the two models in Elo order with their won and lost counts, its column
+headers re-sort it both ways, and a model's row opens the tags its ratings were given in the
+rating form. The Feedback view lists each rating, narrows to one model from its Filter menu, lets
+the admin delete an entry and exports what the filter shows as JSON or CSV from its Actions menu.
 Deleting the last rating of the model the tab is narrowed to shows all ratings again.
 A router model the admin adds under Router Models in Admin Settings > Models, picking at random
 between two models and made public, answers a user through one of them, and rating its reply names
@@ -27,7 +28,8 @@ test red, a model dialog that leaves out the top tags the tags test, an export t
 model filter the JSON test and a rating form without the arena's answer the added arena test, now
 the added router model test, retargeted to router models on dev 53d741157, where it passes. The
 last rating test passes on dev f659c0d12 and fails in a frontend copy with 88cf7f209 (#33794)
-undone (the tab stays on the deleted model and lists nothing).
+undone (the tab stays on the deleted model and lists nothing). All pass on dev 22fbeabe5, where
+the evaluations moved into the Settings dialog (ca16f2c57).
 """
 
 from __future__ import annotations
@@ -48,7 +50,9 @@ from harness.python_tools import EVERYONE_READS
 from harness.router_models import ROUTER_MODELS_CONFIG
 from harness.upstream import MOCK_MODEL_ID
 from utils.access_control import choose_visibility
+from utils.admin_areas import ANALYTICS, admin_tab, analytics_view
 from utils.chat_ui import conversation, expect_reply, replies, send
+from utils.filter_menu import choose_filter
 from utils.model_selector import select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -145,7 +149,8 @@ def _count(number: int) -> re.Pattern:
 
 
 def _open_evaluations(admin: Actor, page_for, tab: str) -> Page:
-    page = page_for(admin, path=f"/admin/evaluations/{tab}")
+    page = page_for(admin, path=ANALYTICS)
+    analytics_view(page, tab.capitalize())
     return page
 
 
@@ -313,7 +318,7 @@ def test_a_leaderboard_row_shows_the_tags_its_ratings_were_given(duel, admin, pa
 
 
 def _export(page: Page, choice: str) -> str:
-    page.get_by_role("button", name="Export", exact=True).first.click()
+    admin_tab(page, "Analytics").get_by_role("button", name="Actions", exact=True).click()
     with page.expect_download() as download:
         page.get_by_role("menuitem", name=choice).click()
     with open(download.value.path(), encoding="utf-8") as saved:
@@ -321,10 +326,7 @@ def _export(page: Page, choice: str) -> str:
 
 
 def _narrow_to(page: Page, model_id: str) -> None:
-    page.get_by_role("button", name="All").click()
-    # each row names its model in a button too; the filter's choices are the pressable ones
-    choice = page.get_by_role("button", name=model_id, exact=True)
-    choice.and_(page.locator("[aria-pressed]")).click()
+    choose_filter(admin_tab(page, "Analytics"), "Model", model_id)
 
 
 def test_the_json_export_holds_the_chosen_models_ratings(duel, admin, page_for):

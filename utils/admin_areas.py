@@ -117,9 +117,9 @@ def function_row(settings: Locator, name: str) -> Locator:
     return rows.filter(has=page.get_by_role("button", name=name, exact=True))
 
 
-def open_analytics_view(page: Page, view: str) -> Locator:
-    """The Analytics tab switched to `view` (Analytics, Leaderboard or Feedback) by its title."""
-    _open(page, ANALYTICS)
+def analytics_view(page: Page, view: str) -> Locator:
+    """The Analytics tab already open in `page`, switched to `view` (Analytics, Leaderboard or
+    Feedback) by its title."""
     settings = admin_tab(page, "Analytics")
     title = settings.get_by_role("heading", level=2).get_by_role("button")
     title.click()
@@ -127,3 +127,8 @@ def open_analytics_view(page: Page, view: str) -> Locator:
     page.get_by_role("button", name=view, exact=True).and_(page.locator("[aria-pressed]")).click()
     expect(title).to_have_text(view)
     return settings
+
+
+def open_analytics_view(page: Page, view: str) -> Locator:
+    _open(page, ANALYTICS)
+    return analytics_view(page, view)
