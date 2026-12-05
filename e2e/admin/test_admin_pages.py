@@ -1,4 +1,4 @@
-"""Journey: an admin adds a connection, an account and a group from the admin panel.
+"""Journey: an admin adds a connection, an account and a group from the admin settings.
 
 On Connections the admin adds an OpenAI connection pointing at a local listener, and the
 listener's model shows in the chat's model selector. On Users the admin adds an account through
@@ -11,7 +11,9 @@ only the first base URL the connection test fails (the selector never offers the
 model), with the user update route dropping `role` the users test fails after the reload, and
 with a group's add-users route adding nobody the group test fails (0 members).
 Retargeted for 6e3e87b11, which shows a saved connection's address as a button, and for
-792dcb2ff, which adds a connection through a menu of kinds and badges the row with its type.
+792dcb2ff, which adds a connection through a menu of kinds and badges the row with its type,
+and for ca16f2c57, which moves Users and Groups into the Settings dialog. Both reloads stay red on
+dev until the fix for #35728 (PR #35729), as a reloaded Settings address drops to the chat.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import sign_in
 from harness.listener import json_answer
+from utils import admin_areas
 from utils.admin_connections import add_connection, admin_connections, connection_address
 from utils.user_roles import expect_role, role_button
 
@@ -33,15 +36,9 @@ OPENAI_CONFIG = ("/openai/config", "/openai/config/update")
 LISTENER_MODEL = "harbor-model"
 
 
-@pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
-
-
-def _admin_main(page: Page, path: str) -> Locator:
-    page.goto(path)
-    return page.get_by_role("main")
+def _admin_page(make_user, page_for, path: str) -> Page:
+    """A fresh admin's page on `path`, so nothing here touches the shared admin's settings."""
+    return page_for(make_user(role="admin"), path=path)
 
 
 def test_an_added_connection_offers_its_models_in_the_selector(
@@ -68,10 +65,11 @@ def test_an_added_connection_offers_its_models_in_the_selector(
     assert listener.requests_to("/v1/models")
 
 
-def test_an_added_account_signs_in_and_keeps_a_changed_role(admin_page, instance):
+def test_an_added_account_signs_in_and_keeps_a_changed_role(make_user, page_for, instance):
     suffix = uuid.uuid4().hex[:8]
     email, password = f"added-{suffix}@example.com", "addedpassword123"
-    users = _admin_main(admin_page, "/admin/users")
+    admin_page = _admin_page(make_user, page_for, admin_areas.USERS)
+    users = admin_areas.users(admin_page)
     users.get_by_role("button", name="Add User").click()
     form = admin_page.get_by_role("dialog").filter(has_text="Add User")
     form.get_by_role("textbox", name="Name").fill(f"Added {suffix}")
@@ -80,7 +78,7 @@ def test_an_added_account_signs_in_and_keeps_a_changed_role(admin_page, instance
     form.get_by_role("button", name="Save").click()
 
     users.get_by_role("textbox", name="Search").fill(email)
-    row = users.get_by_role("row").filter(has_text=email)
+    row = admin_areas.user_row(users, email)
     expect_role(row, "user")
     assert sign_in(instance, email, password)
 
@@ -91,8 +89,9 @@ def test_an_added_account_signs_in_and_keeps_a_changed_role(admin_page, instance
     expect(editing).to_be_hidden()
 
     admin_page.reload()
+    users = admin_areas.users(admin_page)
     users.get_by_role("textbox", name="Search").fill(email)
-    expect_role(row, "pending")
+    expect_role(admin_areas.user_row(users, email), "pending")
 
 
 @pytest.fixture
@@ -105,24 +104,29 @@ def group_name(admin):
                 client.delete(f"/api/v1/groups/id/{group['id']}/delete")
 
 
-def test_a_new_group_keeps_the_member_ticked_in_it(admin_page, make_user, group_name):
+def _search_group(groups: Locator, name: str, members: int) -> Locator:
+    """The group's row in the searched list, once its Members column reads `members`."""
+    groups.get_by_role("textbox", name="Search Groups").fill(name)
+    row = admin_areas.group_row(groups, name)
+    expect(row.get_by_role("cell").nth(1)).to_have_text(str(members))
+    return row
+
+
+def test_a_new_group_keeps_the_member_ticked_in_it(make_user, page_for, group_name):
     member = make_user()
-    groups = _admin_main(admin_page, "/admin/users/groups")
+    admin_page = _admin_page(make_user, page_for, admin_areas.GROUPS)
+    groups = admin_areas.groups(admin_page)
     groups.get_by_role("button", name="New Group").click()
-    creating = admin_page.get_by_role("dialog").filter(has_text="Add User Group")
+    creating = admin_page.get_by_role("dialog", name="Add User Group")
     creating.get_by_role("textbox", name="Name", exact=True).fill(group_name)
     creating.get_by_role("button", name="Save").click()
 
-    groups.get_by_role("textbox", name="Search Groups").fill(group_name)
-    groups.get_by_role("button", name=re.compile(rf"^{group_name} 0 direct members")).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User Group")
-    editing.get_by_role("button", name="Users").click()
+    _search_group(groups, group_name, members=0).click()
+    editing = admin_page.get_by_role("dialog", name="Edit User Group")
+    editing.get_by_role("tab", name="Users").click()
     editing.get_by_role("textbox", name="Search").fill(member.name)
     with admin_page.expect_response(lambda response: response.url.endswith("/users/add")):
         editing.get_by_role("checkbox", name=member.name).click()
 
     admin_page.reload()
-    groups.get_by_role("textbox", name="Search Groups").fill(group_name)
-    expect(
-        groups.get_by_role("button", name=re.compile(rf"^{group_name} 1 direct members"))
-    ).to_be_visible()
+    expect(_search_group(admin_areas.groups(admin_page), group_name, members=1)).to_be_visible()
