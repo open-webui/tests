@@ -8,7 +8,8 @@ failed on, next to the chat it started (since dev de446952c a failed run keeps i
 9723b3a6a the page is the automation's editor and lists runs as Ran or Failed with their time.
 Since dev 52cda2507 the Sort menu sits above the runs in the Run history tab: Oldest first puts
 the Automation created entry and then the first run on top. Since dev 792dcb2ff the Create
-dialog calls its title box Name.
+dialog calls its title box Name, and since dev 3fe26a867 New automation opens a menu whose
+Create manually opens it.
 
 Bug, open-webui/open-webui#31580, fixed by PR #31583: a Run now run never set the automation's last
 run time, so after it the page still said "Last run Never" above the run it listed and the list
@@ -42,11 +43,11 @@ from harness import upstream as reply
 from utils.automations_page import (
     automation_page,
     automation_row,
+    create_manually,
     dialog_name_box,
     expect_instructions,
     expect_no_runs,
     name_box,
-    new_automation_button,
     run_entries,
     run_now,
     wait_until_loaded,
@@ -66,8 +67,7 @@ def test_run_now_lists_a_run_whose_chat_holds_the_answer(page_for, scheduler, up
     title = f"Morning digest {uuid.uuid4().hex[:6]}"
     prompt = f"Summarize the overnight tickets, batch {uuid.uuid4().hex[:6]}."
     page = page_for(scheduler, path="/automations")
-    new_automation_button(page).click()
-    creating = page.get_by_role("dialog")
+    creating = create_manually(page)
     # a field filled before the dialog finished loading is cleared again
     wait_until_loaded(creating)
     dialog_name_box(creating).fill(title)

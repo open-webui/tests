@@ -14,6 +14,7 @@ with (Escape or Clear search empties it) and a Filter menu for All, Succeeded or
 two narrow together, "No results found" shows when nothing matches, and the Automation created
 entry shows only while neither is set.
 Since dev 792dcb2ff the Create dialog picks Code from its Action menu and calls its title box Name.
+Since dev 3fe26a867 New automation opens a menu whose Create manually opens the dialog.
 
 The integration twin, integration/models/test_automation_code_actions.py, pins what runs do over
 the API; these tests pin what the pages show and let a person do.
@@ -49,9 +50,9 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.admin_settings import save
 from utils.automations_page import (
     automation_page,
+    create_manually,
     dialog_name_box,
     name_box,
-    new_automation_button,
     pick_action,
     property_row,
     run_entries,
@@ -124,8 +125,7 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
         'return {"state": {"count": count, "seen": {"news": count, "ids": [1, 2]}}}'
     )
     page = page_for(scheduler, path="/automations")
-    new_automation_button(page).click()
-    creating = page.get_by_role("dialog")
+    creating = create_manually(page)
     # a field filled before the dialog finished loading is cleared again
     wait_until_loaded(creating)
     dialog_name_box(creating).fill(title)

@@ -45,9 +45,9 @@ from utils.automations_page import (
     automation_page,
     automation_row,
     close_terminal_menu,
+    create_manually,
     dialog_name_box,
     expect_instructions,
-    new_automation_button,
     open_terminal_menu,
     save_changes,
     terminal_button,
@@ -107,8 +107,7 @@ def _stored(owner, automation_id: str) -> dict:
 
 def _open_create_dialog(page: Page) -> Locator:
     page.goto("/automations")
-    new_automation_button(page).click()
-    dialog = page.get_by_role("dialog")
+    dialog = create_manually(page)
     wait_until_loaded(dialog)
     return dialog
 
