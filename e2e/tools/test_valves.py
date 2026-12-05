@@ -3,8 +3,8 @@
 An admin opens a tool's Valves from the workspace tool list, finds every field on its default,
 switches each one to a custom value (text, number, switch, choice list, option list and a
 password) and saves; the tool the scripted model calls next returns exactly those values, and
-the dialog shows them again after a reload. On the admin function list a pipe's valves are
-saved the same way, and a valve switched back to Default runs with its default again. Users
+the dialog shows them again after a reload. In the admin Functions tab of Settings a pipe's valves
+are saved the same way, and a valve switched back to Default runs with its default again. Users
 set their own user valves from a chat, through the knob beside a tool in the Integrations menu
 or the Valves section of the chat controls; the tool sees each user's own value, and the
 default until a user saves one. A list user valve in the chat controls is saved the way the
@@ -45,6 +45,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.access import grant
 from harness.plugins import installed_function
+from utils.admin_areas import FUNCTIONS, function_row, functions, open_functions
 from utils.chat_controls import open_chat_controls, open_section
 from utils.chat_surface import MAIN_CHAT, ChatSurface
 from utils.chat_ui import (
@@ -291,12 +292,11 @@ def test_tool_valves_of_every_field_type_are_saved_and_reach_the_tool(
     expect(mood.get_by_role("combobox")).to_have_value("stern")
 
 
-def open_function_valves(page: Page, function_id: str) -> Locator:
-    page.goto("/admin/functions")
-    page.get_by_placeholder("Search Functions").fill(function_id)
-    card = item_row(page, function_id)
-    card.get_by_role("button", name="Valves").click()
-    return page.get_by_role("dialog").filter(has_text="Valves")
+def open_function_valves(settings: Locator, function_id: str) -> Locator:
+    """The Valves dialog of `function_id`, opened from its row in the admin Functions tab."""
+    settings.get_by_role("textbox", name="Search Functions").fill(function_id)
+    function_row(settings, function_id).get_by_role("button", name="Valves").click()
+    return settings.page.get_by_role("dialog").filter(has_text="Valves")
 
 
 def ask_pipe(page: Page, pipe_id: str, question: str, answer: str) -> None:
@@ -310,7 +310,7 @@ def test_pipe_valves_saved_from_the_function_list_shape_its_next_reply(page_for,
         page = page_for(admin)
         ask_pipe(page, pipe_id, "is the desk open?", "hello, 1 rooms, closed")
 
-        dialog = open_function_valves(page, pipe_id)
+        dialog = open_function_valves(open_functions(page), pipe_id)
         greeting = valve(dialog, "Greeting", "What the pipe says first")
         customise(greeting)
         greeting.get_by_role("textbox").fill("good evening")
@@ -334,8 +334,8 @@ def test_a_valve_switched_back_to_default_runs_with_its_default(page_for, admin)
                 json={"greeting": "good evening", "rooms": 4},
             )
         assert saved.status_code == 200, saved.text
-        page = page_for(admin)
-        dialog = open_function_valves(page, pipe_id)
+        page = page_for(admin, path=FUNCTIONS)
+        dialog = open_function_valves(functions(page), pipe_id)
         greeting = valve(dialog, "Greeting", "What the pipe says first")
         greeting.get_by_role("button", name="Custom").click()
         expect(greeting.get_by_role("button", name="Default")).to_be_visible()
