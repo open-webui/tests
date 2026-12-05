@@ -49,6 +49,10 @@ turns.
    read every stored message of the chat again for the usage estimate and then dropped it, so a
    130 MB chat opened no faster with compaction off than with it on. It now skips that read
    while compaction is off.
+13. Reply after a compaction (open-webui/open-webui#35704): when a turn compacted the chat before
+   its reply and that reply failed or reported no usage, the context usage fell back to the count
+   of an earlier kept reply, which still counted the history the summary replaced. The chat read
+   102% where about 40% was left, and the next message compacted it again.
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -79,6 +83,10 @@ the #34139 fix.
 The compaction-off open case fails on dev d74882eee (the 130 MB chat opens as fast with compaction
 on as off, on SQLite and Postgres) and passes with the fix of open-webui/open-webui#34670 (about
 1.4 times faster with it off).
+
+The reply-after-a-compaction cases fail on dev 22fbeabe5 for a refused and an uncounted reply
+(101,507 tokens after the compaction and a second summary on the next short message) and pass with
+the fix of open-webui/open-webui#35704; a reply that answers with its own count passes on both.
 """
 
 from __future__ import annotations
@@ -795,3 +803,78 @@ def test_a_temporary_chat_compacts_and_hands_the_summary_to_the_page(
         "question 5",
     ]
     assert stored.status_code != 200, "a temporary chat was stored when it compacted"
+
+
+DOCUMENT = "lorem ipsum dolor sit amet " * 4_444  # ~30,000 tokens by the estimate
+NOTE = "lorem ipsum dolor sit amet " * 1_481  # ~10,000 tokens
+LONG_DOCUMENT = "lorem ipsum dolor sit amet " * 9_630  # ~65,000 tokens
+
+
+def counted(prompt_tokens: int) -> dict:
+    return {"prompt_tokens": prompt_tokens, "completion_tokens": 500}
+
+
+def context_tokens(client: httpx.Client, chat_id: str) -> int:
+    return client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]["tokens"]
+
+
+@pytest.mark.parametrize("reply_after", ["refused", "uncounted", "counted"])
+def test_the_reply_after_a_compaction_is_measured_without_the_replaced_history(
+    make_user, upstream, compaction, reply_after
+):
+    """open-webui/open-webui#35704: a reply after a compaction that failed or reported no usage
+    left the chat counted at its size from before the compaction, so the next message compacted
+    it again. A reply that reports its own count is measured by it."""
+    compaction(threshold=100_000)
+    tag = uuid.uuid4().hex[:6]
+    questions = [f"question {number} [{tag}] " for number in range(1, 7)]
+    fourth_reply = {
+        "refused": reply.error(429, "Rate limit reached for requests."),
+        "uncounted": reply.text("answer 4"),
+        "counted": reply.text("answer 4", usage=counted(41_000)),
+    }[reply_after]
+    fourth_reply.match = reply.answering(questions[3])
+    upstream.queue(
+        reply.text("answer 1", usage=counted(30_000), match=reply.answering(questions[0])),
+        reply.text("answer 2", usage=counted(60_000), match=reply.answering(questions[1])),
+        reply.text("answer 3", usage=counted(91_000), match=reply.answering(questions[2])),
+        reply.text(SUMMARY, match=is_summary_request),
+        fourth_reply,
+        reply.text("answer 5", match=reply.answering(questions[4])),
+        reply.text("answer 6", match=reply.answering(questions[5])),
+    )
+    with make_user().client() as client:
+        turn, _ = ask(client, questions[0] + DOCUMENT)
+        for question in (questions[1] + DOCUMENT, questions[2] + DOCUMENT, questions[3] + NOTE):
+            before = context_tokens(client, turn.chat_id)
+            turn, answered = ask(
+                client, question, chat_id=turn.chat_id, parent_id=turn.assistant_message_id
+            )
+        assert before == 91_500, f"control: the third reply's count was not used: {before}"
+        assert len(summary_requests(upstream)) == 1, "control: the fourth message did not compact"
+        assert bool(answered.get("error")) == (reply_after == "refused"), (
+            f"control: the reply after the compaction did not go as scripted: {answered}"
+        )
+        after = context_tokens(client, turn.chat_id)
+        turn, _ = ask(
+            client, questions[4], chat_id=turn.chat_id, parent_id=turn.assistant_message_id
+        )
+        compactions_after_short_message = len(summary_requests(upstream))
+        ask(
+            client,
+            questions[5] + LONG_DOCUMENT,
+            chat_id=turn.chat_id,
+            parent_id=turn.assistant_message_id,
+        )
+
+    if reply_after == "counted":
+        assert after == 41_500, f"the reply's own count was not used: {after} tokens"
+    else:
+        # the summary, the third document and the note are left, about 40,000 tokens
+        assert 30_000 < after < 50_000, (
+            f"after the compaction the chat counts {after} tokens, not what is left of it"
+        )
+    assert compactions_after_short_message == 1, "a short message compacted the chat again"
+    assert len(summary_requests(upstream)) == 2, (
+        "a message that really took the chat past the threshold was not compacted"
+    )

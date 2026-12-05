@@ -38,6 +38,14 @@ tokens were left (open-webui/open-webui#35678).
 Discriminates: on dev f1bcf9369 the /compact test fails (60% after the /compact, live and after a
 reload) and passes with the page's own count fixed; the next reply's count over the threshold
 shows on both.
+
+When a message compacted the chat before its reply and that reply failed with a 429 or was
+stopped, the gauge kept the count of an earlier reply kept after the summary, which still counted
+the history the summary replaced: 101% where a few dozen tokens were left
+(open-webui/open-webui#35704). The fix keeps the compaction in the reply as a hidden marker.
+Discriminates: on dev 22fbeabe5 the failed and stopped cases fail (100% full and 101% used); with
+the server fixed and the page not, they still fail and the answered case shows the compaction a
+second time, on the reply; all pass with both fixed.
 """
 
 from __future__ import annotations
@@ -394,3 +402,56 @@ def test_the_context_gauge_shows_what_is_left_after_a_manual_compact(
     assert shown == (100, 120), (
         f"a reply counted over the threshold after /compact shows {shown}% of the context"
     )
+
+
+@pytest.mark.chat_surfaces(MAIN_CHAT)
+@pytest.mark.parametrize("reply_after", ["refused", "stopped", "answers"])
+def test_the_context_gauge_counts_only_what_is_left_when_the_reply_after_a_compaction_fails(
+    chat_for, make_user, upstream, compaction, reply_after
+):
+    """open-webui/open-webui#35704: when a message compacted the chat before its reply and that
+    reply failed with a 429 or was stopped, the gauge kept the count of an earlier reply, which
+    still counted the history the summary replaced. A reply that answers shows its own count. The
+    compaction shows once, on the message that holds the summary."""
+    compaction(threshold=COUNTED_THRESHOLD)
+    account = make_user()
+    chat = chat_for(account)
+    tag = uuid.uuid4().hex[:6]
+    questions = [f"question {number} [{tag}]" for number in (1, 2, 3)]
+    answer_held = threading.Event()
+    last_call = {
+        "refused": reply.error(429, "Rate limit reached for requests."),
+        "stopped": reply.text(["The harbour ", "log is clean."], hold=answer_held, hold_after=2),
+        "answers": counted(reply.text(ANSWER), COUNTED_AFTER_COMPACTION),
+    }[reply_after]
+    last_call.match = answering(questions[2])
+    upstream.queue(
+        counted(reply.text("First answer.", match=answering(questions[0])), 50_000),
+        counted(reply.text("Second answer.", match=answering(questions[1])), 100_500),
+        reply.text(SUMMARIES[0], match=is_summary_request),
+        last_call,
+    )
+    shown_reply = {"refused": "Rate limit reached", "stopped": "The harbour", "answers": ANSWER}
+    try:
+        send(chat, questions[0])
+        expect_reply(chat, "First answer.")
+        send(chat, questions[1])
+        expect_reply(chat, "Second answer.")
+        before = gauge_percents(chat)
+        assert before == (100, 101), f"control: the second reply's count is not shown: {before}"
+        send(chat, questions[2])
+        if reply_after == "stopped":
+            expect(last_reply(chat)).to_contain_text("The harbour")
+            stop_button(chat).click()
+            expect(stop_button(chat)).to_be_hidden()
+    finally:
+        answer_held.set()
+    expect_reply(chat, shown_reply[reply_after])
+
+    # the summary and the three short messages left are a few dozen tokens
+    expected = 12 if reply_after == "answers" else 0
+    assert_gauge(chat, expected, "live")
+    chat = chat.reload()
+    expect_reply(chat, shown_reply[reply_after])
+    assert_gauge(chat, expected, "after a reload")
+    expect(conversation(chat).get_by_text("Context compacted")).to_have_count(1)
