@@ -1,15 +1,15 @@
-"""Journey: an admin edits, deletes, searches and sorts accounts in Admin Panel > Users.
+"""Journey: an admin edits, deletes, searches and sorts accounts in Settings > Users.
 
 The edit dialog changes an account's name, email, role and password at once: the list shows the
 new name and role, the old credentials stop working, the new ones sign in through the auth page
-and the promoted account opens the admin panel. Deleting an account from its row takes it off the
-list and its sign-in is refused. The search box narrows the list by name or email, and the Name
-and Email column headers sort what is left, flipping direction on a second click. "Sign out all
-devices" in the edit dialog, after a confirmation that says API keys stay active, ends every
-session of that account. Add User with the role Admin creates an account that signs in through
-the auth page and opens the admin panel, while an email already registered is refused in the
-dialog, which stays open, and no second account appears. Each test works as a fresh admin on
-accounts of its own. The edited and the added account use an email address with letters beyond
+and the promoted account opens Users. Deleting an account from its row's More menu takes it off
+the list, also after a refresh, and its sign-in is refused. The search box narrows the list by
+name or email, and the Name and Email column headers sort what is left, flipping direction on a
+second click. "Sign out all devices" in the edit dialog, after a confirmation that says API keys
+stay active, ends every session of that account. Add User with the role Admin creates an account
+that signs in through the auth page and opens Users, while an email already registered is refused
+in the dialog, which stays open, and no second account appears. Each test works as a fresh admin
+on accounts of its own. The edited and the added account use an email address with letters beyond
 ASCII (the edited one in its domain too), which both dialogs and the sign-in page accept
 (open-webui/open-webui#33681).
 
@@ -22,7 +22,10 @@ turns the sign-out test red (the account's browser stays in the chat). On dev eb
 frontend copy whose Add User form always sends the role `user` turns the added admin test red, and
 one whose form drops the server's error turns the duplicate test red. On dev f659c0d12, a
 frontend copy with 3bc0ca1cb (#33693) undone, where the browser's own email check blocks such an
-address, turns the edit and the added admin tests red (the dialog never saves).
+address, turns the edit and the added admin tests red (the dialog never saves). On dev 22fbeabe5
+the delete test is red at its refresh, which drops Users back to the chat
+(open-webui/open-webui#35728); it passes with the fix branch fix/settings-address-on-refresh
+(8bb3c06d1).
 
 The header test fails on dev a5bc78300 (open-webui/open-webui#31581): the sorted column's
 `aria-sort`, added by #27501 to tell screen readers the sort, keeps the value it had on load,
@@ -46,6 +49,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import sign_in
+from utils.admin_areas import choose_user_action, open_users, user_row
 from utils.chat_ui import chat_input
 from utils.user_roles import expect_role
 
@@ -60,19 +64,8 @@ def admin_page(make_user, page_for) -> Page:
     return page_for(make_user(role="admin"))
 
 
-def _user_list(page: Page) -> Locator:
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
-    expect(users.get_by_role("button", name="Add User")).to_be_visible()
-    return users
-
-
 def _search(users: Locator, query: str) -> None:
     users.get_by_role("textbox", name="Search").fill(query)
-
-
-def _row(users: Locator, email: str) -> Locator:
-    return users.get_by_role("row").filter(has_text=email)
 
 
 def _sign_in(page: Page, email: str, password: str) -> None:
@@ -104,9 +97,9 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
         "edited-pw-1",
     )
 
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     _search(users, account.email)
-    _row(users, account.email).get_by_role("button", name="Edit User").click()
+    choose_user_action(user_row(users, account.email), "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
     editing.get_by_role("combobox", name="Role").select_option(label="Admin")
     editing.get_by_role("textbox", name="Name").fill(new_name)
@@ -116,7 +109,7 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
     expect(editing).to_be_hidden()
 
     _search(users, new_email)
-    edited = _row(users, new_email)
+    edited = user_row(users, new_email)
     expect(edited).to_contain_text(new_name)
     expect_role(edited, "admin")
 
@@ -124,20 +117,20 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
     expect(page.get_by_text(INVALID_CREDENTIALS)).to_be_visible()
     _sign_in(page, new_email, new_password)
     expect(chat_input(page)).to_be_visible()
-    promoted_users = _user_list(page)
+    promoted_users = open_users(page)
     _search(promoted_users, new_email)
-    expect(_row(promoted_users, new_email)).to_be_visible()
+    expect(user_row(promoted_users, new_email)).to_be_visible()
 
 
 def test_a_deleted_account_leaves_the_list_and_cannot_sign_in(admin_page, make_user, page):
     account = make_user()
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     _search(users, account.email)
 
-    _row(users, account.email).get_by_role("button", name="Delete User").click()
+    choose_user_action(user_row(users, account.email), "Delete User")
     admin_page.get_by_role("button", name="Confirm").click()
 
-    expect(_row(users, account.email)).to_have_count(0)
+    expect(user_row(users, account.email)).to_have_count(0)
     admin_page.reload()
     _search(users, account.email)
     expect(users.get_by_role("row")).to_have_count(1)  # the header alone
@@ -150,19 +143,19 @@ def test_the_search_narrows_the_list_by_name_or_email(admin_page, make_user):
     suffix = uuid.uuid4().hex[:8]
     wanted = make_user(name=f"Wanted {suffix}", email=f"wanted-{suffix}@example.com")
     other = make_user(name=f"Other {suffix}", email=f"other-{suffix}@example.com")
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
 
     _search(users, suffix)
-    expect(_row(users, wanted.email)).to_be_visible()
-    expect(_row(users, other.email)).to_be_visible()
+    expect(user_row(users, wanted.email)).to_be_visible()
+    expect(user_row(users, other.email)).to_be_visible()
 
     _search(users, f"Wanted {suffix}")
-    expect(_row(users, other.email)).to_have_count(0)
-    expect(_row(users, wanted.email)).to_be_visible()
+    expect(user_row(users, other.email)).to_have_count(0)
+    expect(user_row(users, wanted.email)).to_be_visible()
 
     _search(users, other.email)
-    expect(_row(users, wanted.email)).to_have_count(0)
-    expect(_row(users, other.email)).to_be_visible()
+    expect(user_row(users, wanted.email)).to_have_count(0)
+    expect(user_row(users, other.email)).to_be_visible()
 
 
 def test_the_column_headers_sort_the_list_both_ways(admin_page, make_user):
@@ -170,7 +163,7 @@ def test_the_column_headers_sort_the_list_both_ways(admin_page, make_user):
     # created, name and email orders all differ, so each sort shows a list of its own
     for name, email_prefix in (("Abe", "b"), ("Zed", "c"), ("Mia", "a")):
         make_user(name=f"{name} {suffix}", email=f"{email_prefix}-sort-{suffix}@example.com")
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     _search(users, f"sort-{suffix}")
     rows = users.get_by_role("row").filter(has_text=suffix)
     expect(rows).to_have_count(3)
@@ -192,7 +185,7 @@ def test_the_column_headers_sort_the_list_both_ways(admin_page, make_user):
 
 
 def test_the_sorted_column_header_tells_assistive_technology_its_direction(admin_page):
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     name_header = users.get_by_role("columnheader", name="Name")
     created_header = users.get_by_role("columnheader", name="Created at")
     expect(created_header).to_have_attribute("aria-sort", "ascending")
@@ -210,9 +203,9 @@ def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, 
     accounts_page = page_for(account)
     expect(chat_input(accounts_page)).to_be_visible()
 
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     _search(users, account.email)
-    _row(users, account.email).get_by_role("button", name="Edit User").click()
+    choose_user_action(user_row(users, account.email), "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
     editing.get_by_role("button", name="Sign out all devices").click()
     confirming = admin_page.get_by_role("dialog").filter(has_text="Sign out all devices?")
@@ -243,27 +236,27 @@ def test_an_account_added_as_admin_signs_in_and_opens_the_admin_panel(admin_page
     suffix = uuid.uuid4().hex[:8]
     # letters beyond ASCII before the @ (open-webui/open-webui#33681)
     email, password = f"ådded-admin-{suffix}@example.com", "added-admin-pw-1"
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
 
     form = _add_user(admin_page, users, f"Added Admin {suffix}", email, password, "admin")
     expect(form).to_be_hidden()
     _search(users, email)
-    expect_role(_row(users, email), "admin")
+    expect_role(user_row(users, email), "admin")
     with instance.client(sign_in(instance, email, password)) as client:
         _dismiss_changelog(client)
 
     _sign_in(page, email, password)
     expect(chat_input(page)).to_be_visible()
-    added_users = _user_list(page)
+    added_users = open_users(page)
     _search(added_users, email)
-    expect(_row(added_users, email)).to_be_visible()
+    expect(user_row(added_users, email)).to_be_visible()
 
 
 def test_adding_an_email_already_registered_says_so_and_keeps_the_dialog_open(
     admin_page, make_user, admin
 ):
     existing = make_user()
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
 
     form = _add_user(
         admin_page, users, "Second Comer", existing.email.upper(), "second-pw-123", "user"
@@ -297,7 +290,7 @@ def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
     _expect_no_phone_keyboard_edits(page.get_by_label("Email"), "sign-in")
 
     account = make_user()
-    users = _user_list(admin_page)
+    users = open_users(admin_page)
     users.get_by_role("button", name="Add User").click()
     adding = admin_page.get_by_role("dialog").filter(has_text="Add User")
     _expect_no_phone_keyboard_edits(adding.get_by_role("textbox", name="Email"), "Add User")
@@ -305,6 +298,6 @@ def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
     expect(adding).to_be_hidden()
 
     _search(users, account.email)
-    _row(users, account.email).get_by_role("button", name="Edit User").click()
+    choose_user_action(user_row(users, account.email), "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
     _expect_no_phone_keyboard_edits(editing.get_by_role("textbox", name="Email"), "Edit User")
