@@ -5,13 +5,14 @@ open-webui/open-webui#33849, fix 86b49034b); it now lets the background show thr
 Scale above 1 the tab bar grows with the text while the tab content kept its unscaled offset, so
 the top of the conversation slid under the bar (PR #33830, fix 03361c968, issue #33829). The top
 bars of Workspace, Admin Panel, Playground and Calendar blurred a page background image behind
-them (PR #33799, fix 8ebc96d3d, issue #33798).
+them (PR #33799, fix 8ebc96d3d, issue #33798). The Admin Panel page is gone since dev ca16f2c57,
+which moved it into the full-window Settings dialog, so its case was dropped.
 
 Discriminates: passes on the dev e8c0ad85e build and fails in a frontend copy with 86b49034b,
 03361c968 and 8ebc96d3d reverted (the tab bar is white, the conversation starts under the bar,
 and each page's top bar blurs).
 
-The four pages (Workspace, Admin Panel, Playground, Calendar) are visited one after the other in
+The three pages (Workspace, Playground, Calendar) are visited one after the other in
 one signed-in page, so the first failing page names itself in the message.
 """
 
@@ -33,7 +34,7 @@ BACKGROUND = (
         b'<rect width="8" height="8" fill="#2a6f97"/></svg>'
     ).decode()
 )
-PAGES = ["/workspace/models", "/admin/users", "/playground", "/calendar"]
+PAGES = ["/workspace/models", "/playground", "/calendar"]
 
 
 def account_with(make_user, **ui_settings):
