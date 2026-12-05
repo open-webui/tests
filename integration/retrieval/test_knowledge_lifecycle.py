@@ -32,7 +32,8 @@
 - Following an upload on its status stream (journey; #35613 changes the read behind each event):
   the stream starts pending or processing and ends `completed` for a file that finishes, which a
   chat it is attached to then reads, `failed` with the reason for a file the embedder refuses, and
-  `not_found` for a file deleted while it waits.
+  `not_found` for a file deleted while it waits. The plain status read, which the page falls
+  back to since PR #35633, gives a failed file the same reason.
 
 Twin of unit/retrieval/test_knowledge_lifecycle.py.
 
@@ -47,9 +48,9 @@ waits no longer hold a thread; 41e5c17b3, knowledge base uploads are capped at h
 pool) and fails on dev f1d735d80 (upload 42 of 45 gets no answer).
 Every file limit case fails on v0.12.5 (no limits, the extra file is linked),
 and on v0.13.0 letting a base's own limit replace the global one fails both stricter-global cases.
-The status stream journey passes on dev f1bcf9369 with and without the fix of #35613; dropping
-the error from the failed event, dropping the `not_found` event or ending the stream after its
-first status each fail it.
+The status stream journey passes on dev 22fbeabe5; dropping the error from the failed event,
+dropping the `not_found` event or ending the stream after its first status each fail it, and so
+does dev 22f8516dd, before PR #35633 put the error in the plain status read.
 """
 
 from __future__ import annotations
@@ -515,7 +516,7 @@ def test_the_processing_status_is_read_for_its_owner_only(make_user):
     owner, stranger = make_user(), make_user()
     file_id = upload(owner, "status probe")
 
-    assert processing_status(owner, file_id).json() == {"status": "completed"}
+    assert processing_status(owner, file_id).json() == {"status": "completed", "error": None}
     assert processing_status(stranger, file_id).status_code == 404
     assert processing_status(owner, str(uuid.uuid4())).status_code == 404
 
@@ -586,6 +587,8 @@ def stuck_file(instance_with, stalled_embedding):
 
 # pending until processing starts, then processing until it finishes
 STILL_PROCESSING = ({"status": "pending"}, {"status": "processing"})
+# the plain read also carries the reason a file failed, None until then (#35613)
+STILL_PROCESSING_READ = tuple({**event, "error": None} for event in STILL_PROCESSING)
 
 
 def first_event(stream) -> object:
@@ -714,7 +717,7 @@ def test_a_backlog_of_files_waiting_on_embedding_leaves_the_instance_answering(h
         )
 
     assert listed.status_code == 200, listed.text
-    assert last.json() in STILL_PROCESSING, f"the backlog had already drained: {last.json()}"
+    assert last.json() in STILL_PROCESSING_READ, f"the backlog had already drained: {last.json()}"
 
 
 # --- following a file's processing on its status stream ---------------------------------------
@@ -799,6 +802,9 @@ def test_the_status_stream_follows_an_upload_until_it_is_done(held_embedding, st
         f"a failed file's stream did not end with the reason it failed: {failed}"
     )
     assert stored["fails"].json()["data"]["error"] == failed["error"], stored["fails"].text
+    assert processing_status(owner, file_ids["fails"]).json() == failed, (
+        "the plain status read of a failed file did not give the reason its stream did"
+    )
     assert last["deleted"] == {"status": "not_found"}, (
         f"the stream of a file deleted while processing did not say so: {rest['deleted']}"
     )
