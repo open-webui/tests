@@ -83,7 +83,9 @@ def store_and_read_back(owner, text: str) -> list[str]:
         assert uploaded.status_code == 200, uploaded.text
         file_id = uploaded.json()["id"]
         processed = client.get(f"/api/v1/files/{file_id}/process/status").json()
-        assert processed == {"status": "completed"}, f"the file was not stored: {processed}"
+        assert processed["status"] == "completed" and not processed.get("error"), (
+            f"the file was not stored: {processed}"
+        )
         queried = client.post(
             "/api/v1/retrieval/query/doc",
             json={"collection_name": f"file-{file_id}", "query": text},
