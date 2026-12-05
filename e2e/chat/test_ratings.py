@@ -1,4 +1,4 @@
-"""Journey: a reply rated in the chat reaches the admin's Evaluations page with its reason.
+"""Journey: a reply rated in the chat reaches the admin's Feedback view with its reason.
 
 A fresh account rates the scripted model's reply. Thumbs down opens the rating form, where the
 account picks a score, a reason and writes a comment; the admin's Feedback list then shows the
@@ -41,6 +41,7 @@ from playwright.sync_api import expect
 
 from harness import upstream as reply
 from harness.upstream import MOCK_MODEL_ID
+from utils.admin_areas import ANALYTICS, analytics_view
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface
 from utils.chat_ui import conversation, expect_reply, last_reply, send
 
@@ -109,9 +110,9 @@ def _stored_rating_once(account, holds: Callable[[dict], object], timeout: float
 
 
 def _feedback_rows(page_for, admin, account, result: str):
-    page = page_for(admin, path="/admin/evaluations/feedback")
+    feedback = analytics_view(page_for(admin, path=ANALYTICS), "Feedback")
     name = re.compile(rf"^{re.escape(account.name)} {MOCK_MODEL_ID} {result}\b")
-    return page.get_by_role("row", name=name)
+    return feedback.get_by_role("row", name=name)
 
 
 @pytest.mark.regression
