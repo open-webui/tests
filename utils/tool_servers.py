@@ -6,7 +6,10 @@ import re
 
 from playwright.sync_api import Locator, Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from utils.access_control import choose_visibility
+from utils.admin_areas import admin_tab
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
     Chat,
@@ -15,21 +18,41 @@ from utils.chat_ui import (
     integration_row,
     open_integrations_menu,
 )
-from utils.tooltips import tooltip_button
+
+INTEGRATIONS = "/settings/admin/integrations"
+
+
+def connectors_section(settings: Locator) -> Locator:
+    """The Tools section of Admin Settings > Integrations, which lists the Connectors."""
+    heading = settings.page.get_by_role("heading", name="Tools", exact=True)
+    return settings.locator("section").filter(has=heading)
+
+
+def expect_connectors_loaded(settings: Locator) -> None:
+    # the tab shows its sections only once they have all loaded
+    expect(connectors_section(settings).get_by_text("Connectors", exact=True)).to_be_visible()
 
 
 def open_admin_integrations(page: Page) -> Locator:
-    page.goto("/admin/settings/integrations")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_text("External Tool Servers", exact=True)).to_be_visible()
+    """Opens Integrations in a page already in use; a new page opens it with `page_for`."""
+    page.goto(INTEGRATIONS)
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    settings = admin_tab(page, "Integrations")
+    expect_connectors_loaded(settings)
     return settings
 
 
-def open_add_connection(page: Page) -> Locator:
-    """The Add Connection dialog of External Tool Servers, opened from the admin's settings."""
-    tooltip_button(open_admin_integrations(page), "Add Connection").click()
+def open_add_connection(page: Page, kind: str) -> Locator:
+    """The Add Connection dialog for a `kind` ("OpenAPI" or "MCP") connector, opened from the
+    admin's settings, where Add Connection asks for the kind first."""
+    section = connectors_section(open_admin_integrations(page))
+    section.get_by_role("button", name="Add Connection").click()
+    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
     form = connection_form(page, "Add Connection")
     expect(form).to_be_visible()
+    expect(
+        type_button(form), f"Add Connection > {kind} opened another type"
+    ).to_have_accessible_name(CONNECTION_TYPES[kind])
     return form
 
 
@@ -44,14 +67,18 @@ def choose_type(form: Locator, kind: str) -> None:
     """Set the dialog's Type to `kind` ("OpenAPI" or "MCP"), whichever type it opened with.
 
     The Type is one button that names the chosen type and flips to the other one when pressed."""
-    any_type = re.compile("|".join(pattern.pattern for pattern in CONNECTION_TYPES.values()))
-    type_button = form.get_by_role("button", name=any_type)
-    expect(type_button).to_be_visible()
-    if not CONNECTION_TYPES[kind].search(type_button.inner_text().strip()):
-        type_button.click()
-    expect(type_button, f"the dialog's Type did not switch to {kind}").to_have_accessible_name(
+    button = type_button(form)
+    expect(button).to_be_visible()
+    if not CONNECTION_TYPES[kind].search(button.inner_text().strip()):
+        button.click()
+    expect(button, f"the dialog's Type did not switch to {kind}").to_have_accessible_name(
         CONNECTION_TYPES[kind]
     )
+
+
+def type_button(form: Locator) -> Locator:
+    any_type = re.compile("|".join(pattern.pattern for pattern in CONNECTION_TYPES.values()))
+    return form.get_by_role("button", name=any_type)
 
 
 def choose_auth(form: Locator, label: str) -> None:

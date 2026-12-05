@@ -18,13 +18,17 @@ import re
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from utils.setting_rows import setting_button
+from utils.tool_servers import expect_connectors_loaded
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
 def _open_apps(page: Page) -> None:
     page.goto("/admin/settings/apps")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     expect(_apps_section(page).get_by_text("Connected apps")).to_be_visible()
 
 
@@ -37,10 +41,8 @@ def _apps_section(page: Page) -> Locator:
 def _open_integrations_tab(page: Page) -> None:
     tabs = page.locator("#settings-tabs-container")
     tabs.get_by_role("tab", name="Integrations", exact=True).click()
-    # the tool servers load with the apps, so the tab has finished loading once they show
-    expect(
-        page.get_by_role("dialog").get_by_text("External Tool Servers", exact=True)
-    ).to_be_visible()
+    # the connectors load with the apps, so the tab has finished loading once they show
+    expect_connectors_loaded(page.get_by_role("dialog"))
 
 
 def _connect(page: Page) -> None:

@@ -1,12 +1,13 @@
 """Journey: an admin adds an OpenAPI tool server in Admin Settings and people use it in chat.
 
-The admin opens Integrations > External Tool Servers, fills the Add Connection dialog (name, URL,
-the auth to send), checks the connection, opens it to everyone or to a group under Access Control
-and saves. A person then finds the server under the chat's Tools, the model calls its operation
-and the reply shows what the server answered. The server is called with no credentials, the
-admin's key or the person's own session token, as the dialog's Auth says. A server the admin
-switches off or deletes is gone from the people's Tools; one shared with a group is offered to its
-members only. integration/tools/test_openapi_tool_server.py covers what a call sends and returns.
+The admin opens Integrations > Connectors, picks OpenAPI under Add Connection, fills the dialog
+(name, URL, the auth to send), checks the connection, opens it to everyone or to a group under
+Access Control and saves. A person then finds the server under the chat's Tools, the model calls
+its operation and the reply shows what the server answered. The server is called with no
+credentials, the admin's key or the person's own session token, as the dialog's Auth says. A server
+the admin switches off or deletes is gone from the people's Tools; one shared with a group is
+offered to its members only. integration/tools/test_openapi_tool_server.py covers what a call
+sends and returns.
 
 `test_a_server_the_admin_adds_is_called_in_chat_with_its_auth` is red now and then on dev 896056690:
 since de73bb830 the reply in a new chat sometimes stays blank until a reload although the server
@@ -37,7 +38,6 @@ from harness.openapi_server import authorization, calls_to, openapi_connection, 
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
     choose_auth,
-    choose_type,
     connection_form,
     connection_row,
     make_public,
@@ -70,7 +70,6 @@ def server_name():
 
 
 def fill_connection(form, name: str, url: str) -> None:
-    choose_type(form, "OpenAPI")
     form.get_by_label("Name", exact=True).fill(name)
     form.get_by_label("URL", exact=True).fill(url)
 
@@ -93,7 +92,7 @@ def ask_for_the_tides(page, upstream) -> None:
 
 def test_verify_connection_tells_the_right_key_from_a_wrong_one(admin_page, listener, server_name):
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)}, bearer_key="sea-key")
-    form = open_add_connection(admin_page)
+    form = open_add_connection(admin_page, "OpenAPI")
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, "Bearer")
 
@@ -111,7 +110,7 @@ def test_a_server_the_admin_adds_is_called_in_chat_with_its_auth(
     admin_page, page_for, make_user, upstream, listener, server_name, auth
 ):
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)})
-    form = open_add_connection(admin_page)
+    form = open_add_connection(admin_page, "OpenAPI")
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, auth)
     if auth == "Bearer":
@@ -197,7 +196,7 @@ def test_a_server_shared_with_a_group_is_offered_to_its_members_only(
     control = f"Wind Rose {secrets.token_hex(3)}"
     save_connections(admin, openapi_connection(listener.base_url, control, [EVERYONE]))
 
-    form = open_add_connection(admin_page)
+    form = open_add_connection(admin_page, "OpenAPI")
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, "None")
     share_with_group(admin_page, form, group_name)

@@ -1,6 +1,6 @@
 """Journey: an MCP tool server behind OAuth 2.1, from the admin's registration to signing out.
 
-The admin adds the server in the Add Connection dialog with Auth set to OAuth 2.1: Check OAuth
+The admin adds the server under Add Connection > MCP with Auth set to OAuth 2.1: Check OAuth
 Discovery finds its authorization server and Register Client registers Open WebUI there before
 the connection is saved. A person presses the server under the chat's Tools, is sent through the
 sign-in (the harness's authorization server approves at once) and comes back with the server on
@@ -39,7 +39,6 @@ from utils.chat_ui import expect_reply, integration_row, send
 from utils.menus import late_menu_entry
 from utils.tool_servers import (
     choose_auth,
-    choose_type,
     make_public,
     open_add_connection,
     open_tools_menu,
@@ -106,8 +105,7 @@ def test_the_admin_registers_the_server_and_a_person_signs_in_from_the_chat(
     token = secrets.token_hex(3)
     name = f"Pilot Desk {token}"
     admin_page = page_for(make_user(role="admin"))
-    form = open_add_connection(admin_page)
-    choose_type(form, "MCP")
+    form = open_add_connection(admin_page, "MCP")
     form.get_by_label("Name", exact=True).fill(name)
     form.get_by_label("URL", exact=True).fill(mcp.url)
     choose_auth(form, "OAuth 2.1")
@@ -172,8 +170,7 @@ def test_disconnecting_signs_out_and_the_next_use_signs_in_again(
 
 
 def test_the_check_is_named_for_oauth_discovery_once_oauth_is_chosen(page_for, make_user, mcp):
-    form = open_add_connection(page_for(make_user(role="admin")))
-    choose_type(form, "MCP")
+    form = open_add_connection(page_for(make_user(role="admin")), "MCP")
     form.get_by_label("URL", exact=True).fill(mcp.url)
 
     choose_auth(form, "OAuth 2.1")

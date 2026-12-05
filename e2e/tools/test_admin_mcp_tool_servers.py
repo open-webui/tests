@@ -1,11 +1,11 @@
 """Journey: an admin adds an MCP tool server over Streamable HTTP and people use it in chat.
 
-In Integrations > External Tool Servers the admin sets the Add Connection dialog's Type to MCP,
-names the server (the Connection ID follows the name), enters its URL and the auth it needs, checks
-the connection and opens it to everyone. A person picks the server under the chat's Tools, the model
-calls its `echo` tool, named after the connection, and the reply shows what the tool returned. A
-server keyed by an API key is reached with the key the admin typed, and the check refuses a wrong
-one. Sign-in with OAuth 2.1 is in test_mcp_oauth_sign_in.py.
+In Integrations > Connectors the admin picks MCP under Add Connection, which opens the dialog with
+its Type set to MCP, names the server (the Connection ID follows the name), enters its URL and the
+auth it needs, checks the connection and opens it to everyone. A person picks the server under the
+chat's Tools, the model calls its `echo` tool, named after the connection, and the reply shows what
+the tool returned. A server keyed by an API key is reached with the key the admin typed, and the
+check refuses a wrong one. Sign-in with OAuth 2.1 is in test_mcp_oauth_sign_in.py.
 
 `test_an_mcp_server_the_admin_adds_is_called_in_chat` is red on dev 1c010b438: a tool written with
 the official MCP SDK that returns plain text also sends it as structured data, and the model gets
@@ -30,7 +30,6 @@ from harness.mcp_server import TOOL_SERVERS, serving_mcp
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
     choose_auth,
-    choose_type,
     make_public,
     open_add_connection,
     pick_tool,
@@ -51,8 +50,7 @@ def admin_page(page_for, make_user, preserve):
 
 
 def add_mcp_server(page, name: str, url: str, auth: str, key: str = "") -> None:
-    form = open_add_connection(page)
-    choose_type(form, "MCP")
+    form = open_add_connection(page, "MCP")
     form.get_by_label("Name", exact=True).fill(name)
     form.get_by_label("URL", exact=True).fill(url)
     choose_auth(form, auth)
@@ -97,8 +95,7 @@ def test_an_mcp_server_the_admin_adds_is_called_in_chat(
 
 def test_the_check_refuses_a_wrong_key(admin_page):
     with serving_mcp(bearer_key=KEY) as url:
-        form = open_add_connection(admin_page)
-        choose_type(form, "MCP")
+        form = open_add_connection(admin_page, "MCP")
         form.get_by_label("Name", exact=True).fill(f"Chart Room {secrets.token_hex(3)}")
         form.get_by_label("URL", exact=True).fill(url)
         choose_auth(form, "Bearer")
