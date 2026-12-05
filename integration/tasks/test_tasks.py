@@ -18,7 +18,7 @@ offered only with Tasks on.
 
 Known bug (dev 22fbeabe5, from 7de92922f): removing someone from the group that gave them write
 access leaves them assigned (`test_an_assignee_who_loses_access_is_no_longer_assigned[removal from
-the group]`, issue pending).
+the group]`, issue #35707).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 one backend copy: task access always granted turned the access, comments, move and model tool tests
@@ -592,7 +592,7 @@ def test_tasks_are_assigned_to_people_who_can_edit_the_folder(crew):
     ],
 )
 def test_an_assignee_who_loses_access_is_no_longer_assigned(admin, crew, make_user, lost_by):
-    """Known bug, see issue (pending): removal from the group that gave write access leaves the
+    """Known bug, see issue #35707: removal from the group that gave write access leaves the
     person assigned (dev 7de92922f clears assignees only on share and folder moves)."""
     owner, reader, _, _ = crew
     assignee = make_user()
