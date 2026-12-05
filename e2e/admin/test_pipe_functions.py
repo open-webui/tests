@@ -4,10 +4,10 @@ A pipe an admin adds shows in the admin's model selector under its function's na
 private to admins until it is shared; then a person picks it by that name, and the chat on it is
 answered by the pipe's code, which is handed the person's message. A manifold pipe lists one
 model per entry of its `pipes`, each named with the class's `name` before the entry's name, and
-each answers as itself. A pipe switched off in Admin Panel > Functions leaves the selector. A
-pipe with user valves shows a Valves knob beside the message input, and the value a person saves
-there shapes the pipe's next answer. Without Allow Chat Valves a user is not offered that knob,
-while an admin still is.
+each answers as itself. A pipe switched off in the admin Functions tab of Settings leaves the
+selector. A pipe with user valves shows a Valves knob beside the message input, and the value a
+person saves there shapes the pipe's next answer. Without Allow Chat Valves a user is not offered
+that knob, while an admin still is.
 
 Discriminates: passes on dev ebc6add67. One backend copy listing a single pipe under its id,
 every manifold as one plain pipe and switched-off pipes as well, and handing every pipe the
@@ -27,11 +27,11 @@ from playwright.sync_api import Locator, Page, expect
 from harness.actors import Actor
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
+from utils.admin_areas import FUNCTIONS, function_row, functions
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_selector import model_options, select_model
 from utils.tooltips import tooltip_button
 from utils.valves import customise, valve
-from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -153,11 +153,17 @@ def test_a_pipe_switched_off_leaves_the_model_selector(page_for, admin, make_use
         new_chat(page)
         expect(model_options(page, name)).to_have_count(1)
 
-        admin_page = page_for(admin, path="/admin/functions")
-        admin_page.get_by_placeholder("Search Functions").fill(pipe_id)
-        card = item_row(admin_page, name)
-        card.get_by_role("switch").click()
-        expect(card.get_by_role("switch")).not_to_be_checked()
+        admin_page = page_for(admin, path=FUNCTIONS)
+        settings = functions(admin_page)
+        settings.get_by_role("textbox", name="Search Functions").fill(pipe_id)
+        switch = function_row(settings, name).get_by_role("switch")
+        # the switch flips before the server has stored it
+        with admin_page.expect_response(
+            lambda response: response.url.endswith("/toggle")
+        ) as toggled:
+            switch.click()
+        assert toggled.value.ok, toggled.value.text()
+        expect(switch).not_to_be_checked()
 
         new_chat(page)
         expect(model_options(page, name)).to_have_count(0)
