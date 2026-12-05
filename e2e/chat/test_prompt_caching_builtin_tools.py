@@ -8,18 +8,20 @@ calls every builtin tool the setup offers at least once, over several turns: the
 on a file attached in the chat input (alone with reasoning, two in parallel and two rounds in a
 row), the knowledge tools on the model's knowledge, the discovery tools on a model without any,
 a knowledge base, a note and a chat attached through the chat input's menu, the note and chat
-history tools, every memory tool, the time, task list and question tools (the question answered
+history tools, every memory tool, the time, to-do and question tools (the question answered
 on its card), the channel, automation and calendar tools, image generation and editing, and web
 search, page fetch and a notification. Every consecutive pair of the provider's requests is
 checked: each one repeats the tool list and every message of the one before it byte for byte and
 only adds to the end.
 
-`test_the_time_task_list_and_question_tools_only_append` failed on dev 1c010b438 in CI: the reply
+`test_the_time_todo_and_question_tools_only_append` failed on dev 1c010b438 in CI: the reply
 stayed blank on the page; since de73bb830 the reply in a new chat sometimes stays blank until a
 reload although the server saved it whole (open-webui/open-webui#32091).
 
 Discriminates: passes on dev 30f3f6a8f. In a backend copy with a clock value added to the
-model's system prompt every test fails.
+model's system prompt every test fails. Retargeted for 0d8eac0eb, which renames the chat
+task list to to-dos (`create_todos`, `update_todo`); the folder Tasks tools are offered only once
+folder tasks are on, which the page's setup leaves off.
 """
 
 from __future__ import annotations
@@ -96,6 +98,17 @@ def attached_file_id(request: dict) -> str:
     found = re.search(r'<file type="file" id="([^"]+)"', str(request["messages"]))
     assert found, "the request names no attached file"
     return found.group(1)
+
+
+def ticket_status(request: dict) -> str | None:
+    """The ticket to-do's status in the last to-do list a tool answered with."""
+    lists = [
+        json.loads(entry["content"])["todos"]
+        for entry in request["messages"]
+        if entry["role"] == "tool" and '"todos"' in str(entry["content"])
+    ]
+    assert lists, "no to-do tool answered with a list"
+    return next((todo["status"] for todo in lists[-1] if todo["id"] == "ticket"), None)
 
 
 def assert_called_every(requests: list[dict], tools: set[str]) -> None:
@@ -400,9 +413,7 @@ def test_every_memory_tool_only_appends(page_for, cached_setup, make_user, upstr
     assert_append_only(requests)
 
 
-def test_the_time_task_list_and_question_tools_only_append(
-    page_for, cached_setup, make_user, upstream
-):
+def test_the_time_todo_and_question_tools_only_append(page_for, cached_setup, make_user, upstream):
     page = page_for(make_user(), path=f"/?models={cached_setup.id}")
 
     ask(
@@ -420,15 +431,15 @@ def test_the_time_task_list_and_question_tools_only_append(
         upstream,
         "plan my trip",
         calling(
-            "create_tasks",
+            "create_todos",
             {
-                "tasks": [
+                "todos": [
                     {"id": "ticket", "content": "Buy a ticket"},
                     {"id": "pack", "content": "Pack a rain jacket"},
                 ]
             },
         ),
-        calling("update_task", {"id": "ticket", "status": "completed"}),
+        calling("update_todo", {"id": "ticket", "status": "completed"}),
         reply.text("The ticket is done."),
     )
     question = "which crossing should I take?"
@@ -445,9 +456,13 @@ def test_the_time_task_list_and_question_tools_only_append(
     requests = chat_requests(upstream)
     assert_called_every(
         requests,
-        {"get_current_timestamp", "calculate_timestamp", "create_tasks", "update_task", "ask_user"},
+        {"get_current_timestamp", "calculate_timestamp", "create_todos", "update_todo", "ask_user"},
     )
-    assert "Morning" in tool_results(requests[-1]), tool_results(requests[-1])
+    results = tool_results(requests[-1])
+    assert "Morning" in results, results
+    assert ticket_status(requests[-1]) == "completed", (
+        f"the ticket to-do was not ticked off: {results}"
+    )
     assert_append_only(requests)
 
 
