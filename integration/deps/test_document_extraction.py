@@ -22,8 +22,11 @@ A workbook is read sheet by sheet in order, numbers included, by pandas itself (
 python-pptx, also under a legacy .ppt name (twin of unit/deps/test_pandas.py and
 unit/deps/test_openpyxl.py). A legacy .xls gets every sheet, its numbers and its dates, and
 xlrd's own reason for a workbook it cannot parse (twin of unit/deps/test_xlrd.py). .xml and .rst
-are read as written, and .epub, .odt, .doc and Outlook .msg uploads fail with the reason naming
-the `unstructured` package they need; `harness/outlook_message.py` builds the message.
+are read as written, and .epub, .odt, .doc, legacy .ppt and Outlook .msg uploads fail with the
+reason naming the `unstructured` package they need; `harness/outlook_message.py` builds the message.
+
+A legacy binary .ppt failed with python-pptx's "Package not found at" and the server's own path to
+the upload in place of that reason (issue pending): python-pptx only reads the zipped format.
 
 A PDF is read page by page, each page keeping its label from the page label tree and the
 document's title, author and creation date from its info dictionary, or as one document split
@@ -55,8 +58,9 @@ the fix reverted the server burned 6.5 to 7.1 cores on a 16 thread host; on a ho
 physical core the old pools had nothing to spread over, so the case only discriminates on
 machines with more.
 
-Discriminates: passes on dev 22fbeabe5 without the `unstructured` extra; with the extra importable
-the .xml and .rst case (read without their markup) and every refusal case (the file is read) fail.
+Discriminates: passes on dev 22fbeabe5 without the `unstructured` extra, except the .ppt refusal,
+which fails there and passes with the fix; with the extra importable the .xml and .rst case (read
+without their markup) and every refusal case (the file is read) fail.
 On dev bbfa876af one backend copy broke pypdf's `extract_text`, `docx2txt.process` and
 `chardet.detect`; another broke rapidocr's `RapidOCR`, BeautifulSoup's `get_text` and
 `ftfy.fix_text`. Each copy turned exactly its own formats red and left the others green. Mapping
@@ -372,6 +376,11 @@ def _xlsb(rows: list[list[str | float]]) -> bytes:
     return buffer.getvalue()
 
 
+def _ppt() -> bytes:
+    # python-pptx writes no legacy slides; LibreOffice saved the slide `_pptx` writes.
+    return (FIXTURES / "slides.ppt").read_bytes()
+
+
 def _ledger_xls() -> bytes:
     """Two sheets saved by LibreOffice as .xls: text, whole and fractional numbers, and dates."""
     return (FIXTURES / "ledger.xls").read_bytes()
@@ -525,6 +534,8 @@ def _outlook_message() -> bytes:
         pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
         # the name decides, so a Word file saved under a legacy name is refused as well
         pytest.param("notes.doc", _docx, "application/msword", id="doc"),
+        # python-pptx reads only the zipped format (issue pending)
+        pytest.param("slides.ppt", _ppt, "application/vnd.ms-powerpoint", id="ppt"),
         pytest.param("budget.msg", _outlook_message, "application/vnd.ms-outlook", id="msg"),
     ],
 )
