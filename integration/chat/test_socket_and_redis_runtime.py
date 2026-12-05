@@ -1,9 +1,10 @@
-"""Chats that are never saved are not offered the task-list tools, and a reply reloads mid-stream.
+"""Chats that are never saved are not offered the to-do tools, and a reply reloads mid-stream.
 
 0.11.0 `d484a2a`, `d2936c8`, `b45c020` and `71c4da8` (issue #27432): call sites open-coded
 `startswith(('local:', 'channel:'))` and never learned the `temporary:` prefix the web client
 now gives temporary chats. `get_builtin_tools` therefore offered `create_tasks` and
-`update_task` to a temporary chat, whose task state has no chats row to live on.
+`update_task` to a temporary chat, whose task state has no chats row to live on. Dev 0d8eac0eb
+renamed them to the to-do tools `create_todos` and `update_todo`.
 `utils/chat_id.is_saved_chat_id` is now the single answer, and only a saved chat gets them; a
 model answering in a channel does not either.
 
@@ -14,8 +15,8 @@ showed an empty reply until the end. `create_task` now registers the caller's id
 
 Twin of unit/chat/test_socket_and_redis_runtime.py.
 
-Discriminates: passes on dev bbfa876af and ef67cc3fa; with the task-list gate keyed on the `local:`
-and `channel:` prefixes again, the `temporary:` chat is offered both tools; with `create_task`
+Discriminates: passes on dev 22fbeabe5; with the to-do gate keyed on the `local:` and `channel:`
+prefixes again, the `temporary:` chat is offered both tools; with `create_task`
 ignoring the id it is handed, or `chat_completion` not handing it over, the reloaded chat shows no
 progress while the reply streams.
 """
@@ -34,7 +35,7 @@ from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
-TASK_LIST_TOOLS = {"create_tasks", "update_task"}
+TODO_TOOLS = {"create_todos", "update_todo"}
 
 
 def _offered_tools(request: dict) -> set[str]:
@@ -52,7 +53,7 @@ def _first_provider_request(upstream, timeout: float = 30.0) -> dict:
 
 
 @pytest.mark.parametrize("prefix", ["temporary:", "local:"])
-def test_a_temporary_chat_is_not_offered_the_task_list_tools(make_user, upstream, prefix):
+def test_a_temporary_chat_is_not_offered_the_todo_tools(make_user, upstream, prefix):
     person = make_user()
     with connected(person) as tab, person.client() as client:
         send_message(
@@ -61,20 +62,24 @@ def test_a_temporary_chat_is_not_offered_the_task_list_tools(make_user, upstream
         offered = _offered_tools(_first_provider_request(upstream))
 
     assert offered, "no builtin tools were offered at all; the check below would prove nothing"
-    assert not offered & TASK_LIST_TOOLS, (
-        f"a {prefix} chat was offered {sorted(offered & TASK_LIST_TOOLS)}, which have no chats "
+    assert not offered & TODO_TOOLS, (
+        f"a {prefix} chat was offered {sorted(offered & TODO_TOOLS)}, which have no chats "
         "row to store their state on (#27432)"
     )
 
 
-def test_a_saved_chat_is_offered_the_task_list_tools(make_user, upstream):
+def test_a_saved_chat_is_offered_the_todo_tools(make_user, upstream):
     with make_user().client() as client:
         wait_for_reply(client, send_message(client, "plan my week"))
 
-    assert TASK_LIST_TOOLS <= _offered_tools(upstream.chat_requests()[0])
+    offered = _offered_tools(upstream.chat_requests()[0])
+    assert TODO_TOOLS <= offered, (
+        f"a saved chat was not offered {sorted(TODO_TOOLS - offered)}, so the model cannot keep "
+        "a to-do list"
+    )
 
 
-def test_a_channel_turn_is_not_offered_the_task_list_tools(admin, upstream, preserve):
+def test_a_channel_turn_is_not_offered_the_todo_tools(admin, upstream, preserve):
     preserve("admin_config")
     with admin.client() as client:
         channel_chat.enable_channels(client)
@@ -82,7 +87,7 @@ def test_a_channel_turn_is_not_offered_the_task_list_tools(admin, upstream, pres
 
     offered = _offered_tools(_first_provider_request(upstream))
     assert offered, "no builtin tools were offered at all; the check below would prove nothing"
-    assert not offered & TASK_LIST_TOOLS
+    assert not offered & TODO_TOOLS
 
 
 def test_a_chat_opened_while_its_reply_streams_shows_the_reply_so_far(make_user, upstream):
