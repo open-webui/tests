@@ -4,12 +4,15 @@ Two fresh accounts share a group channel, each with it open in a browser of thei
 one of them sends shows up on the other's screen without a reload; a reaction the other adds
 shows on the sender's screen with its count, and a reply in the message's thread shows there as
 a reply count that opens the thread. While one of them types, the other sees "<name> is
-typing..." above the input, which goes once the message arrives.
+typing..." above the input, which goes once the message arrives. Each paragraph of a message shows
+on a line of its own. From dev 26dd07f01 (#35666) they ran together on one line
+(open-webui/open-webui#35733).
 
 Discriminates: passes on dev ac00d40e3; in a backend copy, with the new message emitted to no
 room the post test fails (the reader sees nothing until a reload), and with the reaction event
 sent under a type the page does not handle the reaction test fails at the count; in a frontend
-copy that never sends the typing event, the typing test fails (checked on dev ebc6add67).
+copy that never sends the typing event, the typing test fails (checked on dev ebc6add67). The
+paragraph test fails on dev 22fbeabe5 and passes on its build with the fix patched in.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from harness.channel_quotes import enable_channels, group_channel
+from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action
 from utils.chat_ui import chat_input, send
 from utils.menus import late_menu_entry
@@ -91,3 +94,25 @@ def test_the_other_member_sees_who_is_typing_until_the_message_arrives(people, c
     author_page.keyboard.press("Enter")
     expect(_message(reader_page, "the boat is ready")).to_be_visible()
     expect(typing).to_have_count(0)
+
+
+@pytest.mark.regression
+def test_each_paragraph_of_a_message_shows_on_a_line_of_its_own(people, page_for):
+    """Channel message paragraphs ran together on one line (open-webui/open-webui#35733)."""
+    author, reader, channel_id = people
+    post_message(author, channel_id, "the ferry leaves at nine\n\nbring a warm coat")
+    message = _message(page_for(reader, path=f"/channels/{channel_id}"), "bring a warm coat")
+    first = message.get_by_text("the ferry leaves at nine", exact=True)
+    second = message.get_by_text("bring a warm coat", exact=True)
+    expect(first).to_be_visible()
+    expect(second).to_be_visible()
+
+    first_box, second_box = first.bounding_box(), second.bounding_box()
+    assert second_box["y"] >= first_box["y"] + first_box["height"], (
+        "the second paragraph runs on in the line of the first "
+        f"(open-webui/open-webui#35733): {first_box} {second_box}"
+    )
+    assert second_box["x"] == first_box["x"], (
+        "the second paragraph does not start where the first does "
+        f"(open-webui/open-webui#35733): {first_box} {second_box}"
+    )
