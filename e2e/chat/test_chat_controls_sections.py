@@ -4,9 +4,10 @@ A file attached to a message stays with the chat: the model can still read it on
 (through the chat file tools since bd6fc15be, which keeps File Context off with native function
 calling), and the Controls (under the chat input's Model controls) list it under Files. Removed
 there, the model can no longer read it on the next message and it stays removed after a reload.
-The Default permissions an admin keeps under Allow Chat Controls (Allow Chat Valves, Allow Chat
-System Prompt and Allow Chat Params) take their section from a user's Controls when switched off,
-all three together in one test, while an admin keeps all three.
+The Default permissions an admin keeps in Settings > Groups under Allow Chat Controls (Allow Chat
+Valves, Allow Chat System Prompt and Allow Chat Params) take their section from a user's Controls
+when switched off, all three together in one test, while an admin keeps all three. Retargeted for
+the Settings dialog Groups tab (ca16f2c57) and passes on dev 22fbeabe5.
 
 The tests that start their chat from the home page were red from 193cf225f (v0.12.5): the new
 chat stopped syncing with the server, so a removal under Files was never saved
@@ -37,6 +38,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Response, expect
 
 from harness import upstream as reply
+from utils.admin_areas import open_default_permissions
 from utils.cached_chat import attach, this_turns_tool_results
 from utils.chat_controls import control_button, open_chat_controls
 from utils.chat_surface import ChatSurface
@@ -179,9 +181,7 @@ def test_a_file_removed_under_files_stays_removed_after_a_reload(chat_with_a_fil
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    page.goto("/admin/users/groups")
-    page.get_by_role("button", name="Default permissions").click()
-    dialog = page.get_by_role("dialog")
+    dialog = open_default_permissions(page)
     target = dialog.get_by_role("switch", name=switch, exact=True)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
