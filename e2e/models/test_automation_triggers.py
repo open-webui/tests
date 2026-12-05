@@ -46,6 +46,7 @@ from utils.automations_page import (
     webhook_card,
     webhook_url,
 )
+from utils.date_field import date_field, shown_date
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -145,9 +146,9 @@ def _close_menu(page: Page) -> None:
 
 def _start_of(page: Page, index: int) -> str:
     """The start date the trigger's card shows, as the rule's DTSTART writes it."""
-    shown = trigger_card(page, index).get_by_label("Start date", exact=True).input_value()
-    assert shown, "the new schedule shows no start date"
-    return shown.replace("-", "")
+    field = date_field(trigger_card(page, index), "Start date")
+    expect(field).to_have_accessible_name(re.compile(r"^Start date: "))
+    return f"{shown_date(field):%Y%m%d}"
 
 
 def _next_run(page: Page) -> Locator:

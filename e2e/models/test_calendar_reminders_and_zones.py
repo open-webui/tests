@@ -45,6 +45,7 @@ from harness.calendar_api import (
 from utils.calendar_menu import make_calendar
 from utils.calendar_month import days_showing
 from utils.calendar_time_grid import hour_slot
+from utils.date_field import date_field, pick_date
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -95,7 +96,7 @@ def _select(editor: Locator, option: str) -> Locator:
 
 
 def _fill_when(editor: Locator, day: dt.date, start: str, end: str) -> None:
-    editor.locator('input[type="date"]').fill(day.isoformat())
+    pick_date(date_field(editor, "Start date"), day)
     editor.locator('input[type="time"]').first.fill(start)
     editor.locator('input[type="time"]').last.fill(end)
 

@@ -80,6 +80,7 @@ from utils.calendar_menu import (
 )
 from utils.calendar_month import day_button, days_showing
 from utils.calendar_time_grid import hour_slot
+from utils.date_field import date_field, pick_date
 from utils.page_tabs import expect_no_permission
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -152,7 +153,7 @@ def _open_editor(page: Page, at: dt.time = dt.time(12), zone: ZoneInfo | None = 
 
 
 def _fill_when(editor: Locator, day: dt.date, start: str, end: str) -> None:
-    editor.locator('input[type="date"]').fill(day.isoformat())
+    pick_date(date_field(editor, "Start date"), day)
     editor.locator('input[type="time"]').first.fill(start)
     editor.locator('input[type="time"]').last.fill(end)
 

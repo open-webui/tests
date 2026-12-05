@@ -24,6 +24,7 @@ from playwright.sync_api import Page, expect
 
 from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_calendar_id, to_ns
 from utils.calendar_month import day_squares
+from utils.date_field import date_field, pick_date
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -58,7 +59,7 @@ def test_an_event_moved_a_week_later_in_the_editor_shows_on_its_new_day(page_for
     page.get_by_role("button", name=title).last.click()
 
     moved_start = _this_month_at_ten(8)
-    page.locator('input[type="date"]').fill(moved_start.date().isoformat())
+    pick_date(date_field(page.get_by_role("dialog"), "Start date"), moved_start.date())
     page.get_by_role("button", name="Save").click()
 
     expect(_day_cell(page, title).get_by_text("8", exact=True)).to_be_visible()

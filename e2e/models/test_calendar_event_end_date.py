@@ -21,6 +21,7 @@ from playwright.sync_api import Page
 
 from harness.actors import Actor
 from harness.calendar_api import NO_REMINDER, create_event, default_calendar_id, to_ns
+from utils.date_field import date_field, pick_date
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -55,7 +56,7 @@ def _edit(page: Page, title: str, *, date: dt.date | None = None, end_time: str 
     page.goto("/calendar")
     page.get_by_role("button", name=title).last.click()
     if date:
-        page.locator('input[type="date"]').fill(date.isoformat())
+        pick_date(date_field(page.get_by_role("dialog"), "Start date"), date)
     if end_time:
         page.locator('input[type="time"]').last.fill(end_time)
     with page.expect_response(lambda response: "/update" in response.url):
