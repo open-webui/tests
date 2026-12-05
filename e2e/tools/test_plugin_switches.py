@@ -2,15 +2,18 @@
 
 Since 0.12.0 each switch also hides its own part of the web client: the workspace loses its Tools
 tab and page (since dev da850248d the page keeps its address and shows a permission message; it sent
-the admin to the Models page before), the admin panel its Functions tab and page, and Admin Settings
-> Integrations greys out External Tool Servers, so no server can be added. One instance has all
-three off; the shared instance, with all on, shows each of them.
+the admin to the Models page before), the Settings dialog its admin Functions tab, whose address
+then opens Preferences, and Admin Settings > Integrations greys out the Connectors of its Tools
+section, so no server can be added. One instance has all three off; the shared instance, with all
+on, shows each of them. The Functions address test stays red at its address check until
+open-webui/open-webui#35728 is fixed (Settings opened from an address rewrites it to /); it passes
+with the fix branch fix/settings-address-on-refresh.
 integration/tools/test_plugin_switches.py covers what each switch withholds over the API and that
 each leaves the other kinds working.
 
-Discriminates: on dev 948432b43, with the three flags of `/api/config` reported as on in a
-backend copy, every switched-off test fails (the tabs show and the dialog's Add Connection is
-enabled).
+Discriminates: on dev 22fbeabe5 (with the #35728 fix build), with the three flags of `/api/config`
+reported as on in a backend copy, every switched-off test fails (the tabs show and the Connectors'
+Add Connection is enabled).
 """
 
 from __future__ import annotations
@@ -22,9 +25,9 @@ from playwright.sync_api import Page, expect
 
 from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
+from utils.admin_areas import FUNCTIONS, admin_tab, functions, users
 from utils.page_tabs import expect_no_permission
-from utils.tool_servers import open_admin_integrations
-from utils.tooltips import tooltip_button
+from utils.tool_servers import INTEGRATIONS, connectors_section, expect_connectors_loaded
 
 pytestmark = [
     pytest.mark.journey,
@@ -33,6 +36,7 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
+ADDRESS_LOST = "the address bar lost the open Settings tab (open-webui/open-webui#35728)"
 ALL_OFF = {"ENABLE_TOOLS": "false", "ENABLE_FUNCTIONS": "false", "ENABLE_TOOL_SERVERS": "false"}
 
 
@@ -75,37 +79,49 @@ def test_the_tools_page_opens_only_while_tools_are_on(page_for, switched):
         expect(page.get_by_role("heading", name="Tools", level=1)).to_be_visible()
 
 
-def test_the_admin_panel_shows_functions_only_while_functions_are_on(page_for, switched):
-    off, admin = switched
-    page = page_for(admin, path="/admin/users")
+def _admin_tabs(page: Page):
+    return page.get_by_role("dialog", name="Settings").get_by_role("group", name="Admin")
 
-    expect(_tab(page, "Evaluations")).to_be_visible()
+
+def test_the_admin_settings_show_functions_only_while_functions_are_on(page_for, switched):
+    off, admin = switched
+    page = page_for(admin, path="/settings/admin/users")
+    users(page)
+
+    admin_tabs = _admin_tabs(page)
+    expect(admin_tabs.get_by_role("tab", name="Analytics", exact=True)).to_be_visible()
     if off:
-        expect(_tab(page, "Functions")).to_have_count(0)
+        expect(admin_tabs.get_by_role("tab", name="Functions", exact=True)).to_have_count(0)
     else:
-        expect(_tab(page, "Functions")).to_be_visible()
+        expect(admin_tabs.get_by_role("tab", name="Functions", exact=True)).to_be_visible()
 
 
 def test_the_functions_page_opens_only_while_functions_are_on(page_for, switched):
     off, admin = switched
-    page = page_for(admin, path="/admin/functions")
+    page = page_for(admin, path=FUNCTIONS)
 
     if off:
-        # /admin/users forwards on to its first tab, so wait for the users page to show
-        expect(page.get_by_role("main").get_by_role("button", name="Add User")).to_be_visible()
-        expect(page).to_have_url(re.compile(r"/admin/users(/[^/]+)?$"))
-        expect(page.get_by_placeholder("Search Functions")).to_have_count(0)
+        # an address of a tab the admin lacks opens the dialog on its first tab
+        personal_tabs = page.get_by_role("dialog", name="Settings").get_by_role(
+            "tablist", name="Personal"
+        )
+        preferences = personal_tabs.get_by_role("tab", name="Preferences", exact=True)
+        expect(preferences).to_have_attribute("aria-selected", "true")
+        expect(_admin_tabs(page).get_by_role("tab", name="Functions", exact=True)).to_have_count(0)
+        expect(page.get_by_role("textbox", name="Search Functions")).to_have_count(0)
+        expect(page, ADDRESS_LOST).to_have_url(re.compile(r"/settings/preferences$"))
     else:
-        expect(page.get_by_placeholder("Search Functions")).to_be_visible()
-        expect(page).to_have_url(re.compile(r"/admin/functions$"))
+        functions(page)
+        expect(page, ADDRESS_LOST).to_have_url(re.compile(rf"{FUNCTIONS}$"))
 
 
 def test_tool_servers_can_be_added_only_while_tool_servers_are_on(page_for, switched):
     off, admin = switched
-    page = page_for(admin, path="/admin/users")
-    settings = open_admin_integrations(page)
+    page = page_for(admin, path=INTEGRATIONS)
+    settings = admin_tab(page, "Integrations")
+    expect_connectors_loaded(settings)
 
-    add = tooltip_button(settings, "Add Connection")
+    add = connectors_section(settings).get_by_role("button", name="Add Connection")
     if off:
         expect(add).to_be_disabled()
     else:
