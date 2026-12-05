@@ -19,10 +19,11 @@ FUNCTIONS = "/settings/admin/functions"
 ANALYTICS = "/settings/admin/analytics"
 
 
-def admin_tab(page: Page, name: str) -> Locator:
-    """The panel of the Settings dialog's admin tab `name`, once that tab is the one open."""
-    settings = page.get_by_role("dialog", name="Settings")
-    tab = settings.get_by_role("group", name="Admin").get_by_role("tab", name=name, exact=True)
+def admin_tab(page: Page, name: str, *, dialog: str = "Settings", group: str = "Admin") -> Locator:
+    """The panel of the Settings dialog's admin tab `name`, once that tab is the one open; pass
+    `dialog` and `group` as the page labels them in a language other than English."""
+    settings = page.get_by_role("dialog", name=dialog)
+    tab = settings.get_by_role("group", name=group).get_by_role("tab", name=name, exact=True)
     expect(tab).to_have_attribute("aria-selected", "true")
     return settings.locator(f"#{tab.get_attribute('aria-controls')}")
 
