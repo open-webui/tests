@@ -8,7 +8,9 @@ cannot run is refused with a message that says what is wrong, and nothing is sav
 Escape close the dialog without saving, and it opens empty again. Escape in one of its menus
 closes only the menu. The whole dialog works from the keyboard. Since dev 792dcb2ff the dialog is
 laid out like the page: its Name box, a trigger card for the schedule, the Action menu that
-switches between Prompt and Code, and the Properties rows.
+switches between Prompt and Code, and the Properties rows. Since dev 3fe26a867 New automation
+opens a menu whose Create manually opens the dialog, and since dev d69c8ee94 a date is picked
+from a month in which the days before today are disabled for a Once schedule.
 
 On the page, each field a person changes survives a reload, Save shows only while something
 differs from the saved automation (also for one the model made in a chat), and the Destination
@@ -42,6 +44,7 @@ turned the continue-one-chat test red at its second run.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import uuid
@@ -60,6 +63,7 @@ from harness.upstream import MOCK_MODEL_ID
 from harness.workspace_search import create_folder
 from utils.automations_page import (
     automation_page,
+    create_manually,
     dialog_name_box,
     expect_instructions,
     expect_schedule,
@@ -74,6 +78,7 @@ from utils.automations_page import (
     trigger_kinds,
     wait_until_loaded,
 )
+from utils.date_field import date_field, full_date, pick_date, shown_date
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -83,8 +88,7 @@ def unique(label: str) -> str:
 
 
 def open_create_dialog(page: Page) -> Locator:
-    new_automation_button(page).click()
-    dialog = page.get_by_role("dialog")
+    dialog = create_manually(page)
     expect(dialog.get_by_role("textbox", name="Instructions")).to_be_visible()
     # a field filled before the dialog finished loading is cleared again
     wait_until_loaded(dialog)
@@ -232,7 +236,18 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     assert "SOMETIMES" in refused_create(page, dialog)
 
     pick_trigger_kind(page, dialog, "Once")
-    dialog.get_by_label("Date", exact=True).fill("2020-03-03")
+    once_date = date_field(dialog, "Date")
+    today = dt.date.fromisoformat(page.evaluate("new Date().toLocaleDateString('en-CA')"))
+    once_date.click()
+    month = page.get_by_role("menu")
+    month.get_by_role("menuitem", name="Previous month").click()
+    past_day = full_date((today.replace(day=1) - dt.timedelta(days=1)).replace(day=1))
+    expect(month.get_by_label(past_day, exact=True), "a past day can be picked").to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(month).to_be_hidden()
+    pick_date(once_date, today)
+    # midnight today has passed, so it cannot run
+    dialog.get_by_label("Time", exact=True).fill("00:00")
     # The dialog's own check or the server's, whichever refuses it first.
     create.click()
     expect(toast(page, re.compile("future"))).to_be_visible()
@@ -309,6 +324,12 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
     page = page_for(scheduler, path="/automations")
     new_automation_button(page).focus()
     page.keyboard.press("Enter")
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Create with chat")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(menu.get_by_role("menuitem", name="Create manually")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("menu")).to_have_count(0)
     dialog = page.get_by_role("dialog")
     wait_until_loaded(dialog)
 
@@ -319,7 +340,7 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
     tab_to(page, dialog, repeat)
     page.keyboard.press("ArrowUp")
     expect(repeat).to_have_value("HOURLY")
-    start = dialog.get_by_label("Start date", exact=True).input_value()
+    start = shown_date(date_field(dialog, "Start date"))
 
     tab_to(page, dialog, action_button(dialog))
     page.keyboard.press("Enter")
@@ -356,7 +377,7 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
         prompt,
         MOCK_MODEL_ID,
         # hourly runs count from midnight of the start date the dialog showed
-        f"DTSTART:{start.replace('-', '')}T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
+        f"DTSTART:{start:%Y%m%d}T000000\nRRULE:FREQ=HOURLY;BYMINUTE=0",
     ), f"the keyboard-made automation was saved as {automation}"
 
 
@@ -693,7 +714,9 @@ def test_a_writer_renames_reschedules_pauses_and_runs_but_cannot_change_what_it_
     page.reload()
     expect(name_box(page)).to_have_value(renamed)
     expect_schedule(page, "hour")
-    expect(trigger_card(page).get_by_label("Start date", exact=True)).to_have_value("2099-01-01")
+    expect(date_field(trigger_card(page), "Start date")).to_have_accessible_name(
+        "Start date: January 1, 2099"
+    )
     expect(property_row(page, "Status")).to_contain_text("Paused")
     run_now(page, writer, automation["id"])
     saved = stored(scheduler, automation["id"])

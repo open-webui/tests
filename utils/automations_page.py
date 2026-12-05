@@ -15,6 +15,8 @@ Instructions; clicking it opens the Instructions box. Since dev f5cabe6ee only a
 than the five-line preview collapses; a shorter one shows in the open Instructions box.
 
 The list's header opens the Create dialog with its New automation button (since dev db884d2c3).
+Since dev 3fe26a867 that button opens a menu: Create with chat starts a chat that sets one up,
+Create manually opens the dialog, which `open_create_menu` and `create_manually` reach.
 
 The page's Triggers section: since dev 344491461 one card per trigger, whose kind menu reads
 Schedule, Once, Custom or Webhook, with the schedule's fields (Starting, every, on, at) or the
@@ -42,6 +44,21 @@ RUN_TIMEOUT_MS = 30_000
 
 def new_automation_button(page: Page) -> Locator:
     return page.get_by_role("button", name="New automation", exact=True)
+
+
+def open_create_menu(page: Page) -> Locator:
+    """Open the New automation menu and return it."""
+    new_automation_button(page).click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Create manually", exact=True)).to_be_visible()
+    return menu
+
+
+def create_manually(page: Page) -> Locator:
+    """Pick Create manually from the New automation menu; the Create dialog it opens."""
+    open_create_menu(page).get_by_role("menuitem", name="Create manually", exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    return page.get_by_role("dialog")
 
 
 def automation_row(page: Page, name: str) -> Locator:
