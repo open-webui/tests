@@ -1,4 +1,4 @@
-"""Journey: an admin builds and reads a group hierarchy in Admin Panel > Users > Groups.
+"""Journey: an admin builds and reads a group hierarchy in Settings > Admin > Groups.
 
 The list shows a subgroup under its parent as a tree: an arrow collapses and expands a parent's
 subgroups, and a search for a path such as "Parent / Child" or for a child alone keeps the parents
@@ -16,20 +16,24 @@ over the group's default models that are hidden or that the member cannot read, 
 later, and starts on the instance's Selected Models once none is left. Each test works as a fresh
 admin on groups of its own.
 
+Since dev ca16f2c57 Groups is a tab of the Settings dialog. Since dev dbbb048d1 a group row is
+named by the group alone, the group editor's sections are tabs (8808e58a8), its delete button
+reads Delete group (0481ad7c2) and the Users tab's Members filter picks the inherited list.
+
 The starting model test is red on dev 708e6642a: a model created through the API is not used as
 a group's default model until someone loads the model list (open-webui/open-webui#34987).
 
-Discriminates: passes on dev b859124f9; in a frontend copy, the list ignoring parents (every
-group top-level), the Parent group dropdown offering the group's own branch, the permissions
-note and its parent-based marking gone, "Inherited via" gone, the inherited default models
-naming the global defaults and the delete confirmation always saying "top-level" turn the tree,
-search, dropdown, creation, drag, Users tab, Permissions tab, delete and Default models tests
-red; in a backend copy, the update and create routes ignoring the parent turn the dropdown,
-creation and drag tests red, subgroup deletion leaving subgroups top-level turns the middle
-delete test red, group memberships ignoring parents turns the Users tab, shared model, starting
-model and open tab tests red, and the access refresh message not being sent turns the open tab
-test red. The skipped defaults test passes on dev 45f28636f; in a backend copy, the config without
-the instance's default to fall back on, or the model list ignoring read access, turns it red.
+Discriminates: passes on dev b859124f9, retargeted for dev 22fbeabe5; in a frontend copy, the list
+ignoring parents (every group top-level), the Parent group dropdown offering the group's own branch,
+the permissions note and its parent-based marking gone, "Inherited via" gone, the inherited default
+models naming the global defaults and the delete confirmation always saying "top-level" turn the
+tree, search, dropdown, creation, drag, Users tab, Permissions tab, delete and Default models tests
+red; in a backend copy, the update and create routes ignoring the parent turn the dropdown, creation
+and drag tests red, subgroup deletion leaving subgroups top-level turns the middle delete test red,
+group memberships ignoring parents turns the Users tab, shared model, starting model and open tab
+tests red, and the access refresh message not being sent turns the open tab test red. The skipped
+defaults test passes on dev 45f28636f; in a backend copy, the config without the instance's default
+to fall back on, or the model list ignoring read access, turns it red.
 """
 
 from __future__ import annotations
@@ -45,8 +49,9 @@ from harness.access import grant
 from harness.actors import Actor
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
+from utils import admin_areas
 from utils.chat_ui import chat_input
-from utils.model_selector import model_options, select_model
+from utils.model_selector import model_options, model_search, select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -99,25 +104,30 @@ def lineage(make_group, suffix) -> dict[str, dict]:
 
 
 def _group_rows(page: Page) -> Locator:
-    return page.get_by_label("Group hierarchy").get_by_role("group")
+    return page.get_by_label("Group hierarchy").get_by_role("row")
 
 
 def _row(page: Page, name: str) -> Locator:
-    return page.get_by_label("Group hierarchy").get_by_role("group", name=name, exact=True)
+    return page.get_by_label("Group hierarchy").get_by_role("row", name=name, exact=True)
 
 
 def _open_groups(page: Page) -> None:
-    page.goto("/admin/users/groups")
-    expect(page.get_by_label("Group hierarchy")).to_be_visible()
+    admin_areas.open_groups(page)
 
 
 def _search(page: Page, text: str) -> None:
-    page.get_by_role("main").get_by_role("textbox", name="Search Groups").fill(text)
+    admin_areas.groups(page).get_by_role("textbox", name="Search Groups").fill(text)
+
+
+def _name_button(page: Page, name: str) -> Locator:
+    return _row(page, name).get_by_role("button", name=name, exact=True)
 
 
 def _edit(page: Page, name: str) -> Locator:
-    _row(page, name).get_by_role("button", name=re.compile(rf"^{name} \d+ direct members")).click()
-    return page.get_by_role("dialog").filter(has_text="Edit User Group")
+    _name_button(page, name).click()
+    editing = page.get_by_role("dialog", name="Edit User Group")
+    expect(editing).to_be_visible()
+    return editing
 
 
 def _parent_dropdown(editing: Locator) -> Locator:
@@ -226,8 +236,8 @@ def test_a_group_created_with_a_parent_lands_under_it(
 ):
     parent = make_group(f"Parent {suffix}")
     _open_groups(admin_page)
-    admin_page.get_by_role("button", name="New Group").click()
-    creating = admin_page.get_by_role("dialog").filter(has_text="Add User Group")
+    admin_areas.groups(admin_page).get_by_role("button", name="New Group").click()
+    creating = admin_page.get_by_role("dialog", name="Add User Group")
     creating.get_by_placeholder("Group Name").fill(f"Born {suffix}")
     _parent_dropdown(creating).click()
     admin_page.get_by_role("textbox", name="Search parent groups").fill(suffix)
@@ -248,8 +258,7 @@ def test_a_group_created_with_a_parent_lands_under_it(
 
 def _drag_to_top_level(page: Page, name: str) -> None:
     """Drags the group's row onto Move to top level, which only shows once a drag has begun."""
-    handle = _row(page, name).get_by_role("button", name=re.compile(rf"^{name} \d+ direct"))
-    box = handle.bounding_box()
+    box = _name_button(page, name).bounding_box()
     page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
     page.mouse.down()
     page.mouse.move(box["x"] + 40, box["y"] + box["height"] / 2 + 10, steps=5)
@@ -270,9 +279,7 @@ def test_dragging_a_group_onto_another_makes_it_a_subgroup(admin, admin_page, ma
     _open_groups(admin_page)
     _search(admin_page, suffix)
 
-    _row(admin_page, f"Child {suffix}").get_by_role("button", name=re.compile("^Child")).drag_to(
-        _row(admin_page, f"Parent {suffix}")
-    )
+    _name_button(admin_page, f"Child {suffix}").drag_to(_row(admin_page, f"Parent {suffix}"))
 
     expect(admin_page.get_by_text("Group moved successfully")).to_be_visible()
     assert _stored_parent(admin, child) == parent["id"]
@@ -321,7 +328,7 @@ def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subg
     _search(admin_page, suffix)
 
     editing = _edit(admin_page, f"Top {suffix}")
-    editing.get_by_role("button", name="Users", exact=True).click()
+    editing.get_by_role("tab", name="Users", exact=True).click()
     editing.get_by_role("textbox", name="Search", exact=True).fill(f"{suffix}")
     expect(editing.get_by_role("checkbox", name=direct.name)).to_have_attribute(
         "aria-checked", "true"
@@ -330,13 +337,15 @@ def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subg
         "aria-checked", "false"
     )
 
-    # since 71167131d the two lists are picked from a Direct / Inherited menu
-    editing.get_by_role("button", name="Direct", exact=True).click()
-    admin_page.get_by_role("button", name="Inherited", exact=True).click()
-    inherited = editing.get_by_role("table")
-    middle_row = inherited.get_by_role("row").filter(has_text=from_middle.name)
+    # the Filter menu closes by itself as the inherited list replaces the Users list
+    editing.get_by_role("button", name="Filter", exact=True).click()
+    admin_page.get_by_role("menuitem", name=re.compile(r"^Members\b")).click()
+    admin_page.get_by_role("menuitemradio", name="Inherited", exact=True).click()
+    expect(admin_page.get_by_role("menu")).to_have_count(0)
+    inherited = editing.get_by_role("list", name="Inherited")
+    middle_row = inherited.get_by_role("listitem").filter(has_text=from_middle.name)
     expect(middle_row).to_contain_text(f"Top {suffix} / Middle {suffix}")
-    leaf_row = inherited.get_by_role("row").filter(has_text=from_leaf.name)
+    leaf_row = inherited.get_by_role("listitem").filter(has_text=from_leaf.name)
     expect(leaf_row).to_contain_text(f"Top {suffix} / Middle {suffix} / Leaf {suffix}")
     expect(inherited.get_by_text(direct.name)).to_have_count(0)
 
@@ -353,7 +362,7 @@ def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_ena
     kept = "This is a default user permission and will remain enabled."
 
     editing = _edit(admin_page, f"Leaf {suffix}")
-    editing.get_by_role("button", name="Permissions", exact=True).click()
+    editing.get_by_role("tab", name="Permissions", exact=True).click()
     expect(editing.get_by_text(note)).to_be_visible()
     models_access = editing.get_by_role("switch", name="Models Access")
     expect(models_access).to_have_attribute("aria-checked", "false")
@@ -368,7 +377,7 @@ def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_ena
     expect(editing).to_be_hidden()
 
     editing = _edit(admin_page, f"Top {suffix}")
-    editing.get_by_role("button", name="Permissions", exact=True).click()
+    editing.get_by_role("tab", name="Permissions", exact=True).click()
     expect(editing.get_by_role("switch", name="Models Access")).to_have_attribute(
         "aria-checked", "true"
     )
@@ -377,8 +386,8 @@ def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_ena
 
 def _confirm_deleting(page: Page, name: str) -> Locator:
     editing = _edit(page, name)
-    editing.get_by_role("button", name="Delete", exact=True).click()
-    return page.get_by_role("dialog").filter(has_text="Delete group")
+    editing.get_by_role("button", name="Delete group", exact=True).click()
+    return page.get_by_role("dialog", name="Delete group")
 
 
 def test_deleting_a_middle_group_moves_its_subgroups_up_a_level(admin, admin_page, lineage, suffix):
@@ -550,7 +559,8 @@ def test_the_default_models_field_shows_where_the_defaults_come_from_and_sets_it
 
     editing.get_by_role("button", name="Inherit", exact=True).click()
     select_model(admin_page, own["name"])
-    editing.get_by_text("Edit User Group").click()
+    editing.get_by_text("Default models", exact=True).click()
+    expect(model_search(admin_page)).to_be_hidden()
     expect(editing.get_by_role("button", name="Inherit", exact=True)).to_be_visible()
     expect(editing.get_by_text(f"Top {suffix}: {inherited['name']}")).to_have_count(0)
     editing.get_by_role("button", name="Save").click()
