@@ -50,6 +50,10 @@ Creating a subfolder from a collapsed folder's menu opens the folder and saves i
 just before the fix, where the parent stays shut.
 Since dev ccc46ec0c a folder's page opens on its Overview, so the tests that read its chat list
 switch to its Chats tab first.
+The Overview's chat list was empty on a folder's first open after the app loaded, and a chat
+renamed, archived or deleted in the sidebar stayed listed there as it was
+(open-webui/open-webui#35734). The Overview test fails on the dev 22fbeabe5 build (no chats on
+the first open) and passes on that build with the fix patched in by hand.
 """
 
 from __future__ import annotations
@@ -67,7 +71,7 @@ from harness.image_engines import PNG_BASE64
 from harness.knowledge_bases import knowledge_base
 from utils.chat_surface import open_chat_tab_from
 from utils.chat_ui import expect_reply, send
-from utils.folder_page import folder_chat, show_folder_section
+from utils.folder_page import folder_chat, folder_tab, show_folder_section
 from utils.menus import late_menu_entry
 from utils.sidebar_chats import chat_menu
 from utils.sidebar_chats import chat_row as sidebar_chat_row
@@ -687,3 +691,49 @@ def test_the_folder_lists_follow_a_rename_an_archive_and_a_delete_at_once(page_f
         expand_toggle(sidebar, "Logbook").click()
     expect(sidebar_chat_row(in_folder, renamed)).to_be_visible()
     expect(sidebar_chat_row(in_folder, archived)).to_have_count(0)
+
+
+@pytest.mark.regression
+def test_the_folder_overview_lists_its_chats_and_follows_a_rename_an_archive_and_a_delete(
+    page_for, make_user
+):
+    """The Overview listed no chats on a folder's first open and kept chats changed in the
+    sidebar as they were: open-webui/open-webui#35734."""
+    owner = make_user()
+    suffix = uuid.uuid4().hex[:6]
+    kept, renamed = f"Ferry times {suffix}", f"Ferry timetable {suffix}"
+    archived, deleted = f"Old tides {suffix}", f"Wrong berth {suffix}"
+    folder_id = create_folder(owner, "Logbook")
+    expand_folder(owner, folder_id)
+    for title in (kept, archived, deleted):
+        create_chat(owner, title, folder_id)
+    page = page_for(owner, path=f"/folders/{folder_id}")
+    expect(folder_tab(page, "Overview")).to_have_attribute("aria-selected", "true")
+    for title in (kept, archived, deleted):
+        expect(
+            folder_chat(page, title),
+            f"the folder's Overview did not list {title!r} on its first open (open-webui#35734)",
+        ).to_be_visible()
+    sidebar = open_sidebar(page)
+    in_folder = folder_content(sidebar, folder_id)
+
+    chat_menu(sidebar, kept).get_by_role("menuitem", name="Rename").click()
+    page.keyboard.press("Control+A")
+    page.keyboard.type(renamed)
+    page.keyboard.press("Enter")
+    chat_menu(sidebar, archived).get_by_role("menuitem", name="Archive").click()
+    chat_menu(sidebar, deleted).get_by_role("menuitem", name="Delete").click()
+    page.get_by_role("dialog", name="Delete chat?").get_by_role("button", name="Confirm").click()
+    for title in (kept, archived, deleted):
+        expect(sidebar_chat_row(in_folder, title)).to_have_count(0)
+
+    expect(
+        folder_chat(page, renamed),
+        "the Overview did not show the chat renamed in the sidebar (open-webui#35734)",
+    ).to_be_visible()
+    for title, change in ((kept, "renamed"), (archived, "archived"), (deleted, "deleted")):
+        expect(
+            folder_chat(page, title),
+            f"the Overview still listed {title!r} after it was {change} in the sidebar "
+            "(open-webui#35734)",
+        ).to_have_count(0)
