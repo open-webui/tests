@@ -33,6 +33,8 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from utils.admin_areas import USERS, choose_user_action, user_row, users
+from utils.folder_page import show_folder_section
 from utils.setting_rows import setting_button
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -113,12 +115,9 @@ def _open_shared_chats(page: Page) -> Locator:
 
 
 def _open_user_chats(page: Page, owner) -> Locator:
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
-    users.get_by_role("textbox", name="Search").fill(owner.email)
-    users.get_by_role("row").filter(has_text=owner.email).get_by_role(
-        "button", name="Chats"
-    ).click()
+    user_list = users(page)
+    user_list.get_by_role("textbox", name="Search").fill(owner.email)
+    choose_user_action(user_row(user_list, owner.email), "Chats")
     chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
     expect(chats).to_be_visible()
     return chats
@@ -142,7 +141,7 @@ def test_a_search_in_a_users_chats_reaches_every_match(page_for, make_user):
     owner = make_user()
     tag = uuid.uuid4().hex[:8]
     _chats_titled(owner, tag)
-    page = page_for(make_user(role="admin"))
+    page = page_for(make_user(role="admin"), path=USERS)
 
     matches = _search_to_the_end(_open_user_chats(page, owner), tag)
 
@@ -176,6 +175,7 @@ def test_opening_a_chat_in_another_tab_keeps_the_folder_page(page_for, make_user
             assert unread.status_code == 200, unread.text
 
     page = page_for(owner, path=f"/folders/{folder_id}")
+    show_folder_section(page, "Chats")
     rows = page.get_by_role("listitem").filter(has=page.get_by_text(PAGED_TITLE))
     expect(rows).to_have_count(FOLDER_PAGE_SIZE)
     # the list loads its next page as its end scrolls into view
