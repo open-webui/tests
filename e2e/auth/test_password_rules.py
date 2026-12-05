@@ -4,8 +4,8 @@ On an instance that checks new passwords against a pattern (at least 12 characte
 and gives a hint, the hint appears as an error message and nothing changes in four places. A
 visitor signing up on the auth page stays on the form and no account appears. An account changing
 its password in Settings > Account stays signed in and its old password still signs in. An admin
-adding a user in Admin Panel > Users keeps the dialog open and no account appears. The admin's
-Edit User with a new password leaves the account's old password working. A password that meets
+adding a user in Settings > Users keeps the dialog open and no account appears. The admin's Edit
+User with a new password leaves the account's old password working. A password that meets
 the rule lands the visitor in the chat, as the second step of the refused sign-up on the same page.
 
 Discriminates: passes on dev ebc6add67; in a backend copy where the password check skips the
@@ -26,6 +26,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 
 from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
+from utils.admin_areas import USERS, choose_user_action, user_row, users
 from utils.chat_ui import chat_input
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
@@ -138,13 +139,6 @@ def _change_password_in_settings(page: Page, current: str, new: str) -> None:
     form.get_by_role("button", name="Update password").click()
 
 
-def _user_list(page: Page):
-    page.goto("/admin/users")
-    users = page.get_by_role("main")
-    expect(users.get_by_role("button", name="Add User")).to_be_visible()
-    return users
-
-
 def test_a_sign_up_that_breaks_the_rule_shows_the_hint_and_creates_no_account_until_one_fits(
     open_page, ruled
 ):
@@ -180,14 +174,13 @@ def test_changing_your_password_to_one_that_breaks_the_rule_shows_the_hint_and_k
 
 
 def test_adding_a_user_with_a_password_that_breaks_the_rule_shows_the_hint_and_keeps_the_dialog(
-    open_page, ruled
+    page_for, ruled
 ):
-    page = open_page(create_user(ruled, role="admin"))
-    users = _user_list(page)
+    page = page_for(create_user(ruled, role="admin"), path=USERS)
     name, email = _new_visitor()
 
-    users.get_by_role("button", name="Add User").click()
-    adding = page.get_by_role("dialog").filter(has_text="Add User")
+    users(page).get_by_role("button", name="Add User", exact=True).click()
+    adding = page.get_by_role("dialog", name="Add User")
     adding.get_by_role("textbox", name="Name").fill(name)
     adding.get_by_role("textbox", name="Email").fill(email)
     adding.get_by_placeholder("Enter Your Password").fill(BROKEN)
@@ -199,16 +192,14 @@ def test_adding_a_user_with_a_password_that_breaks_the_rule_shows_the_hint_and_k
 
 
 def test_editing_a_user_with_a_new_password_that_breaks_the_rule_shows_the_hint_and_keeps_the_old(
-    open_page, ruled
+    page_for, ruled
 ):
     account = create_user(ruled)
-    page = open_page(create_user(ruled, role="admin"))
-    users = _user_list(page)
+    page = page_for(create_user(ruled, role="admin"), path=USERS)
+    listed = users(page)
 
-    users.get_by_role("textbox", name="Search").fill(account.email)
-    users.get_by_role("row").filter(has_text=account.email).get_by_role(
-        "button", name="Edit User"
-    ).click()
+    listed.get_by_role("textbox", name="Search").fill(account.email)
+    choose_user_action(user_row(listed, account.email), "Edit User")
     editing = page.get_by_role("dialog").filter(has_text="Edit User")
     editing.get_by_label("New Password").fill(BROKEN)
     editing.get_by_role("button", name="Save").click()
