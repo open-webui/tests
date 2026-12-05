@@ -14,14 +14,17 @@ permission checks of `get_builtin_tools` and `create_tool` turned the no-permiss
 saving an everyone-reads grant turned the admin's private tool test red; and ignoring
 `builtinTools.tools` turned the switch test red.
 
-Since dev 2a01914ff (#35240) a tool written with plain def is refused, and the model is told the
-reason naming the method; that test fails on its parent, which creates the tool.
+Since dev 2a01914ff (#35240) tool methods run only as async def. Since dev 6a9c33768 a plain def
+method is saved as async def and the tool works; only a plain def method the tool calls itself
+stays plain, so that tool is refused and the model is told the reason naming the method. The
+plain def test fails on 6a9c33768's parent (the whole tool is refused).
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import re
 import uuid
 from typing import Iterator
 
@@ -124,16 +127,41 @@ def test_without_the_tools_permission_no_tool_is_created_from_chat(admin, make_u
     assert stored.status_code == 404, f"a tool was created ({result}): {stored.text}"
 
 
-def test_a_tool_written_with_plain_def_is_refused_and_the_model_is_told_why(admin, upstream):
-    """Since dev 2a01914ff (#35240) tool methods must be written with async def."""
+def test_plain_def_methods_are_saved_as_async_def_unless_the_tool_calls_them_itself(
+    admin, upstream
+):
+    """Since dev 6a9c33768 plain def is rewritten on save; a method the tool calls stays refused."""
     plain_source = SOURCE.replace("async def shout", "def shout")
     with created_from_chat(admin, upstream, plain_source) as (result, request):
+        tool_id = request["id"]
+        assert json.loads(result) == {
+            "id": tool_id,
+            "url": f"/workspace/tools/edit?id={tool_id}",
+        }, f"the plain def tool was not created, the model was told {result}"
+        with admin.client() as client:
+            stored = client.get(f"/api/v1/tools/id/{tool_id}")
+            assert stored.status_code == 200, stored.text
+            assert "async def shout" in stored.json()["content"], stored.json()["content"]
+            shouted = run_tool(client, upstream, "shout", {"text": "hello"}, tool_ids=[tool_id])
+        assert shouted == "HELLO", f"the saved tool answered {shouted!r}"
+
+    calls_itself = plain_source.replace(
+        "        return text.upper()\n",
+        "        return text.upper()\n\n"
+        "    async def shout_twice(self, text: str) -> str:\n"
+        '        """Say the text back in capitals, twice.\n\n'
+        "        :param text: what to say\n"
+        '        """\n'
+        "        return self.shout(text) * 2\n",
+    )
+    with created_from_chat(admin, upstream, calls_itself) as (result, request):
         with admin.client() as client:
             stored = client.get(f"/api/v1/tools/id/{request['id']}")
 
     error = json.loads(result).get("error", "")
-    assert "async def" in error and "shout" in error, f"the model was told {result}"
-    assert stored.status_code == 404, f"the plain def tool was created: {stored.text}"
+    names_shout = re.search(r"\bshout\b", error)
+    assert "async def" in error and names_shout, f"the model was told {result}"
+    assert stored.status_code == 404, f"the self-calling plain def tool was created: {stored.text}"
 
 
 @contextlib.contextmanager
