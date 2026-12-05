@@ -79,12 +79,21 @@ def group_row(settings: Locator, name: str) -> Locator:
     return settings.get_by_role("row", name=name, exact=True)
 
 
-def open_default_permissions(page: Page) -> Locator:
-    """The Edit Default Permissions dialog, opened from the Everyone row of Groups."""
-    everyone_row(open_groups(page)).get_by_role("button").click()
+def default_permissions(page: Page) -> Locator:
+    """The Edit Default Permissions dialog, opened from the Everyone row of the Groups tab already
+    open in `page`."""
+    row = everyone_row(groups(page))
+    expect(row).to_be_visible()
+    row.get_by_role("button").click()
     dialog = page.get_by_role("dialog", name="Edit Default Permissions")
     expect(dialog).to_be_visible()
     return dialog
+
+
+def open_default_permissions(page: Page) -> Locator:
+    """The Edit Default Permissions dialog, opened from the Everyone row of Groups."""
+    _open(page, GROUPS)
+    return default_permissions(page)
 
 
 def open_group(page: Page, name: str) -> Locator:
