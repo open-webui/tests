@@ -11,17 +11,29 @@ Admin. Since dev 5b7e1255c (open-webui/open-webui#35436) the Admin section is a 
 tab list per heading, each named by its heading, and the legacy tabs a list of their own named by
 the Legacy row.
 
+An admin area keeps its address: opened from a link, a bookmark or an old /admin/... address it
+shows /settings/admin/<tab> (or the group or function it opened), a refresh keeps it open there,
+a tab switch moves the address along and Back or closing Settings returns to the chat. On dev
+22fbeabe5 the chat's tab view rewrote the address to / once it finished loading under a Settings
+opened that way, so a refresh dropped back to the plain chat (open-webui/open-webui#35728).
+
 Discriminates: in a frontend build with the group map back to the earlier grouping (Interface,
 Audio and Images under an Experience heading, Integrations and Documents among the system tabs),
 the admin test goes red on the headings and their order. Retargeted for c510d73dc and passes on
-dev f8a5bc3c2.
+dev f8a5bc3c2. The address tests fail on dev 22fbeabe5 (the address reads / after the load) and
+pass with the #35728 fix.
 """
 
 from __future__ import annotations
 
+import re
+import uuid
+
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness.plugins import installed_function
+from utils import admin_areas
 from utils.chat_ui import chat_input
 from utils.user_menu import open_settings
 
@@ -106,3 +118,82 @@ def test_a_person_without_the_admin_role_sees_no_admin_tabs(page_for, make_user)
     expect(dialog.get_by_role("group", name="Admin", exact=True)).to_have_count(0)
     for admin_tab in ("Authentication", "Sub-agents", "Pipelines", "Analytics"):
         expect(dialog.get_by_role("tab", name=admin_tab)).to_have_count(0)
+
+
+def expect_address(page: Page, path: str) -> None:
+    """The address bar reads `path`, a pattern for the part after the host."""
+    expect(page).to_have_url(re.compile(rf"^https?://[^/]+{path}$"))
+
+
+def expect_settings_closed_on_the_chat(page: Page) -> None:
+    expect(page.get_by_role("dialog", name="Settings")).to_be_hidden()
+    expect_address(page, "/")
+    expect(chat_input(page)).to_be_visible()
+
+
+@pytest.mark.regression
+def test_an_admin_area_opened_by_its_address_keeps_it_through_refreshes(page_for, make_user):
+    page = page_for(make_user(role="admin"), path=admin_areas.USERS)
+    admin_areas.users(page)
+    expect_address(page, admin_areas.USERS)
+    for _ in range(2):
+        page.reload()
+        admin_areas.users(page)
+        expect_address(page, admin_areas.USERS)
+
+    page.get_by_role("dialog", name="Settings").get_by_role("tab", name="Groups").click()
+    admin_areas.groups(page)
+    expect_address(page, admin_areas.GROUPS)
+    page.go_back()
+    expect_settings_closed_on_the_chat(page)
+    page.go_forward()
+    admin_areas.groups(page)
+    expect_address(page, admin_areas.GROUPS)
+
+    page.goto("/admin/users")
+    admin_areas.users(page)
+    expect_address(page, admin_areas.USERS)
+    page.reload()
+    admin_areas.users(page)
+    expect_address(page, admin_areas.USERS)
+    page.keyboard.press("Escape")
+    expect_settings_closed_on_the_chat(page)
+
+
+@pytest.fixture
+def crew(admin):
+    name = f"Crew {uuid.uuid4().hex[:6]}"
+    with admin.client() as client:
+        created = client.post("/api/v1/groups/create", json={"name": name, "description": ""})
+        assert created.status_code == 200, f"creating {name} failed: {created.text}"
+    yield created.json()
+    with admin.client() as client:
+        client.delete(f"/api/v1/groups/id/{created.json()['id']}/delete")
+
+
+@pytest.mark.regression
+def test_a_group_and_a_function_address_keep_their_tab_through_refreshes(
+    page_for, make_user, admin, crew
+):
+    group_address = f"{admin_areas.GROUPS}/{crew['id']}"
+    page = page_for(make_user(role="admin"), path=group_address)
+    editing = page.get_by_role("dialog", name="Edit User Group")
+    expect(editing.get_by_role("textbox", name="Name", exact=True)).to_have_value(crew["name"])
+    # Settings addresses name the tab; the group's own address may stay while it is open.
+    expect_address(page, rf"{admin_areas.GROUPS}(/{re.escape(crew['id'])})?")
+    for _ in range(2):
+        page.reload()
+        admin_areas.groups(page)
+        expect_address(page, rf"{admin_areas.GROUPS}(/{re.escape(crew['id'])})?")
+
+    with installed_function(admin, "class Filter:\n    pass\n") as function_id:
+        page.goto(f"{admin_areas.FUNCTIONS}/{function_id}")
+        function_name = admin_areas.admin_tab(page, "Functions").get_by_role(
+            "textbox", name="Function Name"
+        )
+        expect(function_name).to_have_value(function_id)
+        expect_address(page, rf"{admin_areas.FUNCTIONS}(/{function_id})?")
+        for _ in range(2):
+            page.reload()
+            admin_areas.admin_tab(page, "Functions")
+            expect_address(page, rf"{admin_areas.FUNCTIONS}(/{function_id})?")
