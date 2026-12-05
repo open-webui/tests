@@ -4,18 +4,19 @@ Each data set under `upgrade_data/` was made by booting a release (the last patc
 v0.10, v0.11 and v0.13) and filling it through its own API: four accounts, a group with a
 permission of its own, a chat with a regenerated reply, a tool call and an attached file, a chat
 the server streamed itself, one it answered from a knowledge base with its citation, one of
-bob's with a rated reply that kept its usage and follow-ups and a reply the provider failed, folders,
-a shared chat, a note, a knowledge base with a file, a model preset, prompts, a tool, a filter
-function with valves, memories, a channel with a thread and a reaction, feedback and settings
+bob's with a rated reply that kept its usage and follow-ups and a reply the provider failed,
+folders, a shared chat, a note, a knowledge base with a file, a model preset, prompts, a tool, a
+filter function with valves, memories, a channel with a thread and a reaction, feedback and settings
 changed from their defaults, a default model among them, and skills, one of them owned by a
 fifth account deleted since (`test_skill_history_upgrade.py` reads those). Its manifest records
 what was made and for whom. The checkout boots on a copy of it (`harness.upgraded_release`),
 running every migration since that release, and each account signs in with its old password
 and finds its data intact, while access grants still apply to the right accounts. A second
-tool and filter were saved with plain def methods, which since dev 2a01914ff (#35240) must be
-async def: each is switched off when it first loads, the load says why, and it comes back on,
-with its readers, global switch and valves, once its code is async (those two tests fail on its
-parent, which loads plain def code). The Postgres
+tool and filter were saved with plain def methods. Since dev 6a9c33768 Open WebUI writes those
+as async def when it loads or saves them, so after the upgrade the tool still runs in a chat and
+keeps its readers, the filter stays on and global through a chat with its valves, and both save
+as they are. With the load-time rewrite removed in a copy of 6a9c33768, both tests fail (each is
+switched off on first load). The Postgres
 data sets restore a `pg_dump` into an embedded server first. `scripts/seed_upgrade_data.py`
 regenerates the data sets; the browser twin, `e2e/migrations/test_upgrade_from_release.py`,
 opens the same data in the app.
@@ -38,9 +39,12 @@ from typing import Iterator
 import httpx
 import pytest
 
+from harness import upstream as reply
 from harness.access import grant
+from harness.chat import ask
 from harness.knowledge_bases import knowledge_base
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
+from harness.upstream import conversation
 
 pytestmark = [
     pytest.mark.journey,
@@ -305,65 +309,85 @@ def test_the_function_stays_active_global_and_keeps_its_valves(upgraded):
     assert "suffix" in spec.json()["properties"]
 
 
-def _switched_off_on_load_and_back_on_once_async(upgraded: Upgraded, kind: str, plugin: dict):
-    """Load the plain def plugin, then save it async and switch it on; returns the stored rows."""
+def _saved_unchanged(upgraded: Upgraded, kind: str, plugin: dict) -> dict:
+    """The admin opens the plugin and saves its code as it is; returns the stored row."""
     path = f"/api/v1/{kind}/id/{plugin['id']}"
     stored = upgraded.get("admin", path)
     assert stored.status_code == 200, stored.text
     stored = stored.json()
-    first_load = upgraded.get("admin", f"{path}/valves/spec")
-    after_load = upgraded.get("admin", path).json()
-
-    method = plugin["method"]
-    detail = str(first_load.json().get("detail"))
-    assert first_load.status_code == 400 and "async def" in detail and method in detail, (
-        f"loading the plain def {kind} did not say why it failed: {first_load.text}"
+    assert f"    def {plugin['method']}(" in stored["content"], (
+        f"the stored {kind} has no plain def {plugin['method']}"
     )
-    assert after_load["is_active"] is False, f"the plain def {kind} stayed switched on"
-
-    plain = f"    def {method}("
-    assert plain in stored["content"], f"the stored {kind} has no plain def {method}"
-    form = {
-        "id": stored["id"],
-        "name": stored["name"],
-        "content": stored["content"].replace(plain, f"    async def {method}("),
-        "meta": stored["meta"],
-    }
+    form = {key: stored[key] for key in ("id", "name", "content", "meta")}
     with upgraded.client("admin") as client:
         updated = client.post(f"{path}/update", json=form)
-        assert updated.status_code == 200, f"the async {kind} was refused: {updated.text}"
-        switched = client.post(f"{path}/toggle")
-        assert switched.status_code == 200, switched.text
-    after_switch = upgraded.get("admin", path).json()
-    assert after_switch["is_active"] is True, f"the async {kind} did not switch back on"
-    return after_switch
+    assert updated.status_code == 200, (
+        f"saving the plain def {kind} as it is failed: {updated.text}"
+    )
+    return upgraded.get("admin", path).json()
 
 
-def test_the_plain_def_tool_is_switched_off_on_load_and_back_on_for_its_readers_once_async(
-    upgraded,
-):
+def _ask_as_the_admin(upgraded: Upgraded, question: str, **options) -> dict:
+    """The admin asks the provider's model once the model list has the repointed connection."""
+    with upgraded.client("admin") as client:
+        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        _, answer = ask(client, question, **options)
+    return answer
+
+
+def test_the_plain_def_tool_still_runs_keeps_its_readers_and_saves_as_it_is(upgraded):
     tool = upgraded.manifest["plain_tool"]
-    _switched_off_on_load_and_back_on_once_async(upgraded, "tools", tool)
+    path = f"/api/v1/tools/id/{tool['id']}"
+    question = "What is the weather in Graz?"
+    upgraded.provider.queue(
+        reply.tool_call(tool["method"], {"city": "Graz"}, match=reply.answering(question)),
+        reply.text("Pack sunglasses for Graz.", match=reply.answering(question)),
+    )
+    answer = _ask_as_the_admin(upgraded, question, tool_ids=[tool["id"]])
+    asked = [body for body in upgraded.provider.chat_requests() if reply.answering(question)(body)]
+    assert asked, f"the chat with the plain def tool never reached the model: {answer.get('error')}"
+    results = [entry["content"] for entry in conversation(asked[-1]) if entry["role"] == "tool"]
+    assert any("Sunny in Graz" in str(result) for result in results), (
+        f"the plain def tool did not run: {results}"
+    )
 
-    spec = upgraded.get("admin", f"/api/v1/tools/id/{tool['id']}/valves/spec")
-    assert spec.status_code == 200, f"the async tool does not load: {spec.text}"
+    assert upgraded.get("admin", path).json()["is_active"] is True, (
+        "the plain def tool was switched off when it loaded"
+    )
+    spec = upgraded.get("admin", f"{path}/valves/spec")
+    assert spec.status_code == 200, f"the plain def tool does not load: {spec.text}"
     assert "units" in spec.json()["properties"]
     for who in tool["readers"]:
         listed = upgraded.get(who, "/api/v1/tools/").json()
         assert tool["id"] in {item["id"] for item in listed}, f"{who} lost the tool"
     assert tool["id"] not in {item["id"] for item in upgraded.get("carol", "/api/v1/tools/").json()}
 
+    saved = _saved_unchanged(upgraded, "tools", tool)
+    assert saved["is_active"] is True, "saving the plain def tool switched it off"
 
-def test_the_plain_def_function_is_switched_off_on_load_and_back_on_global_once_async(upgraded):
+
+def test_the_plain_def_function_stays_on_global_and_keeps_its_valves(upgraded):
     function = upgraded.manifest["plain_function"]
-    stored = _switched_off_on_load_and_back_on_once_async(upgraded, "functions", function)
-
-    assert stored["is_global"] is True, "the function switched back on is no longer global"
     path = f"/api/v1/functions/id/{function['id']}"
+    question = "Say hello to the plain filter"
+    upgraded.provider.queue(reply.text("Hello back.", match=reply.answering(question)))
+    answer = _ask_as_the_admin(upgraded, question)
+    assert not answer.get("error"), f"the chat through the plain def filter failed: {answer}"
+
+    stored = upgraded.get("admin", path).json()
+    switches = (stored["is_active"], stored["is_global"])
+    assert switches == (True, True), (
+        f"the plain def filter is not on and global after a chat, (on, global) = {switches}"
+    )
     assert upgraded.get("admin", f"{path}/valves").json() == function["valves"]
     spec = upgraded.get("admin", f"{path}/valves/spec")
-    assert spec.status_code == 200, f"the async function does not load: {spec.text}"
+    assert spec.status_code == 200, f"the plain def function does not load: {spec.text}"
     assert "suffix" in spec.json()["properties"]
+
+    saved = _saved_unchanged(upgraded, "functions", function)
+    assert (saved["is_active"], saved["is_global"]) == (True, True), (
+        "saving the plain def function switched it off or made it local"
+    )
 
 
 def test_the_model_preset_keeps_its_prompt_and_its_reader(upgraded):
