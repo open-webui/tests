@@ -10,7 +10,9 @@ closes only the menu. The whole dialog works from the keyboard. Since dev 792dcb
 laid out like the page: its Name box, a trigger card for the schedule, the Action menu that
 switches between Prompt and Code, and the Properties rows. Since dev 3fe26a867 New automation
 opens a menu whose Create manually opens the dialog, and since dev d69c8ee94 a date is picked
-from a month in which the days before today are disabled for a Once schedule.
+from a month in which the days before today are disabled for a Once schedule. Since dev
+12ab4324e (#35727) Previous month stops at the month of today and the arrow keys stop at today,
+so a past day can be neither clicked nor picked from the keyboard.
 
 On the page, each field a person changes survives a reload, Save shows only while something
 differs from the saved automation (also for one the model made in a chat), and the Destination
@@ -39,7 +41,9 @@ the focus (keyboard test and the continue-one-chat test), the dialog always savi
 thread (channel test), the page saving the stored model (edits test), the page counting an
 ongoing chat as a change (model-made test), the name editable for a reader (reader test) and the
 Model value opening for a writer (writer test). A backend copy whose runs never continue a chat
-turned the continue-one-chat test red at its second run.
+turned the continue-one-chat test red at its second run. Frontend copies of dev 5d2539555 whose
+month let a day before today be picked from the keyboard, or clicked, turned the refused test red
+at its keyboard and its click step.
 """
 
 from __future__ import annotations
@@ -240,9 +244,27 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     today = dt.date.fromisoformat(page.evaluate("new Date().toLocaleDateString('en-CA')"))
     once_date.click()
     month = page.get_by_role("menu")
+    expect(month.get_by_label(full_date(today), exact=True)).to_be_focused()
+    page.keyboard.press("ArrowLeft")
+    page.keyboard.press("Enter")
+    expect(month).to_be_hidden()
+    expect(
+        once_date, "the day before today can be picked from the keyboard"
+    ).to_have_accessible_name(f"Date: {full_date(today)}")
+
+    once_date.click()
     month.get_by_role("menuitem", name="Previous month").click()
-    past_day = full_date((today.replace(day=1) - dt.timedelta(days=1)).replace(day=1))
-    expect(month.get_by_label(past_day, exact=True), "a past day can be picked").to_be_disabled()
+    shown_days = month.get_by_role("gridcell")
+    expect(shown_days.first).to_be_visible()
+    past_days = [
+        day
+        for day in shown_days.all()
+        if dt.datetime.strptime(day.get_attribute("aria-label"), "%B %d, %Y").date() < today
+    ]
+    # only a Monday the 1st shows no earlier day
+    assert past_days or (today.day == 1 and today.weekday() == 0), "no day before today is shown"
+    for day in past_days:
+        expect(day, "a past day can be picked").to_be_disabled()
     page.keyboard.press("Escape")
     expect(month).to_be_hidden()
     pick_date(once_date, today)
