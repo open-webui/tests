@@ -1,14 +1,15 @@
-"""Journey: pages open as tabs beside the chat, and a new chat keeps them.
+"""Journey: pages open as tabs beside the chat, and a new chat opens Home with tabs of its own.
 
 Since 0.13.4 a page picked from the sidebar (Notes) or from the user menu (Workspace) opens in a tab
 of its own beside the chat that is open, which stays in its tab; picking the page again selects
 its tab instead of adding one. Calendar, Automations and the Playground open the same way from the
 user menu and, once pinned, from the sidebar, each showing its own content in its tab. A page
 dragged from the sidebar into the tab bar opens as a tab there, and onto the edge of the chat it
-opens in a pane beside it. A note or the home page linked in a reply opens the same way. Starting
-a new chat, from New Chat or by opening a folder in the sidebar, swaps the chat in its tab and
-leaves the page tabs beside it. A folder keeps tabs of its own and, reopened from the sidebar
-after leaving it, comes back as it was left, with the tab last in front still in front.
+opens in a pane beside it. A note or the home page linked in a reply opens the same way. New
+Chat opens Home, which keeps tabs of its own (since 063c00c80): the chat's page tabs stay with the
+chat and come back when it is reopened, and a page opened on Home is there again on the next New
+Chat. A folder keeps tabs of its own as well and, reopened from the sidebar after leaving it,
+comes back as it was left, with the tab last in front still in front.
 
 Discriminates: passes on dev 485103cde. In a frontend copy of it whose sidebar, user menu and note
 links navigate in place of opening a tab, all three fail (the chat's tab is gone, no Notes tab
@@ -19,8 +20,10 @@ link pass on dev f80a4f782; in a frontend copy of it whose user menu Calendar lo
 place of the app the user menu test fails (the chat's tab is gone), whose Automations tab has no
 page the sidebar test fails, whose sidebar pages cannot be dragged the sidebar test fails (no tab
 from the drop) and whose reply links to the home page are no page tab the link test fails.
-The new chat test passes on dev f725d5c75 and fails on dev 5fc1b1b59, before ee7846286 made a
-folder reopened from outside come back as it was left (the folder's own tab was in front).
+The new chat test passes on dev 5d2539555 and fails on dev cd1f6d570, before 063c00c80 gave Home
+tabs of its own (the chat's Notes tab was carried onto Home). Its folder steps failed on dev
+5fc1b1b59, before ee7846286 made a folder reopened from outside come back as it was left (the
+folder's own tab was in front).
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, expect_reply, send
 from utils.page_tabs import page_tab
+from utils.sidebar_chats import chat_row
 from utils.sidebar_folders import folder_link
 from utils.user_menu import user_menu_trigger
 
@@ -316,34 +320,50 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
     expect(tabs_button).to_have_attribute("aria-expanded", "false")
 
 
-def test_a_new_chat_keeps_the_page_tabs_open_beside_the_chat(page_for, make_user):
+def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page_for, make_user):
     account = make_user()
     folder_name = f"Islands {uuid.uuid4().hex[:8]}"
     with account.client() as client:
         created = client.post("/api/v1/folders/", json={"name": folder_name})
     assert created.status_code == 200, created.text
     folder_id = created.json()["id"]
-    page, _, title = _open_chat(page_for, account)
+    page, chat_id, title = _open_chat(page_for, account)
     page.get_by_role("link", name="Notes", exact=True).click()
     _expect_selected(page, "Notes", "/notes")
     _tab(page, title).click()
 
+    # since 063c00c80 Home keeps tabs of its own: the chat's pages stay with the chat
     page.get_by_role("link", name="New Chat").first.click()
     expect(page).to_have_url(re.compile(r"/$"))
     expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(_tab(page, title)).to_have_count(0)
-    expect(_tab(page, "Notes"), "a new chat closed the Notes tab").to_be_visible()
+    expect(
+        _tabs(page).get_by_role("tab"), "the chat's Notes tab was carried onto Home"
+    ).to_have_count(1)
+    page.get_by_role("link", name="Notes", exact=True).click()
+    _expect_selected(page, "Notes", "/notes")
 
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
+    chat_row(sidebar, title).click()
+    _expect_selected(page, title, f"/c/{chat_id}")
+    expect(_tab(page, "Notes"), "the chat lost the Notes tab opened in it").to_be_visible()
+    expect(_tabs(page).get_by_role("tab")).to_have_count(2)
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(page).to_have_url(re.compile(r"/$"))
+    expect(_tab(page, "Notes"), "Home lost the Notes tab opened on it").to_be_visible()
+    expect(_tabs(page).get_by_role("tab")).to_have_count(2)
+
     folders = sidebar.get_by_role("button", name="Folders", exact=True)
     if folders.get_attribute("aria-expanded") != "true":
         folders.click()
     folder_link(sidebar, folder_name).click()
     expect(page).to_have_url(re.compile(rf"/folders/{folder_id}$"))
     expect(_tab(page, folder_name)).to_have_attribute("aria-selected", "true")
-    # since 1fbb42be9 a folder keeps tabs of its own: the chat's are not carried in, its own stay
-    expect(_tab(page, "Notes"), "the chat's Notes tab was carried into the folder").to_have_count(0)
+    # since 1fbb42be9 a folder keeps tabs of its own: none are carried in, its own stay
+    expect(_tab(page, "Notes"), "the Notes tab of Home was carried into the folder").to_have_count(
+        0
+    )
     page.get_by_role("link", name="Notes", exact=True).click()
     _expect_selected(page, "Notes", "/notes")
     page.get_by_role("link", name="New Chat").first.click()
