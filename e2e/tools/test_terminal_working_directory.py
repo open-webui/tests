@@ -100,6 +100,8 @@ reply, the address, the sidebar entry and the stored terminal and folder.
 Discriminates: passes on the dev f80a4f782 build and fails on a build of it with the order before
 c26c928ce, where the chat is set up before the message is posted (the message waits for the held
 creation); the picked-folder test, run as a control on that build, passes.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -131,6 +133,7 @@ from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, close_menu, expect_reply
 from utils.chat_ui import conversation as shown_conversation
 from utils.model_editor import choose_model_default_terminal, save
 from utils.model_selector import SELECTOR_BUTTON, select_model
+from utils.page_tabs import home_chat_tab
 from utils.sidebar_folders import (
     click_folder_menu_button,
     folder_link,
@@ -408,7 +411,7 @@ def files_tab(page: Page, name: str) -> Locator:
 
 def back_to_the_chat(page: Page) -> None:
     """Show the chat's own tab again; on a narrow page a Files tab takes the chat's place."""
-    files_tab(page, "New Chat").click()
+    home_chat_tab(page).click()
     expect(directory_button(page)).to_be_visible()
 
 

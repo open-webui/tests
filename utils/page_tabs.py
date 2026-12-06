@@ -11,11 +11,20 @@ import re
 from playwright.sync_api import Locator, Page, expect
 
 NO_PERMISSION = "You do not have permission to access this resource."
+# the tab of a chat not saved yet, named New Chat before 164992796
+HOME_CHAT_TAB = "Home"
 
 
 def page_tab(page: Page, label: str) -> Locator:
     """The panel of the page tab labelled `label`."""
     return page.get_by_role("tabpanel", name=label, exact=True)
+
+
+def home_chat_tab(page: Page) -> Locator:
+    """The tab of the chat not saved yet. A Files tab on a terminal's home is named Home as well,
+    with the folder as its tooltip."""
+    named = page.get_by_role("tab", name=HOME_CHAT_TAB, exact=True)
+    return named.and_(page.get_by_title(HOME_CHAT_TAB, exact=True))
 
 
 def expect_no_permission(page: Page, path: str) -> None:

@@ -78,6 +78,8 @@ Browser and Desktop; picking one first asks for a terminal in a searchable list,
 terminal becomes the chat's. Both pass on dev 485103cde. In a frontend copy whose shell tabs keep
 their label the title test fails, in one whose tabs keep the plain icon it fails on the icon,
 and in one that offers nothing while no terminal is picked the picker test fails.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -106,6 +108,7 @@ from harness.terminal_server import (
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import choose_terminal
 from utils.chat_ui import expect_reply, send
+from utils.page_tabs import home_chat_tab
 from utils.shell_tab import (
     READABLE_SHELL,
     RECONNECTING,
@@ -358,7 +361,7 @@ def test_with_no_terminal_picked_new_tab_offers_the_terminal_tabs_and_asks_for_a
     expect(shell_panel(page)).to_be_visible()
     shells.connection(1)
     assert shells.started == ["shell-1"], f"picking the terminal started {shells.started}"
-    page.get_by_role("tab", name="New Chat", exact=True).click()
+    home_chat_tab(page).click()
     expect(
         composer.get_by_role("button", name=shells.name, exact=True),
         "the terminal picked for the new tab is not the chat's terminal",
@@ -507,7 +510,7 @@ def test_a_shell_opened_before_the_first_message_moves_into_the_chat_once_it_is_
     session.send(b"mooring $ ")
     expect_on_screen(shell, "mooring $ ")
 
-    page.get_by_role("tab", name="New Chat", exact=True).click()
+    home_chat_tab(page).click()
     question = f"where do the ferries leave {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("From the east pier.", match=reply.answering(question)))
     send(page, question)
@@ -545,7 +548,7 @@ def test_a_shell_the_terminal_does_not_move_holds_the_first_message_back_and_say
     choose_terminal(page, shells.name)
     open_shell(page)
     session = shells.connection(1)
-    page.get_by_role("tab", name="New Chat", exact=True).click()
+    home_chat_tab(page).click()
     question = f"where do the ferries leave {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("From the east pier.", match=reply.answering(question)))
     send(page, question)

@@ -39,6 +39,8 @@ handed to the chat, Reopen browser doing nothing, a gone session shown as there.
 test is red only with both sandboxes gone (a frontend copy that gives the frame its origin while
 the tab has a session and a backend copy that drops the terminal's sandbox header), green with
 either alone.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -70,6 +72,7 @@ from utils.browser_tab import (
     visit,
 )
 from utils.cached_chat import ask, choose_terminal
+from utils.page_tabs import HOME_CHAT_TAB, home_chat_tab
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -142,7 +145,7 @@ def test_a_server_started_in_the_terminal_shows_under_ports_and_opens_in_the_tab
     expect(_heading(page, f"Keeper {tag}")).to_be_visible()
     expect(address_bar(view)).to_have_value(HARBOUR)
     expect(tab(page, f"Harbour {tag}")).to_be_visible()
-    assert tab_names(page) == ["New Chat", f"Harbour {tag}"], (
+    assert tab_names(page) == [HOME_CHAT_TAB, f"Harbour {tag}"], (
         f"opening the port left the tabs as {tab_names(page)}"
     )
     with person.client() as client:
@@ -292,7 +295,7 @@ def test_a_link_for_a_new_window_opens_a_second_tab_and_the_terminal_knows_the_o
     expect(tab(page, f"Quay {tag}")).to_be_visible()
     expect(tab(page, f"Quay {tag}")).to_have_attribute("aria-selected", "true")
     expect(_heading(page, f"Mooring {tag}")).to_be_visible()
-    assert tab_names(page) == ["New Chat", f"Harbour {tag}", f"Quay {tag}"], (
+    assert tab_names(page) == [HOME_CHAT_TAB, f"Harbour {tag}", f"Quay {tag}"], (
         f"the link for a new window left the tabs as {tab_names(page)}"
     )
     expect_held({f"Harbour {tag}": False, f"Quay {tag}": True}, "after the second tab opened")
@@ -315,7 +318,7 @@ def test_a_saved_chats_browser_tab_comes_back_after_a_reload_and_reopens_once_it
     visit(view, HARBOUR)
     expect(_heading(page, f"Keeper {tag}")).to_be_visible()
 
-    tab(page, "New Chat").click()
+    home_chat_tab(page).click()
     ask(page, upstream, f"keep the harbour open {tag}", reply.text(f"Kept {tag}."))
     page.wait_for_url(re.compile(r"/c/[0-9a-f-]+$"))
     chat_id = page.url.rsplit("/", 1)[1]

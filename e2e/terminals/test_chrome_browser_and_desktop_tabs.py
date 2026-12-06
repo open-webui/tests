@@ -25,6 +25,8 @@ picked mode not applied; Mobile view or a picked stream quality not passed on; e
 Desktop opening another tab, pointer and keys not passed on, the speaker giving up at once,
 muting leaving the sound open, the full screen button doing nothing; Ctrl+V handing nothing over;
 a refused screen opened again like a broken one.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -54,6 +56,7 @@ from utils.browser_tab import (
 )
 from utils.cached_chat import choose_terminal
 from utils.clipboard import write_text
+from utils.page_tabs import HOME_CHAT_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -317,7 +320,7 @@ def test_the_desktop_tab_shows_the_terminals_desktop_and_takes_the_pointer_sound
         "the Desktop tab's screen stayed one flat colour"
     )
     add_tab(page, "Desktop")
-    assert tab_names(page) == ["New Chat", "Desktop"], (
+    assert tab_names(page) == [HOME_CHAT_TAB, "Desktop"], (
         f"asking for the Desktop a second time left the tabs as {tab_names(page)}"
     )
 

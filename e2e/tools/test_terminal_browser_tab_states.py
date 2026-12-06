@@ -22,6 +22,8 @@ failed Chrome not switched back; a tab whose session was not ended left closed, 
 terminal no longer knows counted as a failed close, no ending asked for; no sign of life each
 minute; a refused viewer tried again; the viewer given up after two tries; Retry on the Desktop
 doing nothing, the terminal's reason not shown; a refused screen opened again, an ended one not.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ from utils.browser_tab import (
     tab_names,
 )
 from utils.cached_chat import choose_terminal
+from utils.page_tabs import HOME_CHAT_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -245,7 +248,7 @@ def test_a_tab_whose_session_the_terminal_does_not_end_is_put_back(scripted):
     browser.end_answer = json_answer({"detail": "Browser session not found"}, 404)
     close.click()
     expect(tab(page, "Browser")).to_have_count(0)
-    assert tab_names(page) == ["New Chat"], f"closing the tab left {tab_names(page)}"
+    assert tab_names(page) == [HOME_CHAT_TAB], f"closing the tab left {tab_names(page)}"
     assert browser.ends() == 2, f"the tab asked the terminal {browser.ends()} times to end it"
 
 

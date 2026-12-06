@@ -4,7 +4,8 @@
 a tool round and the answer after it are one call. `attach` uploads a file through the chat
 input's menu and `attach_from_menu` attaches a knowledge base, note or chat from it.
 `choose_terminal` picks an Open Terminal for the chat before the first message, `pick_terminal`
-also opens its file browser (`open_files_tab` alone opens it again), `open_new_terminal`
+also opens its file browser (`open_files_tab` alone opens it again, `home_files_tab` is the tab
+of one showing the terminal's home), `open_new_terminal`
 opens a shell of it in the side panel and `open_terminal_options` opens a terminal's More options
 in the Terminal menu (System info, View files, Terminal settings); `chat_requests` is every
 streamed request the provider received, the ones the cache sees, and `this_turns_tool_results`
@@ -19,6 +20,7 @@ import re
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
+from harness.open_terminal import HOME_TAB
 from harness.upstream import Reply
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
@@ -111,6 +113,13 @@ def open_files_tab(page: Page) -> Locator:
     files = page.get_by_role("region", name="File browser")
     expect(files).to_be_visible()
     return files
+
+
+def home_files_tab(page: Page) -> Locator:
+    """The tab of a Files view on the terminal's home. The tab of a chat not saved yet is named Home
+    as well, and the folder's path in this tab's tooltip tells them apart."""
+    path = page.get_by_title(re.compile(r"^\/"))
+    return page.get_by_role("tab", name=HOME_TAB, exact=True).and_(path)
 
 
 def open_new_terminal(page: Page) -> Locator:

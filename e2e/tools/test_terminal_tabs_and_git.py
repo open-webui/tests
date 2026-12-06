@@ -130,6 +130,8 @@ files, the phone test; a changed binary file read as unchanged or Show diff show
 toolbar diff test.
 `test_a_tab_moved_with_the_keyboard_keeps_the_focus_for_the_next_move` is red on that build: the
 moved tab loses the keyboard focus, so the next Alt+Shift+Arrow does nothing.
+Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
+tests follow it and pass on the dev 5d2539555 build.
 """
 
 from __future__ import annotations
@@ -159,10 +161,11 @@ from harness.terminal_server import (
 )
 from harness.terminals import create_template, share_template
 from utils.browser_tab import browser_view
-from utils.cached_chat import choose_terminal, open_new_terminal, pick_terminal
+from utils.cached_chat import choose_terminal, home_files_tab, open_new_terminal, pick_terminal
 from utils.chat_ui import chat_input, close_menu, expect_reply, send
 from utils.clipboard import copied, loopback_clipboard
 from utils.git_panel import expand_git_panel
+from utils.page_tabs import HOME_CHAT_TAB, home_chat_tab
 from utils.phone import PHONE
 from utils.sidebar_chats import chat_row
 from utils.tooltips import tooltip_button
@@ -171,7 +174,9 @@ from utils.user_terminals import listed_terminal
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
-FILES = HOME_TAB
+CHAT = HOME_CHAT_TAB
+# how the tab lists here name the Files tab on the home, named Home like the chat's tab
+FILES = f"{HOME_TAB} (files)"
 # Open Terminal gives a Chrome that does not answer 15 s before it falls back to Proxy mode
 BROWSER_START_MS = 45_000
 
@@ -230,8 +235,19 @@ def _tab_strip(page: Page) -> Locator:
     return page.get_by_role("tablist", name="Tabs")
 
 
+def _names(strip: Locator) -> list[str]:
+    """The tab names of the strip, FILES for the Files tab on the home, whose tooltip is the
+    folder."""
+    shown = strip.get_by_role("tab").evaluate_all(
+        "tabs => tabs.map(tab => [tab.innerText.trim(), tab.title])"
+    )
+    return [
+        FILES if name == HOME_TAB and tooltip.startswith("/") else name for name, tooltip in shown
+    ]
+
+
 def _tab_names(page: Page) -> list[str]:
-    return [name.strip() for name in _tab_strip(page).get_by_role("tab").all_inner_texts()]
+    return _names(_tab_strip(page))
 
 
 def _add_tab(page: Page, entry: str | re.Pattern) -> None:
@@ -259,7 +275,7 @@ def test_tabs_added_from_the_new_tab_menu_can_be_dragged_into_a_new_order(termin
     expect(strip.get_by_role("tab", name="Untitled-1")).to_be_visible()
     # the shell's tab takes the shell's name once the terminal reports it running
     expect(strip.get_by_role("tab", name=SHELL_TAB, exact=True)).to_be_visible()
-    assert _tab_names(page) == ["New Chat", FILES, SHELL_TAB, "Untitled-1"], (
+    assert _tab_names(page) == [CHAT, FILES, SHELL_TAB, "Untitled-1"], (
         f"the New tab menu added the tabs as {_tab_names(page)}"
     )
     # the chat is a tab of the full-width workspace, with no switch back to side tabs
@@ -273,7 +289,7 @@ def test_tabs_added_from_the_new_tab_menu_can_be_dragged_into_a_new_order(termin
         strip.get_by_role("tab", name=SHELL_TAB, exact=True),
     )
     expect(strip.get_by_role("tab").nth(2)).to_have_text("Untitled-1")
-    assert _tab_names(page) == ["New Chat", FILES, "Untitled-1", SHELL_TAB], (
+    assert _tab_names(page) == [CHAT, FILES, "Untitled-1", SHELL_TAB], (
         f"dragging the new file's tab before the shell left the tabs as {_tab_names(page)}"
     )
 
@@ -297,9 +313,7 @@ def _panes(page: Page) -> list[list[str]]:
     placed = sorted(
         strips, key=lambda strip: (round(strip.bounding_box()["x"]), strip.bounding_box()["y"])
     )
-    return [
-        [name.strip() for name in strip.get_by_role("tab").all_inner_texts()] for strip in placed
-    ]
+    return [_names(strip) for strip in placed]
 
 
 def _expect_panes(page: Page, expected: list[list[str]], any_order: bool = False) -> None:
@@ -322,10 +336,17 @@ def _wait_until(condition, seconds: float = 15.0) -> None:
         time.sleep(0.1)
 
 
-def _selected(page: Page, name: str) -> None:
-    expect(page.get_by_role("tab", name=name, exact=True)).to_have_attribute(
-        "aria-selected", "true"
-    )
+def _selected(page: Page, tab: str | Locator) -> None:
+    """The tab is in front; the chat's tab and the Files tab on the home, both named Home, are
+    passed as their locators."""
+    if isinstance(tab, str):
+        tab = page.get_by_role("tab", name=tab, exact=True)
+    expect(tab).to_have_attribute("aria-selected", "true")
+
+
+def _chat_panel(page: Page) -> Locator:
+    """The panel of the chat not saved yet, which its tab controls."""
+    return page.locator(f'[id="{home_chat_tab(page).get_attribute("aria-controls")}"]')
 
 
 def _divider(page: Page) -> Locator:
@@ -345,7 +366,7 @@ def _drag_to(page: Page, source: Locator, x: float, y: float) -> None:
 def _answered_chat(page: Page, upstream, terminal: str) -> str:
     """Pick the terminal, ask one question with the conversation in front; returns the chat id."""
     pick_terminal(page, terminal)
-    _tab_strip(page).get_by_role("tab", name="New Chat", exact=True).click()
+    home_chat_tab(page).click()
     question = f"plan the harbour walk {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("Start at the lighthouse.", match=reply.answering(question)))
     send(page, question)
@@ -369,31 +390,31 @@ def _saved_view(person, chat_id: str) -> dict | None:
 def test_ctrl_backslash_and_the_split_button_put_the_conversation_beside_its_tabs(terminal_page):
     page, terminal = terminal_page
     pick_terminal(page, terminal)
-    _expect_panes(page, [["New Chat", FILES]])
+    _expect_panes(page, [[CHAT, FILES]])
     split = page.get_by_role("button", name="Split screen")
     expect(split).to_have_attribute("aria-pressed", "false")
 
     page.keyboard.press("Control+Backslash")
-    _expect_panes(page, [["New Chat"], [FILES]])
+    _expect_panes(page, [[CHAT], [FILES]])
     expect(split).to_have_attribute("aria-pressed", "true")
     # side by side: the message box and the file browser both show
     expect(chat_input(page)).to_be_visible()
     expect(page.get_by_role("region", name="File browser")).to_be_visible()
     page.keyboard.press("Control+Backslash")
-    _expect_panes(page, [["New Chat", FILES]], any_order=True)
+    _expect_panes(page, [[CHAT, FILES]], any_order=True)
     expect(split).to_have_attribute("aria-pressed", "false")
 
     split.click()
-    _expect_panes(page, [["New Chat"], [FILES]])
+    _expect_panes(page, [[CHAT], [FILES]])
     split.click()
-    _expect_panes(page, [["New Chat", FILES]], any_order=True)
+    _expect_panes(page, [[CHAT, FILES]], any_order=True)
 
 
 def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_it(terminal_page):
     page, terminal = terminal_page
     pick_terminal(page, terminal)
     open_new_terminal(page)
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
     shell = page.get_by_role("tabpanel", name=SHELL_TAB, exact=True)
 
     area = shell.bounding_box()
@@ -403,29 +424,31 @@ def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_
         area["x"] + area["width"] - 20,
         area["y"] + area["height"] / 2,
     )
-    _expect_panes(page, [["New Chat", FILES], [SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES], [SHELL_TAB]])
     expect(_divider(page)).to_have_attribute("aria-orientation", "vertical")
     _selected(page, SHELL_TAB)
 
     _drag_to(
         page,
         _tab_strip(page).get_by_role("tab", name=SHELL_TAB, exact=True),
-        *_empty_part_of_tab_bar(page.get_by_role("tablist", name="Tabs").filter(has_text=FILES)),
+        *_empty_part_of_tab_bar(
+            page.get_by_role("tablist", name="Tabs").filter(has=home_files_tab(page))
+        ),
     )
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
     expect(_divider(page)).to_have_count(0)
 
-    _tab_strip(page).get_by_role("tab", name=FILES).click()
+    home_files_tab(page).click()
     area = page.get_by_role("region", name="File browser").bounding_box()
     _drag_to(
         page,
-        _tab_strip(page).get_by_role("tab", name=FILES),
+        home_files_tab(page),
         area["x"] + area["width"] / 2,
         area["y"] + area["height"] - 20,
     )
     # a drop on the bottom edge stacks the panes, one tab bar above the other
     expect(_divider(page)).to_have_attribute("aria-orientation", "horizontal")
-    _expect_panes(page, [["New Chat", SHELL_TAB], [FILES]])
+    _expect_panes(page, [[CHAT, SHELL_TAB], [FILES]])
     upper, lower = (
         strip.bounding_box() for strip in page.get_by_role("tablist", name="Tabs").all()
     )
@@ -434,9 +457,9 @@ def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_
     )
 
     # closing a pane's only tab closes the pane
-    _selected(page, FILES)
+    _selected(page, home_files_tab(page))
     page.keyboard.press("Control+W")
-    _expect_panes(page, [["New Chat", SHELL_TAB]])
+    _expect_panes(page, [[CHAT, SHELL_TAB]])
     expect(_divider(page)).to_have_count(0)
 
 
@@ -451,14 +474,14 @@ def test_the_divider_resizes_the_panes_between_a_fifth_and_four_fifths(terminal_
     page, terminal = terminal_page
     pick_terminal(page, terminal)
     page.get_by_role("button", name="Split screen").click()
-    _expect_panes(page, [["New Chat"], [FILES]])
+    _expect_panes(page, [[CHAT], [FILES]])
     divider = _divider(page)
     expect(divider).to_have_attribute("aria-valuenow", "50")
-    half = page.get_by_role("tabpanel", name="New Chat").bounding_box()["width"]
+    half = _chat_panel(page).bounding_box()["width"]
 
     _drag_divider_to(page, 0.3)
     _expect_ratio(divider, 30)
-    narrow = page.get_by_role("tabpanel", name="New Chat").bounding_box()["width"]
+    narrow = _chat_panel(page).bounding_box()["width"]
     assert narrow < half * 0.7, f"the conversation is still {narrow}px of {half}px"
 
     _drag_divider_to(page, 0.02)
@@ -495,7 +518,7 @@ def test_the_split_layout_is_kept_after_a_reload_and_on_another_device(
     chat_id = _answered_chat(page, upstream, terminal)
     title = _tab_strip(page).get_by_role("tab").first.inner_text().strip()
     page.keyboard.press("Control+Backslash")
-    _tab_strip(page).get_by_role("tab", name=FILES).click()
+    home_files_tab(page).click()
     page.keyboard.press("Control+Backquote")
     layout = [[title], [FILES, SHELL_TAB]]
     _expect_panes(page, layout)
@@ -515,7 +538,7 @@ def test_the_split_layout_is_kept_after_a_reload_and_on_another_device(
     answer = page.get_by_role("main").get_by_text("Start at the lighthouse.")
     # leaving for a new chat and coming back through the sidebar brings the layout back too
     page.keyboard.press("Control+Shift+O")
-    expect(page.get_by_role("tab", name="New Chat", exact=True)).to_be_visible()
+    expect(home_chat_tab(page)).to_be_visible()
     expect(answer).to_have_count(0)
     _open_from_sidebar(page, title)
     expect(answer).to_be_visible()
@@ -555,7 +578,7 @@ def test_a_new_chat_started_beside_an_open_shell_sends_its_first_message(
     expect(page.get_by_role("tabpanel", name=SHELL_TAB, exact=True)).to_be_visible()
 
     page.keyboard.press("Control+Shift+O")
-    conversation = page.get_by_role("tab", name="New Chat", exact=True)
+    conversation = home_chat_tab(page)
     conversation.click()
     expect(page.get_by_text("Start at the lighthouse.")).to_have_count(0)
     question = f"where do the ferries leave {uuid.uuid4().hex[:6]}"
@@ -580,7 +603,7 @@ def test_a_layout_arranged_before_the_first_message_is_kept_with_the_chat(
     page = page_for(person)
     pick_terminal(page, terminal)
     page.keyboard.press("Control+Backslash")
-    _expect_panes(page, [["New Chat"], [FILES]])
+    _expect_panes(page, [[CHAT], [FILES]])
     question = f"where do the ferries leave {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("From the east pier.", match=reply.answering(question)))
     send(page, question)
@@ -589,7 +612,7 @@ def test_a_layout_arranged_before_the_first_message_is_kept_with_the_chat(
     chat_id = page.url.rsplit("/", 1)[-1]
 
     # the conversation took the focus to send, so it is the active tab
-    held = (50, "New Chat")
+    held = (50, CHAT)
     _wait_until(lambda: _layout_of(_saved_view(person, chat_id)) == held)
     assert _layout_of(_saved_view(person, chat_id)) == held, _saved_view(person, chat_id)
     page.reload()
@@ -633,21 +656,21 @@ def _layout_of(view: dict | None) -> tuple[int, str] | None:
 def test_the_workspace_shortcuts_open_step_through_and_close_tabs(terminal_page):
     page, terminal = terminal_page
     pick_terminal(page, terminal)
-    _expect_panes(page, [["New Chat", FILES]])
+    _expect_panes(page, [[CHAT, FILES]])
 
     page.keyboard.press("Control+W")
-    _expect_panes(page, [["New Chat"]])
+    _expect_panes(page, [[CHAT]])
     page.keyboard.press("Control+Shift+E")
-    _expect_panes(page, [["New Chat", FILES]])
-    _selected(page, FILES)
+    _expect_panes(page, [[CHAT, FILES]])
+    _selected(page, home_files_tab(page))
     page.keyboard.press("Control+Backquote")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
     _selected(page, SHELL_TAB)
     page.keyboard.press("Control+Alt+N")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
     _selected(page, "Untitled-1")
     page.keyboard.press("Control+Shift+B")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1", "Browser"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1", "Browser"]])
     _selected(page, "Browser")
     # a close waits until the tab's session has started, so start it before Ctrl+W below
     expect(browser_view(page)).to_be_visible(timeout=BROWSER_START_MS)
@@ -657,15 +680,15 @@ def test_the_workspace_shortcuts_open_step_through_and_close_tabs(terminal_page)
     page.keyboard.press("Control+Shift+BracketRight")
     _selected(page, "Browser")
     page.keyboard.press("Control+Shift+BracketRight")
-    _selected(page, "New Chat")
+    _selected(page, home_chat_tab(page))
     # the conversation never closes, and this terminal offers no desktop
     page.keyboard.press("Control+W")
     page.keyboard.press("Control+Alt+D")
     page.keyboard.press("Control+Shift+BracketLeft")
     _selected(page, "Browser")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1", "Browser"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1", "Browser"]])
     page.keyboard.press("Control+W")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
 
 
 def test_workspace_shortcuts_do_nothing_while_a_menu_or_a_dialog_is_open(terminal_page):
@@ -681,7 +704,7 @@ def test_workspace_shortcuts_do_nothing_while_a_menu_or_a_dialog_is_open(termina
     expect(menu).to_have_count(0)
     # live again: a shell the menu had let through would make this the second shell tab
     page.keyboard.press("Control+Backquote")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
 
     page.keyboard.press("Control+Period")
     settings = page.get_by_role("dialog")
@@ -691,7 +714,7 @@ def test_workspace_shortcuts_do_nothing_while_a_menu_or_a_dialog_is_open(termina
     page.keyboard.press("Escape")
     expect(settings).to_have_count(0)
     page.keyboard.press("Control+Alt+N")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
 
 
 def test_workspace_shortcuts_do_nothing_with_keyboard_shortcuts_switched_off(
@@ -711,7 +734,7 @@ def test_workspace_shortcuts_do_nothing_with_keyboard_shortcuts_switched_off(
     page.keyboard.press("Control+W")
     # the menu's shell comes after the shortcuts, so it is a second shell tab if one answered
     open_new_terminal(page)
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
 
 
 def _open_git_panel(page: Page, terminal: str, folder) -> Locator:
@@ -1055,7 +1078,7 @@ def test_picking_another_terminal_before_the_first_message_shows_its_files(
 
     expect(files.get_by_text("tide-chart.csv", exact=True)).to_be_visible()
     expect(files.get_by_text("manifest.txt", exact=True)).to_have_count(0)
-    expect(_tab_strip(page).get_by_role("tab", name=FILES, exact=True)).to_be_visible()
+    expect(home_files_tab(page)).to_be_visible()
     expect(_tab_strip(page).get_by_role("tab", name=folder, exact=True)).to_have_count(0)
 
 
@@ -1076,7 +1099,7 @@ def test_picking_another_terminal_in_a_chat_with_messages_shows_its_files(
 
     expect(files.get_by_text("tide-chart.csv", exact=True)).to_be_visible()
     expect(files.get_by_text("manifest.txt", exact=True)).to_have_count(0)
-    expect(_tab_strip(page).get_by_role("tab", name=FILES, exact=True)).to_be_visible()
+    expect(home_files_tab(page)).to_be_visible()
     expect(_tab_strip(page).get_by_role("tab", name=folder, exact=True)).to_have_count(0)
 
 
@@ -1102,7 +1125,7 @@ def test_a_per_chat_terminal_picked_before_the_first_message_shows_its_files_onc
     expect_reply(page, "Charted.")
 
     # the chat's own machine starts with an empty home
-    expect(_tab_strip(page).get_by_role("tab", name=FILES, exact=True)).to_be_visible()
+    expect(home_files_tab(page)).to_be_visible()
     expect(files.get_by_text("This folder is empty")).to_be_visible()
     expect(files.get_by_text("manifest.txt", exact=True)).to_have_count(0)
     expect(_tab_strip(page).get_by_role("tab", name=folder, exact=True)).to_have_count(0)
@@ -1681,7 +1704,7 @@ def test_a_file_opened_again_keeps_its_one_tab_and_its_folder_crumb_leads_to_the
     folder_tab.click()
     git.get_by_role("button", name="Open file tides.txt").click()
     _selected(page, "tides.txt")
-    assert _tab_names(page) == ["New Chat", repository.name, "tides.txt", "moon.txt"], (
+    assert _tab_names(page) == [CHAT, repository.name, "tides.txt", "moon.txt"], (
         f"opening a file that is already open left the tabs as {_tab_names(page)}"
     )
 
@@ -1689,12 +1712,10 @@ def test_a_file_opened_again_keeps_its_one_tab_and_its_folder_crumb_leads_to_the
     page.get_by_role("tabpanel", name="tides.txt").get_by_role(
         "button", name="Home", exact=True
     ).click()
-    expect(strip.get_by_role("tab", name=FILES, exact=True)).to_have_attribute(
-        "aria-selected", "true"
-    )
+    expect(home_files_tab(page)).to_have_attribute("aria-selected", "true")
     files = page.get_by_role("region", name="File browser")
     expect(files.get_by_text(repository.name, exact=True)).to_be_visible()
-    assert _tab_names(page) == ["New Chat", FILES, "tides.txt", "moon.txt"], (
+    assert _tab_names(page) == [CHAT, FILES, "tides.txt", "moon.txt"], (
         f"the crumb left the tabs as {_tab_names(page)}"
     )
 
@@ -1705,9 +1726,9 @@ def test_tabs_are_stepped_through_and_moved_with_the_keyboard(terminal_page):
     open_new_terminal(page)
     _add_tab(page, "New File")
     strip = _tab_strip(page)
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1"]])
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
 
-    strip.get_by_role("tab", name=FILES, exact=True).click()
+    home_files_tab(page).click()
     page.keyboard.press("ArrowRight")
     _selected(page, SHELL_TAB)
     expect(strip.get_by_role("tab", name=SHELL_TAB, exact=True)).to_be_focused()
@@ -1715,23 +1736,23 @@ def test_tabs_are_stepped_through_and_moved_with_the_keyboard(terminal_page):
     _selected(page, "Untitled-1")
     # past the last tab the arrow comes round to the first
     page.keyboard.press("ArrowRight")
-    _selected(page, "New Chat")
+    _selected(page, home_chat_tab(page))
     page.keyboard.press("ArrowLeft")
     _selected(page, "Untitled-1")
     page.keyboard.press("Home")
-    _selected(page, "New Chat")
+    _selected(page, home_chat_tab(page))
     page.keyboard.press("ArrowRight")
-    _selected(page, FILES)
+    _selected(page, home_files_tab(page))
     expect(page.get_by_role("region", name="File browser")).to_be_visible()
 
     page.keyboard.press("Alt+Shift+ArrowRight")
-    _expect_panes(page, [["New Chat", SHELL_TAB, FILES, "Untitled-1"]])
-    _selected(page, FILES)
+    _expect_panes(page, [[CHAT, SHELL_TAB, FILES, "Untitled-1"]])
+    _selected(page, home_files_tab(page))
     # the moved tab is clicked again first: the move takes the focus off it (see the next test)
-    strip.get_by_role("tab", name=FILES, exact=True).click()
+    home_files_tab(page).click()
     page.keyboard.press("Alt+Shift+ArrowLeft")
-    _expect_panes(page, [["New Chat", FILES, SHELL_TAB, "Untitled-1"]])
-    _selected(page, FILES)
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
+    _selected(page, home_files_tab(page))
 
 
 def test_a_tab_moved_with_the_keyboard_keeps_the_focus_for_the_next_move(terminal_page):
@@ -1740,19 +1761,18 @@ def test_a_tab_moved_with_the_keyboard_keeps_the_focus_for_the_next_move(termina
     pick_terminal(page, terminal)
     open_new_terminal(page)
     _add_tab(page, "New File")
-    strip = _tab_strip(page)
-    files_tab = strip.get_by_role("tab", name=FILES, exact=True)
+    files_tab = home_files_tab(page)
     files_tab.click()
     expect(files_tab).to_be_focused()
 
     page.keyboard.press("Alt+Shift+ArrowRight")
-    _expect_panes(page, [["New Chat", SHELL_TAB, FILES, "Untitled-1"]])
+    _expect_panes(page, [[CHAT, SHELL_TAB, FILES, "Untitled-1"]])
     focused = page.evaluate(
         "document.activeElement.getAttribute('title') || document.activeElement.tagName"
     )
     page.keyboard.press("Alt+Shift+ArrowRight")
-    _wait_until(lambda: _panes(page) == [["New Chat", SHELL_TAB, "Untitled-1", FILES]], 5)
-    assert _panes(page) == [["New Chat", SHELL_TAB, "Untitled-1", FILES]], (
+    _wait_until(lambda: _panes(page) == [[CHAT, SHELL_TAB, "Untitled-1", FILES]], 5)
+    assert _panes(page) == [[CHAT, SHELL_TAB, "Untitled-1", FILES]], (
         f"the second Alt+Shift+ArrowRight moved nothing: the tabs are {_panes(page)} and after "
         f"the first move the keyboard focus was on {focused!r}, not on the moved tab"
     )
@@ -1780,7 +1800,7 @@ def test_on_a_phone_the_tabs_button_shows_once_a_terminal_is_picked_and_opens_it
     drawer = page.get_by_role("dialog", name="Tabs")
     files = drawer.get_by_role("region", name="File browser")
     expect(files.get_by_text(marker.name, exact=True)).to_be_visible()
-    expect(drawer.get_by_role("tab", name=FILES, exact=True)).to_have_attribute(
+    expect(drawer.get_by_role("tab", name=HOME_TAB, exact=True)).to_have_attribute(
         "aria-selected", "true"
     )
 
