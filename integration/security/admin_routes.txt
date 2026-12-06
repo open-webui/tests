@@ -34,6 +34,9 @@ GET /api/v1/chats/config
 GET /api/v1/chats/list/user/{user_id}
 GET /api/v1/configs/code_execution
 GET /api/v1/configs/connections
+GET /api/v1/configs/connections/catalog
+GET /api/v1/configs/connectors
+GET /api/v1/configs/connectors/catalog
 GET /api/v1/configs/export
 GET /api/v1/configs/machines
 GET /api/v1/configs/models
@@ -99,6 +102,9 @@ POST /api/v1/chats/config
 POST /api/v1/configs/banners
 POST /api/v1/configs/code_execution
 POST /api/v1/configs/connections
+POST /api/v1/configs/connectors
+POST /api/v1/configs/connectors/auth
+POST /api/v1/configs/connectors/verify
 POST /api/v1/configs/import
 POST /api/v1/configs/machines
 POST /api/v1/configs/machines/verify

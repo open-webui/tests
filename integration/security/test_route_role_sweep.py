@@ -9,6 +9,9 @@ Saving a chat's view checked its body first and answered both with 422
 (open-webui/open-webui#33883). Teams, off by default, answer every request 404 before any role
 check, so the sweeps switch them on to reach the team routes' own checks.
 
+A route declared with `include_in_schema=False`, an old path kept for existing API clients, is
+swept like the rest; only its absence from the schema is excused.
+
 A route the classifier cannot read, and a route with no auth dependency at all, fail unless
 the short tables below name them with a reason, and must still refuse a signed-out client.
 
@@ -92,6 +95,7 @@ PUBLIC_ROUTES = {
     ("POST", "/api/v1/channels/webhooks/{webhook_id}/{token}"): "the path carries the secret",
     ("GET", "/api/v1/automations/hooks/{id}/{token}"): "the path carries the secret",
     ("POST", "/api/v1/automations/hooks/{id}/{token}"): "the path carries the secret",
+    ("GET", "/api/v1/calendars/{calendar_id}/publish/{token}.ics"): "the path carries the secret",
     **{
         (method, BROWSER_VIEW): "a terminal browser frame; the path carries a signed ticket"
         for method in ("GET", "POST", "PUT", "PATCH", "DELETE")
@@ -176,8 +180,18 @@ def _methods_of(decorator: ast.Call, constants: dict[str, ast.expr]) -> list[str
     return [method.upper() for method in listed if method.lower() in HTTP_METHODS]
 
 
+def _is_hidden(decorator: ast.Call) -> bool:
+    """A route kept out of the schema on purpose, such as an old path still answered."""
+    return any(
+        keyword.arg == "include_in_schema"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is False
+        for keyword in decorator.keywords
+    )
+
+
 def _declared_routes(tree: ast.Module):
-    """Every (METHOD, path, handler) a module declares with a router or app decorator."""
+    """Every (METHOD, path, handler, hidden) a module declares with a router or app decorator."""
     constants = _module_constants(tree)
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -189,7 +203,7 @@ def _declared_routes(tree: ast.Module):
             if not isinstance(path, ast.Constant):
                 continue
             for method in _methods_of(decorator, constants):
-                yield method, path.value, node
+                yield method, path.value, node, _is_hidden(decorator)
 
 
 def _router_module(tree: ast.Module, router: ast.expr) -> str:
@@ -227,15 +241,27 @@ def _router_source(backend: Path, dotted_module: str) -> Path:
 
 
 @pytest.fixture(scope="module")
-def source_routes() -> dict[tuple[str, str], tuple[str, str | None]]:
+def classified() -> tuple[dict[tuple[str, str], tuple[str, str | None]], set[tuple[str, str]]]:
     backend = resolve_backend()
     if backend is None:
         pytest.skip("open-webui backend source not found (set OPEN_WEBUI_SOURCE_DIR)")
     return classify_source_routes(backend)
 
 
-def classify_source_routes(backend: Path) -> dict[tuple[str, str], tuple[str, str | None]]:
-    """`{(METHOD, path): (router module, role)}` for every route the source declares."""
+@pytest.fixture(scope="module")
+def source_routes(classified) -> dict[tuple[str, str], tuple[str, str | None]]:
+    return classified[0]
+
+
+@pytest.fixture(scope="module")
+def hidden_routes(classified) -> set[tuple[str, str]]:
+    return classified[1]
+
+
+def classify_source_routes(backend: Path):
+    """`({(METHOD, path): (router module, role)}, hidden routes)` for every route the source declares.
+
+    Hidden routes are the ones declared with `include_in_schema=False`."""
     main_tree = ast.parse((backend / "open_webui" / "main.py").read_text(encoding="utf-8"))
     modules = {"main": ("", main_tree)}
     # a router can mount another under its own prefix (auths mounts sessions, 404d27a36)
@@ -249,31 +275,39 @@ def classify_source_routes(backend: Path) -> dict[tuple[str, str], tuple[str, st
             including.append(modules[module])
 
     routes = {}
+    hidden_routes = set()
     for module, (prefix, tree) in modules.items():
         module_functions = {
             node.name: node
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
-        for method, path, handler in _declared_routes(tree):
+        for method, path, handler, hidden in _declared_routes(tree):
             full_path = PATH_CONVERTER.sub(r"{\1}", prefix + path)
             routes[(method, full_path)] = (module, _role_of(handler, module_functions))
+            if hidden:
+                hidden_routes.add((method, full_path))
     assert len(routes) > 300, f"retarget this sweep: only {len(routes)} routes parsed"
-    return routes
+    assert hidden_routes, "retarget this sweep: no hidden route parsed"
+    return routes, hidden_routes
 
 
 @pytest.fixture(scope="module")
-def live_routes(instance) -> dict[tuple[str, str], dict]:
-    """`{(METHOD, path): operation}` from the instance's own OpenAPI schema."""
+def live_routes(instance, hidden_routes) -> dict[tuple[str, str], dict]:
+    """`{(METHOD, path): operation}` from the instance's own OpenAPI schema.
+
+    Hidden routes, which the schema leaves out, are added without an operation so the sweeps
+    check their roles too; `test_hidden_routes_are_routed` checks the server answers them."""
     with instance.client() as client:
         schema = client.get("/openapi.json")
     assert schema.status_code == 200, f"no /openapi.json to sweep: HTTP {schema.status_code}"
-    return {
+    routes = {
         (method.upper(), path): operation
         for path, operations in schema.json()["paths"].items()
         for method, operation in operations.items()
         if method in HTTP_METHODS
     }
+    return {**dict.fromkeys(hidden_routes, {}), **routes}
 
 
 @pytest.fixture
@@ -289,7 +323,7 @@ def _placeholder_path(path: str, operation: dict) -> str:
             continue
         is_integer = parameter.get("schema", {}).get("type") == "integer"
         path = path.replace(f"{{{parameter['name']}}}", "0" if is_integer else "sweep-missing-id")
-    return path
+    return re.sub(r"\{[^}]+\}", "sweep-missing-id", path)
 
 
 def _expected_role(route: tuple[str, str], source_routes) -> str:
@@ -357,6 +391,17 @@ def test_every_declared_route_is_served(source_routes, live_routes):
         if module not in UNMOUNTED_ROUTERS and route not in live_routes
     ]
     assert not unserved, f"declared routes missing from /openapi.json: {unserved}"
+
+
+def test_hidden_routes_are_routed(hidden_routes, instance):
+    """A hidden route is not in the schema, so a signed-out request shows it is still routed."""
+    with httpx.Client(base_url=instance.base_url, timeout=60.0) as client:
+        unrouted = [
+            (method, path)
+            for method, path in sorted(hidden_routes)
+            if client.request(method, _placeholder_path(path, {})).status_code in (404, 405)
+        ]
+    assert not unrouted, f"hidden routes the server does not answer: {unrouted}"
 
 
 def test_the_exception_tables_name_live_routes(source_routes, live_routes):
