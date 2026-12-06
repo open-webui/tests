@@ -13,6 +13,9 @@ with the operation id FastAPI derives from the module's own handler; each module
 one such prefix. The instance runs with SCIM on, so the one router main.py mounts behind a
 switch is served too.
 
+Routes declared with include_in_schema=False (old paths kept for existing API clients) are not in
+the schema; `test_hidden_routes_still_answer` checks they are still routed behind auth.
+
 Twin of unit/imports/test_router_wiring.py, which keeps the audit of main.py's mount lines for
 what no request sees: a duplicate mount on the same prefix, and two routers sharing a prefix
 before any of their paths collide.
@@ -29,6 +32,7 @@ import ast
 import re
 from pathlib import Path
 
+import httpx
 import pytest
 
 from harness.instance import resolve_backend
@@ -65,8 +69,20 @@ def _methods_of(decorator: ast.Call, constants: dict[str, ast.expr]) -> list[str
     ]
 
 
-def _declared_endpoints(source: str) -> list[tuple[str, str, str]]:
-    """(METHOD, path, handler name) for every route decorator in one router module."""
+def _is_hidden(decorator: ast.Call) -> bool:
+    """A route kept out of the schema on purpose, such as an old path still answered."""
+    return any(
+        keyword.arg == "include_in_schema"
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is False
+        for keyword in decorator.keywords
+    )
+
+
+def _declared_endpoints(source: str, hidden: bool = False) -> list[tuple[str, str, str]]:
+    """(METHOD, path, handler name) for the route decorators of one router module.
+
+    The schema-visible ones, or with `hidden` the ones left out of the schema."""
     tree = ast.parse(source)
     constants = _module_constants(tree)
     endpoints = []
@@ -78,6 +94,8 @@ def _declared_endpoints(source: str) -> list[tuple[str, str, str]]:
                 continue
             path = decorator.args[0] if decorator.args else None
             if not isinstance(path, ast.Constant):
+                continue
+            if _is_hidden(decorator) != hidden:
                 continue
             for method in _methods_of(decorator, constants):
                 endpoints.append((method, PATH_CONVERTER.sub(r"{\1}", path.value), node.name))
@@ -152,6 +170,30 @@ def test_every_router_module_is_served(declared, served):
         if endpoints and not _mount_prefixes(endpoints, served)
     ]
     assert not unserved, f"router modules with no prefix serving all their endpoints: {unserved}"
+
+
+def test_hidden_routes_still_answer(instance_with, declared, served):
+    """Old paths kept out of the schema (include_in_schema=False) are still routed, behind auth."""
+    backend = resolve_backend()
+    routers = Path(backend) / "open_webui" / "routers"
+    hidden = {
+        module: _declared_endpoints(path.read_text(encoding="utf-8"), hidden=True)
+        for path in sorted([*routers.glob("*.py"), *routers.glob("*/*.py")])
+        if path.parent != routers or path.stem != "__init__"
+        for module in [_module_name(routers, path)]
+    }
+    hidden = {module: endpoints for module, endpoints in hidden.items() if endpoints}
+    assert hidden, "no hidden routes found: retarget this check"
+    instance = instance_with(SCIM_ENV)
+    with httpx.Client(base_url=instance.base_url, timeout=120.0) as client:
+        for module, endpoints in hidden.items():
+            (prefix,) = _mount_prefixes(declared[module], served)
+            for method, path, _ in endpoints:
+                response = client.request(method, prefix + path, json={})
+                assert response.status_code in (401, 403), (
+                    f"{method} {prefix + path} of {module} should answer behind auth, "
+                    f"got HTTP {response.status_code}"
+                )
 
 
 def test_no_router_module_is_served_twice(declared, served):
