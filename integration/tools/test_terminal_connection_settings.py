@@ -3,7 +3,7 @@
 Commit `a20b622ba` added them to the Add/Edit Terminal Connection dialog, saved in the
 connection's `config`. Working Directory Context (`working_directory_context`, on by default)
 switched off stops Open WebUI from asking the terminal for its current directory before a turn,
-so the `run_command` description no longer ends with "The current working directory is: ..."
+so the `run_command` description no longer carries "The current working directory is: ..."
 and stays the same whichever folder the terminal sits in. The terminal's own system prompt and
 the AGENTS.md in its home still reach the model. User Shell Tools (`user_shell_tools`, `auto`
 by default) set to `always` keeps the terminal's `read_user_terminal` and
@@ -70,6 +70,7 @@ from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     FakeTerminalServer,
     configure_terminals,
+    offered_cwd,
     read_grant,
     serving_terminal,
 )
@@ -215,7 +216,7 @@ def test_with_working_directory_context_run_command_names_the_folder(
     request = _chat_request(member, upstream, machine_id=terminal_id)
 
     description = _offered(request)["run_command"]
-    assert description.endswith(f"\n\n{CWD_LINE} {WORKDIR}"), description
+    assert offered_cwd(description) == WORKDIR, description
     assert f"# AGENTS.md\n\n{AGENTS_MD}" in _texts(request)
 
 
@@ -396,7 +397,7 @@ def test_a_terminal_that_cannot_name_its_folder_still_serves_the_turn(
     request = _chat_request(member, upstream, machine_id=terminal_id)
 
     description = _offered(request)["run_command"]
-    assert description == "Run a shell command.", (
+    assert description.split("\n\n")[0] == "Run a shell command." and CWD_LINE not in description, (
         f"the terminal named no folder, yet run_command reads {description!r}"
     )
     assert terminal.requests_to("/files/cwd"), "the terminal was not asked for its folder"

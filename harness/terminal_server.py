@@ -53,6 +53,7 @@ from harness.listener import Answer, IPv6HTTPServer, read_body
 
 # The admin endpoint pair, for `preserve(TERMINAL_SERVERS_CONFIG)`.
 TERMINAL_SERVERS_CONFIG = ("/api/v1/configs/machines", "/api/v1/configs/machines")
+CWD_LINE = "The current working directory is: "
 
 
 @dataclass
@@ -201,11 +202,17 @@ def write_grant(user_id: str) -> dict:
     return {"principal_type": "user", "principal_id": user_id, "permission": "write"}
 
 
+def offered_cwd(description: str) -> str | None:
+    """The folder a `run_command` description tells the model it works in, None if it names none."""
+    for paragraph in description.split("\n\n"):
+        if paragraph.startswith(CWD_LINE):
+            return paragraph.removeprefix(CWD_LINE)
+    return None
+
+
 def configure_terminals(client: httpx.Client, *connections: dict) -> None:
     """Save the terminal connections the way the admin panel does, replacing the current ones."""
-    saved = client.post(
-        TERMINAL_SERVERS_CONFIG[1], json={"MACHINE_CONNECTIONS": list(connections)}
-    )
+    saved = client.post(TERMINAL_SERVERS_CONFIG[1], json={"MACHINE_CONNECTIONS": list(connections)})
     assert saved.status_code == 200, f"saving terminal connections failed: {saved.text}"
 
 

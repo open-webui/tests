@@ -134,7 +134,7 @@ from harness.mcp_server import ECHO_DESCRIPTION, STDIO_COMMAND, serving_mcp
 from harness.mfa import new_address
 from harness.openapi_server import openapi_spec
 from harness.socket_client import SocketSession, connected
-from harness.terminal_server import close_of, terminal_session
+from harness.terminal_server import close_of, offered_cwd, terminal_session
 from harness.tether_device import (
     CHUNK,
     DEFAULT_WINDOW,
@@ -730,9 +730,10 @@ def test_a_chat_on_a_device_gives_the_model_its_tools_instructions_and_skills_an
         f"the device's skill was not listed for the model: {sent}"
     )
     assert "run_command" in tools, f"the model was offered {sorted(tools)}"
-    assert tools["run_command"]["description"].endswith(
-        f"The current working directory is: {HOME}/work"
-    ), tools["run_command"]["description"]
+    description = tools["run_command"]["description"]
+    assert offered_cwd(description) == f"{HOME}/work", (
+        f"the model was not told it works in the device's folder: {description!r}"
+    )
     assert _tool_results(told) == [{"output": f"ran make {tag} on the device"}], (
         f"the model was told {_tool_results(told)} of its command"
     )

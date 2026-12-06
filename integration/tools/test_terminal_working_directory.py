@@ -45,12 +45,16 @@ from harness import upstream as reply
 from harness.access import grant
 from harness.chat import ask, send_message
 from harness.socket_client import connected
-from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
+from harness.terminal_server import (
+    TERMINAL_SERVERS_CONFIG,
+    configure_terminals,
+    offered_cwd,
+    read_grant,
+)
 from harness.upstream import conversation
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
-CWD_LINE = "The current working directory is: "
 UNAVAILABLE = "Working directory is unavailable"
 FOLDER_MACHINE_ONLY = "Chats in this folder run on its machine"
 
@@ -120,8 +124,7 @@ def _offered_cwd(requests: list[dict]) -> str | None:
     """The folder the `run_command` description told the model it is in."""
     for tool in requests[0].get("tools") or []:
         if tool["function"]["name"] == "run_command":
-            description = tool["function"].get("description", "")
-            return description.split(CWD_LINE)[-1] if CWD_LINE in description else None
+            return offered_cwd(tool["function"].get("description", ""))
     raise AssertionError(f"run_command was not offered: {requests[0].get('tools')}")
 
 

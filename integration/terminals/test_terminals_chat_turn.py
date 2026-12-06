@@ -75,7 +75,12 @@ from harness.channel_chat import serve_openai_images
 from harness.chat import ChatTurn, send_message, wait_for_reply
 from harness.image_engines import IMAGES_CONFIG, save_image_settings
 from harness.socket_client import connected
-from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
+from harness.terminal_server import (
+    TERMINAL_SERVERS_CONFIG,
+    configure_terminals,
+    offered_cwd,
+    read_grant,
+)
 from harness.terminals import (
     create_template,
     execute,
@@ -89,7 +94,6 @@ from harness.upstream import MOCK_MODEL_ID, conversation
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 HOME = "/home/user"
-CWD_LINE = "The current working directory is: "
 SAVED_CHAT_NEEDED = "This machine requires a saved chat"
 SHELL_TOOLS = {"read_user_terminal", "send_user_terminal_input"}
 STILL_STARTING = "timed out. It may still be starting. Please try again."
@@ -289,8 +293,8 @@ def test_a_new_chat_starts_in_the_working_directory_chosen_for_it(
         f"the model's command ran in {_printed(result)!r}, not the chosen directory"
     )
     description = asked.offered()["run_command"]["description"]
-    assert description.endswith(f"{CWD_LINE}{chosen}"), (
-        f"the model was not told it works in the chosen directory: {description[-200:]!r}"
+    assert offered_cwd(description) == chosen, (
+        f"the model was not told it works in the chosen directory: {description!r}"
     )
     with person.client() as client:
         stored = client.get(f"/api/v1/chats/{asked.turn.chat_id}").json()["chat"]

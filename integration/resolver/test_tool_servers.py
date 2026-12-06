@@ -48,6 +48,7 @@ from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     close_of,
     configure_terminals,
+    offered_cwd,
     serving_terminal,
     terminal_session,
 )
@@ -221,7 +222,7 @@ def test_a_terminal_serves_a_chat_by_name(
     [run_command] = [
         tool["function"] for tool in first["tools"] if tool["function"]["name"] == "run_command"
     ]
-    assert run_command["description"].endswith(f"The current working directory is: {HOME}/work")
+    assert offered_cwd(run_command["description"]) == f"{HOME}/work", run_command["description"]
     sent = json.dumps(first["messages"])
     assert SYSTEM_PROMPT in sent
     assert AGENTS_MD in sent
