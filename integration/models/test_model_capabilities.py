@@ -72,6 +72,7 @@ CATEGORIES = {
         "delete_automation",
     },
     "calendar": {
+        "list_calendars",
         "search_calendar_events",
         "create_calendar_event",
         "update_calendar_event",

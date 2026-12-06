@@ -28,6 +28,9 @@ Retargeted for 0d8eac0eb, which renames the chat checklist category to To-dos (`
 `update_todo`) and gives the folder Tasks tools their own Tasks category, shown once folder
 tasks are on: every case passes on the dev 22fbeabe5 build (3 of 3), and the tasks case fails in a
 backend copy of it that offers the Tasks tools whether or not the category is ticked.
+Retargeted for 32ad6b279, which adds `list_calendars` to the Calendar category: the calendar
+case passes on the dev 5d2539555 build (3 of 3) and fails on the build of the commit before it
+(`list_calendars` not offered).
 """
 
 from __future__ import annotations
@@ -114,6 +117,7 @@ FAMILIES = {
     "calendar": (
         "Calendar",
         {
+            "list_calendars",
             "search_calendar_events",
             "create_calendar_event",
             "update_calendar_event",
