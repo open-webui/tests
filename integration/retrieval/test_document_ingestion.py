@@ -16,8 +16,8 @@
 Twin of unit/retrieval/test_document_ingestion.py.
 
 A `.msg` upload went through `OutlookMessageLoader` and failed (PR #26704, issue #26690); since dev
-d426c4485 `.msg` needs the optional `unstructured` extra, which the default install leaves out, and
-integration/deps/test_document_extraction.py pins the refusal that names it.
+7db983b54 Open WebUI reads `.msg` with its own loader, and
+integration/deps/test_document_extraction.py pins that its text is read.
 
 Discriminates: passes on dev bbfa876af; fails with each fix reverted (the splitter built without
 `disallowed_special`, PaddleOCR-VL taking every file type, the knowledge link written first with its

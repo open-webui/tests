@@ -13,7 +13,7 @@ shows the same warning. The side chat variants are green on dev c15f28649 and on
 An .rst case here showed the missing pandoc program and caught
 https://github.com/open-webui/open-webui/issues/35064. Since dev d426c4485 the default install
 reads .rst as plain text without pandoc, so no upload reaches that message any more; the
-integration suite pins what the formats that need the `unstructured` extra answer instead.
+integration suite pins how the formats the removed `unstructured` extra read are handled.
 """
 
 from __future__ import annotations

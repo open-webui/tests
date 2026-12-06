@@ -15,18 +15,19 @@ stand-in of the analyze API: the key header, the markdown output format and the 
 what it relies on (twin of unit/deps/test_azure_ai_documentintelligence.py). The library contracts
 are in unit/deps/.
 
-The default install (the image installs `backend/requirements.lock`) leaves out the optional
-`unstructured` extra since dev d426c4485, so the suite runs without it, as the CI installs it.
+Since dev 7db983b54 Open WebUI has no `unstructured` extra: .epub, .odt and Outlook .msg
+uploads are read by its own loaders on lxml, BeautifulSoup and olefile.
 A workbook is read sheet by sheet in order, numbers included, by pandas itself (`ExcelFile`,
 `read_excel` per sheet on openpyxl or xlrd, `to_string` without the row index) and slides by
 python-pptx, also under a legacy .ppt name (twin of unit/deps/test_pandas.py and
 unit/deps/test_openpyxl.py). A legacy .xls gets every sheet, its numbers and its dates, and
 xlrd's own reason for a workbook it cannot parse (twin of unit/deps/test_xlrd.py). .xml and .rst
-are read as written, and .epub, .odt, .doc, legacy .ppt and Outlook .msg uploads fail with the
-reason naming the `unstructured` package they need; `harness/outlook_message.py` builds the message.
+are read as written, a Word file named .doc is read by its content, and a legacy binary .doc or
+.ppt fails with the advice to save it in the zipped format; `harness/outlook_message.py` builds the
+message.
 
 A legacy binary .ppt failed with python-pptx's "Package not found at" and the server's own path to
-the upload in place of that reason (issue #35709): python-pptx only reads the zipped format.
+the upload in place of a reason (issue #35709): python-pptx only reads the zipped format.
 
 A PDF is read page by page, each page keeping its label from the page label tree and the
 document's title, author and creation date from its info dictionary, or as one document split
@@ -58,9 +59,9 @@ the fix reverted the server burned 6.5 to 7.1 cores on a 16 thread host; on a ho
 physical core the old pools had nothing to spread over, so the case only discriminates on
 machines with more.
 
-Discriminates: passes on dev 22fbeabe5 without the `unstructured` extra, except the .ppt refusal,
-which fails there and passes with the fix; with the extra importable the .xml and .rst case (read
-without their markup) and every refusal case (the file is read) fail.
+Discriminates: passes on dev 5d2539555; on 7db983b54^ the .epub, .odt, .msg and Word-named-.doc
+reads fail (refused as needing `unstructured`), the binary .doc refusal names that package and the
+.ppt refusal carries python-pptx's error with the server path.
 On dev bbfa876af one backend copy broke pypdf's `extract_text`, `docx2txt.process` and
 `chardet.detect`; another broke rapidocr's `RapidOCR`, BeautifulSoup's `get_text` and
 `ftfy.fix_text`. Each copy turned exactly its own formats red and left the others green. Mapping
@@ -381,6 +382,11 @@ def _ppt() -> bytes:
     return (FIXTURES / "slides.ppt").read_bytes()
 
 
+def _doc() -> bytes:
+    # python-docx writes no legacy documents; LibreOffice saved the document `_docx` writes.
+    return (FIXTURES / "notes.doc").read_bytes()
+
+
 def _ledger_xls() -> bytes:
     """Two sheets saved by LibreOffice as .xls: text, whole and fractional numbers, and dates."""
     return (FIXTURES / "ledger.xls").read_bytes()
@@ -472,11 +478,22 @@ def _odt() -> bytes:
 # ---------------------------------------------------------------- one upload per format
 
 
+def _outlook_message() -> bytes:
+    return outlook_message(
+        subject="Harbour budget",
+        body=f"{SENTENCE}\nRegards, Ingrid",
+        sender_name="Ingrid Holm",
+        sender_address="ingrid@harbour.example",
+    )
+
+
 @pytest.mark.parametrize(
     ("filename", "build", "content_type"),
     [
         pytest.param("notes.pdf", _text_pdf, "application/pdf", id="pdf"),
         pytest.param("notes.docx", _docx, DOCX_TYPE, id="docx"),
+        # a Word file saved under the legacy name is read by its content
+        pytest.param("notes.doc", _docx, "application/msword", id="docx-named-doc"),
         pytest.param("slides.pptx", _pptx, PPTX_TYPE, id="pptx"),
         pytest.param("budget.xlsx", _xlsx, XLSX_TYPE, id="xlsx"),
         pytest.param("budget.xls", _xls, "application/vnd.ms-excel", id="xls"),
@@ -487,6 +504,9 @@ def _odt() -> bytes:
             id="xlsb",
         ),
         pytest.param("notes.html", _html, "text/html", id="html"),
+        pytest.param("notes.epub", _epub, "application/epub+zip", id="epub"),
+        pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
+        pytest.param("budget.msg", _outlook_message, "application/vnd.ms-outlook", id="msg"),
     ],
 )
 def test_an_uploaded_document_is_read_as_text(make_user, filename, build, content_type):
@@ -505,41 +525,26 @@ def test_an_uploaded_document_is_read_as_text(make_user, filename, build, conten
     ],
 )
 def test_xml_and_restructured_text_are_read_as_written(make_user, filename, build, content_type):
-    # their parsers come with the unstructured extra, which the default install leaves out
     with make_user().client() as client:
         content = _upload_and_read(client, filename, build(), content_type)
 
     assert content == build().decode(), f"{filename} was read as {content!r}"
 
 
-NEEDS_UNSTRUCTURED = (
-    "Processing .{} files requires the 'unstructured' package. "
-    "Install it with: pip install unstructured"
+SAVE_AS_ZIPPED = (
+    "Save the .{0} file as .{0}x, or configure a document extractor that supports .{0}."
 )
-
-
-def _outlook_message() -> bytes:
-    return outlook_message(
-        subject="Harbour budget",
-        body=f"{SENTENCE}\nRegards, Ingrid",
-        sender_name="Ingrid Holm",
-        sender_address="ingrid@harbour.example",
-    )
 
 
 @pytest.mark.parametrize(
     ("filename", "build", "content_type"),
     [
-        pytest.param("notes.epub", _epub, "application/epub+zip", id="epub"),
-        pytest.param("notes.odt", _odt, "application/vnd.oasis.opendocument.text", id="odt"),
-        # the name decides, so a Word file saved under a legacy name is refused as well
-        pytest.param("notes.doc", _docx, "application/msword", id="doc"),
+        pytest.param("notes.doc", _doc, "application/msword", id="doc"),
         # python-pptx reads only the zipped format (issue #35709)
         pytest.param("slides.ppt", _ppt, "application/vnd.ms-powerpoint", id="ppt"),
-        pytest.param("budget.msg", _outlook_message, "application/vnd.ms-outlook", id="msg"),
     ],
 )
-def test_a_format_only_the_unstructured_extra_reads_is_refused_by_name(
+def test_a_legacy_binary_office_file_is_refused_with_how_to_read_it(
     make_user, filename, build, content_type
 ):
     with make_user().client() as client:
@@ -548,7 +553,7 @@ def test_a_format_only_the_unstructured_extra_reads_is_refused_by_name(
 
     assert stored["data"].get("status") == "failed", stored["data"]
     extension = filename.rsplit(".", 1)[1]
-    assert stored["data"].get("error") == NEEDS_UNSTRUCTURED.format(extension), stored["data"]
+    assert stored["data"].get("error") == SAVE_AS_ZIPPED.format(extension), stored["data"]
 
 
 # ---------------------------------------------------------------- spreadsheets and slides
