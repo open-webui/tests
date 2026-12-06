@@ -175,7 +175,7 @@ def test_a_temporary_chat_is_still_temporary_after_a_visit_to_notes_and_a_reload
     expect(page.get_by_role("tab", name="Notes", exact=True)).to_have_attribute(
         "aria-selected", "true"
     )
-    page.get_by_role("tab", name="New Chat", exact=True).click()
+    page.get_by_role("tab", name="Home", exact=True).click()
     expect(temporary_label(page)).to_be_visible()
     reload(page)
 
