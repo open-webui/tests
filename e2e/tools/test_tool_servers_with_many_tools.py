@@ -3,12 +3,13 @@
 With a dozen tool servers the person types part of a name into Integrations > Tools > "Search
 tools" and only the servers with that in their name stay listed; picking one turns it on and the
 model is offered that server's operations and no other server's. For a server with thirty
-operations the admin opens Configure in Admin Settings > Integrations and types a Function Name
-Filter List. An entry names the end of an operation name (`get_tide` allows `get_tide` and
-`old_get_tide`, not `get_tides`), a `!` before it takes matching operations out, and a list of
-exclusions alone allows everything else. A person who picks the server is then offered exactly the
-operations the list lets through. The chat's Available Tools dialog under a filter is the
-integration discovery test over HTTP plus test_mcp_tool_server_modal.py, so it is not driven here.
+operations the admin opens Configure in Admin Settings > Integrations and, under Advanced, types
+a Function Name Filter List. An entry names the end of an operation name (`get_tide` allows
+`get_tide` and `old_get_tide`, not `get_tides`), a `!` before it takes matching operations out, and
+a list of exclusions alone allows everything else. A person who picks the server is then offered
+exactly the operations the list lets through. The chat's Available Tools dialog under a filter is
+the integration discovery test over HTTP plus test_mcp_tool_server_modal.py, so it is not driven
+here.
 
 Discriminates: in a backend copy whose chat tool resolution ignores the filter list of OpenAPI
 servers, every filter test fails (the model is offered all thirty operations). In a frontend build
@@ -132,6 +133,7 @@ def test_a_filter_the_admin_types_leaves_a_person_the_operations_it_allows(
     settings = open_admin_integrations(admin_page)
     tooltip_button(connection_row(settings, server_name), "Configure").click()
     form = connection_form(admin_page, "Edit Connection")
+    form.get_by_role("button", name="Advanced", expanded=False).click()
     form.get_by_label("Function Name Filter List").fill(entries)
     save(admin_page, form)
 
