@@ -245,6 +245,7 @@ def test_skip_to_main_content_on_the_sign_in_page_leads_to_the_sign_in_form(page
 
 
 def test_the_show_password_button_on_the_sign_in_page_is_wide_enough_to_hit(page):
+    """The sign-in restyle shrank the button to its 16 pixel icon: open-webui/open-webui#35769."""
     page.goto("/auth")
     show = page.get_by_role("button", name=re.compile(r"^(Show|Make) password", re.IGNORECASE))
     expect(show).to_be_visible()
@@ -252,7 +253,9 @@ def test_the_show_password_button_on_the_sign_in_page_is_wide_enough_to_hit(page
     box = show.bounding_box()
 
     # WCAG 2.2 asks for a target of at least 24 by 24 pixels (#33685)
-    assert box and box["width"] >= 24, f"the show password button is {box} wide"
+    assert box and box["width"] >= 24, (
+        f"the show password button is {box} wide (open-webui/open-webui#35769)"
+    )
 
 
 # --------------------------------------------------------------------------- settings
