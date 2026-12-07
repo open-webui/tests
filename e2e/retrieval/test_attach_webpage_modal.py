@@ -162,8 +162,10 @@ def test_a_link_typed_after_a_hash_is_attached_and_its_text_reaches_the_model(
     chat.page.keyboard.type(f"#{tides}")
     chat.page.get_by_role("button", name=tides).click()
 
+    # match the attachment chip, not the #link still clearing from the input
     expect(
-        composer(chat).get_by_text(tides), f"the link typed after # in the {chat.place} is missing"
+        composer(chat).get_by_role("button", name=tides),
+        f"the link typed after # in the {chat.place} is missing",
     ).to_be_visible(timeout=30_000)
     expect(chat_input(chat)).not_to_contain_text(tides)
     send(chat, prompt)
