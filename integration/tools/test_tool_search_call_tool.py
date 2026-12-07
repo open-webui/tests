@@ -10,8 +10,8 @@ are normalized JSON, the same on every later turn. A malformed dispatch comes ba
 result starting `Error: ` and the turn goes on. A tool already named `search_tools` or
 `call_tool`, a filter's included, turns the dispatcher off. What a dispatched tool leaves on the
 reply matches a direct call with Tool Search off: the sources of the file and knowledge tools,
-`fetch_url` and a tool's citation event, a tool's files event, an HTML embed, and pictures from
-`generate_image` and `edit_image` stored as files. The source list the citations template adds
+`fetch_url` and a tool's citation event, a tool's files event, an HTML embed, and generated or
+edited pictures from `generate_image` stored as files. The source list the citations template adds
 to a sourced round's tool result (since dev 8e2ba2937) is the same, and the next turn replays
 `call_tool`. Added with dev 7b47c3b22.
 
@@ -659,7 +659,10 @@ def test_the_responses_api_gets_a_batch_back_as_one_call_with_one_combined_resul
     preserve(OPENAI_CONFIG)
     entries = [
         {"tool_name": TIME_TOOL, "params": "{}"},
-        {"tool_name": "write_note", "params": json.dumps({"title": "Tide", "content": "low"})},
+        {
+            "tool_name": "manage_note",
+            "params": json.dumps({"method": "create", "title": "Tide", "content": "low"}),
+        },
     ]
     with admin.client() as client:
         provider = responses_api.connect_responses(client, listener)
@@ -683,7 +686,7 @@ def test_the_responses_api_gets_a_batch_back_as_one_call_with_one_combined_resul
         )
 
     shown = [(call["name"], call["status"]) for call in items(message, "function_call").values()]
-    assert shown == [(TIME_TOOL, "completed"), ("write_note", "completed")], shown
+    assert shown == [(TIME_TOOL, "completed"), ("manage_note", "completed")], shown
     for request in provider.sent()[1:]:
         conversation = responses_api.conversation(request)
         calls = [entry for entry in conversation if entry.get("type") == "function_call"]
@@ -696,7 +699,7 @@ def test_the_responses_api_gets_a_batch_back_as_one_call_with_one_combined_resul
         results = combined_results(text)
         assert [(name, status) for name, status, _ in results] == [
             (TIME_TOOL, "completed"),
-            ("write_note", "completed"),
+            ("manage_note", "completed"),
         ], results
 
 
@@ -1011,12 +1014,18 @@ def test_a_mixed_round_asks_each_call_in_order_and_runs_only_the_allowed(
         {"id": "call_1", "type": "function", "function": {"name": TIME_TOOL, "arguments": "{}"}},
         dispatch_call(
             "call_2",
-            {"tool_name": "write_note", "params": json.dumps({"title": kept, "content": "lit"})},
+            {
+                "tool_name": "manage_note",
+                "params": json.dumps({"method": "create", "title": kept, "content": "lit"}),
+            },
         ),
         dispatch_call("call_3", {"tool_name": "launch_rockets", "params": "{}"}),
         dispatch_call(
             "call_4",
-            {"tool_name": "write_note", "params": json.dumps({"title": dropped, "content": "x"})},
+            {
+                "tool_name": "manage_note",
+                "params": json.dumps({"method": "create", "title": dropped, "content": "x"}),
+            },
         ),
     ]
     upstream.queue(Reply(tool_calls=calls), reply.text("Two of four."))
@@ -1037,8 +1046,8 @@ def test_a_mixed_round_asks_each_call_in_order_and_runs_only_the_allowed(
     shown = items(paused, "function_call")
     assert [(call_id, item["name"], item["status"]) for call_id, item in shown.items()] == [
         ("call_1", TIME_TOOL, "pending"),
-        ("call_2", "write_note", "queued"),
-        ("call_4", "write_note", "queued"),
+        ("call_2", "manage_note", "queued"),
+        ("call_4", "manage_note", "queued"),
     ]
     [refused] = refused_dispatches(paused)
     assert (refused["call_id"], refused["status"], refused.get("hidden")) == (
@@ -2523,14 +2532,17 @@ def test_a_save_without_the_engine_settings_keeps_the_saved_ones(admin, preserve
 def test_a_builtin_tool_writes_a_note_through_call_tool(tool_search, make_user, upstream):
     title = f"Harbour log {uuid.uuid4().hex[:6]}"
     upstream.queue(
-        dispatch("write_note", {"title": title, "content": "lights lit at dusk"}),
+        dispatch(
+            "manage_note",
+            {"method": "create", "title": title, "content": "lights lit at dusk"},
+        ),
         reply.text("Saved."),
     )
     with make_user().client() as client:
         _, message = ask(client, "note that the lights are lit")
         titles = note_titles(client)
 
-    assert items(message, "function_call")["call_1"]["name"] == "write_note"
+    assert items(message, "function_call")["call_1"]["name"] == "manage_note"
     assert items(message, "function_call_output")["call_1"]["status"] == "completed"
     assert titles == [title]
 
@@ -2707,7 +2719,7 @@ def stored_batch_member(call_id: str, tool_name: str, status: str) -> dict:
             {
                 "calls": [
                     {"tool_name": TIME_TOOL, "params": "{}"},
-                    {"tool_name": "write_note", "params": '{"title": "Tide"}'},
+                    {"tool_name": "manage_note", "params": '{"method": "create", "title": "Tide"}'},
                 ]
             }
         ),
@@ -2745,7 +2757,7 @@ def test_a_stored_batch_relayed_to_the_responses_api_is_one_call_or_none(
     output = [
         stored_batch_member("call_1", TIME_TOOL, "completed"),
         stored_result("call_1", "noon"),
-        stored_batch_member("call_2", "write_note", "completed" if finished else "pending"),
+        stored_batch_member("call_2", "manage_note", "completed" if finished else "pending"),
     ]
     if finished:
         output.append(stored_result("call_2", "saved"))
@@ -2782,7 +2794,7 @@ def test_a_stored_batch_relayed_to_the_responses_api_is_one_call_or_none(
         output_text = "".join(part["text"] for part in output_text)
     assert combined_results(output_text) == [
         (TIME_TOOL, "completed", "noon"),
-        ("write_note", "completed", "saved"),
+        ("manage_note", "completed", "saved"),
     ]
 
 
@@ -2878,22 +2890,26 @@ def file_reader(admin):
         client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-FILE_TOOLS = ["query_knowledge_files", "view_knowledge_file", "query_chat_files", "view_file"]
+FILE_TOOLS = [
+    pytest.param("query_knowledge_files", False, id="query_knowledge_files"),
+    pytest.param("view_file", False, id="view_knowledge_file"),
+    pytest.param("query_chat_files", True, id="query_chat_files"),
+    pytest.param("view_file", True, id="view_chat_file"),
+]
 
 
-@pytest.mark.parametrize("tool", FILE_TOOLS)
+@pytest.mark.parametrize(("tool", "chat_files"), FILE_TOOLS)
 def test_a_file_tool_through_call_tool_cites_what_a_direct_call_cites(
-    tool_search, library, file_reader, upstream, tool
+    tool_search, library, file_reader, upstream, tool, chat_files
 ):
     reader, knowledge_id, file_ids = library
     arguments = {
         "query_knowledge_files": {"query": "heron", "knowledge_ids": [knowledge_id], "count": 10},
-        "view_knowledge_file": {"file_id": file_ids[0]},
         "query_chat_files": {"query": "heron"},
         "view_file": {"file_id": file_ids[0]},
     }[tool]
     chat = {}
-    if tool in ("query_chat_files", "view_file"):
+    if chat_files:
         files = [{"type": "file", "id": file_id, "name": file_id} for file_id in file_ids]
         chat = {"model": file_reader, "files": files}
     sources = {}
@@ -3018,26 +3034,28 @@ def image_engine(admin, listener, preserve):
 
 
 DRAWINGS = {
-    "generate_image": ({"prompt": "a lighthouse"}, "/images/generations"),
-    "edit_image": (
+    "generate": ({"prompt": "a lighthouse"}, "/images/generations"),
+    "edit": (
         {"prompt": "a lighthouse", "image_urls": [f"data:image/png;base64,{PNG_BASE64}"]},
         "/images/edits",
     ),
 }
 
 
-@pytest.mark.parametrize("tool", DRAWINGS)
+@pytest.mark.parametrize("drawing_mode", DRAWINGS)
 def test_an_image_drawn_through_call_tool_is_stored_on_the_reply(
-    tool_search, make_user, upstream, image_engine, tool
+    tool_search, make_user, upstream, image_engine, drawing_mode
 ):
-    arguments, endpoint = DRAWINGS[tool]
+    arguments, endpoint = DRAWINGS[drawing_mode]
     drawn = {}
     with make_user().client() as client:
         for via in VIAS:
             asked = len(image_engine.requests_to(endpoint))
-            upstream.queue(model_calls(tool_search, via, tool, arguments), reply.text("Drawn."))
+            upstream.queue(
+                model_calls(tool_search, via, "generate_image", arguments), reply.text("Drawn.")
+            )
             _, message = ask(client, "draw it", features={"image_generation": True})
-            assert_ran_as(message, tool)
+            assert_ran_as(message, "generate_image")
             assert len(image_engine.requests_to(endpoint)) == asked + 1, f"{via} never drew"
             [image] = message.get("files") or [{}]
             assert image.get("type") == "image" and image["url"].startswith("/api/v1/files/")

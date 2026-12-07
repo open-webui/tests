@@ -347,12 +347,14 @@ def test_single_tool_rounds_only_append(labels, cached_setup, make_user, upstrea
         )
         chat.say(
             "and a week ago?",
-            calling("calculate_timestamp", {"weeks_ago": 1}, labels),
+            calling("get_current_timestamp", {"weeks_ago": 1}, labels),
             reply.text("Last week."),
         )
         chat.say("thanks")
 
-    assert_append_only(chat.requests(), chat.generated)
+    requests = chat.requests()
+    assert "error" not in tool_results(requests[-1]).lower(), tool_results(requests[-1])
+    assert_append_only(requests, chat.generated)
 
 
 def test_a_multi_step_tool_loop_only_appends(labels, cached_setup, make_user, upstream):
@@ -362,12 +364,14 @@ def test_a_multi_step_tool_loop_only_appends(labels, cached_setup, make_user, up
         chat.say(
             "how many days since last friday?",
             calling("get_current_timestamp", {}, labels),
-            calling("calculate_timestamp", {"days_ago": 3}, labels),
+            calling("get_current_timestamp", {"days_ago": 3}, labels),
             reply.text("Three days."),
         )
         chat.say("thanks")
 
-    broken = first_break(chat.requests(), chat.generated)
+    requests = chat.requests()
+    assert "error" not in tool_results(requests[-1]).lower(), tool_results(requests[-1])
+    broken = first_break(requests, chat.generated)
     assert broken is None, (
         "a later tool round rewrote the assistant message an earlier round ended with, by folding "
         f"the next call into it (#31588) or changing the model's own call (#33952): {broken}"
@@ -380,12 +384,14 @@ def test_tool_rounds_with_text_between_them_only_append(cached_setup, make_user,
         chat.say(
             "how many days since last friday?",
             calling("get_current_timestamp", {}, content="Checking the clock."),
-            calling("calculate_timestamp", {"days_ago": 3}, content="Now the date."),
+            calling("get_current_timestamp", {"days_ago": 3}, content="Now the date."),
             reply.text("Three days."),
         )
         chat.say("thanks")
 
-    assert_append_only(chat.requests(), chat.generated)
+    requests = chat.requests()
+    assert "error" not in tool_results(requests[-1]).lower(), tool_results(requests[-1])
+    assert_append_only(requests, chat.generated)
 
 
 def test_parallel_tool_calls_only_append(labels, cached_setup, make_user, upstream):
@@ -395,14 +401,16 @@ def test_parallel_tool_calls_only_append(labels, cached_setup, make_user, upstre
             "now and a week ago?",
             calling_together(
                 ("get_current_timestamp", {}),
-                ("calculate_timestamp", {"weeks_ago": 1}),
+                ("get_current_timestamp", {"weeks_ago": 1}),
                 labels=labels,
             ),
             reply.text("Both done."),
         )
         chat.say("thanks")
 
-    assert_append_only(chat.requests(), chat.generated)
+    requests = chat.requests()
+    assert "error" not in tool_results(requests[-1]).lower(), tool_results(requests[-1])
+    assert_append_only(requests, chat.generated)
 
 
 @pytest.mark.parametrize("written", ["labels", "approval", "labels_and_approval", "compact"])
@@ -431,14 +439,14 @@ def test_the_model_gets_its_own_tool_call_back_as_it_wrote_it(
         chat.say("hello")
         chat.say(
             "and a week ago?",
-            calling("calculate_timestamp", encoded),
+            calling("get_current_timestamp", encoded),
             reply.text("Last week."),
         )
         chat.say("thanks")
 
     requests = chat.requests()
     [tool] = [
-        tool for tool in requests[1]["tools"] if tool["function"]["name"] == "calculate_timestamp"
+        tool for tool in requests[1]["tools"] if tool["function"]["name"] == "get_current_timestamp"
     ]
     asked = set(tool["function"]["parameters"]["properties"])
     marks = {mark for mark in ("__labels__", "__approval__") if mark in encoded}
@@ -467,7 +475,7 @@ def test_repaired_tool_call_arguments_go_back_as_a_json_object(
         chat = Conversation(client, upstream, cached_setup.id)
         chat.say(
             "and a week ago?",
-            calling("calculate_timestamp", written),
+            calling("get_current_timestamp", written),
             reply.text("Last week."),
         )
         chat.say("thanks")
@@ -593,7 +601,7 @@ def test_knowledge_tools_only_append(cached_setup, make_user, upstream):
         )
         chat.say(
             "show me the handbook",
-            calling("view_knowledge_file", {"file_id": cached_setup.handbook_file_id}),
+            calling("view_file", {"file_id": cached_setup.handbook_file_id}),
             reply.text("Here it is (handbook.txt)."),
         )
         chat.say(
@@ -652,7 +660,10 @@ def test_memory_tools_only_append(cached_setup, make_user, upstream):
         chat.say("hello")
         chat.say(
             "remember that I take the early ferry",
-            calling("add_memory", {"content": "takes the early ferry"}),
+            calling(
+                "update_memory",
+                {"operations": [{"action": "add", "content": "takes the early ferry"}]},
+            ),
             reply.text("Noted."),
         )
         chat.say(
@@ -662,9 +673,14 @@ def test_memory_tools_only_append(cached_setup, make_user, upstream):
         )
         chat.say("thanks")
 
-    assert {"add_memory", "search_memories"} <= offered_tools(chat.requests()[0])
-    assert "takes the early ferry" in tool_results(chat.requests()[-1])
-    assert_append_only(chat.requests(), chat.generated)
+    requests = chat.requests()
+    assert {"update_memory", "search_memories"} <= offered_tools(requests[0])
+    assert "error" not in tool_results(requests[-1]).lower(), tool_results(requests[-1])
+    search_result = [
+        str(entry["content"]) for entry in requests[-1]["messages"] if entry["role"] == "tool"
+    ][-1]
+    assert "takes the early ferry" in search_result, search_result
+    assert_append_only(requests, chat.generated)
 
 
 def test_unchanged_memories_in_the_system_context_only_append(
@@ -1048,7 +1064,7 @@ def test_citations_on_only_append(cached_setup, model_with, make_user, upstream)
         chat = Conversation(client, upstream, model_with(citations=True))
         chat.say(
             "read the handbook",
-            calling("view_knowledge_file", {"file_id": cached_setup.handbook_file_id}),
+            calling("view_file", {"file_id": cached_setup.handbook_file_id}),
             reply.text("Read."),
         )
         chat.say("and when does the ferry leave?")

@@ -12,7 +12,8 @@ Calculation category and the Builtin Tools capability as a whole are covered in
 e2e/models/test_model_editor.py, Sub-agents in e2e/admin/test_subagents_settings.py and the Code
 Interpreter is legacy and left out.
 
-Discriminates: passes on the dev 27cb6817b build, proving the Calendar (on by default) and
+Discriminates: passes on dev a5f6748ce (build 487e2e763) after d11d602db merged the calendar
+create/update/delete tools into `manage_calendar_event`, proving the Calendar (on by default) and
 Visualizations (off by default) editor round-trips plus all 16 default switch states. In a backend
 copy whose builtin tools ignore the model's `meta.builtinTools` switches or in a frontend build
 whose editor saves Builtin Tools as loaded both round-trips fail; the full 15-category matrix is
@@ -67,9 +68,7 @@ DEFAULT_ON_LABELS = (
 CALENDAR_TOOLS = {
     "list_calendars",
     "search_calendar_events",
-    "create_calendar_event",
-    "update_calendar_event",
-    "delete_calendar_event",
+    "manage_calendar_event",
 }
 HARBOUR_NOTES = ("harbour.txt", "Berth 3 is reserved for the pilot boat.")
 

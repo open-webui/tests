@@ -1,7 +1,7 @@
 """Driving the Add/Edit Machine dialog.
 
 An admin opens it from the Machines section of Admin Settings > Integrations. Save first checks
-that the server answers and says so in the dialog when it does not.
+that the server answers and shows an error toast when it does not.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from utils.tool_servers import connection_row
 
 ADMIN_INTEGRATIONS = "/admin/settings/integrations"
 ADMIN_CONNECTIONS = "/api/v1/configs/machines"
+ADMIN_VERIFY = "/api/v1/configs/machines/verify"
 PERSONAL_SETTINGS = "/api/v1/users/user/settings/update"
 
 
@@ -68,14 +69,17 @@ def show_advanced(dialog: Locator) -> None:
 def verify_terminal(dialog: Locator) -> None:
     """Press Verify Connection and wait until the check has come back."""
     button = dialog.get_by_role("button", name="Verify Connection", exact=True)
-    button.click()
+    with dialog.page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith(ADMIN_VERIFY)
+    ):
+        button.click()
     # the button is off for as long as the check runs
     expect(button).to_be_enabled()
 
 
 def terminal_problem(dialog: Locator) -> Locator:
-    """What the dialog says went wrong with the last check or save."""
-    return dialog.get_by_role("alert")
+    """The error toast shown when a connection check or save fails."""
+    return dialog.page.locator('[data-sonner-toast][data-type="error"]')
 
 
 def delete_terminal(page: Page, dialog: Locator, confirm: bool = True) -> None:
@@ -103,8 +107,11 @@ def save_terminal(page: Page, dialog: Locator, saved_to: str = ADMIN_CONNECTIONS
         with page.expect_response(stores_it) as saved:
             save.click()
     except PlaywrightTimeoutError:
-        problem = dialog.get_by_role("alert")
-        shown = problem.inner_text() if problem.count() else "nothing"
+        problem = terminal_problem(dialog)
+        shown = problem.inner_text() if problem.count() else ""
+        if not shown:
+            inline = dialog.get_by_role("alert")
+            shown = inline.inner_text() if inline.count() else "nothing"
         raise AssertionError(f"the machine was not saved; the dialog says: {shown}") from None
     assert saved.value.ok, saved.value.text()
     expect(dialog).to_be_hidden()

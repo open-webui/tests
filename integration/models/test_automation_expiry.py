@@ -1,8 +1,9 @@
 """Journey: an automation with an expiry never runs on its own after it.
 
 Since dev 55521ccd2 an automation can carry an expiry (`expires_at`, epoch nanoseconds), set
-in the Expires field of its page or by the model's `create_automation` and `update_automation`
-tools ("8h", "in 2 hours" or an RFC 3339 time with a timezone; an empty string removes it). After
+in the Expires field of its page or by the model's `manage_automation` tool (consolidated from
+`create_automation` and `update_automation` in dev d11d602db, accepting "8h", "in 2 hours" or an
+RFC 3339 time with a timezone, with an empty string removing it). After
 it nothing starts the automation on its own: no scheduled run and no webhook call, which answers
 409 "Automation has expired". Run now is a manual override and still runs it, as it runs a paused
 one; the maintainer confirmed this is intended. The server refuses an expiry in the past ("The
@@ -441,9 +442,7 @@ def test_editing_the_schedule_past_the_expiry_shows_no_run_after_it(owner, upstr
     assert not _after(saved.json()["next_run_at"], expires), "the Save answered that run too"
 
     asked, asked_expires = _scheduled_tomorrow_with_expiry(owner)
-    result = _tool(
-        owner, upstream, "update_automation", {"automation_id": asked["id"], "triggers": later}
-    )
+    result = _manage(owner, upstream, "update", {"triggers": later}, automation_id=asked["id"])
 
     assert result.get("status") == "success", f"the model's update failed: {result}"
     assert not _after(result.get("next_run_at"), asked_expires), (
@@ -530,9 +529,18 @@ def test_only_the_owner_sets_or_changes_the_expiry_of_a_shared_automation(
 # --- the model's tools -----------------------------------------------------------------------
 
 
-def _tool(owner: Actor, upstream, name: str, arguments: dict) -> dict:
+def _manage(
+    owner: Actor, upstream, method: str, automation: dict, automation_id: str | None = None
+) -> dict:
+    arguments: dict = {"method": method, "automation": automation}
+    if automation_id is not None:
+        arguments["id"] = automation_id
     with owner.client() as client:
-        return json.loads(run_tool(client, upstream, name, arguments))
+        raw = run_tool(client, upstream, "manage_automation", arguments)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise AssertionError(f"manage_automation({method}) returned non-JSON: {raw!r}") from err
 
 
 @pytest.mark.parametrize(
@@ -550,7 +558,7 @@ def test_the_model_creates_an_automation_with_an_expiry(asked, offset, owner, up
         expected = _now_ns() + int(offset.total_seconds()) * SECOND_NS
     arguments = auto.create_tool_arguments("stock check", "check the stock", expires_at=asked)
 
-    result = _tool(owner, upstream, "create_automation", arguments)
+    result = _manage(owner, upstream, "create", arguments)
 
     assert result.get("status") == "success", f"the model's create failed: {result}"
     stored = _read(owner, result["id"])["expires_at"]
@@ -573,7 +581,7 @@ def test_the_model_gets_a_refused_expiry_back_and_nothing_is_made(asked, error, 
         "stock check", "check the stock", auto.FUTURE_DAILY, expires_at=asked
     )
 
-    result = _tool(owner, upstream, "create_automation", arguments)
+    result = _manage(owner, upstream, "create", arguments)
 
     assert error in result.get("error", ""), f"an expiry of {asked!r} gave the model {result}"
     assert _ids(owner) == set(), f"the refused automation was created: {_ids(owner)}"
@@ -583,11 +591,8 @@ def test_the_model_changes_keeps_and_removes_the_expiry(owner, upstream):
     automation = _create(owner, rrule=_tomorrow_at_nine())
     asked_at = _now_ns()
 
-    set_result = _tool(
-        owner,
-        upstream,
-        "update_automation",
-        {"automation_id": automation["id"], "expires_at": "in 2 days"},
+    set_result = _manage(
+        owner, upstream, "update", {"expires_at": "in 2 days"}, automation_id=automation["id"]
     )
     stored = _read(owner, automation["id"])["expires_at"]
     assert stored is not None and abs(stored - (asked_at + 2 * DAY_NS)) <= MINUTE_NS, (
@@ -595,26 +600,23 @@ def test_the_model_changes_keeps_and_removes_the_expiry(owner, upstream):
     )
     assert set_result.get("expires_at") == stored, f"the model was told {set_result}"
 
-    renamed = _tool(
-        owner, upstream, "update_automation", {"automation_id": automation["id"], "name": "Stock"}
-    )
+    renamed = _manage(owner, upstream, "update", {"name": "Stock"}, automation_id=automation["id"])
     kept = _read(owner, automation["id"])
     assert (kept["name"], kept["expires_at"]) == ("Stock", stored), (
         f"renaming without an expiry changed it to {_when(kept['expires_at'])}: {renamed}"
     )
 
-    removed = _tool(
-        owner, upstream, "update_automation", {"automation_id": automation["id"], "expires_at": ""}
-    )
+    removed = _manage(owner, upstream, "update", {"expires_at": ""}, automation_id=automation["id"])
     assert _read(owner, automation["id"])["expires_at"] is None, (
         f"an empty expiry did not remove it: {removed}"
     )
 
-    refused = _tool(
+    refused = _manage(
         owner,
         upstream,
-        "update_automation",
-        {"automation_id": automation["id"], "expires_at": "2001-01-01T00:00:00Z"},
+        "update",
+        {"expires_at": "2001-01-01T00:00:00Z"},
+        automation_id=automation["id"],
     )
     assert "error" in refused, f"the model saved an expiry in the past: {refused}"
     assert _read(owner, automation["id"])["expires_at"] is None

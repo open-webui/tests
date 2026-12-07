@@ -42,6 +42,8 @@ only list a schedule's own times, so a run the code moved never shows (open-webu
 The concurrent run tests pass on dev 0540fd80d; in a backend copy, running every automation
 without the limit turned the waiting test red (the second run reached the model at once), and
 dropping the `gt=0` bound on the admin config field turned the admin limits test red (0 saved).
+The model tool tests target `manage_automation` (`method="create"`), which replaced
+`create_automation` in dev d11d602db, and pass on dev a5f6748ce.
 """
 
 from __future__ import annotations
@@ -605,6 +607,15 @@ def test_a_tool_called_from_code_runs_on_every_run(owner, admin):
     assert stored["state"] == "echo: ping"
 
 
+def _tool_result(upstream, answering) -> dict:
+    sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
+    raw = [m["content"] for m in sent_back if m["role"] == "tool"][-1]
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise AssertionError(f"manage_automation returned non-JSON: {raw!r}") from err
+
+
 def test_the_model_creates_a_code_automation_that_calls_a_tool_of_its_chat(owner, admin, upstream):
     with python_tool(admin, ECHO_TOOL) as tool_id:
         code = (
@@ -614,22 +625,24 @@ def test_the_model_creates_a_code_automation_that_calls_a_tool_of_its_chat(owner
         )
         name = f"echo watch {uuid.uuid4().hex[:6]}"
         arguments = {
-            "name": name,
-            "action": {"type": "code", "code": code, "args": {"word": "pong"}},
-            "triggers": [{"rrule": FUTURE_DAILY}],
+            "method": "create",
+            "automation": {
+                "name": name,
+                "action": {"type": "code", "code": code, "args": {"word": "pong"}},
+                "triggers": [{"rrule": FUTURE_DAILY}],
+            },
         }
         prompt = f"watch the echo for me ({uuid.uuid4().hex[:6]})"
         answering = reply.answering(prompt)
         upstream.queue(
-            reply.tool_call("create_automation", arguments, match=answering),
+            reply.tool_call("manage_automation", arguments, match=answering),
             reply.text("Done.", match=answering),
         )
         with owner.client() as client:
             turn, _ = ask(client, prompt, tool_ids=[tool_id])
-            sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
-            result = json.loads([m["content"] for m in sent_back if m["role"] == "tool"][-1])
+            result = _tool_result(upstream, answering)
             assert result.get("status") == "success", (
-                f"the model's create_automation failed: {result}"
+                f"the model's manage_automation failed: {result}"
             )
             stored = _get(client, result["id"])
             run = _run(client, result["id"])
@@ -654,22 +667,24 @@ def test_the_model_creates_a_code_automation_that_calls_a_tool_of_its_chat(owner
 def test_the_model_cannot_save_code_calling_a_tool_its_chat_does_not_have(owner, admin, upstream):
     with python_tool(admin, ECHO_TOOL) as tool_id:
         arguments = {
-            "name": "not in this chat",
-            "action": {
-                "type": "code",
-                "code": f'return await call_tool("{tool_id}.slow_echo", {{"text": "x"}})',
+            "method": "create",
+            "automation": {
+                "name": "not in this chat",
+                "action": {
+                    "type": "code",
+                    "code": f'return await call_tool("{tool_id}.slow_echo", {{"text": "x"}})',
+                },
             },
         }
         prompt = f"watch it ({uuid.uuid4().hex[:6]})"
         answering = reply.answering(prompt)
         upstream.queue(
-            reply.tool_call("create_automation", arguments, match=answering),
+            reply.tool_call("manage_automation", arguments, match=answering),
             reply.text("ok", match=answering),
         )
         with owner.client() as client:
             ask(client, prompt)
-            sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
-            result = json.loads([m["content"] for m in sent_back if m["role"] == "tool"][-1])
+            result = _tool_result(upstream, answering)
             listed = client.get("/api/v1/automations/list").json()["items"]
 
     assert "error" in result and f"{tool_id}.slow_echo" in result["error"], result

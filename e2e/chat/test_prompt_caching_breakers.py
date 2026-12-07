@@ -55,7 +55,8 @@ section that opens on a click: passes on dev 76ad6f97c (3 of 3) and fails in a b
 editor saves the model's settings as they were loaded.
 The two Using Entire Document tests set the Full Text Threshold to 0: since 98f7a6146 a file under
 it goes whole and shows no switch. Since e1855444a an attachment opens in a tab beside the chat and
-the switch is named Full text.
+the switch is named Full text. The citations test calls view_file after c4ccae698 consolidated
+view_knowledge_file into it.
 """
 
 from __future__ import annotations
@@ -289,7 +290,7 @@ def test_citations_on_only_append(model_with, chat_for, make_user, upstream):
         chat,
         upstream,
         "read the handbook",
-        calling("view_knowledge_file", {"file_id": model.handbook_file_id}),
+        calling("view_file", {"file_id": model.handbook_file_id}),
         reply.text("The ferry leaves at 06:40."),
     )
 

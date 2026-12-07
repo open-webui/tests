@@ -93,7 +93,7 @@ pytestmark = [
 ]
 
 
-TODO_TOOLS = {"create_todos", "update_todo"}
+TODO_TOOLS = {"write_todos"}
 LEGACY_CALENDAR_ID = "legacy-cal-alice"
 ALERT_WAIT_SECONDS = 25.0
 

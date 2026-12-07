@@ -8,13 +8,14 @@ message never learned about it. `upload_image` now returns the file's id, url, n
 type, channel turns are routed by `channel_id`, and the channel event emitter registers each
 emitted file and stores it on the message.
 
-Both image paths are driven: the `generate_image` tool a native function-calling model calls,
-and the legacy handler that generates before the model answers. The image engine is a listener
-answering `/images/generations`.
+Both image paths are driven: the `generate_image` tool a native function-calling model calls
+(without `image_urls` to generate, with `image_urls` to edit since `325e066a6` merged `edit_image`
+into `generate_image`), and the legacy handler that generates before the model answers. The image
+engine is a listener answering `/images/generations` and `/images/edits`.
 
 Twin of unit/chat/test_channel_image_files.py.
 
-Discriminates: passes on dev bbfa876af; the three channel paths fail with the channel emitter
+Discriminates: passes on dev a5f6748ce; the three channel paths fail with the channel emitter
 ignoring `files` events (nothing stored) and with `upload_image` returning only the URL (entries
 without id or name); the two-image test fails when the emitter drops the files already stored.
 """
@@ -51,7 +52,7 @@ DRAWINGS = {
     ),
     "edit-tool": (
         "native",
-        reply.tool_call("edit_image", {"prompt": "a cat", "image_urls": [PHOTO]}),
+        reply.tool_call("generate_image", {"prompt": "a cat", "image_urls": [PHOTO]}),
         "/images/edits",
     ),
     "legacy-handler": ("legacy", None, "/images/generations"),

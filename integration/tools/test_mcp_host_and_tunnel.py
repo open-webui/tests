@@ -7,8 +7,8 @@ accept notifications with 202, negotiate protocol version on initialize, answer 
 refuse unknown methods with -32601.
 
 Without `?turn=`, `/api/v1/mcp` lists chat-free built-in tools (excluding agent-loop tools such
-as ask_user, execute_code, run_program, display_file, create_todos, update_todo and timer) and
-only the enabled MCP connectors the caller has access to, prefixed by server id. It executes both
+as ask_user, execute_code, run_program, display_file, write_todos, timer and skill-reading tools)
+and only the enabled MCP connectors the caller has access to, prefixed by server id. It executes
 built-in tools and connector tools as the caller, stays usable when another connector is down and
 rejects unknown or unauthorized tools with -32602. `/api/v1/mcp/{server_id}` lists and calls one
 connector under its native names, respects its name filter, propagates upstream tool errors with
@@ -85,9 +85,11 @@ AGENT_TOOLS = {
     "execute_code",
     "run_program",
     "display_file",
-    "create_todos",
-    "update_todo",
+    "write_todos",
     "timer",
+    "view_skill",
+    "read_skill_file",
+    "grep_skill_files",
 }
 WHOAMI_TOOL_SOURCE = '''
 class Tools:
@@ -536,7 +538,7 @@ def test_standalone_mcp_lists_chat_free_builtins_and_authorized_connectors_only(
             assert tools, "standalone /api/v1/mcp returned an empty tool list"
 
             assert "get_current_timestamp" in tools, f"builtin time tool missing: {sorted(tools)}"
-            assert "write_note" in tools, f"builtin note tool missing: {sorted(tools)}"
+            assert "manage_note" in tools, f"builtin note tool missing: {sorted(tools)}"
             leaked_agent_tools = AGENT_TOOLS & set(tools)
             assert not leaked_agent_tools, (
                 f"agent-only tools were exposed on /api/v1/mcp: {sorted(leaked_agent_tools)}"
@@ -570,12 +572,15 @@ def test_standalone_mcp_lists_chat_free_builtins_and_authorized_connectors_only(
                 client,
                 "/api/v1/mcp",
                 "tools/call",
-                {"name": "write_note", "arguments": {"title": note_title, "content": note_body}},
+                {
+                    "name": "manage_note",
+                    "arguments": {"method": "create", "title": note_title, "content": note_body},
+                },
                 request_id=3,
             )
             assert note_call.status_code == 200, note_call.text
             note_result = note_call.json()["result"]
-            assert note_result["isError"] is False, f"builtin write_note failed: {note_result}"
+            assert note_result["isError"] is False, f"builtin manage_note failed: {note_result}"
             alice_notes = client.get("/api/v1/notes/")
             assert alice_notes.status_code == 200, alice_notes.text
             assert any(note.get("title") == note_title for note in alice_notes.json()), (
@@ -839,7 +844,9 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
                 ).json()
 
                 listed = _rpc(tunneled, url, "tools/list", request_id=2, headers=headers).json()
-                observed["listed_names"] = {tool["name"] for tool in listed["result"]["tools"]}
+                observed["listed_names"] = {
+                    tool["name"] for tool in (listed.get("result") or {}).get("tools", [])
+                }
 
                 echo_resp = _rpc(
                     tunneled,
@@ -849,7 +856,7 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
                     request_id=3,
                     headers=headers,
                 ).json()
-                observed["echo_result"] = echo_resp["result"]
+                observed["echo_result"] = echo_resp.get("result", echo_resp)
 
                 badge_resp = _rpc(
                     tunneled,
@@ -859,20 +866,24 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
                     request_id=4,
                     headers=headers,
                 ).json()
-                observed["badge_result"] = badge_resp["result"]
+                observed["badge_result"] = badge_resp.get("result", badge_resp)
 
                 note_resp = _rpc(
                     tunneled,
                     url,
                     "tools/call",
                     {
-                        "name": "write_note",
-                        "arguments": {"title": note_title, "content": note_body},
+                        "name": "manage_note",
+                        "arguments": {
+                            "method": "create",
+                            "title": note_title,
+                            "content": note_body,
+                        },
                     },
                     request_id=5,
                     headers=headers,
                 ).json()
-                observed["note_result"] = note_resp["result"]
+                observed["note_result"] = note_resp.get("result", note_resp)
 
                 large_text = "harbour-chunk-" + ("x" * (TUNNEL_CHUNK + 4096))
                 large_resp = _rpc(
@@ -884,7 +895,7 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
                     headers=headers,
                 ).json()
                 observed["large_expected"] = large_text
-                observed["large_result"] = large_resp["result"]
+                observed["large_result"] = large_resp.get("result", large_resp)
 
             # While the turn is live, another user must not be able to use alice's turn token.
             with bob.client() as bob_client:
@@ -895,10 +906,9 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
                     request_id=1,
                 ).json()
 
-            run.say(
-                f"Echo={observed['echo_result']['content'][0]['text']} "
-                f"Badge={observed['badge_result']['content'][0]['text']}"
-            )
+            echo_text = (observed["echo_result"].get("content") or [{}])[0].get("text", "")
+            badge_text = (observed["badge_result"].get("content") or [{}])[0].get("text", "")
+            run.say(f"Echo={echo_text} Badge={badge_text}")
 
         agents.turn = call_tools_over_tunnel
         with alice.client() as client:
@@ -995,17 +1005,17 @@ def test_coding_agent_calls_chat_tools_through_machine_reverse_tunnel_and_turn_e
         f"agent-only tools leaked into turn-scoped MCP: {sorted(AGENT_TOOLS & listed_names)}"
     )
 
-    assert observed["echo_result"]["isError"] is False, observed["echo_result"]
+    assert observed["echo_result"].get("isError") is False, observed["echo_result"]
     assert "tunnel-beacon" in observed["echo_result"]["content"][0]["text"]
-    assert observed["large_result"]["isError"] is False, observed["large_result"]
+    assert observed["large_result"].get("isError") is False, observed["large_result"]
     assert observed["large_expected"] in observed["large_result"]["content"][0]["text"], (
         "payload exceeding one 64 KiB tunnel chunk did not round-trip intact"
     )
-    assert observed["badge_result"]["isError"] is False, observed["badge_result"]
+    assert observed["badge_result"].get("isError") is False, observed["badge_result"]
     assert f"badge:pier-7:user:{alice.id}" in observed["badge_result"]["content"][0]["text"], (
         f"workspace tool did not run as the chat user via tunnel: {observed['badge_result']}"
     )
-    assert observed["note_result"]["isError"] is False, observed["note_result"]
+    assert observed["note_result"].get("isError") is False, observed["note_result"]
     assert any(note.get("title") == note_title for note in alice_notes.json()), (
         "note written by coding agent through tunnel was not stored for alice"
     )

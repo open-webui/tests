@@ -80,6 +80,7 @@ swallows the first click on the synced event.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import uuid
 from calendar import monthrange
@@ -683,12 +684,22 @@ def test_an_event_the_model_made_shows_at_its_local_time(page_for, make_user, up
     tokyo_month = dt.datetime.now(TOKYO).date().replace(day=20)
     with owner.client() as client:
         set_timezone(client, "Asia/Tokyo")
-        run_tool(
+        result = run_tool(
             client,
             upstream,
-            "create_calendar_event",
-            {"title": title, "start": f"{tokyo_month.isoformat()} 09:00"},
+            "manage_calendar_event",
+            {
+                "method": "create",
+                "event": {
+                    "title": title,
+                    "start": f"{tokyo_month.isoformat()} 09:00",
+                    "reminder_minutes": -1,
+                },
+            },
         )
+    assert result.startswith("{") and json.loads(result).get("status") == "success", (
+        f"calendar tool did not create the event: {result}"
+    )
 
     page = page_for(owner, path="/calendar", **IN_TOKYO)
 

@@ -2,7 +2,8 @@
 
 The notes tools are offered while notes are switched on and the account may use them: a note
 the model writes is private to the account, `search_notes` and `view_note` see only notes the
-account owns or was granted, and `replace_note_content` needs write access, edits only a note the
+account owns or was granted, and `manage_note` (replacing `write_note` and `replace_note_content`
+in dev 222785d71) needs write access to update, edits only a note the
 model read with `view_note` in the same reply, and applies whole replacements or offset ranges,
 refusing a range whose expected text no longer matches. Since v0.12.4 it also finds and replaces
 exact text: a single match is replaced, several matches change nothing and come back with each
@@ -10,7 +11,7 @@ position and its surroundings unless the model picks an occurrence or asks for e
 a missing text or a find mixed with offsets is refused. Since v0.12.5 (b34885efc) a note can
 hold several pages: `view_note` reads one page by `page_id` or, without it, lists the pages;
 `search_notes` names the page holding the match and links to it with `?page=`; and on a note
-with several pages `replace_note_content` edits only the named page, and refuses with
+with several pages `manage_note` edits only the named page, and refuses with
 `page_conflict` an edit without a page or of a page changed after the model read it. The chat
 tools search and read the account's own earlier chats and never the one being answered. Since
 0.13.1 (#33695, issue #33608) the admin's Chat Read Limit (`VIEW_CHAT_MAX_CHARS`, unset by
@@ -64,7 +65,7 @@ from harness.tool_calls import offered_tools, run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
-NOTE_TOOLS = {"search_notes", "view_note", "write_note", "replace_note_content"}
+NOTE_TOOLS = {"search_notes", "view_note", "manage_note"}
 CHAT_TOOLS = {"search_chats", "view_chat"}
 DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
 NOTE_BODY = "Heron sightings: two by the reed bed, one on the jetty."
@@ -77,13 +78,16 @@ def call(actor, upstream, tool: str, **arguments):
 
 
 def edit(actor, upstream, note_id: str, **arguments):
-    """What `replace_note_content` returned when the model read the note with `view_note` first."""
+    """What `manage_note` returned when the model read the note with `view_note` first."""
     prompt = f"read then edit the note ({uuid.uuid4().hex[:8]})"
     answering = reply.answering(prompt)
     upstream.queue(
         reply.tool_call("view_note", {"note_id": note_id}, match=answering),
         reply.tool_call(
-            "replace_note_content", {"note_id": note_id, **arguments}, "call_2", match=answering
+            "manage_note",
+            {"method": "update", "note_id": note_id, **arguments},
+            "call_2",
+            match=answering,
         ),
         reply.text("done", match=answering),
     )
@@ -126,7 +130,9 @@ def grant(actor, permission: str) -> dict:
 def test_a_written_note_is_stored_privately_for_its_author(make_user, upstream):
     author, stranger = make_user(), make_user()
 
-    result = call(author, upstream, "write_note", title="Birding", content=NOTE_BODY)
+    result = call(
+        author, upstream, "manage_note", method="create", title="Birding", content=NOTE_BODY
+    )
 
     assert result["status"] == "success"
     stored = stored_note(author, result["id"])
@@ -309,7 +315,7 @@ def test_an_edit_of_a_note_the_model_has_not_read_is_refused(make_user, upstream
     owner = make_user()
     note_id = create_note(owner, "Lake log", NOTE_BODY)
 
-    unread = call(owner, upstream, "replace_note_content", note_id=note_id, content="blind")
+    unread = call(owner, upstream, "manage_note", method="update", note_id=note_id, content="blind")
 
     assert unread.get("code") == "read_required", f"an unread note was edited: {unread}"
     assert stored_note(owner, note_id)["data"]["content"]["md"] == NOTE_BODY
@@ -398,8 +404,8 @@ def test_an_edit_of_a_page_changed_after_it_was_read_is_refused(two_page_note, u
     upstream.queue(
         reply.tool_call("view_note", arguments, match=answering),
         reply.tool_call(
-            "replace_note_content",
-            {**arguments, "content": "stale rewrite"},
+            "manage_note",
+            {"method": "update", **arguments, "content": "stale rewrite"},
             "call_2",
             match=answering,
             hold=page_changed,

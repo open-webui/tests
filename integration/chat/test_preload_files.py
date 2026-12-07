@@ -3,7 +3,7 @@
 Since 0.13.1 (bd6fc15be) a model's Preload files capability (File Context until 131783e54) decides
 whether an attachment's text goes into the prompt up front or the model reads it through its builtin
 tools. Left unset it is off in native mode, where the model is offered the reader of that kind
-(`view_file` for an uploaded file, `view_knowledge_file` for a knowledge base, `view_chat` for a
+(`view_file` for an uploaded file or a knowledge base since c4ccae698, `view_chat` for a
 referenced chat, `view_note` for a note) and calling it returns the text. Ticked, the text goes into
 the prompt in native mode as well. Legacy function calling is out of scope. A model with Preload
 files off and the matching builtin tool category off gets nothing on purpose (closed
@@ -50,7 +50,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 # the tool a model in native mode reads each kind of attachment with
 READERS = {
     "file": "view_file",
-    "collection": "view_knowledge_file",
+    "collection": "view_file",
     "chat": "view_chat",
     "note": "view_note",
 }

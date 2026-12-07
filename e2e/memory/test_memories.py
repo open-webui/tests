@@ -17,6 +17,7 @@ feature whatever the account's Memory switch says turns the switch test red. On 
 a backend copy whose `DELETE /api/v1/memories/delete/user` answers true without deleting, and
 whose add_memory tool answers success without storing, turns the clear and saved-in-a-chat tests
 red, and a frontend copy whose memory search ignores its text turns the search test red.
+Retargeted to update_memory after 222785d71 removed add_memory. Passes on dev a5f6748ce.
 
 The test whose subject is the model's memory tool (saving a memory) runs in the main chat and in a
 side chat; the saved memory is then looked up in the settings dialog of the page. The others walk
@@ -196,7 +197,11 @@ def test_a_memory_the_model_saves_during_a_chat_is_listed(chat_for, make_user, u
     chat = chat_for(account)
     request = "please remember that I cycle to work"
     upstream.queue(
-        reply.tool_call("add_memory", {"content": LATER}, match=reply.answering(request)),
+        reply.tool_call(
+            "update_memory",
+            {"operations": [{"action": "add", "content": LATER, "type": "user"}]},
+            match=reply.answering(request),
+        ),
         reply.text("I will remember that.", match=reply.answering(request)),
     )
     send(chat, request)

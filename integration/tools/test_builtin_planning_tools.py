@@ -1,11 +1,10 @@
 """Journey: the model keeps a to-do list, schedules automations and events, reads skills, notifies.
 
-* `create_todos` and `update_todo` keep a checklist on the saved chat; an unknown to-do or status
-  is refused and leaves the list alone.
-* `create_automation` stores a schedule on the current model for an account allowed automations,
-  `toggle_automation` pauses and resumes it and `delete_automation` removes it; an account
-  without a grant touches no other account's automation (an admin may pause it), and an
-  account without the feature is not offered the tools.
+* `write_todos` keeps a checklist on the saved chat, replacing the list on every call; blank items
+  are dropped and an unknown status falls back to pending.
+* `manage_automation` creates a schedule on the current model for an account allowed automations,
+  updates, pauses, resumes and deletes it; an account without a grant touches no other account's
+  automation (an admin may pause it), and an account without the feature is not offered the tools.
   Every example schedule in the tool's description is one the tool accepts (`9f25b1b1a`, PR
   #33732, issue #33730: the examples showed a literal backslash-n the schedule parser refused).
 * A prompt automation asked for in a chat (since dev 00bc5c3dc an action plus a list of
@@ -20,9 +19,9 @@
   by default, and an action holding just what that schema requires is accepted. A missing prompt,
   an unknown automation or another account's automation (update and list too) come back as
   readable errors, and the tools go away with the admin's global switch.
-* `create_calendar_event` writes in the account's local time into its default calendar or a
-  calendar shared with write access, never one shared read-only; `delete_calendar_event` deletes
-  only events the account may write.
+* `manage_calendar_event` writes in the account's local time into its default calendar or a
+  calendar shared with write access, never one shared read-only, and deletes only events the
+  account may write.
 * `view_skill` loads a skill the account may read and refuses one it may not.
 * `get_current_timestamp` adds the account's local time; `notify` delivers to the account's
   default notification target.
@@ -37,24 +36,25 @@ commit): switching an existing automation to continue this chat sends the next r
 chat, as saving keeps the old, empty ongoing chat
 (`test_the_model_changes_only_what_it_names_in_an_update`, open-webui#35380, fixed by 2e648b7e5).
 
-Discriminates: in a backend copy, `update_todo` dropping its not-found answer turned the to-do
-list test red; `toggle_automation` and `delete_automation` skipping the owner check turned the
-foreign automation test red; `create_calendar_event` checking read in place of write turned the
-read-only calendar test red; `_dt_to_ns` reading times as UTC turned the local time test red;
-`view_skill` skipping its grant check turned the private skill test red; and `_find_target`
-ignoring the default target turned the delivery test red. Reverting 9f25b1b1a on dev f659c0d12
-turned the schedule example test red (four of the six examples refused as an invalid RRULE).
-On dev affe67b7d, in a backend copy: `_automation_action` ignoring `new_chat` turned the continue
-this chat test red, and always continuing turned the new chat test red; the runner never
-continuing a chat turned the continue test red on its runs; ignoring a `channel:` chat turned the
-channel test red; dropping the owner check from `update_automation` and a default for `prompt`
-turned the foreign automation and refusal tests red; dropping the `ENABLE_AUTOMATIONS` gate on
-the tools turned the offered test red. The two bug tests pass in a copy that reads a missing
-action type as a prompt, and one that stores the asked-from chat after the update. On dev
-affe67b7d, before 2e648b7e5, the test that moves the continued chat is red where the model asks to
-continue a third chat (the run goes to the chat continued before); on dev eba8cf55a it passes.
-The channel thread test passes on dev 0540fd80d and fails in a backend copy that never reads the
-thread for a run (the teammate's reply is not sent to the model).
+Discriminates: originally proven on earlier dev refs before builtin tool consolidation
+(d11d602db, 222785d71): dropping the not-found check on to-do updates turned the to-do test red;
+skipping the owner check on automation pause, update or delete turned the foreign automation test
+red; checking read instead of write on calendar creation turned the read-only calendar test red;
+`_dt_to_ns` reading times as UTC turned the local time test red; `view_skill` skipping its grant
+check turned the private skill test red; and `_find_target` ignoring the default target turned the
+delivery test red. Reverting 9f25b1b1a on dev f659c0d12 turned the schedule example test red (four
+of the six examples refused as an invalid RRULE). On dev affe67b7d, in a backend copy:
+`_automation_action` ignoring `new_chat` turned the continue this chat test red, and always
+continuing turned the new chat test red; the runner never continuing a chat turned the continue
+test red on its runs; ignoring a `channel:` chat turned the channel test red; dropping a default
+for `prompt` turned the refusal test red; dropping the `ENABLE_AUTOMATIONS` gate on the tools
+turned the offered test red. The two bug tests pass in a copy that reads a missing action type as
+a prompt, and one that stores the asked-from chat after the update. On dev affe67b7d, before
+2e648b7e5, the test that moves the continued chat is red where the model asks to continue a third
+chat (the run goes to the chat continued before); on dev eba8cf55a it passes. The channel thread
+test passes on dev 0540fd80d and fails in a backend copy that never reads the thread for a run
+(the teammate's reply is not sent to the model). Retargeted to `write_todos`, `manage_automation`
+and `manage_calendar_event` for d11d602db and 222785d71; all 20 tests pass on dev a5f6748ce.
 """
 
 from __future__ import annotations
@@ -83,11 +83,8 @@ from harness.workspace_search import create_folder
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 AUTOMATION_TOOLS = {
-    "create_automation",
-    "update_automation",
+    "manage_automation",
     "list_automations",
-    "toggle_automation",
-    "delete_automation",
 }
 AUTOMATIONS_GRANTED = {"features": {"automations": True}}
 # first due in 2099, so the scheduler never runs it into another test's script
@@ -123,20 +120,23 @@ def call_in_turn(actor, upstream, *calls: tuple[str, dict]) -> tuple[str, list]:
 
 def test_a_todo_list_is_kept_on_the_chat(make_user, upstream):
     account = make_user()
-    todos = [
+    initial = [
         {"content": "draft"},
         {"content": "review", "status": "in_progress"},
         {"content": "   "},
         {"id": "ship", "content": "ship", "status": "someday"},
     ]
+    revised = [
+        {"id": "1", "content": "draft", "status": "completed"},
+        {"id": "2", "content": "review", "status": "in_progress"},
+        {"id": "ship", "content": "ship", "status": "pending"},
+    ]
 
-    chat_id, (created, updated, unknown, invalid) = call_in_turn(
+    chat_id, (created, updated) = call_in_turn(
         account,
         upstream,
-        ("create_todos", {"todos": todos}),
-        ("update_todo", {"id": "1"}),
-        ("update_todo", {"id": "nope"}),
-        ("update_todo", {"id": "ship", "status": "done-ish"}),
+        ("write_todos", {"todos": initial}),
+        ("write_todos", {"todos": revised}),
     )
 
     assert [(todo["id"], todo["status"]) for todo in created["todos"]] == [
@@ -151,11 +151,13 @@ def test_a_todo_list_is_kept_on_the_chat(make_user, upstream):
         "completed": 1,
         "cancelled": 0,
     }
-    assert unknown == {"error": 'To-do with id "nope" not found'}
-    assert invalid["error"].startswith("Invalid status: done-ish")
     with account.client() as client:
         stored = client.get(f"/api/v1/chats/{chat_id}").json()["todos"]
-    assert [todo["status"] for todo in stored] == ["completed", "in_progress", "pending"]
+    assert [(todo["id"], todo["status"]) for todo in stored] == [
+        ("1", "completed"),
+        ("2", "in_progress"),
+        ("ship", "pending"),
+    ]
 
 
 # --- automations --------------------------------------------------------------------------------
@@ -172,13 +174,28 @@ def test_an_automation_is_created_paused_resumed_and_deleted(make_user, upstream
     created = call(
         owner,
         upstream,
-        "create_automation",
-        **automations.create_tool_arguments("Digest", "sum up", SCHEDULE),
+        "manage_automation",
+        method="create",
+        automation=automations.create_tool_arguments("Digest", "sum up", SCHEDULE),
     )
-    paused = call(owner, upstream, "toggle_automation", automation_id=created["id"])
-    resumed = call(owner, upstream, "toggle_automation", automation_id=created["id"])
+    paused = call(
+        owner,
+        upstream,
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"is_active": False},
+    )
+    resumed = call(
+        owner,
+        upstream,
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"is_active": True},
+    )
     stored = stored_automation(owner, created["id"]).json()
-    deleted = call(owner, upstream, "delete_automation", automation_id=created["id"])
+    deleted = call(owner, upstream, "manage_automation", method="delete", id=created["id"])
 
     assert (created["action"]["model_id"], created["is_active"]) == ("mock-model", True), created
     assert created["next_runs"], "the schedule produced no upcoming runs"
@@ -198,19 +215,27 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
     created = call(
         owner,
         upstream,
-        "create_automation",
-        **automations.create_tool_arguments("Mine", "p", SCHEDULE),
+        "manage_automation",
+        method="create",
+        automation=automations.create_tool_arguments("Mine", "p", SCHEDULE),
     )
 
-    toggled = call(other, upstream, "toggle_automation", automation_id=created["id"])
-    deleted = call(other, upstream, "delete_automation", automation_id=created["id"])
+    toggled = call(
+        other,
+        upstream,
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"is_active": False},
+    )
+    deleted = call(other, upstream, "manage_automation", method="delete", id=created["id"])
     updated = call(
         other,
         upstream,
-        "update_automation",
-        automation_id=created["id"],
-        name="Theirs",
-        action={"type": "prompt", "prompt": "leak it"},
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"name": "Theirs", "action": {"type": "prompt", "prompt": "leak it"}},
     )
     listed = call(other, upstream, "list_automations")
 
@@ -223,7 +248,14 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
     assert created["id"] in [item["id"] for item in owners_list["automations"]], owners_list
 
     # since automations can be shared (e72b31f01), an admin may pause anyone's
-    paused_by_admin = call(admin, upstream, "toggle_automation", automation_id=created["id"])
+    paused_by_admin = call(
+        admin,
+        upstream,
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"is_active": False},
+    )
     assert paused_by_admin.get("is_active") is False, paused_by_admin
 
 
@@ -233,25 +265,37 @@ def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
     bad_rule = call(
         owner,
         upstream,
-        "create_automation",
-        **automations.create_tool_arguments("x", "p", "whenever"),
+        "manage_automation",
+        method="create",
+        automation=automations.create_tool_arguments("x", "p", "whenever"),
     )
     bad_folder = call(
         owner,
         upstream,
-        "create_automation",
-        **automations.create_tool_arguments("x", "p", SCHEDULE, folder_id="not-my-folder"),
+        "manage_automation",
+        method="create",
+        automation=automations.create_tool_arguments("x", "p", SCHEDULE, folder_id="not-my-folder"),
     )
 
     no_prompt = call(
         owner,
         upstream,
-        "create_automation",
-        name="x",
-        action={"type": "prompt"},
-        triggers=[automations.schedule(SCHEDULE)],
+        "manage_automation",
+        method="create",
+        automation={
+            "name": "x",
+            "action": {"type": "prompt"},
+            "triggers": [automations.schedule(SCHEDULE)],
+        },
     )
-    unknown_id = call(owner, upstream, "toggle_automation", automation_id="no-such-automation")
+    unknown_id = call(
+        owner,
+        upstream,
+        "manage_automation",
+        method="update",
+        id="no-such-automation",
+        automation={"is_active": False},
+    )
 
     assert bad_rule["error"].startswith("Invalid schedule"), bad_rule
     assert bad_folder == {"error": "Folder not found"}
@@ -267,14 +311,20 @@ def test_every_schedule_example_the_model_is_shown_is_accepted(make_user, upstre
     # the examples once showed a literal backslash-n the parser rejects (issue #33730)
     owner = make_user(role="admin")
     with owner.client() as client:
-        description = offered_tool_specs(client, upstream)["create_automation"]["description"]
+        description = offered_tool_specs(client, upstream)["manage_automation"]["description"]
     examples = re.findall(r'"((?:DTSTART|RRULE):[^"]*)"', description)
     assert any(example.startswith("DTSTART") for example in examples), description
 
     # the examples start in the past, which a one-time schedule refuses; a model picks its own date
     schedules = [re.sub(r"DTSTART:\d{4}", "DTSTART:2099", example) for example in examples]
     calls = [
-        ("create_automation", automations.create_tool_arguments(f"Example {index}", "p", schedule))
+        (
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments(f"Example {index}", "p", schedule),
+            },
+        )
         for index, schedule in enumerate(schedules)
     ]
     _, results = call_in_turn(owner, upstream, *calls)
@@ -338,8 +388,13 @@ def test_a_new_chat_automation_from_a_chat_starts_a_new_chat_in_its_folder_each_
         owner,
         upstream,
         (
-            "create_automation",
-            automations.create_tool_arguments("Harbour", prompt, SCHEDULE, folder_id=folder_id),
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments(
+                    "Harbour", prompt, SCHEDULE, folder_id=folder_id
+                ),
+            },
         ),
     )
     stored = stored_automation(owner, created["id"]).json()
@@ -384,7 +439,9 @@ def test_a_continue_this_chat_automation_posts_its_runs_into_the_chat_it_was_mad
     arguments = automations.create_tool_arguments("Tides", prompt, SCHEDULE)
     arguments["action"]["new_chat"] = False
 
-    chat_id, [created] = call_in_turn(owner, upstream, ("create_automation", arguments))
+    chat_id, [created] = call_in_turn(
+        owner, upstream, ("manage_automation", {"method": "create", "automation": arguments})
+    )
     stored = stored_automation(owner, created["id"]).json()
     target = automations.action_of(stored).get("target") or {}
 
@@ -422,23 +479,36 @@ def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
     created = call(
         owner,
         upstream,
-        "create_automation",
-        **automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE, folder_id=folder_id),
+        "manage_automation",
+        method="create",
+        automation=automations.create_tool_arguments(
+            "Ferry", "ferry times", SCHEDULE, folder_id=folder_id
+        ),
     )
     weekly = "DTSTART:20990105T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO"
 
-    renamed = call(owner, upstream, "update_automation", automation_id=created["id"], name="Bus")
+    renamed = call(
+        owner,
+        upstream,
+        "manage_automation",
+        method="update",
+        id=created["id"],
+        automation={"name": "Bus"},
+    )
     after_rename = stored_automation(owner, created["id"]).json()
     chat_id, [continued] = call_in_turn(
         owner,
         upstream,
         (
-            "update_automation",
+            "manage_automation",
             {
-                "automation_id": created["id"],
-                "action": {"type": "prompt", "prompt": "bus times", "new_chat": False},
-                "triggers": [automations.schedule(weekly)],
-                "folder_id": None,
+                "method": "update",
+                "id": created["id"],
+                "automation": {
+                    "action": {"type": "prompt", "prompt": "bus times", "new_chat": False},
+                    "triggers": [automations.schedule(weekly)],
+                    "folder_id": None,
+                },
             },
         ),
     )
@@ -471,14 +541,19 @@ def test_the_chat_an_automation_continues_moves_only_when_the_model_names_new_ch
     prompt = f"check the lock levels {uuid.uuid4().hex[:6]}"
     arguments = automations.create_tool_arguments("Locks", prompt, SCHEDULE)
     arguments["action"]["new_chat"] = False
-    first_chat, [created] = call_in_turn(owner, upstream, ("create_automation", arguments))
+    first_chat, [created] = call_in_turn(
+        owner, upstream, ("manage_automation", {"method": "create", "automation": arguments})
+    )
     assert run_now(owner, upstream, created["id"], prompt, runs=1)["chat_id"] == first_chat
 
     def update_from_a_new_chat(action: dict) -> str:
         chat_id, [updated] = call_in_turn(
             owner,
             upstream,
-            ("update_automation", {"automation_id": created["id"], "action": action}),
+            (
+                "manage_automation",
+                {"method": "update", "id": created["id"], "automation": {"action": action}},
+            ),
         )
         assert updated.get("status") == "success", updated
         return chat_id
@@ -517,8 +592,11 @@ def test_an_automation_asked_for_in_a_channel_posts_its_runs_into_that_channel(
     asked = f"post the berths every morning {uuid.uuid4().hex[:6]}"
     upstream.queue(
         reply.tool_call(
-            "create_automation",
-            automations.create_tool_arguments("Berths", prompt, SCHEDULE),
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments("Berths", prompt, SCHEDULE),
+            },
             match=reply.answering(asked),
         ),
         reply.text("Scheduled.", match=reply.answering(asked)),
@@ -563,7 +641,11 @@ def test_a_channel_thread_automation_reads_the_replies_posted_there_since_its_la
     arguments = automations.create_tool_arguments("Status", prompt, SCHEDULE)
     arguments["action"]["new_chat"] = False
     upstream.queue(
-        reply.tool_call("create_automation", arguments, match=reply.answering(asked)),
+        reply.tool_call(
+            "manage_automation",
+            {"method": "create", "automation": arguments},
+            match=reply.answering(asked),
+        ),
         reply.text("Scheduled.", match=reply.answering(asked)),
     )
     with owner.client() as client:
@@ -630,16 +712,18 @@ def test_a_channel_thread_automation_reads_the_replies_posted_there_since_its_la
 def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user, upstream):
     owner = make_user(role="admin")
     with owner.client() as client:
-        parameters = offered_tool_specs(client, upstream)["create_automation"]["parameters"]
-    actions = parameters["properties"]["action"].get("anyOf") or parameters["properties"][
-        "action"
-    ].get("oneOf", [])
+        parameters = offered_tool_specs(client, upstream)["manage_automation"]["parameters"]
+    automation_fields = parameters["properties"]["automation"]["properties"]
+    actions = automation_fields["action"].get("anyOf") or automation_fields["action"].get(
+        "oneOf", []
+    )
     [prompt_form] = [
         form for form in actions if form["properties"].get("type", {}).get("const") == "prompt"
     ]
-    trigger_form = parameters["properties"]["triggers"]["items"]
+    trigger_form = automation_fields["triggers"]["items"]
 
-    assert {"name", "action"} <= set(parameters["required"]), parameters
+    assert "method" in parameters["required"], parameters
+    assert set(parameters["properties"]["method"]["enum"]) == {"create", "update", "delete"}
     assert prompt_form["properties"]["new_chat"]["type"] == "boolean", prompt_form
     assert prompt_form["properties"]["new_chat"].get("default") is True, (
         f"the model is not told a prompt automation starts a new chat by default: {prompt_form}"
@@ -652,10 +736,13 @@ def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user
     created = call(
         owner,
         upstream,
-        "create_automation",
-        name="Minimal",
-        action=minimal_action,
-        triggers=[minimal_trigger],
+        "manage_automation",
+        method="create",
+        automation={
+            "name": "Minimal",
+            "action": minimal_action,
+            "triggers": [minimal_trigger],
+        },
     )
 
     assert created.get("status") == "success", (
@@ -710,10 +797,9 @@ def test_an_event_is_created_in_the_accounts_local_time(make_user, upstream):
     created = call(
         account,
         upstream,
-        "create_calendar_event",
-        title="Dentist",
-        start="2026-11-03 09:00",
-        location="Main St",
+        "manage_calendar_event",
+        method="create",
+        event={"title": "Dentist", "start": "2026-11-03 09:00", "location": "Main St"},
     )
 
     assert (created["calendar_id"], created["start"]) == (calendar_id, "2026-11-03 09:00")
@@ -743,19 +829,21 @@ def test_a_shared_calendar_takes_events_only_with_write_access(make_user, upstre
     refused = call(
         reader,
         upstream,
-        "create_calendar_event",
-        title="x",
-        start="2026-11-03 09:00",
-        calendar_id=read_only,
+        "manage_calendar_event",
+        method="create",
+        event={"title": "x", "start": "2026-11-03 09:00", "calendar_id": read_only},
     )
     accepted = call(
         writer,
         upstream,
-        "create_calendar_event",
-        title="Offsite",
-        start="2026-11-03 09:00",
-        calendar_id=writable,
-        all_day=True,
+        "manage_calendar_event",
+        method="create",
+        event={
+            "title": "Offsite",
+            "start": "2026-11-03 09:00",
+            "calendar_id": writable,
+            "all_day": True,
+        },
     )
 
     assert refused == {"error": "Access denied to this calendar"}, refused
@@ -769,20 +857,32 @@ def test_a_shared_calendar_takes_events_only_with_write_access(make_user, upstre
 def test_an_event_is_deleted_only_by_someone_who_may_write_it(make_user, upstream):
     owner, stranger = make_user(), make_user()
     created = call(
-        owner, upstream, "create_calendar_event", title="Standup", start="2026-11-03 09:00"
+        owner,
+        upstream,
+        "manage_calendar_event",
+        method="create",
+        event={"title": "Standup", "start": "2026-11-03 09:00"},
     )
 
-    refused = call(stranger, upstream, "delete_calendar_event", event_id=created["id"])
-    deleted = call(owner, upstream, "delete_calendar_event", event_id=created["id"])
+    refused = call(stranger, upstream, "manage_calendar_event", method="delete", id=created["id"])
+    deleted = call(owner, upstream, "manage_calendar_event", method="delete", id=created["id"])
 
-    assert refused == {"error": "Access denied"}, f"a stranger deleted an event: {refused}"
+    assert refused == {"error": "Access denied to this calendar"}, (
+        f"a stranger deleted an event: {refused}"
+    )
     assert deleted == {"status": "success", "message": 'Event "Standup" deleted'}
     with owner.client() as client:
         assert client.get(f"/api/v1/calendars/events/{created['id']}").status_code == 404
 
 
 def test_an_unparseable_start_is_reported(make_user, upstream):
-    result = call(make_user(), upstream, "create_calendar_event", title="x", start="soonish")
+    result = call(
+        make_user(),
+        upstream,
+        "manage_calendar_event",
+        method="create",
+        event={"title": "x", "start": "soonish"},
+    )
 
     assert result["error"].startswith("Invalid start datetime"), result
 

@@ -69,7 +69,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 SUMMARIZE_PROMPT = "Summarize this note."
 ACTION_ITEMS_PROMPT = "Extract action items from this note."
 REWRITE_PROMPT = "Rewrite the selected text."
-SELECTION_MARKER = "Selected note text for replace_note_content operations:"
+SELECTION_MARKER = "Selected note text for manage_note updates:"
 WORKSPACE_MODEL_PROMPT = "You are the note chat model."
 EVERYONE = {"principal_type": "user", "principal_id": "*", "permission": "read"}
 
@@ -180,8 +180,9 @@ def test_rewriting_the_selected_text_changes_only_that_part_of_the_note(
             match=reply.answering(REWRITE_PROMPT),
         ),
         reply.tool_call(
-            "replace_note_content",
+            "manage_note",
             {
+                "method": "update",
                 "note_id": note_id,
                 "operations": [
                     {

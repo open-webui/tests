@@ -4,19 +4,15 @@ open-webui 0.11.0 fix `076a84e3f` (#27523, issue #27121): the builtin chat tools
 `create_automation` and `update_automation` wrote straight to the automations table, skipping
 the `check_automation_limits` that `/api/v1/automations/create` and `/{id}/update` run. A user
 could ask the model for any number of automations, past `automations.max_count`, and
-reschedule below `automations.min_interval`. Both tools now run the routers' check and hand its
-refusal back to the model as an error.
+reschedule below `automations.min_interval`. Fix `6ea7d0632` (#35382, issue #35378) closed the
+no-schedule bypass introduced by `00bc5c3dc`, and `d11d602db` consolidated the tools into
+`manage_automation`, which runs the routers' check and hands its refusal back as an error.
 
 Twin of unit/security/test_assistant_automation_limits.py.
 
-Bug (dev affe67b7d, from 00bc5c3dc, open-webui#35378): since automations take a list of triggers the
-model's create checks the count only with its first schedule, so an automation with no schedule
-is never counted (`test_the_model_cannot_create_past_the_max_count_without_a_schedule`).
-
-Discriminates: passes on dev bbfa876af; with the two `check_automation_limits` calls removed
-from tools/builtin.py the model's create and reschedule go through and the tool results report
-success. The no-schedule test is red on dev affe67b7d and passes in a backend copy that checks
-the count when the model gives no schedule.
+Discriminates: passes on dev a5f6748ce; with the two `check_automation_limits` calls removed
+from `manage_automation` in tools/builtin.py the model's create (with and without a schedule)
+and reschedule go through and the tool results report success.
 """
 
 from __future__ import annotations
@@ -76,12 +72,24 @@ def _automations(client) -> list[dict]:
     return listed.json()["items"]
 
 
-def _model_calls(client, upstream, tool: str, arguments: dict) -> dict:
-    """The model calls `tool`; returns the result the model is handed back."""
+def _manage(
+    client,
+    upstream,
+    method: str,
+    automation: dict | None = None,
+    *,
+    automation_id: str | None = None,
+) -> dict:
+    """The model calls `manage_automation`; returns the result the model is handed back."""
+    arguments: dict = {"method": method}
+    if automation_id is not None:
+        arguments["id"] = automation_id
+    if automation is not None:
+        arguments["automation"] = automation
     prompt = f"please take care of my automations {uuid.uuid4().hex[:8]}"
     matches = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call(tool, arguments, match=matches),
+        reply.tool_call("manage_automation", arguments, match=matches),
         reply.text("All set.", match=matches),
     )
     ask(client, prompt)
@@ -89,13 +97,17 @@ def _model_calls(client, upstream, tool: str, arguments: dict) -> dict:
     assert requests, f"the prompt {prompt!r} never reached the model"
     replayed = requests[-1]["messages"]
     results = [entry["content"] for entry in replayed if entry["role"] == "tool"]
-    assert results, f"the {tool} result never reached the model: {replayed}"
-    return json.loads(results[-1])
+    assert results, f"the manage_automation({method}) result never reached the model: {replayed}"
+    raw = results[-1]
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as err:
+        raise AssertionError(f"manage_automation({method}) returned non-JSON: {raw!r}") from err
 
 
 def _create_from_chat(client, upstream, rrule: str = HOURLY) -> dict:
-    arguments = automations.create_tool_arguments("morning briefing", "summarise my inbox", rrule)
-    return _model_calls(client, upstream, "create_automation", arguments)
+    fields = automations.create_tool_arguments("morning briefing", "summarise my inbox", rrule)
+    return _manage(client, upstream, "create", fields)
 
 
 def test_the_model_cannot_create_past_the_max_count(limits, make_user, upstream):
@@ -118,10 +130,10 @@ def test_the_model_cannot_create_past_the_max_count_without_a_schedule(limits, m
         for _ in range(MAX_COUNT):
             _create_over_http(client)
 
-        result = _model_calls(
+        result = _manage(
             client,
             upstream,
-            "create_automation",
+            "create",
             automations.create_tool_arguments("on demand briefing", "summarise my inbox"),
         )
 
@@ -147,14 +159,12 @@ def test_the_model_cannot_reschedule_below_the_min_interval(limits, make_user, u
     with make_user().client() as client:
         existing = _create_over_http(client)
 
-        result = _model_calls(
+        result = _manage(
             client,
             upstream,
-            "update_automation",
-            {
-                "automation_id": existing["id"],
-                "triggers": [automations.schedule(EVERY_30_MINUTES)],
-            },
+            "update",
+            {"triggers": [automations.schedule(EVERY_30_MINUTES)]},
+            automation_id=existing["id"],
         )
 
         assert "error" in result and str(MIN_INTERVAL) in result["error"], (
@@ -198,9 +208,7 @@ def test_deleting_an_automation_frees_a_slot_for_the_model(limits, make_user, up
     with make_user().client() as client:
         first = _create_over_http(client)
         _create_over_http(client)
-        deleted = _model_calls(
-            client, upstream, "delete_automation", {"automation_id": first["id"]}
-        )
+        deleted = _manage(client, upstream, "delete", automation_id=first["id"])
         assert deleted.get("status") == "success", deleted
 
         result = _create_from_chat(client, upstream)

@@ -123,8 +123,8 @@ def test_asking_the_note_chat_to_enhance_rewrites_the_open_note(page_for, make_u
             match=reply.answering(ENHANCE_PROMPT),
         ),
         reply.tool_call(
-            "replace_note_content",
-            {"note_id": note_id, "content": enhanced},
+            "manage_note",
+            {"method": "update", "note_id": note_id, "content": enhanced},
             call_id="call_edit",
             match=reply.answering(ENHANCE_PROMPT),
         ),

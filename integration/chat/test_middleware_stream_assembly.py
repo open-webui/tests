@@ -270,7 +270,7 @@ def test_the_model_system_prompt_is_resent_after_a_tool_round(
 ):
     # a result with a citation source makes the tool loop rebuild the system message
     upstream.queue(
-        reply.tool_call("view_knowledge_file", {"file_id": owned_file_id}),
+        reply.tool_call("view_file", {"file_id": owned_file_id}),
         reply.text("It is at noon."),
     )
     personal = [{"role": "system", "content": "Answer in English."}]

@@ -4,10 +4,10 @@ The admin adds an OpenAI compatible image connection in Admin Settings > Images 
 local stand-in for OpenAI's image endpoints (`harness.channel_chat.serve_openai_images`). A user
 then turns on Image under Integrations, the model calls `generate_image` (native tool calling, the
 default) and the picture shows in the reply and is still there after a reload. Asked for a change,
-the model calls `edit_image` on the picture it drew. The Image switch is offered only while the
-admin has image generation on and the user holds the image generation permission, a model with image
-generation on by default starts with the chip lit, and an engine that fails leaves no picture and
-shows its error in the tool result.
+the model calls `generate_image` with `image_urls` on the picture it drew. The Image switch is
+offered only while the admin has image generation on and the user holds the image generation
+permission, a model with image generation on by default starts with the chip lit, and an engine
+that fails leaves no picture and shows its error in the tool result.
 
 `test_a_model_with_image_generation_by_default_starts_with_the_chip_on` is red now and then on dev
 7b7dba6ee: since de73bb830 a live update to the reply can write back an older copy of it, so the
@@ -35,7 +35,9 @@ model is offered all four).
 
 Every test but the admin's engine setup runs in the main chat and in a side chat (that one is about
 Admin Settings > Images and stays on a page of its own); the side variants are green on dev
-c15f28649 and on the side chat rework build (open-webui/open-webui#34064).
+c15f28649 and on the side chat rework build (open-webui/open-webui#34064). Retargeted the edit step
+for 325e066a6 (which merged `edit_image` into `generate_image` via `image_urls`), green on dev
+a5f6748ce.
 """
 
 from __future__ import annotations
@@ -268,7 +270,7 @@ def test_the_model_edits_the_picture_it_drew(chat_for, make_user, image_engine, 
     change = "now make it green"
     upstream.queue(
         reply.tool_call(
-            "edit_image",
+            "generate_image",
             {"prompt": "make it green", "image_urls": [drawn["url"]]},
             match=reply.answering(change),
         ),

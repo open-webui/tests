@@ -18,10 +18,12 @@ only adds to the end.
 stayed blank on the page; since de73bb830 the reply in a new chat sometimes stays blank until a
 reload although the server saved it whole (open-webui/open-webui#32091).
 
-Discriminates: passes on dev 30f3f6a8f. In a backend copy with a clock value added to the
-model's system prompt every test fails. Retargeted for 0d8eac0eb, which renames the chat
-task list to to-dos (`create_todos`, `update_todo`); the folder Tasks tools are offered only once
-folder tasks are on, which the page's setup leaves off.
+Discriminates: passes on dev a5f6748ce. In a backend copy with a clock value added to the
+model's system prompt every test fails. Retargeted for 0d8eac0eb and for the builtin tool
+consolidations in d11d602db, 222785d71, 325e066a6 and c4ccae698 (`manage_automation`,
+`manage_calendar_event`, `manage_note`, `update_memory`, `write_todos`, `get_current_timestamp`,
+`generate_image`, `view_channel_message`, `search_knowledge_bases`, `view_file`); the folder
+Tasks tools are offered only once folder tasks are on, which the page's setup leaves off.
 """
 
 from __future__ import annotations
@@ -181,7 +183,6 @@ def test_the_knowledge_tools_on_the_models_knowledge_only_append(
         "show me the pier lines",
         calling_together(
             ("grep_knowledge_files", {"pattern": "pier"}),
-            ("view_knowledge_file", {"file_id": handbook}),
             ("view_file", {"file_id": handbook}),
         ),
         reply.text("Pier 7 (handbook.txt)."),
@@ -196,7 +197,6 @@ def test_the_knowledge_tools_on_the_models_knowledge_only_append(
             "search_knowledge_files",
             "query_knowledge_files",
             "grep_knowledge_files",
-            "view_knowledge_file",
             "view_file",
         },
     )
@@ -213,7 +213,7 @@ def test_the_knowledge_discovery_tools_only_append(admin, preserve, page_for, ma
             page,
             upstream,
             "which knowledge bases are there?",
-            calling("list_knowledge_bases", {}),
+            calling("search_knowledge_bases", {}),
             reply.text("A handbook."),
         )
         ask(
@@ -231,7 +231,7 @@ def test_the_knowledge_discovery_tools_only_append(admin, preserve, page_for, ma
             upstream,
             "read it",
             calling("search_knowledge_files", {"query": "handbook"}),
-            calling("view_knowledge_file", {"file_id": model.handbook_file_id}),
+            calling("view_file", {"file_id": model.handbook_file_id}),
             reply.text("06:40 from pier 7 (handbook.txt)."),
         )
         ask(page, upstream, "thanks", reply.text("Safe travels."))
@@ -240,11 +240,10 @@ def test_the_knowledge_discovery_tools_only_append(admin, preserve, page_for, ma
     assert_called_every(
         requests,
         {
-            "list_knowledge_bases",
             "search_knowledge_bases",
             "query_knowledge_bases",
             "search_knowledge_files",
-            "view_knowledge_file",
+            "view_file",
         },
     )
     assert "06:40" in tool_results(requests[-1]), tool_results(requests[-1])
@@ -315,7 +314,9 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
         page,
         upstream,
         "write down the ferry time",
-        calling("write_note", {"title": "Ferry", "content": "06:40 from pier 7"}),
+        calling(
+            "manage_note", {"method": "create", "title": "Ferry", "content": "06:40 from pier 7"}
+        ),
         reply.text("Noted."),
     )
     note_id = last_result(upstream)["id"]
@@ -326,7 +327,10 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
         calling("search_notes", {"query": "Ferry"}),
         # since dev b34885efc the note tool edits only a note read in the same turn
         calling("view_note", {"note_id": note_id}),
-        calling("replace_note_content", {"note_id": note_id, "content": "06:50 from pier 7"}),
+        calling(
+            "manage_note",
+            {"method": "update", "note_id": note_id, "content": "06:50 from pier 7"},
+        ),
         calling("view_note", {"note_id": note_id}),
         reply.text("Changed to 06:50."),
     )
@@ -343,7 +347,7 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
     requests = chat_requests(upstream)
     assert_called_every(
         requests,
-        {"write_note", "search_notes", "replace_note_content", "view_note", "search_chats"},
+        {"manage_note", "search_notes", "view_note", "search_chats"},
     )
     assert "view_chat" in called_tools(requests[-1])
     assert "06:50 from pier 7" in tool_results(requests[-1]), tool_results(requests[-1])
@@ -357,10 +361,19 @@ def test_every_memory_tool_only_appends(page_for, cached_setup, make_user, upstr
         page,
         upstream,
         "remember that I take the early ferry",
-        calling("add_memory", {"content": "takes the early ferry", "path": "travel"}),
+        calling(
+            "update_memory",
+            {
+                "operations": [
+                    {"action": "add", "content": "takes the early ferry", "path": "travel"}
+                ]
+            },
+        ),
         reply.text("Noted."),
     )
-    memory_id = last_result(upstream)["id"]
+    added = last_result(upstream)
+    assert added[0].get("status") == "created", f"the memory was not stored: {added}"
+    memory_id = added[0]["memory"]["id"]
     ask(
         page,
         upstream,
@@ -378,11 +391,13 @@ def test_every_memory_tool_only_appends(page_for, cached_setup, make_user, upstr
         upstream,
         "it is the late ferry now, and I like tea",
         calling(
-            "replace_memory_content", {"memory_id": memory_id, "content": "takes the late ferry"}
-        ),
-        calling(
             "update_memory",
-            {"operations": [{"action": "add", "content": "likes tea", "path": "food"}]},
+            {
+                "operations": [
+                    {"action": "replace", "id": memory_id, "content": "takes the late ferry"},
+                    {"action": "add", "content": "likes tea", "path": "food"},
+                ]
+            },
         ),
         reply.text("Updated."),
     )
@@ -390,23 +405,22 @@ def test_every_memory_tool_only_appends(page_for, cached_setup, make_user, upstr
         page,
         upstream,
         "forget the ferry",
-        calling("delete_memory", {"memory_id": memory_id}),
+        calling("update_memory", {"operations": [{"action": "remove", "id": memory_id}]}),
         reply.text("Forgotten."),
     )
+    removed = last_result(upstream)
+    assert removed[0].get("status") == "deleted", f"the memory was not removed: {removed}"
     ask(page, upstream, "thanks", reply.text("Safe travels."))
 
     requests = chat_requests(upstream)
     assert_called_every(
         requests,
         {
-            "add_memory",
             "search_memories",
             "list_memories",
             "list_memory_paths",
             "read_memory_path",
-            "replace_memory_content",
             "update_memory",
-            "delete_memory",
         },
     )
     assert "takes the late ferry" in tool_results(requests[-1]), tool_results(requests[-1])
@@ -422,7 +436,7 @@ def test_the_time_todo_and_question_tools_only_append(page_for, cached_setup, ma
         "what is the date now and a week ago?",
         calling_together(
             ("get_current_timestamp", {}),
-            ("calculate_timestamp", {"weeks_ago": 1}),
+            ("get_current_timestamp", {"weeks_ago": 1}),
         ),
         reply.text("Both dates read."),
     )
@@ -431,7 +445,7 @@ def test_the_time_todo_and_question_tools_only_append(page_for, cached_setup, ma
         upstream,
         "plan my trip",
         calling(
-            "create_todos",
+            "write_todos",
             {
                 "todos": [
                     {"id": "ticket", "content": "Buy a ticket"},
@@ -439,7 +453,15 @@ def test_the_time_todo_and_question_tools_only_append(page_for, cached_setup, ma
                 ]
             },
         ),
-        calling("update_todo", {"id": "ticket", "status": "completed"}),
+        calling(
+            "write_todos",
+            {
+                "todos": [
+                    {"id": "ticket", "content": "Buy a ticket", "status": "completed"},
+                    {"id": "pack", "content": "Pack a rain jacket"},
+                ]
+            },
+        ),
         reply.text("The ticket is done."),
     )
     question = "which crossing should I take?"
@@ -456,7 +478,7 @@ def test_the_time_todo_and_question_tools_only_append(page_for, cached_setup, ma
     requests = chat_requests(upstream)
     assert_called_every(
         requests,
-        {"get_current_timestamp", "calculate_timestamp", "create_todos", "update_todo", "ask_user"},
+        {"get_current_timestamp", "write_todos", "ask_user"},
     )
     results = tool_results(requests[-1])
     assert "Morning" in results, results
@@ -506,7 +528,6 @@ def test_the_channel_tools_only_append(page_for, cached_setup, admin, make_user,
         upstream,
         "how late?",
         calling("view_channel_message", {"message_id": message_id}),
-        calling("view_channel_thread", {"parent_message_id": message_id}),
         reply.text("Twenty minutes."),
     )
     ask(page, upstream, "thanks", reply.text("Safe travels."))
@@ -518,7 +539,6 @@ def test_the_channel_tools_only_append(page_for, cached_setup, admin, make_user,
             "search_channels",
             "search_channel_messages",
             "view_channel_message",
-            "view_channel_thread",
         },
     )
     assert "by twenty minutes" in tool_results(requests[-1]), tool_results(requests[-1])
@@ -535,8 +555,11 @@ def test_the_automation_and_calendar_tools_only_append(page_for, cached_setup, m
         upstream,
         "send me the ferry times every morning",
         calling(
-            "create_automation",
-            automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE),
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE),
+            },
         ),
         reply.text("Scheduled."),
     )
@@ -548,18 +571,27 @@ def test_the_automation_and_calendar_tools_only_append(page_for, cached_setup, m
         upstream,
         "make it the bus times and pause it",
         calling("list_automations", {}),
-        calling_together(
-            ("update_automation", {"automation_id": automation_id, "name": "Bus"}),
-            ("toggle_automation", {"automation_id": automation_id}),
+        calling(
+            "manage_automation",
+            {
+                "method": "update",
+                "id": automation_id,
+                "automation": {"name": "Bus", "is_active": False},
+            },
         ),
         reply.text("Renamed and paused."),
     )
+    updated = last_result(upstream)
+    assert updated.get("name") == "Bus" and updated.get("is_active") is False, updated
     ask(
         page,
         upstream,
         "drop it and book the crossing",
-        calling("delete_automation", {"automation_id": automation_id}),
-        calling("create_calendar_event", {"title": "Crossing", "start": "2026-11-03 06:40"}),
+        calling("manage_automation", {"method": "delete", "id": automation_id}),
+        calling(
+            "manage_calendar_event",
+            {"method": "create", "event": {"title": "Crossing", "start": "2026-11-03 06:40"}},
+        ),
         reply.text("Booked."),
     )
     event_id = last_result(upstream)["id"]
@@ -568,8 +600,15 @@ def test_the_automation_and_calendar_tools_only_append(page_for, cached_setup, m
         upstream,
         "move it and then cancel it",
         calling("search_calendar_events", {"query": "Crossing"}),
-        calling("update_calendar_event", {"event_id": event_id, "start": "2026-11-03 18:10"}),
-        calling("delete_calendar_event", {"event_id": event_id}),
+        calling(
+            "manage_calendar_event",
+            {
+                "method": "update",
+                "id": event_id,
+                "event": {"start": "2026-11-03 18:10"},
+            },
+        ),
+        calling("manage_calendar_event", {"method": "delete", "id": event_id}),
         reply.text("Moved and cancelled."),
     )
     ask(page, upstream, "thanks", reply.text("Safe travels."))
@@ -578,15 +617,10 @@ def test_the_automation_and_calendar_tools_only_append(page_for, cached_setup, m
     assert_called_every(
         requests,
         {
-            "create_automation",
+            "manage_automation",
             "list_automations",
-            "update_automation",
-            "toggle_automation",
-            "delete_automation",
-            "create_calendar_event",
+            "manage_calendar_event",
             "search_calendar_events",
-            "update_calendar_event",
-            "delete_calendar_event",
         },
     )
     assert "18:10" in tool_results(requests[-1]), tool_results(requests[-1])
@@ -615,13 +649,15 @@ def test_the_image_tools_only_append(
         page,
         upstream,
         "make it evening",
-        calling("edit_image", {"prompt": "the same at dusk", "image_urls": [drawn.group(0)]}),
+        calling("generate_image", {"prompt": "the same at dusk", "image_urls": [drawn.group(0)]}),
         reply.text("Here it is at dusk."),
     )
     ask(page, upstream, "thanks", reply.text("Enjoy the view."))
 
     requests = chat_requests(upstream)
-    assert_called_every(requests, {"generate_image", "edit_image"})
+    assert_called_every(requests, {"generate_image"})
+    assert len(listener.requests_to("/images/generations")) == 1, "no image was generated"
+    assert len(listener.requests_to("/images/edits")) == 1, "no image was edited"
     assert "image_url" in json.dumps(requests[-1]["messages"]), "no picture reached the model"
     assert_append_only(requests)
 

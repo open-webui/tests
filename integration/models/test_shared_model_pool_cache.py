@@ -13,6 +13,9 @@ Two 0.11.4 fixes to the model registry an instance keeps in Redis with `WEBSOCKE
 * `6330350a40` (#28777): the signature that lets a worker skip rewriting an unchanged pool lived
   in the worker's memory, so a worker whose own last write matched skipped the write that would
   repair a pool another worker had changed. It now lives in Redis next to the pool.
+* `8d5031c48` (#35885, issue #35884): `CachedRedisDict` now reuses its per-worker copy for a 1 s
+  `REFRESH_TTL` before rechecking the signature key in Redis. Local writes invalidate the worker's
+  copy immediately and changes from another worker become visible once the 1 s window expires.
 
 The instance runs on `HashRedis`, which records every command it is sent and lets the test
 change the pool as another worker would. `delete_many`'s signature handling has no caller on
@@ -21,13 +24,13 @@ the pool and is not pinned.
 Twin of unit/models/test_shared_model_pool_cache.py, and of unit/chat/test_socket_runtime.py
 for #28777.
 
-Discriminates: passes on dev bbfa876af; with the pool back on a plain `RedisDict` a chat request
-reads the pool six times (five HGET, one HEXISTS) and every refresh rewrites it; with the cache
-refetching only when empty, or trusting a cleared signature, another worker's change is not
-seen; with any signature suppressing a write the pool is never repaired, and with the signature
-kept in the worker's memory the pool another worker changed (signature cleared) is not repaired;
-and with `expires_at` kept in the registry copy a refresh in which only the countdown moved
-rewrites the pool.
+Discriminates: passes on dev a5f6748ce (and pre-#35885 dev); with the pool back on a plain
+`RedisDict` a chat request reads the pool six times (five HGET, one HEXISTS) and every refresh
+rewrites it; with the cache refetching only when empty, or trusting a cleared signature, another
+worker's change is not seen even after the 1 s TTL; with any signature suppressing a write the
+pool is never repaired, and with the signature kept in the worker's memory the pool another
+worker changed (signature cleared) is not repaired; and with `expires_at` kept in the registry
+copy a refresh in which only the countdown moved rewrites the pool.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import json
+import time
 import uuid
 
 import pytest
@@ -56,6 +60,8 @@ pytestmark = [
 MODEL_POOL = "open-webui:models"
 SIGNATURE = f"{MODEL_POOL}:signature"
 POOL_READS = ("HGET", "HGETALL", "HEXISTS", "HKEYS", "HVALS", "HLEN", "HSCAN")
+# Exceeds CachedRedisDict.REFRESH_TTL (1.0 s, #35885) so a worker rechecks Redis.
+POOL_CACHE_TTL_WAIT = 1.15
 
 
 @pytest.fixture(scope="module")
@@ -128,6 +134,8 @@ def test_a_change_another_worker_made_to_the_pool_is_seen(pooled_instance, pool_
         pool_redis.write_value(
             SIGNATURE, "another-worker:token" if signature == "replaced" else None
         )
+        # wait past CachedRedisDict.REFRESH_TTL (1 s) so this worker rechecks the signature in Redis
+        time.sleep(POOL_CACHE_TTL_WAIT)
         upstream.reset()
 
         ask(client, "hello")

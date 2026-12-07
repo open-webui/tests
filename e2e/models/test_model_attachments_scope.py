@@ -197,13 +197,13 @@ def test_the_knowledge_is_offered_only_with_its_model(chat_for, harbour, upstrea
     open_chat_on(chat, models.master)
     on_master = offered_tool_names(sent_request(chat, upstream, "who keeps the lighthouse?"))
     assert "list_knowledge" in on_master, sorted(on_master)
-    assert "list_knowledge_bases" not in on_master, sorted(on_master)
+    assert "search_knowledge_bases" not in on_master, sorted(on_master)
 
     switch_model(chat, models.master, models.clerk)
     on_clerk = offered_tool_names(sent_request(chat, upstream, "who keeps the light?"))
 
     assert "list_knowledge" not in on_clerk, sorted(on_clerk)
-    assert "list_knowledge_bases" in on_clerk, sorted(on_clerk)
+    assert "search_knowledge_bases" in on_clerk, sorted(on_clerk)
 
 
 def default_suggestion_title(actor) -> str:

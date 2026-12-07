@@ -1,26 +1,22 @@
 """Regression: the chat tools that change or delete a calendar event skipped the access check.
 
-Fix `52533c567` (#31537) makes `update_calendar_event` and `delete_calendar_event` check the event's
-calendar the way the calendar API does: its owner and admins pass, anyone else needs a write grant
-on the calendar. Before, whoever had created the event passed without any grant (a writer whose
-access was withdrawn kept editing and deleting their old events), and the calendar's owner was
-asked for a grant like everyone else (so they could not change an event a writer created).
+Fix `52533c567` (#31537) makes calendar event updates and deletes check the event's calendar the
+way the calendar API does: its owner and admins pass, anyone else needs a write grant on the
+calendar. Before, whoever had created the event passed without any grant (a writer whose access
+was withdrawn kept editing and deleting their old events), and the calendar's owner was asked for
+a grant like everyone else (so they could not change an event a writer created). Commit
+`d11d602db` consolidated `create_calendar_event`, `update_calendar_event` and
+`delete_calendar_event` into `manage_calendar_event`.
 
 Also covers `list_calendars` (visibility and `writable` flags for owned, shared read-only, shared
-writable, CalDAV and subscribed iCal calendars) and `create_calendar_event` with `rrule` expanded
-across a date range.
+writable, CalDAV and subscribed iCal calendars, fixed in `df583bb55` / #35820 for #35812) and
+`manage_calendar_event` (`method="create"`) with `rrule` expanded across a date range.
 
-`test_list_calendars_marks_a_subscribed_calendar_as_not_writable` is currently red on dev
-`c4588285f`: `list_calendars` checks `((c.data or {}).get('source') or {}).get('type', 'caldav')
-== 'caldav'`, which defaults to `'caldav'` when an iCal subscription's `source` has no `type` key
-and wrongly reports `writable: True` even though `create_calendar_event` refuses writes to it.
-
-Discriminates: passes on dev a5bc78300, fails with the fix reverted (a writer whose grant was
+Discriminates: passes on dev a5f6748ce, fails with `52533c567` reverted (a writer whose grant was
 withdrawn still changes and deletes the event they created, and the owner is refused on an event
-a writer created). On dev c4588285f, hardcoding `writable=True` in `list_calendars` fails the
-shared read-only test, dropping `rrule` in `create_calendar_event` fails the recurring expansion
-test, and checking `not (bool(source) and source.get('type') != 'caldav')` in `list_calendars`
-turns the subscribed-calendar `writable` test green.
+a writer created). On dev a5f6748ce, hardcoding `writable=True` in `list_calendars` fails the
+shared read-only test, reverting `df583bb55` fails the subscribed-calendar `writable` test, and
+dropping `rrule` in `manage_calendar_event` fails the recurring expansion test.
 """
 
 from __future__ import annotations
@@ -102,9 +98,16 @@ def test_a_former_writer_cannot_change_the_event_they_created(team, upstream):
     event_id = _event_by(writer, calendar_id)
     _withdraw_grants(owner, calendar_id)
 
-    refused = _call(writer, upstream, "update_calendar_event", event_id=event_id, title="Hijacked")
+    refused = _call(
+        writer,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"title": "Hijacked"},
+    )
 
-    assert refused == {"error": "Access denied"}, refused
+    assert refused == {"error": "Access denied to this calendar"}, refused
     assert _stored_event(owner, event_id).json()["title"] == "Planning"
 
 
@@ -113,9 +116,9 @@ def test_a_former_writer_cannot_delete_the_event_they_created(team, upstream):
     event_id = _event_by(writer, calendar_id)
     _withdraw_grants(owner, calendar_id)
 
-    refused = _call(writer, upstream, "delete_calendar_event", event_id=event_id)
+    refused = _call(writer, upstream, "manage_calendar_event", method="delete", id=event_id)
 
-    assert refused == {"error": "Access denied"}, refused
+    assert refused == {"error": "Access denied to this calendar"}, refused
     assert _stored_event(owner, event_id).status_code == 200
 
 
@@ -123,7 +126,14 @@ def test_the_calendars_owner_changes_an_event_a_writer_created(team, upstream):
     owner, writer, calendar_id = team
     event_id = _event_by(writer, calendar_id)
 
-    updated = _call(owner, upstream, "update_calendar_event", event_id=event_id, title="Reviewed")
+    updated = _call(
+        owner,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"title": "Reviewed"},
+    )
 
     assert "error" not in updated, updated
     assert _stored_event(owner, event_id).json()["title"] == "Reviewed"
@@ -133,7 +143,7 @@ def test_the_calendars_owner_deletes_an_event_a_writer_created(team, upstream):
     owner, writer, calendar_id = team
     event_id = _event_by(writer, calendar_id)
 
-    deleted = _call(owner, upstream, "delete_calendar_event", event_id=event_id)
+    deleted = _call(owner, upstream, "manage_calendar_event", method="delete", id=event_id)
 
     assert deleted["status"] == "success", deleted
     assert _stored_event(owner, event_id).status_code == 404
@@ -143,9 +153,16 @@ def test_a_current_writer_changes_and_deletes_an_event_the_owner_created(team, u
     owner, writer, calendar_id = team
     event_id = _event_by(owner, calendar_id)
 
-    updated = _call(writer, upstream, "update_calendar_event", event_id=event_id, title="Moved")
+    updated = _call(
+        writer,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"title": "Moved"},
+    )
     title_after_update = _stored_event(owner, event_id).json()["title"]
-    deleted = _call(writer, upstream, "delete_calendar_event", event_id=event_id)
+    deleted = _call(writer, upstream, "manage_calendar_event", method="delete", id=event_id)
 
     assert "error" not in updated, updated
     assert title_after_update == "Moved"
@@ -165,10 +182,17 @@ def test_a_reader_cannot_change_or_delete_an_event_in_the_shared_calendar(
         ).raise_for_status()
     event_id = _event_by(owner, calendar_id)
 
-    updated = _call(reader, upstream, "update_calendar_event", event_id=event_id, title="x")
-    deleted = _call(reader, upstream, "delete_calendar_event", event_id=event_id)
+    updated = _call(
+        reader,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"title": "x"},
+    )
+    deleted = _call(reader, upstream, "manage_calendar_event", method="delete", id=event_id)
 
-    assert updated == deleted == {"error": "Access denied"}
+    assert updated == deleted == {"error": "Access denied to this calendar"}
     assert _stored_event(owner, event_id).json()["title"] == "Planning"
 
 
@@ -242,14 +266,17 @@ def test_list_calendars_marks_a_subscribed_calendar_as_not_writable(fetching_ins
         refused = _call(
             member,
             fetching_instance.upstream,
-            "create_calendar_event",
-            title="Blocked On Sub",
-            start="2030-05-12 09:00",
-            calendar_id=sub_id,
-            reminder_minutes=-1,
+            "manage_calendar_event",
+            method="create",
+            event={
+                "title": "Blocked On Sub",
+                "start": "2030-05-12 09:00",
+                "calendar_id": sub_id,
+                "reminder_minutes": -1,
+            },
         )
 
-    assert "error" in refused, f"create_calendar_event allowed writing to a subscription: {refused}"
+    assert "error" in refused, f"manage_calendar_event allowed writing to a subscription: {refused}"
     by_id = {cal["id"]: cal for cal in listed["calendars"]}
     assert caldav_id in by_id and by_id[caldav_id]["writable"] is True, by_id
     assert sub_id in by_id, listed
@@ -266,12 +293,15 @@ def test_create_calendar_event_with_rrule_expands_occurrences_across_a_range(mak
     created = _call(
         owner,
         upstream,
-        "create_calendar_event",
-        title="Weekly Standup",
-        start="2030-05-06 09:00",
-        end="2030-05-06 10:00",
-        rrule="FREQ=WEEKLY;BYDAY=MO,WE",
-        reminder_minutes=-1,
+        "manage_calendar_event",
+        method="create",
+        event={
+            "title": "Weekly Standup",
+            "start": "2030-05-06 09:00",
+            "end": "2030-05-06 10:00",
+            "rrule": "FREQ=WEEKLY;BYDAY=MO,WE",
+            "reminder_minutes": -1,
+        },
     )
     assert created.get("status") == "success", created
     assert created["rrule"] == "FREQ=WEEKLY;BYDAY=MO,WE"

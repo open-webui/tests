@@ -616,13 +616,22 @@ def test_model_destination_and_action_edits_on_the_page_survive_a_reload(
 
 
 def test_an_automation_the_model_made_opens_with_nothing_to_save(page_for, scheduler, upstream):
+    name = unique("Tides")
     prompt = f"check the tide table {uuid.uuid4().hex[:6]}"
-    arguments = automations.create_tool_arguments(
-        unique("Tides"), prompt, "DTSTART:20990101T090000\nRRULE:FREQ=DAILY"
-    )
-    arguments["action"]["new_chat"] = False
+    fields = {
+        "name": name,
+        "action": {"type": "prompt", "prompt": prompt, "new_chat": False},
+        "triggers": [automations.schedule("DTSTART:20990101T090000\nRRULE:FREQ=DAILY")],
+    }
     with scheduler.client() as client:
-        created = json.loads(run_tool(client, upstream, "create_automation", arguments))
+        created = json.loads(
+            run_tool(
+                client,
+                upstream,
+                "manage_automation",
+                {"method": "create", "automation": fields},
+            )
+        )
     assert "id" in created, f"the model's tool did not create the automation: {created}"
     made_in = target_of(scheduler, created["id"]).get("chat_id")
     assert made_in, f"the automation does not continue the chat it was made in: {created}"
@@ -634,7 +643,7 @@ def test_an_automation_the_model_made_opens_with_nothing_to_save(page_for, sched
     save = automation_page(page).get_by_role("button", name="Save", exact=True)
     expect(save, "the page offers Save for an automation nobody changed").to_have_count(0)
 
-    renamed = f"{arguments['name']} at the harbour"
+    renamed = f"{name} at the harbour"
     name_box(page).fill(renamed)
     save_changes(page)
     page.reload()

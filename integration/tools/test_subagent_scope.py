@@ -308,7 +308,7 @@ def test_a_model_with_attached_knowledge_gives_the_subagent_the_same_knowledge_t
     [parent] = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)][:1]
     [sub] = sub_requests(upstream, task)
     assert offered(parent) & KNOWLEDGE_TOOLS
-    assert "list_knowledge_bases" not in offered(parent)
+    assert "search_knowledge_bases" not in offered(parent)
     assert offered(sub) & KNOWLEDGE_TOOLS == offered(parent) & KNOWLEDGE_TOOLS
 
 
@@ -318,7 +318,12 @@ def test_a_subagent_lists_only_the_knowledge_bases_its_account_may_read(
     person = make_user()
     tag = uuid.uuid4().hex[:8]
     prompt, task = unique("hand this over"), unique("list the libraries")
-    delegating(upstream, prompt, task, *sub_calls(task, "list_knowledge_bases", {"count": 100}))
+    delegating(
+        upstream,
+        prompt,
+        task,
+        *sub_calls(task, "search_knowledge_bases", {"query": "", "count": 100}),
+    )
     with admin.client() as client:
         with (
             knowledge_base(client, f"Guide {tag}", [read_grant(person.id)]),
@@ -699,7 +704,7 @@ def test_a_subagent_in_a_folder_chat_gets_the_folders_knowledge_tools_its_parent
 
     [parent] = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)][:1]
     [sub] = sub_requests(upstream, task)
-    assert "list_knowledge_bases" not in offered(parent)
+    assert "search_knowledge_bases" not in offered(parent)
     assert offered(sub) & KNOWLEDGE_TOOLS == offered(parent) & KNOWLEDGE_TOOLS, (
         "the sub-agent was offered the tools that browse every knowledge base, not the folder's"
     )

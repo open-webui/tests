@@ -512,7 +512,7 @@ def test_a_knowledge_tool_result_keeps_its_source(tooled, streaming):
     )
     assert uploaded.status_code == 200, uploaded.text
     arguments = {"file_id": uploaded.json()["id"]}
-    script(*call_and_answer("view_knowledge_file", arguments))
+    script(*call_and_answer("view_file", arguments))
 
     replies, deltas = converse(socket, client, SECOND_MODEL, ["when is the meeting?"])
 
@@ -535,7 +535,7 @@ def test_a_knowledge_tool_result_keeps_its_source(tooled, streaming):
             "citation_ids": [1],
         }
     ]
-    tool_round(listener, "view_knowledge_file", arguments, result_text)
+    tool_round(listener, "view_file", arguments, result_text)
     [request, _] = [
         upstream.conversation(r.json()) for r in listener.requests_to("/v1/chat/completions")
     ]

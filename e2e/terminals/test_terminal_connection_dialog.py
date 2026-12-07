@@ -5,7 +5,7 @@ Machine dialog, rebuilt in dev 6f2fc7bc7 (named Add and Edit Terminal Connection
 machines rename). A connection needs a name and an address;
 its ID is made up when none is typed and cannot be changed later. Verify Connection asks the
 instance what answers at the address: a plain Open Terminal, a Terminals service (the dialog
-then says that machines are created from the machine selector) or nothing (the dialog says
+then says that machines are created from the machine selector) or nothing (an error toast says
 so). Save runs the same check first when the kind is not known yet and stores nothing when it
 fails. The address is stored without a trailing slash, the key as typed (it is trimmed where it
 is sent), the auth choice as picked, except that a Terminals service is always stored with
@@ -21,8 +21,9 @@ answering the template list. e2e/admin/test_terminal_connection_settings.py hold
 Advanced settings that shape the model's tools, the untouched save and the red test for Auth
 None (the API Key field must be filled in whatever Auth says, so every test here types a key).
 
-Discriminates: passes on the dev c15f28649 build and, after the machines rename, on the dev
-99e7b89be build. Each test fails in a frontend build with a
+Discriminates: passes on the dev c15f28649 build, after the machines rename on the dev
+99e7b89be build and after moving verification errors to toasts in 090bf7180 on the dev
+a5f6748ce build. Each test fails in a frontend build with a
 change of its own, four builds with several changes each. The new connection test: Name not
 required; no ID made up; a new connection started on Default uploads; the list behind the
 Machine menu not refreshed after a save (also the delete test). The verify test: the kind
@@ -80,6 +81,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 KEY = "harbour-key"
 SPEC = {"openapi": "3.0.0", "info": {"title": "Open Terminal", "version": "1"}, "paths": {}}
 NO_ANSWER = "Failed to connect to the machine"
+VERIFIED = "Server connection verified"
 TERMINALS_HINT = "Create and configure machines from the machine selector."
 AUTH_HINTS = {
     "Bearer": None,
@@ -227,12 +229,11 @@ def test_verify_connection_tells_a_terminal_from_terminals_and_from_an_address_n
     page, section = open_terminals()
     dialog = add_terminal(section)
 
-    fill_terminal(dialog, _tagged("Build box"), _unreachable_address(), key=KEY)
+    fill_terminal(dialog, _tagged("Build box"), terminal.base_url, key=KEY)
     verify_terminal(dialog)
-    expect(terminal_problem(dialog)).to_have_text(NO_ANSWER)
-
-    dialog.get_by_label("URL", exact=True).fill(terminal.base_url)
-    verify_terminal(dialog)
+    expect(
+        page.locator('[data-sonner-toast][data-type="success"]').filter(has_text=VERIFIED)
+    ).to_be_visible()
     expect(terminal_problem(dialog)).to_have_count(0)
     expect(dialog.get_by_text(TERMINALS_HINT)).to_have_count(0)
     asked = [(request.method, request.path) for request in terminal.received]
@@ -247,6 +248,11 @@ def test_verify_connection_tells_a_terminal_from_terminals_and_from_an_address_n
 
     # another address is another server: what the last one was no longer counts
     dialog.get_by_label("URL", exact=True).fill(terminal.base_url)
+    expect(dialog.get_by_text(TERMINALS_HINT)).to_have_count(0)
+
+    dialog.get_by_label("URL", exact=True).fill(_unreachable_address())
+    verify_terminal(dialog)
+    expect(terminal_problem(dialog)).to_have_text(NO_ANSWER)
     expect(dialog.get_by_text(TERMINALS_HINT)).to_have_count(0)
 
 

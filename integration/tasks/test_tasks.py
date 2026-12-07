@@ -1013,7 +1013,7 @@ def test_deleting_a_folder_deletes_its_tasks(make_user, tasks_on, delete_content
         assert stored_chat.json()["task_id"] is None, "the kept chat still points at a deleted task"
 
 
-TASK_TOOLS = {"search_tasks", "get_task", "create_task", "update_task"}
+TASK_TOOLS = {"search_tasks", "manage_task"}
 
 
 def _tool(actor: Actor, upstream, name: str, **arguments) -> dict | list:
@@ -1042,12 +1042,15 @@ def test_the_model_finds_creates_and_changes_tasks_as_the_user_may(crew, upstrea
     created = _tool(
         writer,
         upstream,
-        "create_task",
-        title=title,
+        "manage_task",
+        method="create",
         folder=folder_name,
-        priority="high",
-        assignee="me",
-        tags="bug, ui",
+        task={
+            "title": title,
+            "priority": "high",
+            "assignee": "me",
+            "tags": "bug, ui",
+        },
     )
     assert (created["number"], created["folder"], created["status"]) == (1, folder_name, "To do")
     assert (created["assignee"], sorted(created["tags"])) == (writer.name, ["bug", "ui"])
@@ -1055,7 +1058,14 @@ def test_the_model_finds_creates_and_changes_tasks_as_the_user_may(crew, upstrea
     assert (stored["title"], stored["user"]["id"], stored["priority"]) == (title, writer.id, "high")
     assert stored["assignee"]["id"] == writer.id
 
-    refused = _tool(reader, upstream, "create_task", title=f"Not mine {tag}", folder=folder_name)
+    refused = _tool(
+        reader,
+        upstream,
+        "manage_task",
+        method="create",
+        folder=folder_name,
+        task={"title": f"Not mine {tag}"},
+    )
     assert "error" in refused, f"the model created a task for a reading member: {refused}"
     assert _ok(_count(owner, folder_id))["count"] == 1
 
@@ -1064,17 +1074,17 @@ def test_the_model_finds_creates_and_changes_tasks_as_the_user_may(crew, upstrea
     assert _tool(stranger, upstream, "search_tasks", query=tag) == [], (
         "the model finds another person's tasks for a stranger"
     )
-    hidden = _tool(stranger, upstream, "get_task", number="1", folder=folder_name)
+    hidden = _tool(stranger, upstream, "manage_task", method="view", number="1", folder=folder_name)
     assert "error" in hidden and tag not in json.dumps(hidden.get("title", ""))
 
     updated = _tool(
         writer,
         upstream,
-        "update_task",
+        "manage_task",
+        method="update",
         number="#1",
         folder=folder_name,
-        status="In progress",
-        tags="bug",
+        task={"status": "In progress", "tags": "bug"},
     )
     assert updated["status"] == "In progress", f"the model's status change came back as {updated}"
     stored = _read(owner, stored["id"])
@@ -1082,12 +1092,20 @@ def test_the_model_finds_creates_and_changes_tasks_as_the_user_may(crew, upstrea
         "bug"
     ]
     denied = _tool(
-        reader, upstream, "update_task", number="1", folder=folder_name, title="taken over"
+        reader,
+        upstream,
+        "manage_task",
+        method="update",
+        number="1",
+        folder=folder_name,
+        task={"title": "taken over"},
     )
     assert "error" in denied and _read(owner, stored["id"])["title"] == title
 
     chat = _ok(_chat(owner, folder_id, stored["id"], f"Working on it {tag}"))
-    this_task = _tool(owner, upstream, "get_task", options={"chat_id": chat["id"]})
+    this_task = _tool(
+        owner, upstream, "manage_task", method="view", options={"chat_id": chat["id"]}
+    )
     assert this_task.get("title") == title, (
         f"in a chat started from a task the model does not get that task: {this_task}"
     )

@@ -171,14 +171,14 @@ def thought_button(chat: Chat) -> Locator:
 
 
 def date_step(chat: Chat) -> Locator:
-    """The reply's `calculate_timestamp` call, under its fixed label since dev 6e5f3fda3."""
-    return tool_step(last_reply(chat), "Calculated date", "calculate_timestamp")
+    """The reply's `get_current_timestamp` call, under its fixed label since dev 6e5f3fda3."""
+    return tool_step(last_reply(chat), "Checked the time", "get_current_timestamp")
 
 
 def expect_date_group_and_thoughts(chat: Chat) -> None:
     """Open the group of the date call and its thoughts, then the thoughts."""
     group = steps_summary(last_reply(chat))
-    expect(group).to_have_text("Calculated date")
+    expect(group).to_have_text("Checked the time")
     group.click()
     expect(date_step(chat)).to_be_visible()
     thought_button(chat).click()
@@ -317,7 +317,7 @@ def test_tool_call_arguments_arriving_in_pieces_reach_the_tool_and_the_answer_fo
     arguments = ['{"days_', 'ago": 3, ', '"weeks_ago"', ": 1}"]
     header = {"index": 0, "id": "call_1", "type": "function"}
     opening = {
-        "tool_calls": [{**header, "function": {"name": "calculate_timestamp", "arguments": ""}}]
+        "tool_calls": [{**header, "function": {"name": "get_current_timestamp", "arguments": ""}}]
     }
     parts = [{"tool_calls": [{"index": 0, "function": {"arguments": part}}]} for part in arguments]
     rounds = []
@@ -339,7 +339,7 @@ def test_tool_call_arguments_arriving_in_pieces_reach_the_tool_and_the_answer_fo
     assert len(sent) == 2
     called = [m for m in reply.conversation(sent[1]) if m.get("tool_calls")]
     function = called[0]["tool_calls"][0]["function"]
-    assert function["name"] == "calculate_timestamp"
+    assert function["name"] == "get_current_timestamp"
     assert json.loads(function["arguments"]) == {"days_ago": 3, "weeks_ago": 1}
     assert any(
         m["role"] == "tool" and "calculated_timestamp" in m["content"] for m in sent[1]["messages"]
@@ -738,7 +738,7 @@ def test_merged_deltas_with_thoughts_and_a_tool_call_show_the_same_reply_live_an
     thoughts = [{"reasoning_content": part} for part in ("weighing ", "the two ", "options")]
     header = {"index": 0, "id": "call_1", "type": "function"}
     opening = {
-        "tool_calls": [{**header, "function": {"name": "calculate_timestamp", "arguments": ""}}]
+        "tool_calls": [{**header, "function": {"name": "get_current_timestamp", "arguments": ""}}]
     }
     arguments = ['{"days_', 'ago": 3, ', '"weeks_ago"', ": 1}"]
     parts = [{"tool_calls": [{"index": 0, "function": {"arguments": part}}]} for part in arguments]

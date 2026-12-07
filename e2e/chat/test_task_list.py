@@ -1,7 +1,7 @@
 """Journey: the to-do list a model keeps while it works shows above the message box.
 
-A model with the builtin tools plans its work with `create_todos` and ticks a to-do off with
-`update_todo` (renamed from `create_tasks` and `update_task` in 0d8eac0eb). While the reply is still
+A model with the builtin tools plans its work and ticks a to-do off by rewriting the list with
+`write_todos` (replaced `create_todos` and `update_todo` in 222785d71). While the reply is still
 being written the chat shows the list above its message box, with how many to-dos are done and
 each to-do's text. The count follows each tick as it happens, the list comes back after a reload
 while the model still works, and it goes once the reply ends.
@@ -13,8 +13,8 @@ open-webui/open-webui#34064), so the test is red there on dev c15f28649.
 
 Discriminates: the side chat variants fail on dev c15f28649 (#34015) and pass on the build of
 #34064; the main chat variant fails in a frontend build that never shows the to-do list, with
-the live event of `update_todo` dropped (the count stays at 0) and with `todos` left out of the
-chat the page loads (the list is gone after the reload), all on dev 22fbeabe5.
+the live event of the second `write_todos` call dropped (the count stays at 0) and with `todos`
+left out of the chat the page loads (the list is gone after the reload), all on dev 22fbeabe5.
 """
 
 from __future__ import annotations
@@ -36,6 +36,10 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 TODOS = [
     {"id": "ticket", "content": "Buy a ferry ticket"},
     {"id": "pack", "content": "Pack a rain jacket"},
+]
+UPDATED_TODOS = [
+    {**TODOS[0], "status": "completed"},
+    TODOS[1],
 ]
 
 
@@ -69,10 +73,10 @@ def test_the_task_list_shows_above_the_message_box_while_the_model_works(
     listed = threading.Event()
     reloaded = threading.Event()
     upstream.queue(
-        reply.tool_call("create_todos", {"todos": TODOS}, match=reply.answering(question)),
+        reply.tool_call("write_todos", {"todos": TODOS}, match=reply.answering(question)),
         reply.tool_call(
-            "update_todo",
-            {"id": "ticket", "status": "completed"},
+            "write_todos",
+            {"todos": UPDATED_TODOS},
             call_id="call_2",
             hold=listed,
             match=reply.answering(question),

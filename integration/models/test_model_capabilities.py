@@ -38,7 +38,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 # the categories a chat is offered without any further setting, and every tool of each
 CATEGORIES = {
-    "time": {"get_current_timestamp", "calculate_timestamp"},
+    "time": {"get_current_timestamp"},
     "user_input": {"ask_user"},
     "memory": {
         "search_memories",
@@ -46,37 +46,28 @@ CATEGORIES = {
         "read_memory_path",
         "list_memories",
         "update_memory",
-        "add_memory",
-        "replace_memory_content",
-        "delete_memory",
     },
     "chats": {"search_chats", "view_chat"},
     "users": {"search_users"},
-    "notes": {"search_notes", "view_note", "write_note", "replace_note_content"},
+    "notes": {"search_notes", "view_note", "manage_note"},
     "knowledge": {
-        "list_knowledge_bases",
         "search_knowledge_bases",
         "query_knowledge_bases",
         "grep_knowledge_files",
         "search_knowledge_files",
         "query_knowledge_files",
-        "view_knowledge_file",
+        "view_file",
         "display_file",
     },
-    "todos": {"create_todos", "update_todo"},
+    "todos": {"write_todos"},
     "automations": {
-        "create_automation",
-        "update_automation",
+        "manage_automation",
         "list_automations",
-        "toggle_automation",
-        "delete_automation",
     },
     "calendar": {
         "list_calendars",
         "search_calendar_events",
-        "create_calendar_event",
-        "update_calendar_event",
-        "delete_calendar_event",
+        "manage_calendar_event",
     },
 }
 MEMORY_ON = {"features": {"memory": True}}

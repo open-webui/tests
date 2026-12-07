@@ -290,47 +290,46 @@ def chat_model(admin):
             client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-def draw_in_chat(actor: Actor, upstream, tool: str, model: str, picked: str | None) -> str:
-    """Have the chat model call `tool` with the Image entry on and `picked` chosen there (None:
-    Default); returns the image prompt the tool was given."""
+def draw_in_chat(actor: Actor, upstream, endpoint: str, model: str, picked: str | None) -> str:
+    """Have the chat model generate or edit an image with the Image entry on and `picked` chosen
+    there (None for Default), returning the image prompt the tool was given."""
     image_prompt = prompt_for("a quay at night")
-    arguments = {"prompt": image_prompt}
-    if tool == "edit_image":
+    arguments: dict[str, object] = {"prompt": image_prompt}
+    if endpoint == "edits":
         arguments["image_urls"] = [PICTURE]
-    question = f"please {tool} {image_prompt}"
+    action = "edit" if endpoint == "edits" else "generate"
+    question = f"please {action} {image_prompt}"
     asked = reply.answering(question)
-    upstream.queue(reply.tool_call(tool, arguments, match=asked), reply.text("Done.", match=asked))
+    upstream.queue(
+        reply.tool_call("generate_image", arguments, match=asked), reply.text("Done.", match=asked)
+    )
     feature = {"model": picked} if picked else True
     with actor.client() as client:
         _, message = ask(client, question, model=model, features={"image_generation": feature})
     images = [file for file in message.get("files") or [] if file.get("type") == "image"]
-    assert len(images) == 1, f"{tool} left no picture on the reply: {message}"
+    assert len(images) == 1, f"generate_image ({action}) left no picture on the reply: {message}"
     return image_prompt
 
 
-@pytest.mark.parametrize(
-    ("tool", "endpoint"),
-    [("generate_image", "generations"), ("edit_image", "edits")],
-    ids=["generating", "editing"],
-)
+@pytest.mark.parametrize("endpoint", ["generations", "edits"], ids=["generating", "editing"])
 def test_in_a_chat_the_pick_beats_the_models_default_which_beats_the_admins(
-    studios, chat_model, upstream, tool, endpoint
+    studios, chat_model, upstream, endpoint
 ):
     studios.configure(ref("studio-a", "a-sketch"), ref("studio-a", "a-sketch"))
     illustrator = chat_model(ref("studio-b", "b-paint"))
     user = studios.member
 
-    with_default = draw_in_chat(user, upstream, tool, illustrator, picked=None)
+    with_default = draw_in_chat(user, upstream, endpoint, illustrator, picked=None)
     assert studios.drawn_on(endpoint, with_default) == {"studio-b": ["b-paint"]}, (
         "with Default picked, the chat did not use its model's own default image model"
     )
 
-    with_pick = draw_in_chat(user, upstream, tool, illustrator, ref("studio-a", "a-paint"))
+    with_pick = draw_in_chat(user, upstream, endpoint, illustrator, ref("studio-a", "a-paint"))
     assert studios.drawn_on(endpoint, with_pick) == {"studio-a": ["a-paint"]}, (
         "the image model picked for the chat did not win over the model's default"
     )
 
-    plain_chat = draw_in_chat(user, upstream, tool, MOCK_MODEL_ID, picked=None)
+    plain_chat = draw_in_chat(user, upstream, endpoint, MOCK_MODEL_ID, picked=None)
     assert studios.drawn_on(endpoint, plain_chat) == {"studio-a": ["a-sketch"]}, (
         "a chat model without a default image model did not use the admin's default"
     )
@@ -343,9 +342,9 @@ def test_a_chat_never_draws_on_an_image_model_its_user_was_not_granted(
     vault_by_default = chat_model(ref("vault", "vault-model"))
 
     picked = draw_in_chat(
-        studios.outsider, upstream, "generate_image", MOCK_MODEL_ID, ref("team", "team-only")
+        studios.outsider, upstream, "generations", MOCK_MODEL_ID, ref("team", "team-only")
     )
-    defaulted = draw_in_chat(studios.outsider, upstream, "generate_image", vault_by_default, None)
+    defaulted = draw_in_chat(studios.outsider, upstream, "generations", vault_by_default, None)
 
     assert studios.drawn_on("generations", picked) == {"studio-a": ["a-sketch"]}, (
         "a pick of another group's image model was not replaced by the admin's default"

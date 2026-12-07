@@ -4,9 +4,9 @@
 `startswith(('local:', 'channel:'))` and never learned the `temporary:` prefix the web client
 now gives temporary chats. `get_builtin_tools` therefore offered `create_tasks` and
 `update_task` to a temporary chat, whose task state has no chats row to live on. Dev 0d8eac0eb
-renamed them to the to-do tools `create_todos` and `update_todo`.
-`utils/chat_id.is_saved_chat_id` is now the single answer, and only a saved chat gets them; a
-model answering in a channel does not either.
+renamed them to the to-do tools `create_todos` and `update_todo`, and dev 222785d71 merged them
+into `write_todos`. `utils/chat_id.is_saved_chat_id` is now the single answer, and only a saved
+chat gets it; a model answering in a channel does not either.
 
 0.11.0 `aadab2f`: `create_task` minted its own task id, while the reply streamed its progress
 under the id `chat_completion` had stamped into the turn. A chat opened while its reply was
@@ -15,8 +15,8 @@ showed an empty reply until the end. `create_task` now registers the caller's id
 
 Twin of unit/chat/test_socket_and_redis_runtime.py.
 
-Discriminates: passes on dev 22fbeabe5; with the to-do gate keyed on the `local:` and `channel:`
-prefixes again, the `temporary:` chat is offered both tools; with `create_task`
+Discriminates: passes on dev a5f6748ce; with the to-do gate keyed on the `local:` and `channel:`
+prefixes again, the `temporary:` chat is offered `write_todos`; with `create_task`
 ignoring the id it is handed, or `chat_completion` not handing it over, the reloaded chat shows no
 progress while the reply streams.
 """
@@ -37,7 +37,7 @@ from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
-TODO_TOOLS = {"create_todos", "update_todo"}
+TODO_TOOLS = {"write_todos"}
 
 
 def _offered_tools(request: dict) -> set[str]:

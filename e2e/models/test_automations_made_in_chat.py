@@ -1,16 +1,17 @@
 """Journey: an automation the model makes in a chat is kept on the Automations pages as asked.
 
 A person asks in a chat for a daily check that keeps answering in this chat. The scripted model
-calls its `create_automation` tool the way the tool describes (since dev 00bc5c3dc a prompt action
-with `new_chat` false and a schedule with a start date). The Automations list shows it with its
-daily time and Ongoing chat as its destination; its page opens with the prompt, the schedule and
-the destination and without a Save button, since nothing was changed; and Run now posts the run
-into the chat it was asked in, which opens from the run in Activity.
+calls its `manage_automation` tool with `method="create"` the way the tool describes (since dev
+d11d602db replacing `create_automation`, and since dev 00bc5c3dc a prompt action with `new_chat`
+false and a schedule with a start date). The Automations list shows it with its daily time and
+Ongoing chat as its destination; its page opens with the prompt, the schedule and the destination
+and without a Save button, since nothing was changed; and Run now posts the run into the chat it
+was asked in, which opens from the run in Activity.
 
 The stored values and where runs go are pinned over HTTP in
 integration/tools/test_builtin_planning_tools.py; this test pins what the pages show for them.
 
-Discriminates: on dev affe67b7d a backend copy whose `create_automation` drops `new_chat` (every
+Discriminates: on dev a5f6748ce a backend copy whose `manage_automation` drops `new_chat` (every
 run starts a new chat) turns it red at the list's destination, and a backend copy whose runner
 never continues a chat turns it red at the run's chat.
 """
@@ -50,10 +51,11 @@ def test_an_automation_made_in_a_chat_is_listed_opens_unchanged_and_runs_into_th
     asked = f"check the ferry every morning and tell me here ({tag})"
     prompt = f"Check today's ferry times ({tag})"
     name = f"Ferry check {tag}"
-    arguments = automations.create_tool_arguments(name, prompt, DAILY_AT_NINE)
-    arguments["action"]["new_chat"] = False
+    fields = automations.create_tool_arguments(name, prompt, DAILY_AT_NINE)
+    fields["action"]["new_chat"] = False
+    arguments = {"method": "create", "automation": fields}
     upstream.queue(
-        reply.tool_call("create_automation", arguments, match=reply.answering(asked)),
+        reply.tool_call("manage_automation", arguments, match=reply.answering(asked)),
         reply.text("Scheduled for every morning.", match=reply.answering(asked)),
     )
     page = page_for(scheduler)

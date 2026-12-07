@@ -66,7 +66,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 ADMIN_CONFIG = "/api/v1/auths/admin/config"
 DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
-MEMORY_TOOLS = {"search_memories", "add_memory"}
+MEMORY_TOOLS = {"search_memories", "update_memory"}
 TOOL_SOURCE = '''
 class Tools:
     async def lookup_ticket(self, ticket: str, __files__=None) -> str:
@@ -384,7 +384,11 @@ def test_features_turn_on_the_built_in_tools_they_name(instance, credential, ups
         )
 
     assert answered.status_code == 200, answered.text
-    assert (MEMORY_TOOLS <= offered_tools(upstream)) is memory_on
+    offered = offered_tools(upstream)
+    if memory_on:
+        assert MEMORY_TOOLS <= offered, f"memory tools missing from {sorted(offered)}"
+    else:
+        assert not (MEMORY_TOOLS & offered), f"memory tools offered while off: {sorted(offered)}"
 
 
 # --- the server-side loop: a saved chat the answer is written into ---------------------------

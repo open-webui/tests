@@ -1,17 +1,17 @@
 """Journey: the model searches and reads the channels an account belongs to.
 
-With channels switched on, a chat is offered four channel tools: `search_channels` matches a
-channel's name or description, `search_channel_messages` finds messages and thread replies,
-`view_channel_message` reads one message and `view_channel_thread` a whole thread in the order
-it was written. Each sees only the channels the account is a member of; another channel's
-message is refused by id. A deleted message takes its thread replies out of the search and
-out of reach by id. With channels off, none of the four is offered.
+With channels switched on, a chat is offered three channel tools: `search_channels` matches a
+channel's name or description, `search_channel_messages` finds messages and thread replies and
+`view_channel_message` reads a message along with its thread replies in the order they were
+written. Each sees only the channels the account is a member of; another channel's message is
+refused by id. A deleted message takes its thread replies out of the search and out of reach by
+id. With channels off, none of the three is offered.
 
 The scripted model calls each tool and the test reads the result it was sent back.
 
 Discriminates: in a backend copy, `view_channel_message` skipping its membership check turned
-the stranger test red; `view_channel_thread` listing replies newest first turned the thread order
-test red; `search_channels` ignoring descriptions turned the description test red; and the
+the stranger test red; `view_channel_message` listing replies newest first turned the thread
+order test red; `search_channels` ignoring descriptions turned the description test red; and the
 channel tools offered without the channels switch turned the switched-off test red. The deleted
 thread test passes on dev f36490bf2 and fails with 54fc21d68 reverted (the reply is still found).
 """
@@ -32,7 +32,6 @@ CHANNEL_TOOLS = {
     "search_channels",
     "search_channel_messages",
     "view_channel_message",
-    "view_channel_thread",
 }
 
 
@@ -81,6 +80,7 @@ def birdwatch(channels_on, make_user):
     second_reply = post(member, channel_id, "and a grebe", parent_id)
     return {
         "member": member,
+        "other_member": other_member,
         "stranger": stranger,
         "tag": tag,
         "channel_id": channel_id,
@@ -149,18 +149,33 @@ def test_a_message_is_read_by_a_member_and_refused_to_a_stranger(birdwatch, upst
 
 
 def test_a_thread_is_read_in_the_order_it_was_written(birdwatch, upstream):
-    member, stranger = birdwatch["member"], birdwatch["stranger"]
-
-    thread = call(member, upstream, "view_channel_thread", parent_message_id=birdwatch["parent_id"])
-    refused = call(
-        stranger, upstream, "view_channel_thread", parent_message_id=birdwatch["parent_id"]
+    member, other_member, stranger = (
+        birdwatch["member"],
+        birdwatch["other_member"],
+        birdwatch["stranger"],
     )
 
-    ids = [message["id"] for message in thread["messages"]]
-    assert ids == [birdwatch["parent_id"], *birdwatch["reply_ids"]], thread
-    assert thread["message_count"] == 3
-    assert [message["is_parent"] for message in thread["messages"]] == [True, False, False]
-    assert refused == {"error": "Access denied"}
+    viewed = call(member, upstream, "view_channel_message", message_id=birdwatch["parent_id"])
+    reply = call(member, upstream, "view_channel_message", message_id=birdwatch["reply_ids"][0])
+    refused = call(stranger, upstream, "view_channel_message", message_id=birdwatch["parent_id"])
+
+    assert viewed["id"] == birdwatch["parent_id"]
+    assert viewed["is_thread_reply"] is False
+    assert viewed["reply_count"] == 2
+    reply_ids = [item["id"] for item in viewed["replies"]]
+    assert reply_ids == birdwatch["reply_ids"], f"thread replies out of order: {viewed}"
+    assert [item["content"] for item in viewed["replies"]] == [
+        f"two more herons {birdwatch['tag']}",
+        "and a grebe",
+    ]
+    assert [item["user_id"] for item in viewed["replies"]] == [other_member.id, member.id]
+    assert (reply["is_thread_reply"], reply["parent_id"], reply["reply_count"]) == (
+        True,
+        birdwatch["parent_id"],
+        0,
+    )
+    assert "replies" not in reply, f"a reply with no sub-thread included replies: {reply}"
+    assert refused == {"error": "Access denied"}, f"a stranger read a thread: {refused}"
 
 
 def test_the_channel_tools_follow_the_channels_switch(make_user, upstream, admin, preserve):

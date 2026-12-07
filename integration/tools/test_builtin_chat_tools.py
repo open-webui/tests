@@ -3,11 +3,13 @@
 * `f8ac75d188` (`search_automations`): the folder filter ran whenever `folder_id` was not None,
   and `list_automations` passes `folder_id=""` when the model names no folder, so the query
   became `folder_id IS NULL` and every automation in a folder vanished from the listing.
-* `90bb94abf9` (`update_automation`): a blank `folder_id` or `model_id` the model filled in was
-  written through, moving the automation out of its folder and clearing its model. Since
-  00bc5c3dc the tool takes no model at all, so a named folder is applied and the model stays.
-* `1deeaf71d` (PR #27777, `update_calendar_event`): the update form was built with every field,
-  so each one the model did not mention was written as None over the stored value.
+* `90bb94abf9` (`update_automation`, now `manage_automation` since `d11d602db`): a blank
+  `folder_id` or `model_id` the model filled in was written through, moving the automation out
+  of its folder and clearing its model. Since `00bc5c3dc` the tool takes no model at all, so a
+  named folder is applied and the model stays.
+* `1deeaf71d` (PR #27777, `update_calendar_event`, now `manage_calendar_event` since
+  `d11d602db`): the update form was built with every field, so each one the model did not mention
+  was written as None over the stored value.
 * `9550731cc1` (issue #27717, `search_calendar_events`): the open-ended upper bound was about
   3.3e19 ns, beyond a signed 64-bit integer, so a search with a start and no end failed; SQLite
   refuses to bind it just as PostgreSQL's bigint does.
@@ -130,16 +132,17 @@ def test_a_blank_folder_keeps_the_automation_in_its_folder(
     call(
         automation_owner,
         upstream,
-        "update_automation",
-        automation_id=automations["in_folder"],
-        name="Nightly digest",
-        folder_id="",
+        "manage_automation",
+        method="update",
+        id=automations["in_folder"],
+        automation={"name": "Nightly digest", "folder_id": ""},
     )
 
     stored = _stored_automation(automation_owner, automations["in_folder"])
     assert stored["name"] == "Nightly digest"
     assert stored["folder_id"] == folders[0], (
-        "a blank folder_id from the model moved the automation out of its folder"
+        "a blank folder_id from the model moved the automation out of its folder "
+        "(open-webui/open-webui#35908)"
     )
 
 
@@ -147,9 +150,10 @@ def test_a_blank_model_keeps_the_automations_model(automation_owner, automations
     call(
         automation_owner,
         upstream,
-        "update_automation",
-        automation_id=automations["in_folder"],
-        model_id="   ",
+        "manage_automation",
+        method="update",
+        id=automations["in_folder"],
+        automation={"model_id": "   "},
     )
 
     stored = _stored_automation(automation_owner, automations["in_folder"])
@@ -185,9 +189,10 @@ def test_a_named_folder_is_applied_and_the_model_stays(
     call(
         automation_owner,
         upstream,
-        "update_automation",
-        automation_id=automations["loose"],
-        folder_id=archive,
+        "manage_automation",
+        method="update",
+        id=automations["loose"],
+        automation={"folder_id": archive},
     )
 
     stored = _stored_automation(automation_owner, automations["loose"])
@@ -201,9 +206,10 @@ def test_a_rename_keeps_the_prompt_and_schedule(automation_owner, automations, u
     call(
         automation_owner,
         upstream,
-        "update_automation",
-        automation_id=automations["loose"],
-        name="Renamed",
+        "manage_automation",
+        method="update",
+        id=automations["loose"],
+        automation={"name": "Renamed"},
     )
 
     stored = _stored_automation(automation_owner, automations["loose"])
@@ -256,7 +262,12 @@ def _unchanged(stored: dict, *except_fields: str) -> dict:
 
 def test_renaming_an_event_keeps_every_other_field(calendar_owner, event_id, upstream):
     call(
-        calendar_owner, upstream, "update_calendar_event", event_id=event_id, title="Standup moved"
+        calendar_owner,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"title": "Standup moved"},
     )
 
     stored = _stored_event(calendar_owner, event_id)
@@ -278,7 +289,14 @@ def test_an_open_ended_search_finds_the_event(calendar_owner, event_id, upstream
 
 
 def test_cancelling_an_event_keeps_every_other_field(calendar_owner, event_id, upstream):
-    call(calendar_owner, upstream, "update_calendar_event", event_id=event_id, is_cancelled=True)
+    call(
+        calendar_owner,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"is_cancelled": True},
+    )
 
     stored = _stored_event(calendar_owner, event_id)
     assert stored["is_cancelled"] is True
@@ -289,13 +307,16 @@ def test_every_mentioned_field_is_written(calendar_owner, event_id, upstream):
     call(
         calendar_owner,
         upstream,
-        "update_calendar_event",
-        event_id=event_id,
-        title="Retro",
-        description="quarterly",
-        location="Room 4",
-        all_day=True,
-        reminder_minutes=30,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={
+            "title": "Retro",
+            "description": "quarterly",
+            "location": "Room 4",
+            "all_day": True,
+            "reminder_minutes": 30,
+        },
     )
 
     stored = _stored_event(calendar_owner, event_id)
@@ -308,9 +329,10 @@ def test_moving_an_event_changes_only_its_start(calendar_owner, event_id, upstre
     call(
         calendar_owner,
         upstream,
-        "update_calendar_event",
-        event_id=event_id,
-        start="2026-11-04 09:00",
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"start": "2026-11-04 09:00"},
     )
 
     stored = _stored_event(calendar_owner, event_id)
@@ -343,7 +365,14 @@ def test_an_unparseable_start_is_reported(calendar_owner, upstream):
 
 
 def test_updating_an_unknown_event_reports_it(calendar_owner, upstream):
-    result = call(calendar_owner, upstream, "update_calendar_event", event_id="nope", title="x")
+    result = call(
+        calendar_owner,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id="nope",
+        event={"title": "x"},
+    )
 
     assert result == {"error": "Event not found"}
 

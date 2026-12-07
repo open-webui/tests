@@ -18,8 +18,9 @@ Discriminates: on dev c4588285f seven tests pass and
 `test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder` fails because
 `get_chat_search_condition` filters `Folder.user_id == user.id`, letting a collaborator's chat in a
 shared Folder only folder leak into global `search_chats` and `view_chat` (removing that owner
-filter in a backend copy turns all eight green). In a backend copy, passing `folder_id=None` in
-`tools/builtin.py:add_memory` turned the lifecycle test red; skipping `check_folder_read_access` in
+filter in a backend copy turns all eight green). In a backend copy, setting
+`operation["folder_id"] = None` in `routers/memories.py:update_memories` turned the lifecycle test
+red; skipping `check_folder_read_access` in
 `routers/memories.py:add_memory` turned the shared-folder privacy test red; dropping the folder
 condition in `Memories.get_chat_memories` turned the default-folder, outside-folders and Folder only
 memory tests red; ignoring `folder_only` in `Memories.get_chat_memories` turned only the Folder only
@@ -189,15 +190,7 @@ def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_
     assert updated.json()["folder_id"] == folder_id
 
     # Model writes inside a folder chat must scope new memories to that folder.
-    _call_tool_in_chat(
-        account,
-        upstream,
-        "add_memory",
-        {"content": "alpha runs pytest with uv", "type": "user", "path": "project/tests"},
-        folder_id=folder_id,
-        features={"memory": True},
-    )
-    _call_tool_in_chat(
+    folder_write = _call_tool_in_chat(
         account,
         upstream,
         "update_memory",
@@ -205,32 +198,52 @@ def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_
             "operations": [
                 {
                     "action": "add",
+                    "content": "alpha runs pytest with uv",
+                    "type": "user",
+                    "path": "project/tests",
+                },
+                {
+                    "action": "add",
                     "content": "alpha deploys on fridays",
                     "type": "context",
                     "path": "project/deploy",
-                }
+                },
             ]
         },
         folder_id=folder_id,
         features={"memory": True},
     )
-    _call_tool_in_chat(
+    assert [op["status"] for op in folder_write] == ["created", "created"], (
+        f"update_memory inside a folder chat failed: {folder_write}"
+    )
+    global_write = _call_tool_in_chat(
         account,
         upstream,
-        "add_memory",
-        {"content": "global note from outside folder", "type": "user"},
+        "update_memory",
+        {
+            "operations": [
+                {
+                    "action": "add",
+                    "content": "global note from outside folder",
+                    "type": "user",
+                }
+            ]
+        },
         features={"memory": True},
+    )
+    assert [op["status"] for op in global_write] == ["created"], (
+        f"update_memory outside a folder failed: {global_write}"
     )
 
     by_content = {mem["content"]: mem for mem in _list_memories(account)}
     assert by_content["alpha runs pytest with uv"]["folder_id"] == folder_id, (
-        "add_memory inside a folder chat did not scope the memory to the folder"
+        "update_memory (user) inside a folder chat did not scope the memory to the folder"
     )
     assert by_content["alpha deploys on fridays"]["folder_id"] == folder_id, (
-        "update_memory inside a folder chat did not scope the memory to the folder"
+        "update_memory (context) inside a folder chat did not scope the memory to the folder"
     )
     assert by_content["global note from outside folder"]["folder_id"] is None, (
-        "add_memory outside a folder unexpectedly attached a folder_id"
+        "update_memory outside a folder unexpectedly attached a folder_id"
     )
 
     with account.client() as client:

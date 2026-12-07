@@ -45,6 +45,7 @@ Retargeted for 0ba0a4d7e (#34433), which renames the editor's Capabilities secti
 Retargeted for 67863f310, which moves the default features into Features under the caption "Start
 enabled in new chats", with the names of their capabilities.
 Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
+Retargeted for 325e066a6, which folds calculate_timestamp into get_current_timestamp.
 """
 
 from __future__ import annotations
@@ -254,7 +255,7 @@ def test_web_search_as_a_default_feature_is_on_in_a_new_chat(
     assert (sent.value.post_data_json.get("features") or {}).get("web_search") is True
 
 
-TIME_TOOLS = {"get_current_timestamp", "calculate_timestamp"}
+TIME_TOOLS = {"get_current_timestamp"}
 
 
 def offered_tool_names(page: Page, upstream, question: str) -> set[str]:

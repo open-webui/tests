@@ -2,7 +2,7 @@
 
 The admin adds an image connection for an engine in the Images tab against a local stand-in and
 makes it public (a new connection is the admins' alone), then a user turns on Image in the chat and
-the model calls `generate_image` or `edit_image`. Automatic1111: the checkpoint added as the
+the model calls `generate_image` to draw or edit. Automatic1111: the checkpoint added as the
 connection's model is switched to for the drawing, and the size, steps, auth string and extra
 parameters reach `txt2img`. ComfyUI: an uploaded workflow and its node mapping put the prompt,
 checkpoint, size, steps and a seed into the queued graph, and the picture is still in the chat after
@@ -180,7 +180,7 @@ def edit_attached(page: Page, upstream, file_id: str, change: str) -> str:
     answer = f"Edited: {change}."
     upstream.queue(
         reply.tool_call(
-            "edit_image",
+            "generate_image",
             {"prompt": change, "image_urls": [file_id]},
             match=reply.answering(change),
         ),

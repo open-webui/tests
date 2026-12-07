@@ -98,7 +98,7 @@ def _where_pwd_ran(actor, upstream, chat_id: str | None = None, **options) -> tu
     prompt = f"where am I? {uuid.uuid4().hex[:8]}"
     answering = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call("run_command", {"command": "pwd"}, match=answering),
+        reply.tool_call("run_command", {"command": "pwd", "wait": 10}, match=answering),
         reply.text("looked", match=answering),
     )
     with connected(actor) as session, actor.client() as client:

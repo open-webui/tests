@@ -9,13 +9,14 @@ carries a `distances` list aligned with its documents.
 
 In 0.14.0 (`376e77cee`, `e0eb2297d`, PR #35167 / #35165), multi-paragraph sources in preloaded
 RAG and built-in knowledge/file tool results (`query_knowledge_files`, `query_chat_files`,
-`view_knowledge_file`, `view_file`) number each paragraph as `[N#P]` in the text handed to the
-model, include the paragraph-citation instructions in the default RAG template, preserve `[N#P]`
-markers in the stored assistant reply and save aligned `paragraphs` spans (`id`, `start`, `end`)
-on each stored source alongside the original unmarked document text. Single-paragraph sources
-omit `#P` markers and `paragraphs`, multi-chunk hits from the same file number each chunk,
-multi-turn chats continue paragraph numbering for a previously cited source and unauthorized
-knowledge bases leak neither chunks nor paragraph citations.
+`view_file`, which absorbed `view_knowledge_file` in `c4ccae698`) number each paragraph as
+`[N#P]` in the text handed to the model, include the paragraph-citation instructions in the
+default RAG template, preserve `[N#P]` markers in the stored assistant reply and save aligned
+`paragraphs` spans (`id`, `start`, `end`) on each stored source alongside the original unmarked
+document text. Single-paragraph sources omit `#P` markers and `paragraphs`, multi-chunk hits
+from the same file number each chunk, multi-turn chats continue paragraph numbering for a
+previously cited source and unauthorized knowledge bases leak neither chunks nor paragraph
+citations.
 
 The scripted model calls each tool and the test reads the sources stored on the reply, which is
 what the citation list renders after a reload. Since dev 98f7a6146 a small chat file goes to the
@@ -23,17 +24,13 @@ model whole, unsearched, so the chat file test turns the full-text threshold off
 
 Twin of e2e/tools/test_knowledge_tool_citation_scores.py.
 
-Discriminates: passes on dev bc2416c5d (relevance scores, with the fix reverted both tools have
-no `distances`). On dev c4588285f, 11 of 15 pass and 4 fail (`query_knowledge_files`,
-`query_chat_files`, preloaded RAG `collection` and the mixed single/multi-paragraph test) due
-to a real dev bug where `LinearMarkdownHeaderTextSplitter.aggregate_lines_to_chunks` (enabled by
-default via `ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER=True`) joins paragraphs with `'  \n'` instead
-of `'\n\n'`, collapsing blank lines in vector chunks so `split_paragraphs` finds only 1 span per
-chunk and emits no `[N#P]` markers or `paragraphs` metadata. In a scratch backend copy joining
-with `'\n\n'`, all 15 pass; mutating `get_source_paragraphs` to disable paragraph numbering
-turns all 10 paragraph-citation tests red (5 pass); dropping `last_paragraphs` carryover in
-`get_citation_ids` turns the multi-turn test red (14 pass); dropping the KB ACL check in
-`query_knowledge_files` turns the unauthorized-KB test red (14 pass).
+Discriminates: passes on dev a5f6748ce (all 15 pass after #35838 / `f0dc4732f` fixed the
+Markdown Header Text Splitter blank-line collapse from #35835 and `c4ccae698` merged
+`view_knowledge_file` into `view_file`). With the relevance-score fix (`1c813902e`) reverted,
+both search tools carry no `distances`; mutating `get_source_paragraphs` to disable paragraph
+numbering turns all 10 paragraph-citation tests red (5 pass); dropping `last_paragraphs`
+carryover in `get_citation_ids` turns the multi-turn test red (14 pass); dropping the KB ACL
+check in `query_knowledge_files` turns the unauthorized-KB test red (14 pass).
 """
 
 from __future__ import annotations
@@ -311,43 +308,50 @@ def test_an_empty_search_cites_nothing(admin, make_user, upstream):
 
 
 @pytest.mark.parametrize(
-    "tool",
-    ["query_knowledge_files", "query_chat_files", "view_knowledge_file", "view_file"],
+    ("tool", "scope"),
+    [
+        pytest.param("query_knowledge_files", "knowledge", id="query_knowledge_files"),
+        pytest.param("query_chat_files", "chat", id="query_chat_files"),
+        pytest.param("view_file", "knowledge", id="view_file-knowledge"),
+        pytest.param("view_file", "chat", id="view_file-chat"),
+    ],
 )
 def test_multi_paragraph_tool_citations_mark_and_store_paragraphs(
-    tool, admin, make_user, preserve, file_reader, upstream
+    tool, scope, admin, make_user, preserve, file_reader, upstream
 ):
-    """open-webui/open-webui#35835 (red on dev c4588285f for vector-searched tools)."""
     reader = make_user()
     tag = uuid.uuid4().hex[:8]
     filename = f"heron-guide-{tag}.txt"
+    kb_name = f"Heron guide {tag}"
     answer_text = "Adult herons stand motionless until a trout swims within reach [1#2]."
     with (
         admin.client() as client,
-        knowledge_base(client, f"Heron guide {tag}", read_grant(reader)) as knowledge_id,
+        knowledge_base(client, kb_name, read_grant(reader)) as knowledge_id,
     ):
-        file_id = add_text_file(client, knowledge_id, filename, MULTI_PARAGRAPH_DOC)
         chat_options: dict = {}
-        if tool == "query_knowledge_files":
-            arguments = {"query": "heron trout", "knowledge_ids": [knowledge_id], "count": 5}
-        elif tool == "view_knowledge_file":
-            arguments = {"file_id": file_id}
-        elif tool == "query_chat_files":
-            preserve(RETRIEVAL_CONFIG)
-            # keep chat files on the searched path rather than full-text preload
-            saved = client.post(RETRIEVAL_CONFIG[1], json={"RAG_FULL_TEXT_THRESHOLD": 0})
-            assert saved.status_code == 200, saved.text
-            arguments = {"query": "heron trout"}
-            chat_options = {
-                "model": file_reader,
-                "files": [{"type": "file", "id": file_id, "name": filename}],
-            }
-        else:
+        if tool == "view_file" and scope == "chat":
+            file_id = upload_user_file(reader, filename, MULTI_PARAGRAPH_DOC)
             arguments = {"file_id": file_id}
             chat_options = {
                 "model": file_reader,
                 "chat_files": [{"type": "file", "id": file_id, "name": filename}],
             }
+        else:
+            file_id = add_text_file(client, knowledge_id, filename, MULTI_PARAGRAPH_DOC)
+            if tool == "query_knowledge_files":
+                arguments = {"query": "heron trout", "knowledge_ids": [knowledge_id], "count": 5}
+            elif tool == "view_file":
+                arguments = {"file_id": file_id}
+            else:
+                preserve(RETRIEVAL_CONFIG)
+                # keep chat files on the searched path rather than full-text preload
+                saved = client.post(RETRIEVAL_CONFIG[1], json={"RAG_FULL_TEXT_THRESHOLD": 0})
+                assert saved.status_code == 200, saved.text
+                arguments = {"query": "heron trout"}
+                chat_options = {
+                    "model": file_reader,
+                    "files": [{"type": "file", "id": file_id, "name": filename}],
+                }
 
         _, message, raw_tool_result = run_cited_tool(
             reader, upstream, tool, arguments, answer=answer_text, **chat_options
@@ -377,6 +381,10 @@ def test_multi_paragraph_tool_citations_mark_and_store_paragraphs(
     assert source["source"]["name"] == filename
     assert_paragraphs_match_document(source, MULTI_PARAGRAPHS, citation_id=1)
     assert source["document"][0] == MULTI_PARAGRAPH_DOC
+    if tool == "view_file" and scope == "knowledge":
+        assert source["metadata"][0].get("knowledge_name") == kb_name
+    elif tool == "view_file" and scope == "chat":
+        assert "knowledge_name" not in source["metadata"][0]
     if tool in ("query_knowledge_files", "query_chat_files"):
         assert_every_document_is_scored(sources)
 
@@ -595,14 +603,14 @@ def test_paragraph_numbering_continues_across_turns_for_the_same_source(admin, m
         first_turn, first_reply, first_tool_raw = run_cited_tool(
             reader,
             upstream,
-            "view_knowledge_file",
+            "view_file",
             {"file_id": file_id},
             answer=first_answer,
         )
         _, second_reply, second_tool_raw = run_cited_tool(
             reader,
             upstream,
-            "view_knowledge_file",
+            "view_file",
             {"file_id": file_id},
             answer=second_answer,
             chat_id=first_turn.chat_id,
@@ -679,7 +687,7 @@ def test_unauthorized_knowledge_base_leaks_no_paragraph_citations(
         _, allowed_view_reply, allowed_view_raw = run_cited_tool(
             reader,
             upstream,
-            "view_knowledge_file",
+            "view_file",
             {"file_id": allowed_file_id},
             answer="Allowed file paragraph two [1#2].",
         )
@@ -692,7 +700,7 @@ def test_unauthorized_knowledge_base_leaks_no_paragraph_citations(
         _, view_reply, view_raw = run_cited_tool(
             reader,
             upstream,
-            "view_knowledge_file",
+            "view_file",
             {"file_id": secret_file_id},
         )
         assert "error" in json.loads(without_citation_context(view_raw))

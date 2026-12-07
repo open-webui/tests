@@ -1,34 +1,35 @@
 """Journey: an image a model generates or edits is also copied into the selected terminal.
 
-open-webui 0.12.5 `b420726ff`: with a terminal selected in the chat, the `generate_image` and
-`edit_image` tools upload each new picture to that terminal's working folder, named after its
-file id so two pictures never overwrite each other. The tool result the model reads and the
-image stored on the reply carry the picture's `machine_path`, so the model can work on it with
-the terminal's tools. A failed copy leaves the picture in the chat and carries a
-`machine_error` instead; without a terminal nothing is sent to one.
+open-webui 0.12.5 `b420726ff`: with a terminal selected in the chat, generating or editing an
+image through `generate_image` uploads each new picture to that terminal's working folder, named
+after its file id so two pictures never overwrite each other. The tool result the model reads and
+the image stored on the reply carry the picture's `machine_path`, so the model can work on it with
+the terminal's tools. A failed copy leaves the picture in the chat and carries a `machine_error`
+instead; without a terminal nothing is sent to one.
 
 A fake terminal answers the working folder and takes the uploads, and the image engine is a
 listener answering as OpenAI's image endpoints. The legacy handler that generates before the
 model answers runs only in Legacy function calling mode and is out of scope here.
 
-New for 0.13.1 (2a0e0100b, titled `refac`, issue open-webui/open-webui#33824): `edit_image` also
-takes an absolute file path on the selected terminal as a source picture. Open WebUI reads the
-file through the terminal and sends the image engine the picture as it is on disk, for PNG,
-JPEG, WebP and GIF up to 25 megapixels. Any other file, a larger picture, a file the terminal
-cannot read and a path in a chat without a terminal are refused with the reason, before the
-engine is called.
+New for 0.13.1 (2a0e0100b, titled `refac`, issue open-webui/open-webui#33824): editing an image
+(folded from `edit_image` into `generate_image` via `image_urls` in `325e066a6`) also takes an
+absolute file path on the selected terminal as a source picture. Open WebUI reads the file
+through the terminal and sends the image engine the picture as it is on disk, for PNG, JPEG,
+WebP and GIF up to 25 megapixels. Any other file, a larger picture, a file the terminal cannot
+read and a path in a chat without a terminal are refused with the reason, before the engine is
+called.
 
-Discriminates: passes on dev 05e115366; each mutation below, made in a backend copy, turns
-exactly the named tests red. The `upload_files_to_terminal` calls removed from both image tools
-fail the copy and failure tests; the uploaded name built from the image's own name in place of
-its file id, and the `directory` query left out of the upload path, each fail the copy test;
-`upload_files_to_terminal` running without a selected terminal fails the no-terminal test. The
-terminal path tests pass on dev e8c0ad85e and all fail with 2a0e0100b's `edit_image` change
-undone (the path is looked up as a stored file: 404); BMP added to the accepted formats fails
-the BMP test, the pixel limit raised to 26 million the over-25-megapixels test. A terminal file
-is read up to 50 MB: one byte more is refused with "File exceeds the 52428800-byte limit." On
-dev c15f28649 in a backend copy, with the limit raised by a byte the one-byte-over case fails,
-and lowered by a byte both cases.
+Discriminates: passes on dev a5f6748ce (retargeted for 325e066a6, which merged `edit_image` into
+`generate_image`); each mutation below, made in a backend copy, turned exactly the named tests
+red. Removing the terminal upload from image generation and editing fails the copy and failure
+tests; the uploaded name built from the image's own name in place of its file id, and the
+`directory` query left out of the upload path, each fail the copy test; uploading without a
+selected terminal fails the no-terminal test. The terminal path tests all fail with 2a0e0100b's
+terminal-read change undone (the path is looked up as a stored file: 404); BMP added to the
+accepted formats fails the BMP test, the pixel limit raised to 26 million the over-25-megapixels
+test. A terminal file is read up to 50 MB: one byte more is refused with "File exceeds the
+52428800-byte limit." With the limit raised by a byte the one-byte-over case fails, and lowered
+by a byte both cases.
 """
 
 from __future__ import annotations
@@ -77,10 +78,10 @@ SPEC = {
 }
 UPLOAD_FAILED = "File saved in Open WebUI, but upload to the selected terminal failed."
 TERMINAL_UNAVAILABLE = "File saved in Open WebUI, but the selected terminal is unavailable."
-# the tool the model calls, its arguments and the engine endpoint it reaches
+# the arguments generate_image takes for each mode and the engine endpoint it reaches
 DRAWINGS = {
-    "generate_image": ({"prompt": "a lighthouse"}, "/images/generations"),
-    "edit_image": (
+    "generate": ({"prompt": "a lighthouse"}, "/images/generations"),
+    "edit": (
         {"prompt": "a lighthouse", "image_urls": [f"data:image/png;base64,{PNG_BASE64}"]},
         "/images/edits",
     ),
@@ -145,39 +146,49 @@ def terminal(admin, preserve, painter):
         yield server, connection["id"]
 
 
-def _draw(painter, upstream, image_engine, tool: str, **options) -> tuple[dict, dict, bytes]:
-    """Have the model call `tool`; returns the image the model was told about, the image stored
-    on the reply and the stored picture's bytes."""
-    arguments, endpoint = DRAWINGS[tool]
+def _parse_tool_result(raw: str) -> dict:
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"generate_image returned non-JSON: {raw!r}") from exc
+
+
+def _draw(painter, upstream, image_engine, mode: str, **options) -> tuple[dict, dict, bytes]:
+    """Have the model call `generate_image` in `mode`; returns the image the model was told about,
+    the image stored on the reply and the stored picture's bytes."""
+    arguments, endpoint = DRAWINGS[mode]
     prompt = f"draw it ({uuid.uuid4().hex[:8]})"
     mentioned = reply.mentioning(prompt)
     upstream.queue(
-        reply.tool_call(tool, arguments, match=mentioned), reply.text("Drawn.", match=mentioned)
+        reply.tool_call("generate_image", arguments, match=mentioned),
+        reply.text("Drawn.", match=mentioned),
     )
     drawn_before = len(image_engine.requests_to(endpoint))
     with painter.client() as client:
         _, message = ask(client, prompt, features={"image_generation": True}, **options)
         stored_images = [file for file in message.get("files") or [] if file.get("type") == "image"]
-        assert len(stored_images) == 1, f"{tool} left no single image on the reply: {message}"
+        assert len(stored_images) == 1, f"{mode} left no single image on the reply: {message}"
         picture = client.get(stored_images[0]["url"])
         assert picture.status_code == 200, picture.text
-    assert len(image_engine.requests_to(endpoint)) == drawn_before + 1, f"{tool} never drew"
+    assert len(image_engine.requests_to(endpoint)) == drawn_before + 1, f"{mode} never drew"
 
     follow_ups = [request for request in upstream.chat_requests() if mentioned(request)]
     told = [entry["content"] for entry in follow_ups[-1]["messages"] if entry["role"] == "tool"]
-    assert told, f"{tool} never ran; the provider was sent {follow_ups[-1]['messages']}"
-    result = json.loads(told[-1])
+    assert told, (
+        f"generate_image ({mode}) never ran; the provider was sent {follow_ups[-1]['messages']}"
+    )
+    result = _parse_tool_result(told[-1])
     assert len(result.get("images") or []) == 1, f"the model was told {result}"
     return result["images"][0], stored_images[0], picture.content
 
 
-@pytest.mark.parametrize("tool", DRAWINGS)
+@pytest.mark.parametrize("mode", DRAWINGS)
 def test_a_drawn_image_is_copied_into_the_terminal_working_folder(
-    painter, upstream, image_engine, terminal, tool
+    painter, upstream, image_engine, terminal, mode
 ):
     server, terminal_id = terminal
 
-    told, stored, picture = _draw(painter, upstream, image_engine, tool, machine_id=terminal_id)
+    told, stored, picture = _draw(painter, upstream, image_engine, mode, machine_id=terminal_id)
 
     assert picture == GENERATED_PNG
     uploads = server.requests_to("/files/upload")
@@ -196,9 +207,9 @@ def test_a_drawn_image_is_copied_into_the_terminal_working_folder(
 
 
 @pytest.mark.parametrize("failing", ["upload", "working-folder"])
-@pytest.mark.parametrize("tool", DRAWINGS)
+@pytest.mark.parametrize("mode", DRAWINGS)
 def test_a_failed_copy_is_reported_and_the_image_still_shows(
-    painter, upstream, image_engine, terminal, tool, failing
+    painter, upstream, image_engine, terminal, mode, failing
 ):
     server, terminal_id = terminal
     if failing == "upload":
@@ -208,7 +219,7 @@ def test_a_failed_copy_is_reported_and_the_image_still_shows(
         server.route("GET", "/files/cwd", json_answer({"detail": "starting"}, 503))
         expected_error = TERMINAL_UNAVAILABLE
 
-    told, stored, picture = _draw(painter, upstream, image_engine, tool, machine_id=terminal_id)
+    told, stored, picture = _draw(painter, upstream, image_engine, mode, machine_id=terminal_id)
 
     assert picture == GENERATED_PNG, "the picture was lost with the failed copy"
     assert told.get("machine_error") == expected_error, f"the model was told {told}"
@@ -216,11 +227,11 @@ def test_a_failed_copy_is_reported_and_the_image_still_shows(
     assert "machine_path" not in told and "machine_path" not in stored
 
 
-@pytest.mark.parametrize("tool", DRAWINGS)
-def test_without_a_terminal_nothing_is_copied(painter, upstream, image_engine, terminal, tool):
+@pytest.mark.parametrize("mode", DRAWINGS)
+def test_without_a_terminal_nothing_is_copied(painter, upstream, image_engine, terminal, mode):
     server, _ = terminal
 
-    told, stored, picture = _draw(painter, upstream, image_engine, tool)
+    told, stored, picture = _draw(painter, upstream, image_engine, mode)
 
     assert picture == GENERATED_PNG
     assert server.received == [], f"a chat without a terminal reached it: {server.received}"
@@ -228,7 +239,7 @@ def test_without_a_terminal_nothing_is_copied(painter, upstream, image_engine, t
         assert "machine_path" not in image and "machine_error" not in image, image
 
 
-# edit_image reading its source picture from the selected terminal
+# generate_image reading its source picture from the selected terminal
 
 SOURCE_FOLDER = "/home/user/my pictures"
 FORMATS = {"png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
@@ -259,7 +270,7 @@ def _edit_from(actor, upstream, image_engine, image_url: str, **options) -> tupl
     mentioned = reply.mentioning(prompt)
     arguments = {"prompt": "make it blue", "image_urls": [image_url]}
     upstream.queue(
-        reply.tool_call("edit_image", arguments, match=mentioned),
+        reply.tool_call("generate_image", arguments, match=mentioned),
         reply.text("Edited.", match=mentioned),
     )
     edits_before = len(image_engine.requests_to("/images/edits"))
@@ -267,8 +278,8 @@ def _edit_from(actor, upstream, image_engine, image_url: str, **options) -> tupl
         ask(client, prompt, features={"image_generation": True}, **options)
     follow_ups = [request for request in upstream.chat_requests() if mentioned(request)]
     told = [entry["content"] for entry in follow_ups[-1]["messages"] if entry["role"] == "tool"]
-    assert told, f"edit_image never ran; the provider was sent {follow_ups[-1]['messages']}"
-    return json.loads(told[-1]), image_engine.requests_to("/images/edits")[edits_before:]
+    assert told, f"generate_image never ran; the provider was sent {follow_ups[-1]['messages']}"
+    return _parse_tool_result(told[-1]), image_engine.requests_to("/images/edits")[edits_before:]
 
 
 def _sent_pictures(edit) -> list[tuple[str, bytes]]:
@@ -319,7 +330,7 @@ def test_a_terminal_file_that_is_no_supported_picture_is_refused_before_the_engi
 
     assert server.requests_to("/files/view"), "the terminal was never asked for the file"
     assert expected_error in (told.get("error") or ""), f"the model was told {told}"
-    assert edits == [], "a picture edit_image refuses still reached the image engine"
+    assert edits == [], "a picture generate_image refuses still reached the image engine"
 
 
 def test_a_picture_of_exactly_25_megapixels_is_edited(painter, upstream, image_engine, terminal):
@@ -355,7 +366,7 @@ def test_a_path_without_a_terminal_reads_nothing(painter, upstream, image_engine
     assert edits == []
 
 
-# the largest terminal file edit_image reads, in bytes
+# the largest terminal file generate_image reads, in bytes
 FILE_LIMIT = 50 * 1024 * 1024
 
 

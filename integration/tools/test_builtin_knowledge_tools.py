@@ -15,16 +15,18 @@ the range came back whole, however large).
 
 The scripted model calls each tool and the test reads the result it was sent back.
 
-Discriminates: in a backend copy, `view_knowledge_file` skipping its access check turned the
-stranger read red; `grep_knowledge_files` searching without the account filter turned the grep
-test red; `list_knowledge` listing attached bases without the read check turned the attached
-stranger test red; `search_knowledge_files` skipping the attachment check turned the attached
-search test red; `_get_accessible_chat_files` skipping `_has_read_access_to_file` turned the
-foreign chat file test red; and the knowledge toggle ignored turned the toggle test red. On dev
-c5981aaea: `display_file` skipping its access check turned the cannot-read test red; dropping
-it from the chat-file tools, or offering it always, turned the offered test red; and dropping
-the page turned the page test red. Reverting ad66f2c41 on dev f659c0d12 turned the line range
-test red (both tools returned all 2,500 lines, past the limit).
+Discriminates: in a backend copy, `view_file` skipping its access check turns the stranger
+read red (retargeted from `view_knowledge_file` and `list_knowledge_bases` after `c4ccae698`
+merged them into `view_file` and `search_knowledge_bases`); `grep_knowledge_files` searching
+without the account filter turned the grep test red; `list_knowledge` listing attached bases
+without the read check turned the attached stranger test red; `search_knowledge_files`
+skipping the attachment check turned the attached search test red;
+`_get_accessible_chat_files` skipping `_has_read_access_to_file` turned the foreign chat file
+test red; and the knowledge toggle ignored turned the toggle test red. On dev c5981aaea:
+`display_file` skipping its access check turned the cannot-read test red; dropping it from
+the chat-file tools, or offering it always, turned the offered test red; and dropping the page
+turned the page test red. Reverting ad66f2c41 on dev f659c0d12 turned the line range test red
+(both tools returned all 2,500 lines, past the limit).
 """
 
 from __future__ import annotations
@@ -57,13 +59,12 @@ HERON_LINES = [
 ]
 LEDGER_TEXT = "heron budget: 4000\nsecret line"
 KNOWLEDGE_TOOLS = {
-    "list_knowledge_bases",
     "search_knowledge_bases",
     "query_knowledge_bases",
     "grep_knowledge_files",
     "search_knowledge_files",
     "query_knowledge_files",
-    "view_knowledge_file",
+    "view_file",
 }
 
 
@@ -126,7 +127,7 @@ def library(admin, make_user):
 
 
 def test_the_knowledge_bases_listed_are_the_readable_ones(library, upstream):
-    listed = call(library["reader"], upstream, "list_knowledge_bases", count=100)
+    listed = call(library["reader"], upstream, "search_knowledge_bases", count=100)
 
     by_id = {entry["id"]: entry for entry in listed}
     assert library["guide_id"] in by_id and library["ledger_id"] not in by_id, listed
@@ -185,13 +186,9 @@ def test_grep_searches_only_readable_files(library, upstream):
 def test_a_knowledge_file_is_read_by_lines_and_by_characters(library, upstream):
     reader, herons = library["reader"], library["herons"]
 
-    by_lines = call(
-        reader, upstream, "view_knowledge_file", file_id=herons, start_line=2, end_line=3
-    )
-    first_page = call(reader, upstream, "view_knowledge_file", file_id=herons, max_chars=10)
-    next_page = call(
-        reader, upstream, "view_knowledge_file", file_id=herons, offset=10, max_chars=10
-    )
+    by_lines = call(reader, upstream, "view_file", file_id=herons, start_line=2, end_line=3)
+    first_page = call(reader, upstream, "view_file", file_id=herons, max_chars=10)
+    next_page = call(reader, upstream, "view_file", file_id=herons, offset=10, max_chars=10)
 
     assert (
         by_lines["content"]
@@ -204,9 +201,9 @@ def test_a_knowledge_file_is_read_by_lines_and_by_characters(library, upstream):
 
 
 def test_a_stranger_cannot_read_a_knowledge_file(library, upstream):
-    refused = call(library["stranger"], upstream, "view_knowledge_file", file_id=library["herons"])
+    refused = call(library["stranger"], upstream, "view_file", file_id=library["herons"])
 
-    assert refused == {"error": "Access denied"}, f"a stranger read a knowledge file: {refused}"
+    assert refused == {"error": "File not found"}, f"a stranger read a knowledge file: {refused}"
 
 
 def test_querying_returns_chunks_of_readable_knowledge_bases_only(library, upstream):
@@ -432,8 +429,8 @@ def test_a_line_range_read_stops_at_the_read_size_limit(admin, file_reader, pres
         file_id = add_text_file(client, knowledge_id, f"long-{tag}.txt", "\n".join(LONG_LINES))
         whole_file = {"file_id": file_id, "start_line": 1, "end_line": len(LONG_LINES)}
         reads = {
-            "view_knowledge_file": call(admin, upstream, "view_knowledge_file", **whole_file),
-            "view_file": call(
+            "knowledge file": call(admin, upstream, "view_file", **whole_file),
+            "chat file": call(
                 admin,
                 upstream,
                 "view_file",
@@ -444,15 +441,15 @@ def test_a_line_range_read_stops_at_the_read_size_limit(admin, file_reader, pres
         }
 
     assert len("\n".join(LONG_LINES)) > READ_LIMIT
-    for tool, read in reads.items():
+    for case, read in reads.items():
         text = without_paragraph_markers(read["content"], "1")
         assert len(text) <= READ_LIMIT, (
-            f"{tool} returned {len(text)} characters of the file for a line range"
+            f"view_file ({case}) returned {len(text)} characters of the file for a line range"
         )
         last_shown = read["next_start_line"] - 1
         assert read["truncated"] and read["showing_lines"] == f"1-{last_shown}", read.keys()
         assert text.endswith(f"\n{last_shown}: {LONG_LINES[last_shown - 1]}"), (
-            f"{tool} did not end on whole line {last_shown}"
+            f"view_file ({case}) did not end on whole line {last_shown}"
         )
 
 

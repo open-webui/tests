@@ -398,13 +398,15 @@ print(by_dict == by_keywords, by_dict["level_cm"])
 def test_a_dict_of_arguments_and_keywords_in_one_call_are_merged(programs, make_user, upstream):
     title = unique("Ferry log")
     program = f"""
-written = await tools["write_note"]({{"title": {title!r}}}, content="two ferries left")
+written = await tools["manage_note"](
+    {{"method": "create", "title": {title!r}}}, content="two ferries left"
+)
 print(written["status"], written["id"])
 """
     with make_user().client() as client:
         _, _, result = run_program(client, upstream, program)
         status, _, note_id = result.get("stdout", "").strip().partition(" ")
-        assert status == "success", f"write_note gave {result}"
+        assert status == "success", f"manage_note gave {result}"
         fetched = client.get(f"/api/v1/notes/{note_id}")
 
     assert fetched.status_code == 200, fetched.text
@@ -484,7 +486,9 @@ def set_notes_permission(admin: Actor, allowed: bool) -> None:
 def test_a_note_written_from_a_program_is_created_once_per_call(programs, make_user, upstream):
     title = unique("Ferry log")
     write_once = f"""
-written = await call_tool("write_note", {{"title": {title!r}, "content": "two ferries left"}})
+written = await call_tool(
+    "manage_note", {{"method": "create", "title": {title!r}, "content": "two ferries left"}}
+)
 print(written["status"])
 """
     account = make_user()
@@ -492,7 +496,7 @@ print(written["status"])
         _, _, result = run_program(client, upstream, write_once)
         matching = notes_titled(client, title)
 
-    assert result.get("stdout", "").strip() == "success", f"write_note gave {result}"
+    assert result.get("stdout", "").strip() == "success", f"manage_note gave {result}"
     assert len(matching) == 1, f"one call made {len(matching)} notes: {matching}"
 
 
@@ -543,7 +547,8 @@ def test_a_failing_program_reports_a_clear_error_and_the_reply_goes_on(
 def test_what_a_program_printed_reaches_the_model_whatever_it_returns(
     returned, programs, make_user, upstream
 ):
-    """Red on dev 076f6fb33 for a set: the whole result is lost to a JSON error (open-webui#35498)."""
+    """Red on dev 076f6fb33 for a set: the whole result is lost to a JSON error
+    (open-webui#35498)."""
     program = f"import datetime\nprint('two harbours checked')\nreturn {returned}"
     with make_user().client() as client:
         _, message, result = run_program(client, upstream, program)
@@ -716,7 +721,10 @@ def test_a_program_cannot_use_a_builtin_tool_the_account_lacks(
     preserve("permissions")
     set_notes_permission(admin, allowed=False)
     title = unique("Barred note")
-    write = f'print(await call_tool("write_note", {{"title": {title!r}, "content": "x"}}))'
+    write = (
+        f'print(await call_tool("manage_note", '
+        f'{{"method": "create", "title": {title!r}, "content": "x"}}))'
+    )
 
     account = make_user()
     with account.client() as client:
@@ -726,7 +734,7 @@ def test_a_program_cannot_use_a_builtin_tool_the_account_lacks(
         written = notes_titled(client, title)
 
     assert not written, f"an account without notes wrote one from a program: {result}"
-    assert "success" not in result.get("stdout", ""), f"write_note reported a write: {result}"
+    assert "success" not in result.get("stdout", ""), f"manage_note reported a write: {result}"
 
 
 NOTICE_PROGRAM = 'print(await call_tool("read_tide", {"harbour": "Pula"}))'

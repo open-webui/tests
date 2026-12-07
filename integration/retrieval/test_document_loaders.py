@@ -16,10 +16,10 @@ The stored file text and its chunks are what a chat later retrieves from.
 Discriminates: in a backend copy, the CSV loader joining values without their column turned the
 CSV test red; the PDF loader ignoring `PDF_LOADER_MODE` turned the single mode test red; the
 archive size check skipped turned the oversized archive test red; and the spreadsheet branch
-sent to the plain text loader turned the spreadsheet test red. Reverting e9cb194f4 on dev
-f659c0d12 turned the small tables test red (19.7s against 4.4s for one table). The paragraphs
-test fails on dev f1bcf9369 (23.1s against 0.8s for one paragraph) and passes with the fix for
-#35613.
+sent to the plain text loader turned the spreadsheet test red. With unstructured's subtable
+detection (pre-e9cb194f4), the small tables test turns red (28.1s against 5.0s for one table). The
+paragraphs test fails on dev f1bcf9369 (23.1s against 0.8s for one paragraph) and passes with the
+fix for #35613.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def docx_bytes(*paragraphs: str) -> bytes:
     return buffer.getvalue()
 
 
-def xlsx_bytes(rows: list[list[str | int]]) -> bytes:
+def xlsx_bytes(rows: list[list[str]]) -> bytes:
     openpyxl = pytest.importorskip("openpyxl")
     workbook = openpyxl.Workbook()
     sheet = workbook.active
@@ -260,12 +260,12 @@ def test_a_spreadsheet_is_read_cell_by_cell(local_loaders, make_user):
     assert "PK" not in content[:4], "the spreadsheet was read as raw bytes"
 
 
-# one row of numbers per table; on the pre-fix ref each table cost a parse of its own
+# text cells keep dense and sparse sheets on the same dtype when blank rows add NaN
 TABLES, COLUMNS = 1000, 60
 
 
-def numbered_rows() -> list[list[int]]:
-    return [[table * 1000 + column for column in range(COLUMNS)] for table in range(TABLES)]
+def table_rows() -> list[list[str]]:
+    return [[f"r{table}c{column}" for column in range(COLUMNS)] for table in range(TABLES)]
 
 
 def timed_read(client: httpx.Client, filename: str, workbook: bytes) -> tuple[float, str]:
@@ -277,7 +277,7 @@ def timed_read(client: httpx.Client, filename: str, workbook: bytes) -> tuple[fl
 def test_a_sheet_of_many_small_tables_reads_as_fast_as_one_table(local_loaders, make_user):
     # a large sparse sheet once took minutes and stalled the server (#33768)
     local_loaders(BYPASS_EMBEDDING_AND_RETRIEVAL=True)
-    rows = numbered_rows()
+    rows = table_rows()
     one_table = xlsx_bytes(rows)
     small_tables = xlsx_bytes([row for pair in zip(rows, [[]] * TABLES) for row in pair])
     with make_user().client() as client:
@@ -285,7 +285,7 @@ def test_a_sheet_of_many_small_tables_reads_as_fast_as_one_table(local_loaders, 
         sparse_seconds, content = timed_read(client, "sparse.xlsx", small_tables)
 
     for value in (rows[0][0], rows[0][-1], rows[-1][0], rows[-1][-1]):
-        assert str(value) in content, f"{value} missing from the sparse sheet's text"
+        assert value in content, f"{value!r} missing from the sparse sheet's text"
     # bounded: the pre-fix ref takes about six times as long, not minutes, at this size
     assert sparse_seconds < 2 * dense_seconds + 2, (
         f"a sheet of {TABLES} small tables took {sparse_seconds:.1f}s to read, "

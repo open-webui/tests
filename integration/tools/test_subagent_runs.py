@@ -125,8 +125,9 @@ def test_the_subagent_gets_the_task_with_its_context_and_no_way_to_delegate_agai
     assert not {"delegate_task", "timer"} & offered(sub), (
         "a sub-agent was offered the tools to delegate again"
     )
-    assert {"update_memory", "add_memory"} <= offered(parent)
-    assert not {"update_memory", "add_memory", "delete_memory"} & offered(sub)
+    assert {"search_memories", "update_memory"} <= offered(parent)
+    assert "search_memories" in offered(sub), "a sub-agent was not offered read-only memory tools"
+    assert "update_memory" not in offered(sub), "a sub-agent was offered the tool to change memory"
 
 
 def dispatched_chat_id(stored: dict) -> str:
