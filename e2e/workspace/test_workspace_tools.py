@@ -9,7 +9,9 @@ Source that does not parse is refused: the editor shows where it fails, stays op
 nothing. Since 2a01914ff (#35240) tool methods run only as async def, and since 6a9c33768 a
 method written with a plain def is saved as async def and answers a chat; a plain def method that
 cannot become async (a generator using yield from) is refused with an error naming that method
-only. The starter code saves as it is.
+only. The starter code saves as it is. Leaving the editor with unsaved edits asks before
+discarding them, keeping the draft on cancel and leaving the stored tool untouched on confirm;
+saving clears the dirty state so leaving afterward does not prompt.
 
 Discriminates: passes on dev ac00d40e3; in a backend copy, with `/api/v1/tools/create` storing
 the editor's source without its `specs` the model is never offered the tool. On dev 30f3f6a8f,
@@ -248,3 +250,91 @@ def test_a_plain_def_method_is_saved_as_async_def_and_one_that_cannot_be_is_refu
         "a tool with a plain def method that cannot be async was saved"
     )
     assert starter_name in stored, f"the starter tool was not saved: {sorted(stored)}"
+
+
+# Saving a tool formats Python with Pyodide in the browser, which can take several seconds on CI.
+SAVE_TIMEOUT_MS = 30_000
+
+
+def test_leaving_the_tool_editor_with_unsaved_edits_asks_first_and_saving_clears_it(
+    page_for, toolsmith
+):
+    tool_id = f"guard_{uuid.uuid4().hex[:8]}"
+    with toolsmith.client() as client:
+        created = client.post(
+            "/api/v1/tools/create",
+            json={
+                "id": tool_id,
+                "name": f"Locker guard {tool_id}",
+                "content": LOCKER_TOOL,
+                "meta": {"description": "who holds which locker"},
+            },
+        )
+    assert created.status_code == 200, created.text
+
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool_id}")
+    editor = page.get_by_role("main")
+    code = editor.locator(".cm-content")
+    expect(code).to_contain_text("lookup_locker")
+
+    unsaved_source = LOCKER_TOOL.replace("belongs to Ada", "unsaved draft")
+    code.click()
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.insert_text(unsaved_source)
+    expect(code).to_contain_text("unsaved draft")
+
+    asked: list[str] = []
+
+    def answer(accept: bool):
+        def handle(dialog):
+            asked.append(dialog.message)
+            dialog.accept() if accept else dialog.dismiss()
+
+        return handle
+
+    page.once("dialog", answer(False))
+    editor.get_by_role("button", name="Back", exact=True).click()
+    assert asked == ["Discard unsaved changes?"]
+    expect(page).to_have_url(re.compile(rf"/workspace/tools/edit\?id={tool_id}$"))
+    expect(code).to_contain_text("unsaved draft")
+
+    page.once("dialog", answer(True))
+    editor.get_by_role("button", name="Back", exact=True).click()
+    assert asked == ["Discard unsaved changes?"] * 2
+    expect(page).to_have_url(re.compile(r"/workspace/tools$"))
+    with toolsmith.client() as client:
+        stored = client.get(f"/api/v1/tools/id/{tool_id}").json()
+    assert "belongs to Ada" in stored["content"], stored["content"]
+    assert "unsaved draft" not in stored["content"], stored["content"]
+
+    page.goto(f"/workspace/tools/edit?id={tool_id}")
+    expect(code).to_contain_text("belongs to Ada")
+    saved_source = LOCKER_TOOL.replace("belongs to Ada", "saved to server")
+    code.click()
+    page.keyboard.press("ControlOrMeta+A")
+    page.keyboard.insert_text(saved_source)
+    save_button = editor.get_by_role("button", name="Save", exact=True)
+    expect(save_button).to_be_enabled()
+    save_button.click()
+    expect(page.get_by_text("Tool updated successfully")).to_be_visible(timeout=SAVE_TIMEOUT_MS)
+    expect(save_button).to_be_disabled()
+
+    after_save_prompts: list[str] = []
+
+    def unexpected_prompt(dialog):
+        after_save_prompts.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", unexpected_prompt)
+    try:
+        editor.get_by_role("button", name="Back", exact=True).click()
+        expect(page).to_have_url(re.compile(r"/workspace/tools$"))
+    finally:
+        page.remove_listener("dialog", unexpected_prompt)
+
+    assert after_save_prompts == [], (
+        f"navigating away after saving still prompted: {after_save_prompts}"
+    )
+    with toolsmith.client() as client:
+        stored = client.get(f"/api/v1/tools/id/{tool_id}").json()
+    assert "saved to server" in stored["content"], stored["content"]

@@ -11,7 +11,9 @@ under the reply counts the sources, folds out their numbered list in the order t
 them and folds it away again. A web page the model read shows its site icon and opens the page
 itself; a source with an embedded view opens it in a tab beside the chat, or in a new window from
 a shared link. A source a tool sends through its event emitter is cited like any other, live and
-after a reload. Copying a cited reply copies its text without the markers' labels, and on a phone
+after a reload. Paragraph-level markers (`[1#2]`, `[1#1]`, `[1#1][1#3]`) preview the cited
+paragraph on hover and highlight only the cited paragraph(s) in the opened file tab, also after a
+reload. Copying a cited reply copies its text without the markers' labels, and on a phone
 the markers and the sources row open their dialog on the screen.
 
 Covers the citation rework of dev 9b6241e54 and cc2e033b0 for sources that are not files; the
@@ -52,6 +54,7 @@ from harness.python_tools import python_tool
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import MAIN_CHAT, ChatSurface, main_chat
 from utils.chat_ui import conversation, expect_reply, last_reply, send, start_from_link
+from utils.citations_files import attach, expect_marked, file_panel, is_marked
 from utils.citations_ui import (
     card_entry,
     close_source_dialog,
@@ -479,3 +482,88 @@ def test_on_a_phone_markers_and_the_sources_row_open_their_source_on_screen(page
     tap_on_screen(entry)
     dialog = expect_source_dialog(page, "herons.txt", [HERON_DAWN, HERON_NEST], [OTTER_RAIN])
     expect_on_screen(dialog.get_by_text(HERON_DAWN))
+
+
+PARA_1 = "Grey herons wait motionless in the reeds at dawn."
+PARA_2 = "Otters slide down the muddy bank after rain."
+PARA_3 = "Beavers fell riverside willows to build their dams."
+FIELD_NOTES_TEXT = f"{PARA_1}\n\n{PARA_2}\n\n{PARA_3}\n"
+
+
+def _expect_marked_paragraphs(panel, expected: list[str]) -> None:
+    for paragraph in expected:
+        expect_marked(panel.get_by_text(paragraph, exact=True))
+    actual = [
+        paragraph
+        for paragraph in (PARA_1, PARA_2, PARA_3)
+        if is_marked(panel.get_by_text(paragraph, exact=True))
+    ]
+    assert actual == expected, f"highlighted paragraphs were {actual}, expected {expected}"
+
+
+def test_paragraph_citations_preview_and_highlight_the_cited_paragraph(
+    chat_for, make_user, upstream, file_context_on
+):
+    chat = chat_for(make_user())
+    page = chat.page
+    question = f"summarise the three field entries {uuid.uuid4().hex[:6]}"
+    answering = reply.answering(question)
+    # zero shared words with the source so highlighting depends strictly on [1#P]
+    answer = (
+        "Second observation stands [1#2]. "
+        "First observation stands [1#1]. "
+        "Outer observations stand [1#1][1#3]. End of summary."
+    )
+    upstream.queue(reply.text(answer, match=answering))
+
+    attach(chat, page, [("field_notes.txt", "text/plain", FIELD_NOTES_TEXT.encode())])
+    send(chat, question)
+    expect_reply(chat, "End of summary.")
+
+    [sent] = [body for body in upstream.chat_requests() if answering(body)]
+    context = "\n".join(str(message.get("content")) for message in sent["messages"])
+    for marker_tag in ("[1#1]", "[1#2]", "[1#3]"):
+        assert marker_tag in context, f"model prompt did not include {marker_tag}: {context!r}"
+
+    reply_shown = last_reply(chat)
+    for raw in ("[1#2]", "[1#1]", "[1#3]"):
+        expect(reply_shown, f"raw paragraph marker {raw} stayed in the reply").not_to_contain_text(
+            raw
+        )
+    # [1#1][1#3] cites two paragraphs of one source and merges into a single-source chip
+    markers = source_marker(reply_shown, "field_notes.txt")
+    expect(markers).to_have_count(3)
+
+    markers.nth(0).hover()
+    card = group_card(page)
+    expect(card).to_be_visible()
+    expect(card).to_contain_text(PARA_2)
+    expect(card).not_to_contain_text(PARA_1)
+    leave_marker(page)
+    expect(card).to_have_count(0)
+
+    markers.nth(1).hover()
+    expect(card).to_be_visible()
+    expect(card).to_contain_text(PARA_1)
+    expect(card).not_to_contain_text(PARA_2)
+    leave_marker(page)
+    expect(card).to_have_count(0)
+
+    markers.nth(0).click()
+    panel = file_panel(page, "field_notes.txt")
+    _expect_marked_paragraphs(panel, [PARA_2])
+
+    if chat.is_side:
+        chat.show()
+    markers.nth(1).click()
+    _expect_marked_paragraphs(panel, [PARA_1])
+
+    if chat.is_side:
+        chat.show()
+    markers.nth(2).click()
+    _expect_marked_paragraphs(panel, [PARA_1, PARA_3])
+
+    chat = chat.reload()
+    expect_reply(chat, "End of summary.")
+    source_marker(last_reply(chat), "field_notes.txt").nth(0).click()
+    _expect_marked_paragraphs(file_panel(chat.page, "field_notes.txt"), [PARA_2])

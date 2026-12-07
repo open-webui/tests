@@ -7,7 +7,9 @@ part of the thinking only, in a reply streamed now and in one stored with its th
 text as older versions kept them: the pane the answer's own HTML block opens holds that one page,
 also once the reasoning is opened. A stored reply opens that pane only from the block's Preview
 since 06491f013. Folding on the open chat and Always Expand Details are covered in
-test_chat_journeys.py and test_settings_interface_effects.py.
+test_chat_journeys.py and test_settings_interface_effects.py. Turning Collapse Intermediate Steps
+on in Preferences folds a reply's reasoning and tool calls into one collapsed Worked row above the
+final answer, expands and collapses them on click and persists across reload.
 
 `test_an_html_block_in_the_reasoning_is_no_artifact_of_its_own` failed on dev 76ad6f97c in CI with
 the reply left blank although the server answered it, and passed 3 of 3 locally: since de73bb830 the
@@ -31,9 +33,10 @@ dev e791cbdde (open-webui/open-webui#34026, fix PR open-webui/open-webui#34166).
 from __future__ import annotations
 
 import re
+import uuid
 
 import pytest
-from playwright.sync_api import Locator, expect
+from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.chat_history import seed_chat
@@ -45,7 +48,11 @@ from utils.chat_ui import (
     expect_reply,
     last_reply,
     send,
+    steps_summary,
+    tool_step,
 )
+from utils.user_menu import open_settings
+from utils.user_settings import PREFERENCES_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -140,3 +147,92 @@ def test_an_html_block_in_the_reasoning_is_no_artifact_of_its_own(
     last_reply(chat).get_by_text(re.compile(r"^Thought")).click()
     expect(last_reply(chat).get_by_text("draft in thought")).to_be_visible()
     expect(pane).to_contain_text("Version 1 of 1")
+
+
+def _set_collapse_intermediate_steps(page: Page, enabled: bool) -> None:
+    open_settings(page)
+    page.get_by_role("tab", name=PREFERENCES_TAB).click()
+    switch = page.get_by_role("switch", name="Collapse Intermediate Steps", exact=True)
+    expect(switch).to_be_visible()
+    currently_on = switch.get_attribute("aria-checked") == "true"
+    if currently_on != enabled:
+        with page.expect_response(lambda response: "/user/settings/update" in response.url):
+            switch.click()
+    expect(switch).to_have_attribute("aria-checked", "true" if enabled else "false")
+    page.get_by_role("dialog").get_by_role("button", name="Back", exact=True).click()
+    expect(page.get_by_role("dialog")).to_be_hidden()
+
+
+def _steps_toggle(chat: ChatSurface) -> Locator:
+    return last_reply(chat).get_by_role("button", name=re.compile(r"^Worked"))
+
+
+def test_collapse_intermediate_steps_folds_reasoning_and_tool_calls_and_persists(
+    chat_for, make_user, upstream
+):
+    chat = chat_for(make_user())
+    prompt = f"check the harbour time {uuid.uuid4().hex[:6]}"
+    answering = reply.answering(prompt)
+    first_thought = "First check the harbour clock before answering."
+    second_thought = "The clock confirms morning sailings are open."
+    final_answer = "The harbour is open for noon sailings."
+    upstream.queue(
+        reply.tool_call(
+            "get_current_timestamp",
+            {},
+            reasoning=first_thought,
+            match=answering,
+        ),
+        reply.text(
+            final_answer,
+            reasoning=second_thought,
+            match=answering,
+        ),
+    )
+    send(chat, prompt)
+    expect_reply(chat, final_answer)
+
+    reply_box = last_reply(chat)
+    expect(_steps_toggle(chat)).to_have_count(0)
+    expect(steps_summary(reply_box)).to_be_visible()
+
+    _set_collapse_intermediate_steps(chat.page, True)
+    toggle = _steps_toggle(chat)
+    time_step = tool_step(reply_box, "Checked the time", "get_current_timestamp")
+    expect(toggle).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(reply_box).to_contain_text(final_answer)
+    expect(reply_box.get_by_text(first_thought)).to_be_hidden()
+    expect(time_step).to_be_hidden()
+
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    inner_group = steps_summary(reply_box)
+    if inner_group.is_visible():
+        inner_group.click()
+    expect(time_step).to_be_visible()
+    time_step.click()
+    expect(reply_box).to_contain_text("current_timestamp")
+    reply_box.get_by_text(re.compile(r"^Thought")).first.click()
+    expect(reply_box.get_by_text(first_thought)).to_be_visible()
+
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(reply_box.get_by_text(first_thought)).to_be_hidden()
+    expect(time_step).to_be_hidden()
+    expect(reply_box).to_contain_text(final_answer)
+
+    chat = chat.reload()
+    expect_reply(chat, final_answer)
+    reloaded_reply = last_reply(chat)
+    reloaded_toggle = _steps_toggle(chat)
+    expect(reloaded_toggle).to_be_visible()
+    expect(reloaded_toggle).to_have_attribute("aria-expanded", "false")
+    expect(tool_step(reloaded_reply, "Checked the time", "get_current_timestamp")).to_be_hidden()
+    reloaded_toggle.click()
+    expect(reloaded_toggle).to_have_attribute("aria-expanded", "true")
+
+    _set_collapse_intermediate_steps(chat.page, False)
+    expect(_steps_toggle(chat)).to_have_count(0)
+    expect(reloaded_reply).to_contain_text(final_answer)
+    expect(steps_summary(reloaded_reply)).to_be_visible()

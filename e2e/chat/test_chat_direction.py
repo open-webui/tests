@@ -1,16 +1,22 @@
-"""Journey: the chat direction setting changes the layout of the messages and the composer.
+"""Journey: chat direction and full UI layout direction change layout and persist.
 
 Interface settings offer Auto, LTR and RTL as one button that cycles through them. In RTL the
 user's message moves from the right edge to the left one, the reply's text moves toward the
 avatar's new side and the composer reads right to left; cycling on to Auto puts everything back.
 The choice is saved with the account, so a reload keeps it and another account is unaffected.
 
+For right-to-left UI languages (such as Hebrew), Preferences > Theme and Language also offers
+Layout direction (Auto, Right to left, Left to right), which sets the document direction, flips
+the sidebar and main chat between the left and right edges of the viewport and persists across
+reloads. Auto follows the UI language.
+
 Discriminates: passes on dev 176d31d1d; in a frontend copy, dropping the direction from the user
 message row turns the user message test red, dropping it from the reply row turns the reply test
 red, dropping it from the composer turns the composer test red, and the settings modal opening on
 Auto whatever was saved turns the reload test red.
 
-Every test runs in the main chat and in a side chat (`utils/chat_surface.py`).
+Every chat-direction test runs in the main chat and in a side chat (`utils/chat_surface.py`).
+The layout-direction test runs on a page of its own because it flips the whole app frame.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ from playwright.sync_api import Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from harness import upstream as reply
-from utils.chat_surface import ChatSurface
+from utils.chat_surface import ChatSurface, main_chat
 from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
 from utils.user_menu import open_settings
 from utils.user_settings import PREFERENCES_TAB
@@ -130,3 +136,106 @@ def test_the_choice_survives_a_reload_and_is_the_accounts_own(chat_page, make_us
     expect(chat_input(other)).to_be_visible()
     expect(_composer(other)).to_have_css("direction", "ltr")
     expect(_open_direction_button(other.page)).to_contain_text("Auto")
+
+
+HEBREW_SIDEBAR = "היסטוריית צ'אטים"
+ENGLISH_SIDEBAR = "Chat history"
+
+
+def _language_select(page: Page) -> Locator:
+    # found by its option value since the row label changes with the selected language
+    return (
+        page.get_by_role("dialog")
+        .locator("select")
+        .filter(has=page.locator("option[value='en-US']"))
+    )
+
+
+def _layout_direction_select(page: Page) -> Locator:
+    return (
+        page.get_by_role("dialog").locator("select").filter(has=page.locator("option[value='rtl']"))
+    )
+
+
+def _close_settings_dialog(page: Page) -> None:
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_be_hidden()
+
+
+def _expect_sidebar_on_side(page: Page, landmark: str, side: str) -> None:
+    sidebar = page.get_by_role("navigation", name=landmark, exact=True)
+    # <main> uses display: contents, so the chat panel carries the main area's box
+    chat_area = main_chat(page).panel
+    expect(sidebar).to_be_visible()
+    expect(chat_area).to_be_visible()
+    sidebar_box = sidebar.bounding_box()
+    chat_box = chat_area.bounding_box()
+    assert sidebar_box and chat_box, "the sidebar or main chat area has no visible box"
+    if side == "right":
+        assert sidebar_box["x"] > chat_box["x"], (
+            f"expected sidebar on right of chat, got sidebar={sidebar_box} chat={chat_box}"
+        )
+        assert chat_box["x"] + chat_box["width"] <= sidebar_box["x"] + 2, (
+            f"chat area overlaps right sidebar: sidebar={sidebar_box} chat={chat_box}"
+        )
+    else:
+        assert sidebar_box["x"] < chat_box["x"], (
+            f"expected sidebar on left of chat, got sidebar={sidebar_box} chat={chat_box}"
+        )
+        assert sidebar_box["x"] + sidebar_box["width"] <= chat_box["x"] + 2, (
+            f"left sidebar overlaps chat area: sidebar={sidebar_box} chat={chat_box}"
+        )
+
+
+def test_layout_direction_flips_the_app_frame_for_an_rtl_language_and_persists(page_for, make_user):
+    page = page_for(make_user())
+    html = page.locator("html")
+    expect(html).to_have_attribute("dir", "ltr")
+    _expect_sidebar_on_side(page, ENGLISH_SIDEBAR, "left")
+
+    page.goto("/?settings=general")
+    expect(_language_select(page)).to_be_visible()
+    expect(_layout_direction_select(page)).to_have_count(0)
+
+    _language_select(page).select_option("he-IL")
+    expect(html).to_have_attribute("lang", "he-IL")
+    expect(html).to_have_attribute("dir", "rtl")
+    expect(_layout_direction_select(page)).to_be_visible()
+    expect(_layout_direction_select(page)).to_have_value("")
+    _close_settings_dialog(page)
+    _expect_sidebar_on_side(page, HEBREW_SIDEBAR, "right")
+
+    page.goto("/?settings=general")
+    _layout_direction_select(page).select_option("ltr")
+    expect(html).to_have_attribute("dir", "ltr")
+    _close_settings_dialog(page)
+    _expect_sidebar_on_side(page, HEBREW_SIDEBAR, "left")
+
+    page.reload()
+    expect(chat_input(page)).to_be_visible()
+    expect(html).to_have_attribute("lang", "he-IL")
+    expect(html).to_have_attribute("dir", "ltr")
+    _expect_sidebar_on_side(page, HEBREW_SIDEBAR, "left")
+
+    page.goto("/?settings=general")
+    expect(_layout_direction_select(page)).to_have_value("ltr")
+    _layout_direction_select(page).select_option("rtl")
+    expect(html).to_have_attribute("dir", "rtl")
+    _close_settings_dialog(page)
+    _expect_sidebar_on_side(page, HEBREW_SIDEBAR, "right")
+
+    page.reload()
+    expect(chat_input(page)).to_be_visible()
+    expect(html).to_have_attribute("dir", "rtl")
+    _expect_sidebar_on_side(page, HEBREW_SIDEBAR, "right")
+
+    page.goto("/?settings=general")
+    expect(_layout_direction_select(page)).to_have_value("rtl")
+    _layout_direction_select(page).select_option("")
+    expect(html).to_have_attribute("dir", "rtl")
+    _language_select(page).select_option("en-US")
+    expect(html).to_have_attribute("lang", "en-US")
+    expect(html).to_have_attribute("dir", "ltr")
+    expect(_layout_direction_select(page)).to_have_count(0)
+    _close_settings_dialog(page)
+    _expect_sidebar_on_side(page, ENGLISH_SIDEBAR, "left")
