@@ -41,17 +41,17 @@ def _health_during_signin(instance, fake_redis) -> float:
         kwargs={"json": {"email": "nobody@example.com", "password": "x"}, "timeout": 30.0},
     )
     signin.start()
-    deadline = time.monotonic() + 10
-    while "INCRBY" not in fake_redis.seen:
-        if time.monotonic() > deadline:
-            pytest.fail("sign-in never reached Redis")
-        time.sleep(0.01)
-    started = time.perf_counter()
     try:
+        deadline = time.monotonic() + 10
+        while "INCRBY" not in fake_redis.seen:
+            if time.monotonic() > deadline:
+                pytest.fail("sign-in never reached Redis")
+            time.sleep(0.01)
+        started = time.perf_counter()
         httpx.get(f"{instance.base_url}/health", timeout=30.0).raise_for_status()
         return time.perf_counter() - started
     finally:
-        signin.join()
+        signin.join(timeout=35)
 
 
 def test_health_answers_while_a_signin_waits_on_a_fast_redis(degraded_instance, fake_redis):

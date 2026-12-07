@@ -35,14 +35,18 @@ def _chat(client: httpx.Client, content: str) -> httpx.Response:
 
 
 def test_failed_upstream_request_keeps_the_prompt_out_of_the_log(launched_instance):
-    launched_instance.upstream.reset(mode="error")
     canary = f"canary-{uuid.uuid4().hex}"
     offset = launched_instance.log_size()
+    launched_instance.upstream.reset(mode="error")
+    try:
+        with launched_instance.client() as client:
+            response = _chat(client, canary)
+    finally:
+        launched_instance.upstream.reset()
 
-    with launched_instance.client() as client:
-        response = _chat(client, canary)
-
-    assert response.status_code != 200, "the mock upstream did not fail the request"
+    assert response.status_code != 200, (
+        f"the mock upstream did not fail the request: HTTP {response.status_code} {response.text}"
+    )
     logged = launched_instance.log_since(offset)
     assert logged, "the failure was not logged, so nothing could have leaked"
     assert canary not in logged, "prompt text reached the log"

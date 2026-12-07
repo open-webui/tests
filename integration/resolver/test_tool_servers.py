@@ -170,16 +170,25 @@ def test_a_chat_with_an_unresolvable_openapi_tool_server_still_answers(
 ):
     preserve(TOOL_SERVERS_CONFIG, on=resolving_instance)
     connection = _tool_server(UNRESOLVABLE_URL)
+    prompt = f"anyone there? {uuid.uuid4().hex[:6]}"
     with resolving_admin.client() as client:
         client.post(
             TOOL_SERVERS_CONFIG[1], json={"TOOL_SERVER_CONNECTIONS": [connection]}
         ).raise_for_status()
-        resolving_instance.upstream.queue(reply.text("no tools today"))
-        started_reply, seconds = timed(ask, client, "anyone there?", tool_ids=TOOL_IDS)
+        resolving_instance.upstream.queue(
+            reply.text("no tools today", match=reply.answering(prompt))
+        )
+        started_reply, seconds = timed(ask, client, prompt, tool_ids=TOOL_IDS)
 
     _, message = started_reply
     assert message["content"] == "no tools today", message
-    offered = resolving_instance.upstream.chat_requests()[0].get("tools") or []
+    matching = [
+        body
+        for body in resolving_instance.upstream.chat_requests()
+        if reply.answering(prompt)(body)
+    ]
+    assert matching, f"no provider request matched {prompt!r}"
+    offered = matching[0].get("tools") or []
     assert "lookup" not in [tool["function"]["name"] for tool in offered]
     assert seconds < FAILS_WITHIN, f"the lookup failed only after {seconds:.1f}s"
 
@@ -210,15 +219,22 @@ def test_a_terminal_serves_a_chat_by_name(
 ):
     preserve(TERMINAL_SERVERS_CONFIG, on=resolving_instance)
     upstream = resolving_instance.upstream
+    prompt = f"tidy up {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
     with _terminal_by_name(name_form) as server, resolving_admin.client() as client:
         _serve_terminal(server)
         connection = server.connection()
         configure_terminals(client, connection)
-        upstream.queue(reply.tool_call("run_command", {}), reply.text("done"))
-        _, message = ask(client, "tidy up", machine_id=connection["id"])
+        upstream.queue(
+            reply.tool_call("run_command", {}, match=matcher),
+            reply.text("done", match=matcher),
+        )
+        _, message = ask(client, prompt, machine_id=connection["id"])
 
     assert message["content"] == "done", message
-    first, second = upstream.chat_requests()
+    matching = [body for body in upstream.chat_requests() if matcher(body)]
+    assert len(matching) == 2, f"expected 2 provider requests for {prompt!r}, got {len(matching)}"
+    first, second = matching
     [run_command] = [
         tool["function"] for tool in first["tools"] if tool["function"]["name"] == "run_command"
     ]
@@ -271,6 +287,7 @@ def test_a_terminal_is_verified_and_its_orchestrator_is_managed_by_name(
     assert (status.status_code, status.json()) == (200, {"version": "0.4.1"})
     assert (created.status_code, created.json()) == (201, {**template, "machine_id": terminal_id})
     assert (changed.status_code, changed.json()) == (200, renamed)
+    assert listed.status_code == 200, listed.text
     assert [(entry["id"], entry["name"]) for entry in listed.json()] == [(terminal_id, "Workbench")]
     [written] = [
         entry
@@ -301,6 +318,7 @@ def test_a_terminal_proxies_files_and_sessions_for_the_web_client_by_name(
             session.send("ls")
             echoed = session.recv(timeout=10)
 
+    assert listed.status_code == 200, listed.text
     assert [entry["id"] for entry in listed.json()] == [connection["id"]]
     assert fetched.status_code == 200, fetched.text
     assert fetched.json() == {"cwd": f"{HOME}/work", "home": HOME}

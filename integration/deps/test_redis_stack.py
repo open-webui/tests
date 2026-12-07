@@ -90,9 +90,8 @@ def test_a_signed_out_token_stays_revoked_in_redis_for_the_rest_of_its_life(pair
         signed_out = client.post("/api/v1/auths/signout")
     with _on(second, account).client() as client:
         refused = client.get("/api/v1/auths/")
-    remaining = redis.Redis.from_url(redis_url).ttl(
-        f"{KEY_PREFIX}:auth:token:{claims['jti']}:revoked"
-    )
+    with redis.Redis.from_url(redis_url) as client:
+        remaining = client.ttl(f"{KEY_PREFIX}:auth:token:{claims['jti']}:revoked")
 
     assert signed_out.status_code == 200, signed_out.text
     assert refused.status_code == 401, "the other instance still accepts the signed-out token"
@@ -123,11 +122,17 @@ def test_a_reply_running_on_one_instance_is_listed_by_the_other(pair):
         turn = start_slow_reply(client, first.upstream, chunk_delay=0.2)
         listed = elsewhere.get(f"/api/v1/chats/{turn.chat_id}/runs")
         wait_for_reply(client, turn, timeout=30)
-        after = elsewhere.get(f"/api/v1/chats/{turn.chat_id}/runs")
+
+        def cleared() -> bool:
+            response = elsewhere.get(f"/api/v1/chats/{turn.chat_id}/runs")
+            assert response.status_code == 200, response.text
+            return response.json()["run_ids"] == []
+
+        done = _eventually(cleared, timeout=5)
 
     assert listed.status_code == 200, listed.text
     assert len(listed.json()["run_ids"]) == 1, listed.json()
-    assert after.json()["run_ids"] == [], "the finished reply is still listed"
+    assert done, "the finished reply is still listed"
 
 
 def test_a_note_edited_through_one_instance_opens_edited_through_the_other(pair):
@@ -162,7 +167,8 @@ def short_lived_redis(instance_with) -> Iterator[tuple[LaunchedInstance, Callabl
         instance = instance_with({"REDIS_URL": url, "WEBSOCKET_MANAGER": "redis"})
 
         def stop() -> None:
-            redis.Redis.from_url(url).shutdown(nosave=True)
+            with redis.Redis.from_url(url) as client:
+                client.shutdown(nosave=True)
 
         yield instance, stop
 
@@ -196,9 +202,9 @@ def tls_redis_url(tmp_path_factory) -> Iterator[str]:
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     url = f"rediss://localhost:{port}/0?ssl_ca_certs={issued.authority}"
     try:
-        client = redis.Redis.from_url(url)
-        if not _eventually(lambda: _answers(client), timeout=10):
-            pytest.fail("the TLS redis-server did not start")
+        with redis.Redis.from_url(url) as client:
+            if not _eventually(lambda: _answers(client), timeout=10):
+                pytest.fail("the TLS redis-server did not start")
         yield url
     finally:
         process.terminate()
@@ -221,9 +227,8 @@ def test_an_instance_on_a_tls_redis_keeps_its_revocations_there(instance_with, t
         signed_out = client.post("/api/v1/auths/signout")
         refused = client.get("/api/v1/auths/")
     ready = httpx.get(f"{instance.base_url}/ready", timeout=30)
-    stored = redis.Redis.from_url(tls_redis_url).exists(
-        f"{KEY_PREFIX}:auth:token:{claims['jti']}:revoked"
-    )
+    with redis.Redis.from_url(tls_redis_url) as client:
+        stored = client.exists(f"{KEY_PREFIX}:auth:token:{claims['jti']}:revoked")
 
     assert signed_out.status_code == 200, signed_out.text
     assert refused.status_code == 401, refused.text

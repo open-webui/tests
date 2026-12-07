@@ -178,6 +178,7 @@ def test_a_knowledge_base_on_picked_stores_answers_a_chat_from_them(
     assert list(listed) == [name], f"the new knowledge base is not listed: {listed}"
     assert knowledge["meta"].get("read_only") is True, knowledge["meta"]
     assert refused_upload.status_code >= 400, "a file was added to a read-only knowledge base"
+    assert files_after.status_code == 200, files_after.text
     assert "extra.txt" not in files_after.text, files_after.text
     assert answer["content"] == "4471, and at 22:00."
     searches = endpoint.searches()

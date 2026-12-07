@@ -101,12 +101,13 @@ def test_page_is_loaded_by_the_admin_selected_engine(fetching_admin, listener, e
     serve_loader_backends(listener)
     save_web_settings(fetching_admin, **engine_settings(engine, listener))
 
-    fetching_admin.post("/api/v1/retrieval/process/web?process=false", json={"url": page})
+    fetched = fetching_admin.post("/api/v1/retrieval/process/web?process=false", json={"url": page})
 
     _, called_path = ENGINES[engine]
     calls = listener.requests_to(called_path)
     assert calls, f"the {engine} loader saved by the admin was never called"
     if engine != "playwright":  # a browser endpoint takes no key and no page in the handshake
+        assert fetched.status_code == 200, fetched.text
         assert calls[0].headers["Authorization"] == f"Bearer {LOADER_KEY}"
         assert page in calls[0].body.decode()
 
@@ -156,9 +157,11 @@ def test_search_results_are_paced_at_the_admin_saved_rate(fetching_admin, listen
 
 
 def save_embedding_url(client, url):
-    current = client.get(EMBEDDING_CONFIG[0]).json()
+    current = client.get(EMBEDDING_CONFIG[0])
+    assert current.status_code == 200, current.text
     saved = client.post(
-        EMBEDDING_CONFIG[1], json={**current, "openai_config": {"url": url, "key": "sk-embed"}}
+        EMBEDDING_CONFIG[1],
+        json={**current.json(), "openai_config": {"url": url, "key": "sk-embed"}},
     )
     assert saved.status_code == 200, saved.text
 

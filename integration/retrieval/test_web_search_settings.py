@@ -70,19 +70,26 @@ def search(client, *queries: str) -> dict:
 
 
 class InFlight:
-    """An engine answer that takes a while and counts how many searches overlap."""
+    """An engine answer that holds queries so concurrent ones overlap and counts the peak."""
 
-    def __init__(self, links: list[str]) -> None:
+    def __init__(self, links: list[str], wait_for: int) -> None:
         self.links = links
+        self.wait_for = wait_for
         self.current = 0
         self.most = 0
         self.lock = threading.Lock()
+        self.reached = threading.Event()
 
     def __call__(self, request):
         with self.lock:
             self.current += 1
             self.most = max(self.most, self.current)
-        time.sleep(0.4)
+            if self.current >= self.wait_for and self.wait_for > 1:
+                self.reached.set()
+        if self.wait_for > 1:
+            self.reached.wait(timeout=5.0)
+        else:
+            time.sleep(0.4)  # hold the active query so an illegal concurrent second one overlaps
         with self.lock:
             self.current -= 1
         hits = [{"link": link, "title": link, "snippet": "a cliff"} for link in self.links]
@@ -94,7 +101,7 @@ def test_concurrent_requests_cap_the_queries_sent_at_once(
     limit, overlapping, searching_admin, listener
 ):
     link = f"{listener.base_url}/cliffs"
-    engine = InFlight([link])
+    engine = InFlight([link], wait_for=overlapping)
     save_web_settings(
         searching_admin,
         **serve_search_results(listener, [link]),

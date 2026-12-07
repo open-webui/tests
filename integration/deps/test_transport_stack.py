@@ -40,6 +40,7 @@ import contextlib
 import json
 import re
 import time
+import uuid
 from typing import Iterator
 
 import brotli
@@ -75,6 +76,7 @@ def test_the_changelog_is_compressed_in_the_encoding_asked_for(instance, encodin
     plain = _changelog(instance, "identity")
     compressed = _changelog(instance, encoding)
 
+    assert plain.status_code == 200, plain.text
     assert compressed.status_code == 200, compressed.text
     assert compressed.headers.get("content-encoding") == encoding
     assert compressed.num_bytes_downloaded < plain.num_bytes_downloaded
@@ -135,7 +137,9 @@ def test_the_changelog_is_read_from_the_markdown(instance):
     headings = list(VERSION_HEADING.finditer(source))
     newest_body = source[headings[0].end() : headings[1].start()]
 
-    changelog = _changelog(instance, "identity").json()
+    response = _changelog(instance, "identity")
+    assert response.status_code == 200, response.text
+    changelog = response.json()
 
     assert list(changelog) == [heading["version"] for heading in headings[:5]]
     assert [entry["date"] for entry in changelog.values()] == [
@@ -186,11 +190,12 @@ def test_a_brotli_encoded_provider_reply_is_decoded(admin, raw, listener):
 
 def test_a_socket_joins_its_account_and_receives_the_chat_events(make_user, upstream):
     account = make_user()
-    upstream.queue(reply.text("over the socket"))
+    prompt = f"hello? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("over the socket", match=reply.answering(prompt)))
 
     with connected(account) as socket, account.client() as client:
         joined = socket.client.call("user-join", {"auth": {"token": account.token}}, timeout=30)
-        turn, _ = ask(client, "hello?")
+        turn, _ = ask(client, prompt)
         socket.wait_for(turn.chat_id, "chat:completion", done=True)
         pushed = json.dumps(socket.events_of(turn.chat_id))
 
@@ -306,11 +311,12 @@ def long_polling(instance_with):
 @pytest.mark.slow
 def test_with_websockets_off_a_socket_gets_its_chat_events_over_long_polling(long_polling):
     account = create_user(long_polling)
-    long_polling.upstream.queue(reply.text("over long polling"))
+    prompt = f"hello? {uuid.uuid4().hex[:6]}"
+    long_polling.upstream.queue(reply.text("over long polling", match=reply.answering(prompt)))
 
     with connected(account, transports=("polling",)) as socket, account.client() as client:
         joined = socket.client.call("user-join", {"auth": {"token": account.token}}, timeout=30)
-        turn, _ = ask(client, "hello?")
+        turn, _ = ask(client, prompt)
         socket.wait_for(turn.chat_id, "chat:completion", done=True)
         pushed = json.dumps(socket.events_of(turn.chat_id))
         transport = socket.client.transport()

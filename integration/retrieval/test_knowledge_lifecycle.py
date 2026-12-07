@@ -551,8 +551,10 @@ def stalled_embedding():
 
     with listening() as service:
         service.route("POST", "/embeddings", held)
-        yield service, released
-        released.set()
+        try:
+            yield service, released
+        finally:
+            released.set()
 
 
 def stuck_embeddings(service) -> list:
@@ -773,11 +775,12 @@ def test_the_status_stream_follows_an_upload_until_it_is_done(held_embedding, st
             for name, remaining in events.items()
         }
         stored = {name: client.get(f"/api/v1/files/{file_ids[name]}") for name in texts}
-        instance.upstream.queue(reply.text("412 nests"))
+        prompt = f"how many heron nests are there? {uuid.uuid4().hex[:6]}"
+        instance.upstream.queue(reply.text("412 nests", match=reply.answering(prompt)))
         with file_context_ticked(owner):
             ask(
                 client,
-                "how many heron nests are there?",
+                prompt,
                 chat_files=[{"type": "file", "id": file_ids["finishes"]}],
             )
 
@@ -793,8 +796,11 @@ def test_the_status_stream_follows_an_upload_until_it_is_done(held_embedding, st
     assert last["finishes"] == {"status": "completed"}, (
         f"the stream of a file that finished did not end completed: {rest['finishes']}"
     )
+    assert stored["finishes"].status_code == 200, stored["finishes"].text
     assert stored["finishes"].json()["data"]["status"] == "completed", stored["finishes"].text
-    assert "412 nests" in str(instance.upstream.chat_requests()[-1]["messages"]), (
+    matching = [body for body in instance.upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    assert "412 nests" in str(matching[-1]["messages"]), (
         "the finished file added nothing to the chat it was attached to"
     )
     failed = last["fails"] or {}
@@ -845,10 +851,13 @@ def share_through_folder(owner, chat_id: str, reader) -> None:
 
 
 def attach_and_ask(reader, chat_id: str, upstream) -> str:
-    upstream.queue(reply.text("noted"))
+    prompt = f"what is the harbour code? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("noted", match=reply.answering(prompt)))
     with reader.client() as client:
-        ask(client, "what is the harbour code?", files=[{"type": "chat", "id": chat_id}])
-    return str(upstream.chat_requests()[-1]["messages"])
+        ask(client, prompt, files=[{"type": "chat", "id": chat_id}])
+    matching = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    return str(matching[-1]["messages"])
 
 
 @pytest.mark.usefixtures("file_context_on")

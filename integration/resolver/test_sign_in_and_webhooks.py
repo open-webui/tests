@@ -307,7 +307,9 @@ def _save(client, path: str, **changes) -> None:
 
 def _allow_user_webhooks(client) -> None:
     _save(client, ADMIN_CONFIG, ENABLE_USER_WEBHOOKS=True)
-    features = client.get(PERMISSIONS).json()["features"]
+    permissions = client.get(PERMISSIONS)
+    permissions.raise_for_status()
+    features = permissions.json()["features"]
     _save(client, PERMISSIONS, features={**features, "webhooks": True})
 
 
@@ -413,20 +415,25 @@ def test_an_event_webhook_that_does_not_resolve_leaves_account_creation_and_the_
 ):
     with serving_by_name("localhost") as service, admin_of(allowed_webhooks).client() as admin:
         service.route("POST", "/events", json_answer({}))
-        gone = admin.post(
-            EVENT_WEBHOOKS,
-            json={"url": f"http://{UNRESOLVABLE}/events", "events": ["user.created"]},
-        )
-        working = admin.post(
-            EVENT_WEBHOOKS, json={"url": f"{service.base_url}/events", "events": ["user.created"]}
-        )
-        assert gone.status_code == 200 and working.status_code == 200
+        created_ids: list[str] = []
         try:
+            gone = admin.post(
+                EVENT_WEBHOOKS,
+                json={"url": f"http://{UNRESOLVABLE}/events", "events": ["user.created"]},
+            )
+            assert gone.status_code == 200, gone.text
+            created_ids.append(gone.json()["id"])
+            working = admin.post(
+                EVENT_WEBHOOKS,
+                json={"url": f"{service.base_url}/events", "events": ["user.created"]},
+            )
+            assert working.status_code == 200, working.text
+            created_ids.append(working.json()["id"])
             _, seconds = timed(create_user, allowed_webhooks)
             assert _wait_for(lambda: service.requests_to("/events")), "no event was delivered"
         finally:
-            admin.delete(f"{EVENT_WEBHOOKS}/{gone.json()['id']}")
-            admin.delete(f"{EVENT_WEBHOOKS}/{working.json()['id']}")
+            for webhook_id in created_ids:
+                admin.delete(f"{EVENT_WEBHOOKS}/{webhook_id}")
 
     assert seconds < FAILS_WITHIN, f"adding the account took {seconds:.1f}s"
 
@@ -462,11 +469,14 @@ def test_an_event_webhook_naming_a_local_service_is_refused_at_once(
         created = admin.post(
             EVENT_WEBHOOKS, json={"url": f"{service.base_url}/events", "events": ["user.created"]}
         )
-        listed = admin.get(EVENT_WEBHOOKS).json()
+        listed_response = admin.get(EVENT_WEBHOOKS)
 
     assert created.status_code == 400, created.text
     assert INVALID_URL in created.text
-    assert all(f"{service.base_url}/events" != webhook["url"] for webhook in listed)
+    assert listed_response.status_code == 200, listed_response.text
+    assert f"{service.base_url}/events" not in [
+        webhook["url"] for webhook in listed_response.json()
+    ]
     assert service.received == []
 
 

@@ -142,7 +142,7 @@ def test_a_scrape_slower_than_one_second_still_arrives_under_a_one_second_timeou
     admin_client, listener
 ):
     def slow_scrape(request):
-        time.sleep(2)
+        time.sleep(2)  # exceeds the 1s scrape timeout to verify the client waits longer
         return scraped("worth the wait")
 
     listener.route("POST", "/v2/scrape", slow_scrape)
@@ -214,11 +214,13 @@ def dropping_connections(answer_from: int):
                     connection.recv(65536)
                     connection.sendall(answer)
 
-    threading.Thread(target=serve, daemon=True).start()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
     try:
         yield server.getsockname()[1], arrivals
     finally:
         server.close()
+        thread.join(timeout=5)
 
 
 def test_a_dropped_connection_is_retried_with_a_growing_pause(admin_client, listener):
@@ -270,6 +272,7 @@ def test_search_asks_for_the_result_count_and_keeps_that_many(admin_client, list
 
     response = search(admin_client, query="who won the race")
 
+    assert response.status_code == 200, response.text
     assert len(response.json()["items"]) == 2
     call = listener.requests_to("/v2/search")[0]
     assert call.json()["limit"] == 2
@@ -288,6 +291,7 @@ def test_search_hit_urls_fall_back_to_link_and_metadata(admin_client, listener):
 
     response = search(admin_client)
 
+    assert response.status_code == 200, response.text
     assert [item["link"] for item in response.json()["items"]] == [by_link, by_metadata]
 
 

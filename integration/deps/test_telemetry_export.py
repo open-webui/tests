@@ -144,10 +144,13 @@ def test_a_request_signed_with_an_api_key_is_marked_as_one(exporting, collector)
 
 def test_calls_to_the_model_provider_are_client_spans_named_by_the_hooks(exporting, collector):
     provider = exporting.upstream.base_url
-    exporting.upstream.queue(reply.error(500, "the provider is down"))
+    prompt = f"are you there? {uuid.uuid4().hex[:6]}"
+    exporting.upstream.queue(
+        reply.error(500, "the provider is down", match=reply.answering(prompt))
+    )
     with create_user(exporting).client() as client:
         client.get("/api/models", params={"refresh": "true"}).raise_for_status()
-        ask(client, "are you there?")
+        ask(client, prompt)
 
     listed = collector.wait_for(
         lambda: _spans_named(collector, AIOHTTP_SCOPE, f"GET {provider}/models"), "the list call"
@@ -177,11 +180,14 @@ def test_calls_through_requests_are_hook_named_and_an_mcp_server_is_a_sdk_span(
             json={"CONTENT_EXTRACTION_ENGINE": "tika", "TIKA_SERVER_URL": listener.base_url},
         )
         assert saved.status_code == 200, saved.text
-        for _ in range(2):
+        uploads = [
             client.post(
                 "/api/v1/files/?process_in_background=false",
                 files={"file": ("blob.bin", b"\x00\x01\x02", "application/octet-stream")},
             )
+            for _ in range(2)
+        ]
+        assert uploads[1].status_code == 200, uploads[1].text
         with serving_mcp() as mcp_url:
             verified = client.post("/api/v1/configs/tool_servers/verify", json=_mcp(mcp_url))
     assert verified.status_code == 200, verified.text

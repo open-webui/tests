@@ -285,18 +285,23 @@ def test_a_knowledge_base_description_is_embedded_as_a_passage(prefixed):
 
 
 def _edit_memory(client: httpx.Client, memory_id: str) -> None:
-    client.post(f"/api/v1/memories/{memory_id}/update", json={"content": "I moved inland"})
+    updated = client.post(
+        f"/api/v1/memories/{memory_id}/update", json={"content": "I moved inland"}
+    )
+    assert updated.status_code == 200, updated.text
 
 
 def _add_through_the_batch_route(client: httpx.Client, memory_id: str) -> None:
-    client.post(
+    updated = client.post(
         "/api/v1/memories/update",
         json={"operations": [{"action": "add", "content": "I keep bees"}]},
     )
+    assert updated.status_code == 200, updated.text
 
 
 def _rebuild_the_vectors(client: httpx.Client, memory_id: str) -> None:
-    client.post("/api/v1/memories/reset")
+    rebuilt = client.post("/api/v1/memories/reset")
+    assert rebuilt.status_code == 200, rebuilt.text
 
 
 @pytest.mark.parametrize(
@@ -341,12 +346,14 @@ def test_an_external_knowledge_query_is_embedded_as_a_query(prefixed, provider):
 
 def test_the_knowledge_base_search_tool_embeds_a_query(prefixed):
     launched, client = prefixed
+    prompt = f"which knowledge base covers the harbour? {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
     launched.upstream.queue(
-        reply.tool_call("query_knowledge_bases", {"query": "harbour records"}),
-        reply.text("searched"),
+        reply.tool_call("query_knowledge_bases", {"query": "harbour records"}, match=matcher),
+        reply.text("searched", match=matcher),
     )
 
-    ask(client, "which knowledge base covers the harbour?")
+    ask(client, prompt)
 
     _assert_all_prefixed(launched.upstream, "query: ")
 
@@ -356,6 +363,7 @@ def test_a_memory_query_is_still_embedded_as_a_query(prefixed):
     _add_memory(client)
     launched.upstream.reset()
 
-    client.post("/api/v1/memories/query", json={"content": "where do I live?"})
+    queried = client.post("/api/v1/memories/query", json={"content": "where do I live?"})
+    assert queried.status_code == 200, queried.text
 
     _assert_all_prefixed(launched.upstream, "query: ")

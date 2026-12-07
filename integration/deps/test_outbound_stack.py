@@ -187,10 +187,17 @@ def harbour_tools(admin, make_user, preserve):
 
 def _tool_result(person, upstream, server_id: str, tool: str, arguments: dict) -> str:
     """Have the model call one MCP tool; returns what the tool message told the model."""
-    upstream.queue(reply.tool_call(f"{server_id}_{tool}", arguments), reply.text("Noted."))
+    prompt = f"use {tool} {secrets.token_hex(4)}"
+    matcher = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(f"{server_id}_{tool}", arguments, match=matcher),
+        reply.text("Noted.", match=matcher),
+    )
     with person.client() as client:
-        ask(client, f"use {tool}", tool_ids=[f"server:mcp:{server_id}"])
-    follow_up = conversation(upstream.chat_requests()[-1])
+        ask(client, prompt, tool_ids=[f"server:mcp:{server_id}"])
+    matching = [body for body in upstream.chat_requests() if matcher(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    follow_up = conversation(matching[-1])
     [tool_message] = [entry for entry in follow_up if entry["role"] == "tool"]
     return tool_message["content"]
 
@@ -343,6 +350,8 @@ def test_black_wraps_past_88_columns_and_leaves_formatted_code_alone(admin):
         wrapped = client.post("/api/v1/utils/code/format", json={"code": LONG_CALL})
         again = client.post("/api/v1/utils/code/format", json={"code": WRAPPED_CALL})
 
+    for response in (quoted, wrapped, again):
+        assert response.status_code == 200, response.text
     assert quoted.json()["code"] == 's = "harbour"\n'
     assert wrapped.json()["code"] == WRAPPED_CALL
     assert again.json()["code"] == WRAPPED_CALL

@@ -84,12 +84,19 @@ def test_a_saved_tool_carries_the_spec_of_its_method(admin, harbour_tool):
 
 def test_the_model_is_offered_the_spec_and_its_call_runs_the_method(admin, harbour_tool, upstream):
     arguments = {"vessel": "Aurora", "hours": 6, "tide": "low"}
-    upstream.queue(reply.tool_call("book_berth", arguments), reply.text("Booked."))
+    prompt = f"book a berth for the Aurora {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("book_berth", arguments, match=matcher),
+        reply.text("Booked.", match=matcher),
+    )
 
     with admin.client() as client:
-        ask(client, "book a berth for the Aurora", tool_ids=[harbour_tool])
+        ask(client, prompt, tool_ids=[harbour_tool])
 
-    first, follow_up = upstream.chat_requests()[-2:]
+    matching = [body for body in upstream.chat_requests() if matcher(body)]
+    assert len(matching) == 2, f"expected 2 provider requests for {prompt!r}, got {len(matching)}"
+    first, follow_up = matching
     offered = [tool["function"] for tool in first["tools"]]
     [offered] = [spec for spec in offered if spec["name"] == "book_berth"]
     _book_berth(offered)

@@ -67,8 +67,10 @@ def docling(docling_instance, preserve, listener):
             json={"CONTENT_EXTRACTION_ENGINE": "docling", "DOCLING_SERVER_URL": listener.base_url},
         )
         assert saved.status_code == 200, saved.text
-        yield client, released
-    released.set()
+        try:
+            yield client, released
+        finally:
+            released.set()
 
 
 def serve_stuck_docling(listener) -> None:
@@ -102,7 +104,9 @@ def settled(client, file_id: str, seconds: float) -> dict:
     """The stored file once processing completed or failed, or as it is after `seconds`."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        status = answered(client.get, f"/api/v1/files/{file_id}/process/status").json()
+        polled = answered(client.get, f"/api/v1/files/{file_id}/process/status")
+        assert polled.status_code == 200, polled.text
+        status = polled.json()
         if status.get("status") in ("completed", "failed"):
             break
         time.sleep(0.5)

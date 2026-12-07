@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -93,27 +94,30 @@ def sentinel_setup() -> Iterator[tuple[int, int]]:
         f"sentinel monitor {SERVICE} 127.0.0.1 {master_port} 1\n"
         f"sentinel down-after-milliseconds {SERVICE} 600000\n"
     )
-    master = _start(
-        [
-            binary,
-            "--port",
-            str(master_port),
-            "--bind",
-            "127.0.0.1",
-            "--save",
-            "",
-            "--dir",
-            str(workdir),
-            "--enable-debug-command",
-            "local",
-        ],
-        master_port,
-    )
-    sentinel = _start([binary, str(config), "--sentinel"], sentinel_port)
+    started: list[subprocess.Popen] = []
     try:
+        started.append(
+            _start(
+                [
+                    binary,
+                    "--port",
+                    str(master_port),
+                    "--bind",
+                    "127.0.0.1",
+                    "--save",
+                    "",
+                    "--dir",
+                    str(workdir),
+                    "--enable-debug-command",
+                    "local",
+                ],
+                master_port,
+            )
+        )
+        started.append(_start([binary, str(config), "--sentinel"], sentinel_port))
         yield master_port, sentinel_port
     finally:
-        for process in (sentinel, master):
+        for process in reversed(started):
             process.terminate()
             process.wait(timeout=10)
         shutil.rmtree(workdir, ignore_errors=True)
@@ -146,14 +150,32 @@ def sentinel_instance(instance_with, sentinel_setup):
     return instance
 
 
+def _is_stalled(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as connection:
+            connection.settimeout(0.15)
+            connection.sendall(b"PING\r\n")
+            connection.recv(16)
+            return False
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+
+
 def _slowest_health(instance, seconds: float) -> float:
     """Ask /health every 100 ms for `seconds`; the longest wait for an answer."""
     waits: list[float] = []
+    failures: list[str] = []
 
     def ask() -> None:
         started = time.perf_counter()
         try:
-            httpx.get(f"{instance.base_url}/health", timeout=30.0).raise_for_status()
+            answer = httpx.get(f"{instance.base_url}/health", timeout=30.0)
+            if answer.status_code != 200:
+                failures.append(f"HTTP {answer.status_code}: {answer.text[:200]}")
+        except httpx.HTTPError as error:
+            failures.append(str(error))
         finally:
             waits.append(time.perf_counter() - started)
 
@@ -163,28 +185,41 @@ def _slowest_health(instance, seconds: float) -> float:
         asker = threading.Thread(target=ask)
         asker.start()
         askers.append(asker)
-        time.sleep(0.1)
+        time.sleep(0.1)  # pace /health probes every 100 ms across the stall
     for asker in askers:
         asker.join()
+    assert waits, "no /health probes ran during the stall window"
+    assert not failures, f"/health failed during the stall: {failures[:5]}"
     return max(waits)
 
 
 def _slowest_health_while_stalled(instance, setup, during=None) -> float:
     """Stall the master and ask /health through the stall; `during` runs EVENT_AT into it."""
     master_port, _ = setup
-    stall = threading.Thread(
-        target=lambda: redis.Redis(port=master_port).execute_command(
-            "DEBUG", "SLEEP", STALL_SECONDS
-        )
-    )
+
+    def _sleep_master() -> None:
+        client = redis.Redis(port=master_port)
+        try:
+            client.execute_command("DEBUG", "SLEEP", STALL_SECONDS)
+        finally:
+            client.close()
+
+    stall = threading.Thread(target=_sleep_master)
+    timer = threading.Timer(EVENT_AT, during) if during is not None else None
     stall.start()
-    time.sleep(0.2)
     try:
-        if during is not None:
-            threading.Timer(EVENT_AT, during).start()
+        assert _wait_until(lambda: _is_stalled(master_port), timeout=2), (
+            "DEBUG SLEEP never stalled the Redis master"
+        )
+        if timer is not None:
+            timer.start()
         return _slowest_health(instance, STALL_SECONDS + 1)
     finally:
-        stall.join()
+        if timer is not None:
+            timer.cancel()
+            if timer.ident is not None:
+                timer.join(timeout=30)
+        stall.join(timeout=STALL_SECONDS + 10)
 
 
 def _session(master_port: int, sid: str) -> dict | None:
@@ -240,7 +275,9 @@ def test_health_answers_while_the_master_stalls_beside_a_generating_chat(
             reporter.join()
         tab.call("usage", {"model": "stalled-master-model", "chat_id": "chat"})
         with sentinel_instance.client() as admin:
-            in_use = admin.get("/api/usage").json()["model_ids"]
+            usage = admin.get("/api/usage")
+            assert usage.status_code == 200, usage.text
+            in_use = usage.json()["model_ids"]
     assert slowest < HEALTH_TIMEOUT, (
         f"health took {slowest:.2f}s while the Redis master was silent and a chat was "
         "generating (#35628)"
@@ -286,8 +323,11 @@ def test_health_answers_while_the_master_stalls_and_a_tab_opens(sentinel_instanc
             opened.set()
             done.wait(30)
 
+    opener = threading.Thread(target=open_tab, daemon=True)
     try:
-        slowest = _slowest_health_while_stalled(sentinel_instance, sentinel_setup, during=open_tab)
+        slowest = _slowest_health_while_stalled(
+            sentinel_instance, sentinel_setup, during=opener.start
+        )
         assert opened.wait(30), "the tab never opened"
         # its first write may be lost to the outage; its heartbeat puts it back
         tabs[0].call("heartbeat", {})
@@ -296,6 +336,8 @@ def test_health_answers_while_the_master_stalls_and_a_tab_opens(sentinel_instanc
         )
     finally:
         done.set()
+        if opener.is_alive():
+            opener.join(timeout=30)
     assert slowest < HEALTH_TIMEOUT, (
         f"health took {slowest:.2f}s while the Redis master was silent and a tab opened (#35628)"
     )

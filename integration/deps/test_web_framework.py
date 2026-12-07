@@ -110,13 +110,17 @@ def test_an_upload_keeps_its_form_metadata_and_is_processed_after_the_answer(mak
         assert uploaded.status_code == 200, uploaded.text
         answered = uploaded.json()
         deadline = time.monotonic() + PROCESSING_WAIT
-        stored = client.get(f"/api/v1/files/{answered['id']}").json()
+        fetched = client.get(f"/api/v1/files/{answered['id']}")
+        assert fetched.status_code == 200, fetched.text
+        stored = fetched.json()
         while (
             stored["data"].get("status") in ("pending", "processing")
             and time.monotonic() < deadline
         ):
             time.sleep(0.2)
-            stored = client.get(f"/api/v1/files/{answered['id']}").json()
+            fetched = client.get(f"/api/v1/files/{answered['id']}")
+            assert fetched.status_code == 200, fetched.text
+            stored = fetched.json()
 
     assert answered["meta"]["data"] == {"source": "harbour log"}
     assert answered["data"] == {"status": "pending"}
@@ -140,14 +144,15 @@ def test_upload_metadata_that_is_not_json_is_refused(make_user):
 
 
 def test_a_chat_completion_streams_as_server_sent_events(make_user, upstream):
-    upstream.queue(reply.text(["Harbour ", "lights"]))
+    prompt = f"what is lit? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text(["Harbour ", "lights"], match=reply.answering(prompt)))
     with make_user().client() as client:
         streamed = client.post(
             "/api/chat/completions",
             json={
                 "model": MOCK_MODEL_ID,
                 "stream": True,
-                "messages": [{"role": "user", "content": "what is lit?"}],
+                "messages": [{"role": "user", "content": prompt}],
             },
         )
 

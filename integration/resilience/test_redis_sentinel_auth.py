@@ -88,27 +88,30 @@ def protected_sentinel() -> Iterator[tuple[int, int]]:
         f"sentinel auth-pass {SERVICE} {PASSWORD}\n"
         f"sentinel down-after-milliseconds {SERVICE} 600000\n"
     )
-    master = _start(
-        [
-            binary,
-            "--port",
-            str(master_port),
-            "--bind",
-            "127.0.0.1",
-            "--save",
-            "",
-            "--dir",
-            str(workdir),
-            "--requirepass",
-            PASSWORD,
-        ],
-        master_port,
-    )
-    sentinel = _start([binary, str(config), "--sentinel"], sentinel_port)
+    started: list[subprocess.Popen] = []
     try:
+        started.append(
+            _start(
+                [
+                    binary,
+                    "--port",
+                    str(master_port),
+                    "--bind",
+                    "127.0.0.1",
+                    "--save",
+                    "",
+                    "--dir",
+                    str(workdir),
+                    "--requirepass",
+                    PASSWORD,
+                ],
+                master_port,
+            )
+        )
+        started.append(_start([binary, str(config), "--sentinel"], sentinel_port))
         yield master_port, sentinel_port
     finally:
-        for process in (sentinel, master):
+        for process in reversed(started):
             process.terminate()
             process.wait(timeout=10)
         shutil.rmtree(workdir, ignore_errors=True)

@@ -49,10 +49,8 @@ its sweep over the source.
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import json
-import sqlite3
 import time
 import urllib.parse
 import uuid
@@ -167,15 +165,16 @@ def test_bcrypt_checks_the_password_at_sign_in(instance, make_user):
 
 
 def _stored_hashes(instance: LaunchedInstance, *emails: str) -> list[str]:
-    """The password column of each account, read from the instance's database file."""
-    if not instance.database_url.startswith("sqlite"):
-        pytest.skip("reads the SQLite database file")
-    location = f"file:{instance.data_dir / 'webui.db'}?mode=ro"
-    with contextlib.closing(sqlite3.connect(location, uri=True)) as database:
-        return [
-            database.execute("SELECT password FROM auth WHERE email = ?", (email,)).fetchone()[0]
-            for email in emails
-        ]
+    """The password column of each account, read from the instance's database."""
+    hashes = []
+    for email in emails:
+        [row] = read_rows(
+            instance,
+            "SELECT password FROM auth WHERE email = :email",
+            {"email": email},
+        )
+        hashes.append(row["password"])
+    return hashes
 
 
 def test_bcrypt_stores_every_password_salted_at_cost_12(instance, make_user):
@@ -184,6 +183,7 @@ def test_bcrypt_stores_every_password_salted_at_cost_12(instance, make_user):
 
     hashes = _stored_hashes(instance, first.email, second.email)
 
+    assert len(hashes) == 2, hashes
     assert all(stored.startswith("$2b$12$") and len(stored) == 60 for stored in hashes), hashes
     assert hashes[0] != hashes[1], "two accounts with one password share a hash"
 

@@ -25,6 +25,7 @@ reading the flag as always off its c-ares half.
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 
@@ -113,7 +114,9 @@ def test_importing_from_an_unresolvable_url_fails_the_same_way(
 
 
 def _use_kernel(client, url: str) -> None:
-    current = client.get(CODE_EXECUTION_CONFIG).json()
+    response = client.get(CODE_EXECUTION_CONFIG)
+    response.raise_for_status()
+    current = response.json()
     on_kernel = {
         **current,
         "ENABLE_CODE_EXECUTION": True,
@@ -130,16 +133,18 @@ def _use_kernel(client, url: str) -> None:
 
 def _run_in_chat(instance, client, path: str, code: str) -> dict:
     """The stored reply after the model ran `code` through the tag or the execute_code tool."""
+    prompt = f"run it {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
     if path == "tag":
-        model_reply = reply.text(f"{TAG_FORMAT}\n{code}\n</code_interpreter>")
+        model_reply = reply.text(f"{TAG_FORMAT}\n{code}\n</code_interpreter>", match=matcher)
         function_calling = "legacy"
     else:
-        model_reply = reply.tool_call("execute_code", {"code": code})
+        model_reply = reply.tool_call("execute_code", {"code": code}, match=matcher)
         function_calling = "native"
-    instance.upstream.queue(model_reply, reply.text("done"))
+    instance.upstream.queue(model_reply, reply.text("done", match=matcher))
     _, message = ask(
         client,
-        "run it",
+        prompt,
         features={"code_interpreter": True},
         params={"function_calling": function_calling},
     )
@@ -156,6 +161,7 @@ def test_the_jupyter_engine_runs_a_cell_by_name(
         _use_kernel(client, by_name(kernel.base_url, "localhost"))
         if path == "endpoint":
             executed = client.post("/api/v1/utils/code/execute", json={"code": code})
+            assert executed.status_code == 200, executed.text
             outcome = executed.text
         else:
             outcome = json.dumps(_run_in_chat(resolving_instance, client, path, code))
@@ -188,6 +194,7 @@ def test_an_unresolvable_jupyter_engine_reports_the_same_error(
             executed, seconds = timed(
                 client.post, "/api/v1/utils/code/execute", json={"code": "print(1)"}
             )
+            assert executed.status_code == 200, executed.text
             outcome = executed.json()["stderr"]
         else:
             stored, seconds = timed(_run_in_chat, resolving_instance, client, path, "print(1)")
@@ -220,7 +227,9 @@ PIPELINE_MODELS = {
 
 def _connect_pipelines(client, url: str) -> int:
     """Add the Pipelines server as an OpenAI connection; its index in the connection list."""
-    connections = client.get(OPENAI_CONFIG[0]).json()
+    response = client.get(OPENAI_CONFIG[0])
+    response.raise_for_status()
+    connections = response.json()
     index = len(connections["OPENAI_API_BASE_URLS"])
     updated = {
         **connections,
@@ -309,12 +318,13 @@ def test_a_pipelines_filter_and_pipe_serve_chats_by_name(
 ):
     preserve(OPENAI_CONFIG, on=resolving_instance)
     upstream = resolving_instance.upstream
+    prompt = f"hello there {uuid.uuid4().hex[:6]}"
     with serving_by_name(name_form) as server, resolving_admin.client() as client:
         _serve_pipelines(server)
         _connect_pipelines(client, server.base_url)
         client.get("/api/models").raise_for_status()
-        upstream.queue(reply.text("answered by the provider"))
-        _, filtered = ask(client, "hello there", model=MOCK_MODEL_ID)
+        upstream.queue(reply.text("answered by the provider", match=reply.answering(prompt)))
+        _, filtered = ask(client, prompt, model=MOCK_MODEL_ID)
         _, piped = ask(client, "hello pipe", model=PIPE_ID)
         # the outlet runs once the reply is stored as done
         outlets_called = wait_until(
@@ -322,8 +332,10 @@ def test_a_pipelines_filter_and_pipe_serve_chats_by_name(
         )
 
     assert filtered["content"] == "answered by the provider", filtered
-    sent = reply.conversation(upstream.chat_requests()[-1])[-1]["content"]
-    assert sent == "hello there [seen by the filter]"
+    matching = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    sent = reply.conversation(matching[-1])[-1]["content"]
+    assert sent == f"{prompt} [seen by the filter]"
     assert piped["content"] == "piped by name", piped
     assert len(server.requests_to(f"/{FILTER_ID}/filter/inlet")) == 2
     outlets = len(server.requests_to(f"/{FILTER_ID}/filter/outlet"))
@@ -420,6 +432,8 @@ def test_a_tool_a_pipe_and_a_filter_reach_a_service_by_name(
     resolver, name_form, resolving_instance, resolving_admin
 ):
     upstream = resolving_instance.upstream
+    prompt = f"find Rex {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
     with serving_by_name(name_form) as server, resolving_admin.client() as client:
         _serve_plugin_service(server)
         url = server.base_url
@@ -431,16 +445,21 @@ def test_a_tool_a_pipe_and_a_filter_reach_a_service_by_name(
             ),
         ):
             client.get("/api/models").raise_for_status()  # registers the pipe's model
-            upstream.queue(reply.tool_call("lookup", {"name": "Rex"}), reply.text("looked up"))
-            _, toolled = ask(client, "find Rex", tool_ids=[tool_id])
+            upstream.queue(
+                reply.tool_call("lookup", {"name": "Rex"}, match=matcher),
+                reply.text("looked up", match=matcher),
+            )
+            _, toolled = ask(client, prompt, tool_ids=[tool_id])
             _, piped = ask(client, "greet me", model=pipe_id)
 
-    sent_back = reply.conversation(upstream.chat_requests()[-1])
+    matching = [body for body in upstream.chat_requests() if matcher(body)]
+    assert len(matching) == 2, f"expected 2 provider requests for {prompt!r}, got {len(matching)}"
+    sent_back = reply.conversation(matching[-1])
     assert toolled["content"] == "looked up", toolled
     assert json.loads(sent_back[-1]["content"]) == {"found": "Rex"}
     assert piped["content"] == "greeted by name", piped
-    asked = reply.conversation(upstream.chat_requests()[0])[-1]["content"]
-    assert asked == "find Rex [context by name]"
+    asked = reply.conversation(matching[0])[-1]["content"]
+    assert asked == f"{prompt} [context by name]"
     assert len(server.requests_to("/pets")) == 1
     assert len(server.requests_to("/greeting")) == 1
     assert len(server.requests_to("/context")) == 2
@@ -455,11 +474,18 @@ def test_a_tool_reaching_an_unresolvable_name_tells_the_model_the_same_error(
 ):
     source = PLUGIN_TOOL.replace("__URL__", f"http://{UNRESOLVABLE}:8000")
     upstream = resolving_instance.upstream
+    prompt = f"find Rex {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
     with python_tool(resolving_admin, source) as tool_id, resolving_admin.client() as client:
-        upstream.queue(reply.tool_call("lookup", {"name": "Rex"}), reply.text("gave up"))
-        (_, message), seconds = timed(ask, client, "find Rex", tool_ids=[tool_id])
+        upstream.queue(
+            reply.tool_call("lookup", {"name": "Rex"}, match=matcher),
+            reply.text("gave up", match=matcher),
+        )
+        (_, message), seconds = timed(ask, client, prompt, tool_ids=[tool_id])
 
-    told = json.loads(reply.conversation(upstream.chat_requests()[-1])[-1]["content"])
+    matching = [body for body in upstream.chat_requests() if matcher(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    told = json.loads(reply.conversation(matching[-1])[-1]["content"])
     assert without_resolver_reason(told["error"]) == PLUGIN_ERROR
     assert message["content"] == "gave up", message
     assert seconds < FAILS_WITHIN, f"the lookup failed only after {seconds:.1f}s"
@@ -483,12 +509,13 @@ def test_a_filter_reaching_an_unresolvable_name_fails_the_chat_the_same_way(
     resolver, resolving_instance, resolving_admin
 ):
     source = PLUGIN_FILTER.replace("__URL__", f"http://{UNRESOLVABLE}:8000")
-    resolving_instance.upstream.queue(reply.text("unfiltered"))
+    prompt = f"find Rex {uuid.uuid4().hex[:6]}"
+    resolving_instance.upstream.queue(reply.text("unfiltered", match=reply.answering(prompt)))
     with (
         installed_function(resolving_admin, source, is_global=True),
         resolving_admin.client() as client,
     ):
-        (_, message), seconds = timed(ask, client, "find Rex")
+        (_, message), seconds = timed(ask, client, prompt)
 
     assert without_resolver_reason(message["error"]["content"]) == PLUGIN_ERROR
     assert seconds < FAILS_WITHIN, f"the lookup failed only after {seconds:.1f}s"

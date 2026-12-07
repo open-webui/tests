@@ -159,16 +159,19 @@ def searching(admin, preserve, listener):
     return f"snippet of {pages[0]}"
 
 
-def sent_text(upstream) -> str:
-    return str(upstream.chat_requests()[-1]["messages"])
+def sent_text(upstream, prompt: str) -> str:
+    matching = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert matching, f"no provider request matched {prompt!r}"
+    return str(matching[-1]["messages"])
 
 
 def test_a_web_search_result_reaches_the_model(searching, make_user, upstream):
-    upstream.queue(reply.text("they fly south"))
+    prompt = f"where do kestrels migrate {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("they fly south", match=reply.answering(prompt)))
     with make_user().client() as client:
-        _, answer = ask(client, "where do kestrels migrate", **LEGACY_WEB_SEARCH)
+        _, answer = ask(client, prompt, **LEGACY_WEB_SEARCH)
 
-    assert searching in sent_text(upstream), (
+    assert searching in sent_text(upstream, prompt), (
         "the web search collection was never queried, so the model answered without the "
         "results (#25585)"
     )
@@ -178,15 +181,19 @@ def test_a_web_search_result_reaches_the_model(searching, make_user, upstream):
 @pytest.mark.usefixtures("file_context_on")
 def test_an_untyped_collection_item_is_not_queried(searching, make_user, upstream):
     searcher = make_user()
+    prompt = f"where do kestrels migrate {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("unknown", match=reply.answering(prompt)))
     with searcher.client() as client:
         searched = client.post(
             "/api/v1/retrieval/process/web/search", json={"queries": ["kestrel"]}
         )
         assert searched.status_code == 200, searched.text
         untyped = {"collection_name": searched.json()["collection_names"][0], "name": "kestrel"}
-        ask(client, "where do kestrels migrate", files=[untyped])
+        ask(client, prompt, files=[untyped])
 
-    assert searching not in sent_text(upstream), "a bare client-supplied collection was queried"
+    assert searching not in sent_text(upstream, prompt), (
+        "a bare client-supplied collection was queried"
+    )
 
 
 @pytest.fixture(scope="module")
@@ -211,6 +218,8 @@ def test_unscoped_collections_are_readable_when_enabled(unguarded):
 @pytest.mark.slow
 def test_an_untyped_collection_item_is_queried_when_access_control_is_bypassed(unguarded):
     searcher = create_user(unguarded)
+    prompt = f"what is in it {uuid.uuid4().hex[:6]}"
+    unguarded.upstream.queue(reply.text("noted", match=reply.answering(prompt)))
     with unguarded.client() as client:
         stored = client.post(
             "/api/v1/retrieval/process/text",
@@ -218,6 +227,6 @@ def test_an_untyped_collection_item_is_queried_when_access_control_is_bypassed(u
         )
     assert stored.status_code == 200, stored.text
     with file_context_ticked(admin_of(unguarded)), searcher.client() as client:
-        ask(client, "what is in it", files=[{"collection_name": "bypass-coll", "name": "bypass"}])
+        ask(client, prompt, files=[{"collection_name": "bypass-coll", "name": "bypass"}])
 
-    assert "bypass payload" in sent_text(unguarded.upstream)
+    assert "bypass payload" in sent_text(unguarded.upstream, prompt)

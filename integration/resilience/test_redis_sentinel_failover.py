@@ -22,6 +22,7 @@ request opens a new connection to it.
 from __future__ import annotations
 
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -89,27 +90,30 @@ def sentinel_setup() -> Iterator[tuple[int, int]]:
         f"sentinel monitor {SERVICE} 127.0.0.1 {master_port} 1\n"
         f"sentinel down-after-milliseconds {SERVICE} 600000\n"
     )
-    master = _start(
-        [
-            binary,
-            "--port",
-            str(master_port),
-            "--bind",
-            "127.0.0.1",
-            "--save",
-            "",
-            "--dir",
-            str(workdir),
-            "--enable-debug-command",
-            "local",
-        ],
-        master_port,
-    )
-    sentinel = _start([binary, str(config), "--sentinel"], sentinel_port)
+    started: list[subprocess.Popen] = []
     try:
+        started.append(
+            _start(
+                [
+                    binary,
+                    "--port",
+                    str(master_port),
+                    "--bind",
+                    "127.0.0.1",
+                    "--save",
+                    "",
+                    "--dir",
+                    str(workdir),
+                    "--enable-debug-command",
+                    "local",
+                ],
+                master_port,
+            )
+        )
+        started.append(_start([binary, str(config), "--sentinel"], sentinel_port))
         yield master_port, sentinel_port
     finally:
-        for process in (sentinel, master):
+        for process in reversed(started):
             process.terminate()
             process.wait(timeout=10)
         shutil.rmtree(workdir, ignore_errors=True)
@@ -164,24 +168,42 @@ def test_the_master_is_looked_up_once_while_it_answers(sentinel_instance, sentin
     )
 
 
+def _is_stalled(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5) as connection:
+            connection.settimeout(0.15)
+            connection.sendall(b"PING\r\n")
+            connection.recv(16)
+            return False
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+
+
 def test_a_signed_out_token_stays_refused_while_the_master_stalls(
     sentinel_instance, sentinel_setup
 ):
     master_port, _ = sentinel_setup
     token = _signed_out_token(sentinel_instance)
 
-    stall = threading.Thread(
-        target=lambda: redis.Redis(port=master_port).execute_command(
-            "DEBUG", "SLEEP", STALL_SECONDS
-        )
-    )
+    def _sleep_master() -> None:
+        client = redis.Redis(port=master_port)
+        try:
+            client.execute_command("DEBUG", "SLEEP", STALL_SECONDS)
+        finally:
+            client.close()
+
+    stall = threading.Thread(target=_sleep_master)
     stall.start()
-    time.sleep(0.5)
     try:
+        assert _wait_until(lambda: _is_stalled(master_port), timeout=2), (
+            "DEBUG SLEEP never stalled the Redis master"
+        )
         with sentinel_instance.client(token) as client:
             during_stall = client.get("/api/v1/auths/")
     finally:
-        stall.join()
+        stall.join(timeout=STALL_SECONDS + 10)
 
     assert during_stall.status_code == 401, (
         "a timeout on the stalled master was not retried, so the revocation check let a "

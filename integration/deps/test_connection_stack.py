@@ -19,6 +19,7 @@ unreached by name on the async DNS instance.
 from __future__ import annotations
 
 import dataclasses
+import threading
 import time
 
 import pytest
@@ -73,23 +74,26 @@ def _add_connection(client, base_url: str) -> None:
     client.post(OPENAI_CONFIG[1], json=updated).raise_for_status()
 
 
-def _slow_model_list(_request):
-    time.sleep(SLOW_LISTING_SECONDS)
-    return json_answer({"object": "list", "data": [{"id": SLOW_MODEL}]})
-
-
 @pytest.mark.slow
 def test_a_slow_connection_is_cut_off_at_the_model_list_timeout(instance_with, preserve, listener):
     impatient = instance_with(MODEL_LIST_TIMEOUT)
     preserve(OPENAI_CONFIG, on=impatient)
-    listener.route("GET", "/v1/models", _slow_model_list)
+    release = threading.Event()
 
-    with admin_of(impatient).client() as client:
-        _add_connection(client, f"{listener.base_url}/v1")
-        time.sleep(1.5)  # let the admin's cached model list expire
-        started = time.monotonic()
-        listed = client.get("/api/models")
-        elapsed = time.monotonic() - started
+    def _slow_model_list(_request):
+        release.wait(SLOW_LISTING_SECONDS)
+        return json_answer({"object": "list", "data": [{"id": SLOW_MODEL}]})
+
+    listener.route("GET", "/v1/models", _slow_model_list)
+    try:
+        with admin_of(impatient).client() as client:
+            _add_connection(client, f"{listener.base_url}/v1")
+            time.sleep(1.5)  # let the admin's cached model list expire
+            started = time.monotonic()
+            listed = client.get("/api/models")
+            elapsed = time.monotonic() - started
+    finally:
+        release.set()
 
     assert listed.status_code == 200, listed.text
     model_ids = {model["id"] for model in listed.json()["data"]}

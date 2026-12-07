@@ -126,11 +126,14 @@ def test_an_svg_avatar_is_cleared_and_a_png_is_kept(admin, avatar, stored):
         )
         assert created.status_code == 200, created.text
         try:
-            model = client.get("/api/v1/models/model", params={"id": model_id}).json()
+            fetched = client.get("/api/v1/models/model", params={"id": model_id})
+            assert fetched.status_code == 200, fetched.text
+            model = fetched.json()
         finally:
             client.post("/api/v1/models/model/delete", json={"id": model_id})
 
-    assert model["meta"]["profile_image_url"] == stored
+    actual = model["meta"]["profile_image_url"]
+    assert actual == stored, f"expected profile_image_url={stored!r}, got {actual!r}"
 
 
 def test_a_finished_reply_leaves_its_chat_task_list(make_user, upstream):
@@ -149,7 +152,9 @@ def test_a_finished_reply_leaves_its_chat_task_list(make_user, upstream):
 
 
 def _running_tasks(client, chat_id: str) -> list[str]:
-    return client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]
+    listed = client.get(f"/api/v1/chats/{chat_id}/runs")
+    assert listed.status_code == 200, listed.text
+    return listed.json()["run_ids"]
 
 
 @pytest.mark.regression
