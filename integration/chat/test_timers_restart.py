@@ -17,14 +17,16 @@ from __future__ import annotations
 
 import os
 import signal
-import sqlite3
 import threading
 import time
 
 import pytest
+import sqlalchemy
+from sqlalchemy.exc import OperationalError
 
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
+from harness.backends import on_postgres
 from harness.chat import ask, send_message
 from harness.upstream import MOCK_MODEL_ID, Reply
 
@@ -40,7 +42,7 @@ FIRE_WAIT = 150.0
 
 @pytest.fixture(scope="module")
 def own_instance(instance_with):
-    launched = instance_with({"TIMER_POLL_INTERVAL": "1"})
+    launched = instance_with({"TIMER_POLL_INTERVAL": "1", "REDIS_TASK_TTL": "60"})
     with admin_of(launched).client() as client:
         current = client.get(SUBAGENTS).json()
         client.post(SUBAGENTS, json={**current, "ENABLE_SUBAGENTS": True}).raise_for_status()
@@ -49,16 +51,16 @@ def own_instance(instance_with):
 
 def _timer_call(call_id: str) -> dict:
     arguments = f'{{"prompt": "{TIMER_PROMPT}", "at": "10s"}}'
-    return {"id": call_id, "type": "function", "function": {"name": "timer", "arguments": arguments}}
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": "timer", "arguments": arguments},
+    }
 
 
-def _started_timers(database) -> int:
-    with sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=1) as connection:
-        row = connection.execute(
-            "SELECT count(*) FROM chat WHERE json_extract(meta, '$.type') = 'timer'"
-            " AND json_extract(meta, '$.status') = 'running'"
-        ).fetchone()
-    return row[0]
+def _started_timers(engine, statement) -> int:
+    with engine.connect() as connection:
+        return connection.execute(statement).scalar_one()
 
 
 def _fired(client, chat_id: str) -> int:
@@ -77,17 +79,32 @@ def _fired(client, chat_id: str) -> int:
 
 
 def _kill_while_a_timer_is_started(instance) -> bool:
-    database = instance.data_dir / "webui.db"
+    if on_postgres(instance):
+        query = (
+            "SELECT count(*) FROM chat WHERE meta->>'type' = 'timer'"
+            " AND meta->>'status' = 'running'"
+        )
+        engine = sqlalchemy.create_engine(instance.database_url)
+    else:
+        query = (
+            "SELECT count(*) FROM chat WHERE json_extract(meta, '$.type') = 'timer'"
+            " AND json_extract(meta, '$.status') = 'running'"
+        )
+        engine = sqlalchemy.create_engine(instance.database_url, connect_args={"timeout": 1})
+    statement = sqlalchemy.text(query)
     deadline = time.monotonic() + 40
-    while time.monotonic() < deadline:
-        try:
-            started = _started_timers(database)
-        except sqlite3.OperationalError:
-            continue
-        if started:
-            os.kill(instance.pid, signal.SIGKILL)
-            return True
-        time.sleep(0.003)
+    try:
+        while time.monotonic() < deadline:
+            try:
+                started = _started_timers(engine, statement)
+            except OperationalError:
+                continue
+            if started:
+                os.kill(instance.pid, signal.SIGKILL)
+                return True
+            time.sleep(0.003)
+    finally:
+        engine.dispose()
     return False
 
 
