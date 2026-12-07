@@ -20,6 +20,14 @@
 * Issue 34170: once an MCP server dropped the connection during a reply (a restart, say), every
   later call to it in that reply failed with "MCP client is not connected.", even after the
   server was back. The model kept retrying a server it could never reach again.
+* `69c0f8e80` and `9e6a1093e` (0.14.0): connector auth auto-detection
+  (`POST /api/v1/configs/connectors/auth`) probes an MCP server for RFC 9728 Protected Resource
+  Metadata (`oauth_2.1` when dynamic registration is advertised, `oauth_2.1_static` otherwise),
+  falling back to `bearer` on 401/403 and `none` otherwise, refusing non-admins before any probe
+  and returning 502 on unreachable or non-HTTP URLs; `/api/v1/configs/connectors/catalog` and
+  `/api/v1/configs/connections/catalog` return 404 in `OFFLINE_MODE=true`; and
+  `/api/v1/configs/connectors` stays interchangeable with `/api/v1/configs/tool_servers`
+  (including `/verify`).
 
 Twin of unit/tools/test_tool_server_plumbing.py. The empty cached terminal list with no terminal
 able to serve stays in unit/tools/test_tool_server_auth_and_terminal_cache.py: a chat on a
@@ -32,7 +40,12 @@ ef67cc3fa, with `f1a64ccfc2` reverted the empty-list and absent-key cases fail f
 (the empty tool list is written back, the absent key logs a decode error); the populated and
 corrupt cases pass on both. The MCP failure lines pass on dev 5032e834e and are missing with
 `ee1d9255f` reverted. The MCP restart test is red on dev 782f4b705 (the call after the
-restart gets "MCP client is not connected.") and green with the fix 7e88a1e7a.
+restart gets "MCP client is not connected.") and green with the fix 7e88a1e7a. The 0.14.0
+connector auth, offline catalog and `/connectors` compatibility tests pass on dev c4588285f; in
+a backend copy each fails with its guard mutated (always returning `none` and skipping OAuth
+discovery fails auth detection, relaxing `get_admin_user` lets an ordinary user probe the
+listener, skipping `if OFFLINE_MODE:` turns the catalog 404 into a 502 against the dead proxy,
+and dropping the `/tool_servers` route returns 405 on the legacy path).
 """
 
 from __future__ import annotations
@@ -46,12 +59,13 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+import httpx
 import pytest
 import redis
 
 from harness import backends
 from harness import upstream as reply
-from harness.actors import admin_of
+from harness.actors import admin_of, create_user
 from harness.chat import ask, send_message, wait_for_reply
 from harness.instance import free_port
 from harness.listener import json_answer
@@ -67,6 +81,7 @@ from harness.terminal_server import (
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
 TOOL_SERVERS_CONFIG = ("/api/v1/configs/tool_servers", "/api/v1/configs/tool_servers")
+CONNECTORS_CONFIG = ("/api/v1/configs/connectors", "/api/v1/configs/connectors")
 DEAD_URL = "http://127.0.0.1:9"
 
 
@@ -560,3 +575,267 @@ def test_a_cached_tool_server_is_listed_without_fetching_its_spec(
     assert "server:cached-srv" in list_tools(cached_instance)
     assert rebuilds == 0
     assert len(listener.requests_to("/cached-srv/openapi.json")) == fetches_before
+
+
+# --- 69c0f8e80 and 9e6a1093e: connector auth auto-detection, offline catalog and /connectors --
+
+
+def _oauth_as_metadata(issuer: str, *, with_registration: bool) -> dict:
+    metadata = {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/authorize",
+        "token_endpoint": f"{issuer}/token",
+    }
+    if with_registration:
+        metadata["registration_endpoint"] = f"{issuer}/register"
+    return metadata
+
+
+def test_connector_auth_detects_oauth_bearer_and_open_servers(admin, listener):
+    # OAuth 2.1 with dynamic client registration advertised through WWW-Authenticate
+    dyn_prm = f"{listener.base_url}/oauth-dyn/prm"
+    dyn_as = f"{listener.base_url}/oauth-dyn-as"
+    listener.route(
+        "POST",
+        "/oauth-dyn/mcp",
+        (
+            401,
+            {
+                "Content-Type": "application/json",
+                "WWW-Authenticate": f'Bearer resource_metadata="{dyn_prm}"',
+            },
+            b'{"error": "unauthorized"}',
+        ),
+    )
+    listener.route(
+        "GET",
+        "/oauth-dyn/prm",
+        json_answer(
+            {"resource": f"{listener.base_url}/oauth-dyn/mcp", "authorization_servers": [dyn_as]}
+        ),
+    )
+    listener.route(
+        "GET",
+        "/.well-known/oauth-authorization-server/oauth-dyn-as",
+        json_answer(_oauth_as_metadata(dyn_as, with_registration=True)),
+    )
+
+    # OAuth 2.1 static discovered via RFC 9728 well-known URI even when initialize answers 200
+    static_as = f"{listener.base_url}/oauth-static-as"
+    listener.route(
+        "POST", "/oauth-static/mcp", json_answer({"jsonrpc": "2.0", "id": 1, "result": {}})
+    )
+    listener.route(
+        "GET",
+        "/.well-known/oauth-protected-resource/oauth-static/mcp",
+        json_answer(
+            {
+                "resource": f"{listener.base_url}/oauth-static/mcp",
+                "authorization_servers": [static_as],
+            }
+        ),
+    )
+    listener.route(
+        "GET",
+        "/.well-known/oauth-authorization-server/oauth-static-as",
+        json_answer(_oauth_as_metadata(static_as, with_registration=False)),
+    )
+
+    # Bearer-protected servers refusing anonymous initialize with 401 or 403 and no OAuth metadata
+    listener.route("POST", "/bearer-401/mcp", json_answer({"detail": "unauthorized"}, status=401))
+    listener.route("POST", "/bearer-403/mcp", json_answer({"detail": "forbidden"}, status=403))
+
+    # Open server accepting anonymous initialize with no OAuth metadata
+    listener.route("POST", "/open/mcp", json_answer({"jsonrpc": "2.0", "id": 1, "result": {}}))
+
+    cases = [
+        ("/oauth-dyn/mcp", "oauth_2.1"),
+        ("/oauth-static/mcp", "oauth_2.1_static"),
+        ("/bearer-401/mcp", "bearer"),
+        ("/bearer-403/mcp", "bearer"),
+        ("/open/mcp", "none"),
+    ]
+    with admin.client() as client:
+        for path, expected_auth in cases:
+            detected = client.post(
+                "/api/v1/configs/connectors/auth", json={"url": f"{listener.base_url}{path}"}
+            )
+            assert detected.status_code == 200, (
+                f"auth detection for {path} failed ({detected.status_code}): {detected.text}"
+            )
+            assert detected.json() == {"auth_type": expected_auth}, (
+                f"expected auth_type {expected_auth!r} for {path}, got {detected.json()}"
+            )
+
+    open_probes = listener.requests_to("/open/mcp")
+    assert open_probes, "auth detection never probed the open server"
+    assert open_probes[-1].json()["method"] == "initialize", open_probes[-1].body
+
+
+def test_connector_auth_refuses_non_admins_and_unreachable_or_non_http_urls(
+    instance, admin, make_user, listener
+):
+    listener.route("POST", "/private/mcp", json_answer({"ok": True}))
+    broken_prm = f"{listener.base_url}/broken-oauth/prm"
+    listener.route(
+        "POST",
+        "/broken-oauth/mcp",
+        (
+            401,
+            {
+                "Content-Type": "application/json",
+                "WWW-Authenticate": f'Bearer resource_metadata="{broken_prm}"',
+            },
+            b"{}",
+        ),
+    )
+    listener.route(
+        "GET",
+        "/broken-oauth/prm",
+        json_answer({"authorization_servers": [f"{listener.base_url}/missing-as"]}),
+    )
+
+    # Non-admin and unauthenticated callers are blocked before any outbound probe runs.
+    person = make_user()
+    with person.client() as user_client:
+        as_user = user_client.post(
+            "/api/v1/configs/connectors/auth", json={"url": f"{listener.base_url}/private/mcp"}
+        )
+    assert as_user.status_code in (401, 403), (
+        f"an ordinary account reached connector auth detection: "
+        f"{as_user.status_code} {as_user.text}"
+    )
+
+    with httpx.Client(base_url=instance.base_url, timeout=30.0) as anon_client:
+        as_anon = anon_client.post(
+            "/api/v1/configs/connectors/auth", json={"url": f"{listener.base_url}/private/mcp"}
+        )
+    assert as_anon.status_code in (401, 403), (
+        f"an unauthenticated caller reached connector auth detection: {as_anon.status_code}"
+    )
+    assert listener.requests_to("/private/mcp") == [], (
+        "connector auth detection contacted the target URL for a non-admin caller"
+    )
+
+    bad_urls = [
+        DEAD_URL,
+        "file:///etc/passwd",
+        "ftp://127.0.0.1:21/mcp",
+        f"{listener.base_url}/broken-oauth/mcp",
+    ]
+    with admin.client() as client:
+        for url in bad_urls:
+            refused = client.post("/api/v1/configs/connectors/auth", json={"url": url})
+            assert refused.status_code == 502, (
+                f"expected 502 for {url}, got {refused.status_code}: {refused.text}"
+            )
+
+
+@pytest.mark.slow
+def test_connector_catalog_returns_404_in_offline_mode(instance_with):
+    # Dead HTTPS_PROXY ensures a broken offline check fails locally without touching the internet.
+    offline = instance_with({"OFFLINE_MODE": "true", "HTTPS_PROXY": DEAD_URL})
+    person = create_user(offline)
+
+    with offline.client() as admin_client:
+        config = admin_client.get("/api/config")
+        assert config.status_code == 200, config.text
+        assert config.json()["features"]["offline_mode"] is True, config.json()["features"]
+
+        for path in ("/api/v1/configs/connectors/catalog", "/api/v1/configs/connections/catalog"):
+            catalog = admin_client.get(path)
+            assert catalog.status_code == 404, (
+                f"{path} did not return 404 in OFFLINE_MODE: {catalog.status_code} {catalog.text}"
+            )
+            assert "offline" in catalog.json().get("detail", "").lower(), catalog.text
+
+    with person.client() as user_client:
+        for path in ("/api/v1/configs/connectors/catalog", "/api/v1/configs/connections/catalog"):
+            as_user = user_client.get(path)
+            assert as_user.status_code in (401, 403), (
+                f"an ordinary account reached {path}: {as_user.status_code} {as_user.text}"
+            )
+
+
+def _openapi_connection(listener, server_id: str, name: str) -> dict:
+    listener.route(
+        "GET", f"/{server_id}/openapi.json", json_answer(_openapi(server_id.replace("-", "_")))
+    )
+    return {
+        "url": f"{listener.base_url}/{server_id}",
+        "path": "openapi.json",
+        "type": "openapi",
+        "auth_type": "none",
+        "key": "",
+        "config": {"enable": True},
+        "info": {"id": server_id, "name": name},
+    }
+
+
+def test_connectors_and_tool_servers_endpoints_stay_interchangeable(
+    instance, admin, make_user, preserve, listener
+):
+    preserve(CONNECTORS_CONFIG)
+    tag = uuid.uuid4().hex[:6]
+    first_id = f"compat-a-{tag}"
+    second_id = f"compat-b-{tag}"
+    first = _openapi_connection(listener, first_id, "Compat A")
+    second = _openapi_connection(listener, second_id, "Compat B")
+
+    with admin.client() as client:
+        saved_new = client.post(CONNECTORS_CONFIG[1], json={"TOOL_SERVER_CONNECTIONS": [first]})
+        assert saved_new.status_code == 200, saved_new.text
+
+        from_connectors = client.get(CONNECTORS_CONFIG[0])
+        from_tool_servers = client.get(TOOL_SERVERS_CONFIG[0])
+        assert from_connectors.status_code == 200, from_connectors.text
+        assert from_tool_servers.status_code == 200, from_tool_servers.text
+        assert from_connectors.json() == from_tool_servers.json(), (
+            f"/connectors and /tool_servers disagreed after saving via /connectors: "
+            f"{from_connectors.json()} vs {from_tool_servers.json()}"
+        )
+        assert [c["info"]["id"] for c in from_tool_servers.json()["TOOL_SERVER_CONNECTIONS"]] == [
+            first_id
+        ]
+        assert f"server:{first_id}" in list_tools(instance)
+
+        saved_legacy = client.post(
+            TOOL_SERVERS_CONFIG[1], json={"TOOL_SERVER_CONNECTIONS": [second]}
+        )
+        assert saved_legacy.status_code == 200, saved_legacy.text
+
+        from_connectors = client.get(CONNECTORS_CONFIG[0])
+        from_tool_servers = client.get(TOOL_SERVERS_CONFIG[0])
+        assert from_connectors.status_code == 200, from_connectors.text
+        assert from_tool_servers.status_code == 200, from_tool_servers.text
+        assert from_connectors.json() == from_tool_servers.json(), (
+            f"/connectors and /tool_servers disagreed after saving via /tool_servers: "
+            f"{from_connectors.json()} vs {from_tool_servers.json()}"
+        )
+        assert [c["info"]["id"] for c in from_connectors.json()["TOOL_SERVER_CONNECTIONS"]] == [
+            second_id
+        ]
+        listed = list_tools(instance)
+        assert f"server:{second_id}" in listed, listed
+        assert f"server:{first_id}" not in listed, listed
+
+        verified_new = client.post("/api/v1/configs/connectors/verify", json=second)
+        verified_legacy = client.post("/api/v1/configs/tool_servers/verify", json=second)
+        assert verified_new.status_code == 200, verified_new.text
+        assert verified_legacy.status_code == 200, verified_legacy.text
+        assert verified_new.json() == verified_legacy.json(), (
+            f"/connectors/verify and /tool_servers/verify disagreed: "
+            f"{verified_new.json()} vs {verified_legacy.json()}"
+        )
+        assert verified_new.json()["info"]["title"] == second_id.replace("-", "_")
+
+    with make_user().client() as user_client:
+        for method, path, payload in (
+            ("GET", "/api/v1/configs/connectors", None),
+            ("POST", "/api/v1/configs/connectors", {"TOOL_SERVER_CONNECTIONS": []}),
+            ("POST", "/api/v1/configs/connectors/verify", second),
+        ):
+            refused = user_client.request(method, path, json=payload)
+            assert refused.status_code in (401, 403), (
+                f"an ordinary account reached {method} {path}: {refused.status_code} {refused.text}"
+            )

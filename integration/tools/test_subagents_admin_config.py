@@ -17,6 +17,12 @@ gets them: with it off in the default permissions an ordinary account is offered
 delegation tool nor the timer, a group that switches it on gives them back to its members, an
 admin keeps them, and USER_PERMISSIONS_FEATURES_SUBAGENTS=false starts an instance with it off.
 
+Since `cb2e77918` (0.14.0), `SUBAGENTS_MODEL_IDS` sets the default models sub-agents may run on
+when a model does not configure its own `meta.subagents.model_ids`: the admin setting saves,
+reloads and clears, the environment variable seeds it on boot, listed models the account may read
+are offered and allowed while unlisted or unreadable models are refused, omitting `model_id` falls
+back to the current chat model, and a model's own list overrides the global one.
+
 From de73bb830 the sub-agent tests were red: a chat request whose reply message was already
 stored in the chat, the way sub-agents prepare their reply, was refused with 409
 (open-webui/open-webui#32066, fixed by 641c82df1).
@@ -26,22 +32,29 @@ the setting says, or whatever the model's tick says, or that ignores the default
 the availability tests fail, and with the system prompt, the output cap or the iteration cap
 replaced by a constant the matching test fails. The permission tests pass on dev 485103cde;
 in a backend copy whose tool gate skips the subagents permission the default-off and env tests
-fail, and in one whose permission check ignores groups the group test fails.
+fail, and in one whose permission check ignores groups the group test fails. The
+`SUBAGENTS_MODEL_IDS` tests pass on dev c4588285f; reverting `cb2e77918` in a backend copy fails
+the config roundtrip, env seeding and global-allowlist tests, and reversing the precedence in
+`get_subagent_models` so the global list wins over `meta.subagents.model_ids` fails the
+model-override test.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 import uuid
 from typing import Iterator
 
 import pytest
 
+from harness import backends
 from harness import upstream as reply
 from harness.access import make_group
-from harness.actors import create_user
+from harness.actors import admin_of, create_user
 from harness.chat import ask
 from harness.python_tools import EVERYONE_READS
-from harness.subagents import delegated, report_content, wait_for_report
+from harness.subagents import delegated, report_content, report_of, wait_for_report
 from harness.tool_calls import offered_tools
 from harness.upstream import MOCK_MODEL_ID, Reply
 
@@ -347,3 +360,311 @@ def test_a_larger_max_iterations_lets_the_sub_agent_finish(
 
     assert _reported_result(upstream, task) == "The tide is rising."
     assert len(_sub_agent_requests(upstream, task)) == 4
+
+
+# --- cb2e77918: global sub-agent allowed models (SUBAGENTS_MODEL_IDS) --------------------
+
+
+@contextlib.contextmanager
+def _provider_model(admin, upstream, *, shared: bool, model_id: str | None = None) -> Iterator[str]:
+    """One more model on the scripted provider, readable by every account only when `shared`."""
+    created_id = model_id or f"helper-{uuid.uuid4().hex[:8]}"
+    upstream.models.append(created_id)
+    with admin.client() as client:
+        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        if shared:
+            published = client.post(
+                "/api/v1/models/model/access/update",
+                json={"id": created_id, "name": created_id, "access_grants": [EVERYONE_READS]},
+            )
+            assert published.status_code == 200, published.text
+            # rebuild app.state.MODELS so the new DB row's info attaches, as a page load does
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        try:
+            yield created_id
+        finally:
+            client.post("/api/v1/models/model/delete", json={"id": created_id})
+            upstream.models.remove(created_id)
+            client.get("/api/models", params={"refresh": "true"})
+
+
+@contextlib.contextmanager
+def _preset_model(admin, *, meta: dict) -> Iterator[str]:
+    model_id = f"lead-{uuid.uuid4().hex[:8]}"
+    with admin.client() as client:
+        created = client.post(
+            "/api/v1/models/create",
+            json={
+                "id": model_id,
+                "base_model_id": MOCK_MODEL_ID,
+                "name": model_id,
+                "meta": meta,
+                "params": {},
+                "access_grants": [EVERYONE_READS],
+            },
+        )
+        assert created.status_code == 200, created.text
+        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        try:
+            yield model_id
+        finally:
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
+            client.get("/api/models", params={"refresh": "true"})
+
+
+def _delegation_properties(request: dict) -> dict:
+    [tool] = [t["function"] for t in request["tools"] if t["function"]["name"] == "delegate_task"]
+    return tool["parameters"]["properties"]
+
+
+def _tool_result(request: dict) -> str:
+    results = [m["content"] for m in reply.conversation(request) if m["role"] == "tool"]
+    assert results, f"no tool result reached the model: {request}"
+    return results[-1]
+
+
+def _stored_subagent_chats(instance, parent_chat_id: str) -> list[dict]:
+    rows = backends.read_rows(
+        instance,
+        "SELECT CAST(chat AS TEXT) AS chat, CAST(meta AS TEXT) AS meta FROM chat "
+        "WHERE CAST(meta AS TEXT) LIKE '%subagent%'",
+    )
+    return [
+        json.loads(row["chat"])
+        for row in rows
+        if json.loads(row["meta"]).get("parent_chat_id") == parent_chat_id
+    ]
+
+
+def test_sub_agent_models_setting_saves_reloads_and_clears(admin, make_user, preserve):
+    preserve(SUBAGENTS)
+    chosen = [f"model-a-{uuid.uuid4().hex[:6]}", f"model-b-{uuid.uuid4().hex[:6]}"]
+
+    with admin.client() as client:
+        initial = client.get(SUBAGENTS[0])
+        assert initial.status_code == 200, initial.text
+        base = initial.json()
+        assert "SUBAGENTS_MODEL_IDS" in base, base
+
+        saved = client.post(SUBAGENTS[1], json={**base, "SUBAGENTS_MODEL_IDS": chosen})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["SUBAGENTS_MODEL_IDS"] == chosen
+
+        reloaded = client.get(SUBAGENTS[0])
+        assert reloaded.status_code == 200, reloaded.text
+        assert reloaded.json()["SUBAGENTS_MODEL_IDS"] == chosen
+
+        cleared = client.post(SUBAGENTS[1], json={**base, "SUBAGENTS_MODEL_IDS": []})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["SUBAGENTS_MODEL_IDS"] == []
+        assert client.get(SUBAGENTS[0]).json()["SUBAGENTS_MODEL_IDS"] == []
+
+    with make_user().client() as user_client:
+        assert user_client.get(SUBAGENTS[0]).status_code in (401, 403)
+        assert user_client.post(
+            SUBAGENTS[1], json={**base, "SUBAGENTS_MODEL_IDS": chosen}
+        ).status_code in (
+            401,
+            403,
+        )
+
+
+@pytest.mark.slow
+def test_the_environment_can_seed_sub_agent_models(instance_with):
+    seeded = "seeded-helper"
+    launched = instance_with(
+        {
+            "ENABLE_SUBAGENTS": "true",
+            "SUBAGENTS_MODEL_IDS": f" {seeded} , , seeded-missing ",
+        }
+    )
+    launched_admin = admin_of(launched)
+    person = create_user(launched)
+
+    with launched_admin.client() as client:
+        config = client.get(SUBAGENTS[0])
+        assert config.status_code == 200, config.text
+        assert config.json()["SUBAGENTS_MODEL_IDS"] == [seeded, "seeded-missing"], config.json()
+
+    prompt = f"check seeded subagent models {uuid.uuid4().hex[:6]}"
+    with _provider_model(launched_admin, launched.upstream, shared=True, model_id=seeded):
+        launched.upstream.queue(reply.text("checked", match=reply.answering(prompt)))
+        with person.client() as chat:
+            ask(chat, prompt)
+
+    [parent] = [r for r in launched.upstream.chat_requests() if reply.answering(prompt)(r)]
+    properties = _delegation_properties(parent)
+    assert properties.get("model_id", {}).get("enum") == [seeded], (
+        f"env-seeded SUBAGENTS_MODEL_IDS did not reach delegate_task: {properties}"
+    )
+
+
+def test_global_sub_agent_models_allow_listed_readable_models_refuse_others_and_default_to_current(
+    sub_agents_on, admin, instance, make_user, upstream
+):
+    with (
+        _provider_model(admin, upstream, shared=True) as allowed,
+        _provider_model(admin, upstream, shared=True) as unlisted,
+        _provider_model(admin, upstream, shared=False) as private,
+        make_user().client() as chat,
+    ):
+        _configure(admin, SUBAGENTS_MODEL_IDS=[allowed, private])
+
+        # Allowed model in SUBAGENTS_MODEL_IDS is offered, runs the sub-agent and reports back.
+        prompt_ok = f"delegate allowed {uuid.uuid4().hex[:6]}"
+        task_ok = f"inspect the pier {uuid.uuid4().hex[:6]}"
+        upstream.queue(
+            reply.tool_call(
+                "delegate_task",
+                {"task": task_ok, "model_id": allowed},
+                match=reply.answering(prompt_ok),
+            ),
+            reply.text("Started.", match=reply.answering(prompt_ok)),
+            reply.text("Pier is sound.", match=delegated(task_ok)),
+            reply.text("Noted.", match=report_of(task_ok)),
+        )
+        turn_ok, _ = ask(chat, prompt_ok)
+        [parent_ok] = [r for r in upstream.chat_requests() if reply.answering(prompt_ok)(r)][:1]
+        assert _delegation_properties(parent_ok)["model_id"].get("enum") == [allowed], (
+            f"global SUBAGENTS_MODEL_IDS did not offer only the readable allowed model: "
+            f"{_delegation_properties(parent_ok)}"
+        )
+        assert _reported_result(upstream, task_ok) == "Pier is sound."
+        [sub_ok] = _sub_agent_requests(upstream, task_ok)
+        assert sub_ok["model"] == allowed, f"sub-agent ran on {sub_ok['model']}, not {allowed}"
+        [stored] = _stored_subagent_chats(instance, turn_ok.chat_id)
+        assert stored["models"] == [allowed], stored
+
+        # Unlisted model and private (unreadable) model are both refused before any call.
+        for refused in (unlisted, private):
+            prompt_bad = f"delegate refused {uuid.uuid4().hex[:6]}"
+            task_bad = f"inspect hidden berth {uuid.uuid4().hex[:6]}"
+            upstream.queue(
+                reply.tool_call(
+                    "delegate_task",
+                    {"task": task_bad, "model_id": refused},
+                    match=reply.answering(prompt_bad),
+                ),
+                reply.text("Refused.", match=reply.answering(prompt_bad)),
+            )
+            ask(chat, prompt_bad)
+
+            *_, wrap_up = [r for r in upstream.chat_requests() if reply.answering(prompt_bad)(r)]
+            refusal = _tool_result(wrap_up)
+            assert f"model {refused} is not available" in refusal, (
+                f"delegation to {refused} was not refused: {refusal}"
+            )
+            assert f"Available models: {allowed}." in refusal, refusal
+            assert _sub_agent_requests(upstream, task_bad) == [], (
+                f"a sub-agent ran on refused model {refused}"
+            )
+
+        # Omitting model_id falls back to the current chat model.
+        prompt_default = f"delegate default {uuid.uuid4().hex[:6]}"
+        task_default = f"check the anchor {uuid.uuid4().hex[:6]}"
+        upstream.queue(
+            reply.tool_call(
+                "delegate_task", {"task": task_default}, match=reply.answering(prompt_default)
+            ),
+            reply.text("Started.", match=reply.answering(prompt_default)),
+            reply.text("Anchor holds.", match=delegated(task_default)),
+            reply.text("Noted.", match=report_of(task_default)),
+        )
+        ask(chat, prompt_default)
+        assert _reported_result(upstream, task_default) == "Anchor holds."
+        [sub_default] = _sub_agent_requests(upstream, task_default)
+        assert sub_default["model"] == MOCK_MODEL_ID, (
+            f"omitting model_id ran on {sub_default['model']} instead of {MOCK_MODEL_ID}"
+        )
+
+    called_models = {r["model"] for r in upstream.chat_requests()}
+    assert not called_models & {unlisted, private}, (
+        f"refused models received upstream requests: {called_models}"
+    )
+
+
+def test_a_models_own_sub_agent_models_override_the_global_list(
+    sub_agents_on, admin, make_user, upstream
+):
+    with (
+        _provider_model(admin, upstream, shared=True) as global_model,
+        _provider_model(admin, upstream, shared=True) as override_model,
+        _preset_model(admin, meta={"subagents": {"model_ids": [override_model]}}) as lead_model,
+        make_user().client() as chat,
+    ):
+        _configure(admin, SUBAGENTS_MODEL_IDS=[global_model])
+
+        # The model's own list replaces the global list: override_model succeeds...
+        prompt_override = f"delegate override {uuid.uuid4().hex[:6]}"
+        task_override = f"sound the bell {uuid.uuid4().hex[:6]}"
+        upstream.queue(
+            reply.tool_call(
+                "delegate_task",
+                {"task": task_override, "model_id": override_model},
+                match=reply.answering(prompt_override),
+            ),
+            reply.text("Started.", match=reply.answering(prompt_override)),
+            reply.text("Bell rung.", match=delegated(task_override)),
+            reply.text("Noted.", match=report_of(task_override)),
+        )
+        ask(chat, prompt_override, model=lead_model)
+        [parent_override] = [
+            r for r in upstream.chat_requests() if reply.answering(prompt_override)(r)
+        ][:1]
+        assert _delegation_properties(parent_override)["model_id"].get("enum") == [
+            override_model
+        ], (
+            f"model-level subagents.model_ids did not replace global SUBAGENTS_MODEL_IDS: "
+            f"{_delegation_properties(parent_override)}"
+        )
+        assert _reported_result(upstream, task_override) == "Bell rung."
+        [sub_override] = _sub_agent_requests(upstream, task_override)
+        assert sub_override["model"] == override_model
+
+        # ...while global_model is refused on that model because the model's own list wins.
+        prompt_blocked = f"delegate global on override {uuid.uuid4().hex[:6]}"
+        task_blocked = f"check the mast {uuid.uuid4().hex[:6]}"
+        upstream.queue(
+            reply.tool_call(
+                "delegate_task",
+                {"task": task_blocked, "model_id": global_model},
+                match=reply.answering(prompt_blocked),
+            ),
+            reply.text("Refused.", match=reply.answering(prompt_blocked)),
+        )
+        ask(chat, prompt_blocked, model=lead_model)
+        *_, wrap_up = [r for r in upstream.chat_requests() if reply.answering(prompt_blocked)(r)]
+        refusal = _tool_result(wrap_up)
+        assert f"model {global_model} is not available" in refusal, refusal
+        assert f"Available models: {override_model}." in refusal, refusal
+        assert _sub_agent_requests(upstream, task_blocked) == []
+
+        # Clearing SUBAGENTS_MODEL_IDS hides model_id and keeps delegations on the current model.
+        _configure(admin, SUBAGENTS_MODEL_IDS=[])
+        prompt_empty = f"delegate when empty {uuid.uuid4().hex[:6]}"
+        task_empty = f"check the sails {uuid.uuid4().hex[:6]}"
+        upstream.queue(
+            reply.tool_call(
+                "delegate_task",
+                {"task": task_empty, "model_id": global_model},
+                match=reply.answering(prompt_empty),
+            ),
+            reply.text("Started.", match=reply.answering(prompt_empty)),
+            reply.text("Sails trim.", match=delegated(task_empty)),
+            reply.text("Noted.", match=report_of(task_empty)),
+        )
+        ask(chat, prompt_empty)
+        assert _reported_result(upstream, task_empty) == "Sails trim."
+        [first_empty] = [r for r in upstream.chat_requests() if reply.answering(prompt_empty)(r)][
+            :1
+        ]
+        assert "model_id" not in _delegation_properties(first_empty), (
+            f"model_id was still offered when SUBAGENTS_MODEL_IDS was empty: "
+            f"{_delegation_properties(first_empty)}"
+        )
+        [sub_empty] = _sub_agent_requests(upstream, task_empty)
+        assert sub_empty["model"] == MOCK_MODEL_ID, (
+            f"empty SUBAGENTS_MODEL_IDS let delegation run on {sub_empty['model']}"
+        )
+
+    assert global_model not in {r["model"] for r in upstream.chat_requests()}
