@@ -535,8 +535,50 @@ def _stream_to(account: Actor, provider, prompt: str) -> str:
     return turn.chat_id
 
 
+def _is_chat_closed_for_user(raw: bytes, user_id: str, chat_id: str) -> bool:
+    """Whether a Redis Socket.IO publish is the chat's closing `chat:active` false for the user."""
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return False
+    if message.get("room") != f"user:{user_id}":
+        return False
+    for payload in message.get("data") or []:
+        if not isinstance(payload, dict) or payload.get("chat_id") != chat_id:
+            continue
+        event = payload.get("data")
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "chat:active"
+            and (event.get("data") or {}).get("active") is False
+        ):
+            return True
+    return False
+
+
+def _stream_until_closed(redis_url: str, account: Actor, provider, prompt: str) -> str:
+    """Stream a reply and wait until its closing `chat:active` false has been published on Redis."""
+    client = redis.Redis.from_url(redis_url)
+    subscription = client.pubsub(ignore_subscribe_messages=True)
+    subscription.psubscribe(f"{SHARED_CHANNEL}*")
+    subscription.get_message(timeout=1.0)
+    try:
+        chat_id = _stream_to(account, provider, prompt)
+        deadline = time.monotonic() + ARRIVAL_TIMEOUT
+        while time.monotonic() < deadline:
+            message = subscription.get_message(timeout=0.1)
+            if message and _is_chat_closed_for_user(message["data"], account.id, chat_id):
+                return chat_id
+        raise AssertionError(f"chat {chat_id} never published its closing chat:active on Redis")
+    finally:
+        subscription.close()
+        client.close()
+
+
 @pytest.mark.parametrize("mode", MODES)
-def test_a_tab_hears_nothing_while_away_and_everything_once_back(fleet, provider, mode):
+def test_a_tab_hears_nothing_while_away_and_everything_once_back(
+    fleet, shared_redis, provider, mode
+):
     near, far = pair(fleet, mode)
     account = create_user(near)
     elsewhere = signed_in_on(account, far)
@@ -544,7 +586,8 @@ def test_a_tab_hears_nothing_while_away_and_everything_once_back(fleet, provider
     with connected(elsewhere) as first_visit:
         before = _stream_to(account, provider, f"before ({mode})")
         wait_for_end(first_visit, before)
-    during = _stream_to(account, provider, f"while away ({mode})")
+    # Wait for the closing chat:active false on Redis so the reconnected tab cannot catch its tail.
+    during = _stream_until_closed(shared_redis.url, account, provider, f"while away ({mode})")
     with connected(elsewhere) as second_visit:
         after = _stream_to(account, provider, f"after ({mode})")
         wait_for_end(second_visit, after)
