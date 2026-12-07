@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 
 from playwright.sync_api import Locator
 
 # as long as an `expect` waits for a button to show
 TOOLTIP_WAIT_SECONDS = 5.0
+MATCH_ATTR = "data-tooltip-match"
+_MATCH_TOKENS = itertools.count(1)
 
 
 # wake lazy Tooltip wrappers; skip elements themselves when include_self=False to avoid hover cards
@@ -21,6 +24,19 @@ WAKE_TOOLTIPS = """async (elements, includeSelf) => {
     await new Promise((resolve) => setTimeout(resolve));
 }"""
 
+MATCH_TOOLTIP = """(buttons, [tooltip, attr, token]) => {
+    const match = buttons.find(
+        (button) => button.parentElement?._tippy?.props.content === tooltip
+    );
+    if (!match) return null;
+    let id = match.getAttribute(attr);
+    if (!id) {
+        id = token;
+        match.setAttribute(attr, id);
+    }
+    return id;
+}"""
+
 
 def wake_tooltips(elements: Locator, *, include_self: bool = True) -> None:
     """Set up the tooltips of `elements` (or only their parent wrappers) so `_tippy` can be read."""
@@ -32,16 +48,14 @@ def tooltip_button(scope: Locator, tooltip: str, role: str = "button") -> Locato
     shows on hover. Waits for the button, as a control the page draws once a list loads (the
     machine menu) can come after the chat input."""
     buttons = scope.get_by_role(role)
+    token = f"m{next(_MATCH_TOKENS)}"
     deadline = time.monotonic() + TOOLTIP_WAIT_SECONDS
     while True:
         wake_tooltips(buttons, include_self=False)
-        index = buttons.evaluate_all(
-            "(buttons, tooltip) => buttons.findIndex("
-            "(button) => button.parentElement?._tippy?.props.content === tooltip)",
-            tooltip,
-        )
-        if index >= 0 or time.monotonic() > deadline:
+        matched = buttons.evaluate_all(MATCH_TOOLTIP, [tooltip, MATCH_ATTR, token])
+        if matched is not None or time.monotonic() > deadline:
             break
         scope.page.wait_for_timeout(100)
-    assert index >= 0, f"no button shows the tooltip {tooltip!r}"
-    return buttons.nth(index)
+    assert matched is not None, f"no button shows the tooltip {tooltip!r}"
+    # pin the matched element so buttons mounting or unmounting before it cannot shift nth()
+    return buttons.and_(scope.locator(f'[{MATCH_ATTR}="{matched}"]'))

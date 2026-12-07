@@ -33,6 +33,8 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness import upstream as reply
 from harness.backends import wait_until
 from harness.listener import json_answer
@@ -112,6 +114,7 @@ def test_a_connected_terminal_opens_a_shell_from_the_chat(
     expect(section.get_by_role("switch")).to_be_checked()
 
     page.goto("/")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     pick_terminal(page, NAME)
     shell = open_new_terminal(page)
 
