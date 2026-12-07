@@ -32,11 +32,13 @@ def test_typed_look_alike_mentions_are_sent_and_shown_verbatim(
     chat_for, make_user, upstream, typed
 ):
     chat = chat_for(make_user())
-    upstream.queue(reply.text("noted"))
+    upstream.queue(reply.text("noted", match=reply.answering(typed)))
 
     send(chat, typed)
     expect_reply(chat, "noted")
 
-    assert reply.conversation(upstream.chat_requests()[-1])[-1]["content"] == typed
+    answered = [body for body in upstream.chat_requests() if reply.answering(typed)(body)]
+    assert answered, "the request never reached the provider"
+    assert reply.conversation(answered[-1])[-1]["content"] == typed
     user_message = conversation(chat).locator(".chat-user").last
     expect(user_message).to_contain_text(typed)

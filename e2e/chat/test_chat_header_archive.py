@@ -49,32 +49,34 @@ def _is_archived(account, chat_id: str) -> bool:
 
 
 def _open_header_menu(page: Page, chat_id: str):
-    page.goto(f"/c/{chat_id}")
+    target = f"/c/{chat_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     page.get_by_label("Chat actions").click()
     return page.get_by_role("menu")
 
 
 def test_an_archived_chat_is_offered_unarchive_and_is_unarchived(owner, page_for):
     chat_id = _seed_chat(owner, archived=True)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     menu = _open_header_menu(page, chat_id)
     expect(menu.get_by_role("menuitem", name="Unarchive")).to_be_visible()
     expect(menu.get_by_role("menuitem", name="Archive", exact=True)).to_have_count(0)
 
     menu.get_by_role("menuitem", name="Unarchive").click()
 
-    expect(page.get_by_text("Chat unarchived.")).to_be_visible()
-    expect(page.get_by_text("Chat archived.")).to_have_count(0)
+    expect(page.locator("[data-sonner-toast]").get_by_text("Chat unarchived.")).to_be_visible()
+    expect(page.locator("[data-sonner-toast]").get_by_text("Chat archived.")).to_have_count(0)
     assert not _is_archived(owner, chat_id)
 
 
 def test_a_normal_chat_keeps_archive_and_is_archived(owner, page_for):
     chat_id = _seed_chat(owner, archived=False)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     menu = _open_header_menu(page, chat_id)
     expect(menu.get_by_role("menuitem", name="Unarchive")).to_have_count(0)
 
     menu.get_by_role("menuitem", name="Archive", exact=True).click()
 
-    expect(page.get_by_text("Chat archived.")).to_be_visible()
+    expect(page.locator("[data-sonner-toast]").get_by_text("Chat archived.")).to_be_visible()
     assert _is_archived(owner, chat_id)

@@ -69,7 +69,9 @@ def stored_tags(account, chat_id: str) -> list[str]:
 
 
 def open_tags_of(page: Page, chat_id: str):
-    page.goto(f"/c/{chat_id}")
+    target = f"/c/{chat_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     return open_tag_picker(page)
 
 
@@ -78,7 +80,7 @@ def test_a_tag_added_from_the_chat_actions_menu_is_still_on_the_chat_after_a_rel
 ):
     account, chat_id, _other_id = two_chats
     tag = unique_tag()
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{chat_id}")
     add_tag_by_typing(open_tags_of(page, chat_id), tag)
     assert stored_tags(account, chat_id) == [tag]
 
@@ -94,7 +96,7 @@ def test_a_tag_the_account_already_uses_is_suggested_and_added_to_a_second_chat(
     account, tagged_id, second_id = two_chats
     tag = unique_tag()
     tag_chat(account, tagged_id, tag)
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{second_id}")
     picker = open_tags_of(page, second_id)
     expect(tag_entry(picker, tag)).to_have_attribute("aria-checked", "false")
 
@@ -104,6 +106,7 @@ def test_a_tag_the_account_already_uses_is_suggested_and_added_to_a_second_chat(
     assert stored_tags(account, second_id) == [tag], (
         "picking the account's tag never added it to the chat (open-webui/open-webui#32014)"
     )
+    page.reload()
     picker = open_tags_of(page, second_id)
     expect(tag_entry(picker, tag)).to_have_attribute("aria-checked", "true")
 
@@ -113,7 +116,7 @@ def test_a_removed_tag_is_gone_from_the_chat_and_the_suggestions(page_for, two_c
     tag, kept = unique_tag(), unique_tag()
     tag_chat(account, tagged_id, tag)
     tag_chat(account, other_id, kept)
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{tagged_id}")
     picker = open_tags_of(page, tagged_id)
     expect(tag_entry(picker, tag)).to_have_attribute("aria-checked", "true")
 

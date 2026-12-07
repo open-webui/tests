@@ -48,26 +48,28 @@ def _event(owner: Actor, start: dt.datetime, end: dt.datetime) -> tuple[str, str
 
 def _stored_span(owner: Actor, event_id: str) -> tuple[int, int]:
     with owner.client() as client:
-        stored = client.get(f"/api/v1/calendars/events/{event_id}").json()
+        fetched = client.get(f"/api/v1/calendars/events/{event_id}")
+        fetched.raise_for_status()
+        stored = fetched.json()
     return stored["start_at"], stored["end_at"]
 
 
 def _edit(page: Page, title: str, *, date: dt.date | None = None, end_time: str | None = None):
-    page.goto("/calendar")
     page.get_by_role("button", name=title).last.click()
+    dialog = page.get_by_role("dialog")
     if date:
-        pick_date(date_field(page.get_by_role("dialog"), "Start date"), date)
+        pick_date(date_field(dialog, "Start date"), date)
     if end_time:
-        page.locator('input[type="time"]').last.fill(end_time)
+        dialog.locator('input[type="time"]').last.fill(end_time)
     with page.expect_response(lambda response: "/update" in response.url):
-        page.get_by_role("button", name="Save").click()
+        dialog.get_by_role("button", name="Save").click()
 
 
 def test_an_event_moved_to_an_earlier_day_ends_on_that_day(page_for, make_user):
     owner = make_user()
     event_id, title = _event(owner, _this_month(8, 10), _this_month(8, 11))
 
-    _edit(page_for(owner), title, date=_this_month(1, 10).date())
+    _edit(page_for(owner, path="/calendar"), title, date=_this_month(1, 10).date())
 
     assert _stored_span(owner, event_id) == (
         to_ns(_this_month(1, 10)),
@@ -79,7 +81,7 @@ def test_a_multi_day_event_moved_a_day_later_keeps_its_length(page_for, make_use
     owner = make_user()
     event_id, title = _event(owner, _this_month(3, 10), _this_month(5, 12))
 
-    _edit(page_for(owner), title, date=_this_month(4, 10).date())
+    _edit(page_for(owner, path="/calendar"), title, date=_this_month(4, 10).date())
 
     assert _stored_span(owner, event_id) == (
         to_ns(_this_month(4, 10)),
@@ -94,7 +96,7 @@ def test_changing_only_the_end_time_keeps_the_day(page_for, make_user):
     owner = make_user()
     event_id, title = _event(owner, _this_month(9, 10), _this_month(9, 11))
 
-    _edit(page_for(owner), title, end_time="12:30")
+    _edit(page_for(owner, path="/calendar"), title, end_time="12:30")
 
     assert _stored_span(owner, event_id) == (
         to_ns(_this_month(9, 10)),

@@ -29,7 +29,7 @@ from playwright.sync_api import expect
 
 from harness import upstream as reply
 from harness.chat import send_message
-from utils.chat_ui import expect_reply, send, stop_button
+from utils.chat_ui import expect_reply, last_reply, send, stop_button
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -57,7 +57,9 @@ def saved_title(client, chat_id: str, expected: str) -> str:
     deadline = time.monotonic() + 5
     title = ""
     while time.monotonic() < deadline:
-        title = client.get(f"/api/v1/chats/{chat_id}").json()["title"]
+        fetched = client.get(f"/api/v1/chats/{chat_id}")
+        fetched.raise_for_status()
+        title = fetched.json()["title"]
         if title == expected:
             break
         time.sleep(0.1)
@@ -68,7 +70,9 @@ def saved_title(client, chat_id: str, expected: str) -> str:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        fetched = client.get("/api/v1/system_model/config")
+        fetched.raise_for_status()
+        current = fetched.json()
         client.post(
             "/api/v1/system_model/config/update", json={**current, "ENABLE_TITLE_GENERATION": True}
         ).raise_for_status()
@@ -94,7 +98,7 @@ def test_the_title_shows_after_the_first_reply_is_stopped(page_for, make_user, u
 
     send(page, PROMPT)
     expect(stop_button(page)).to_be_visible(timeout=TITLE_TIMEOUT_MS)
-    page.wait_for_timeout(1500)
+    expect(last_reply(page)).to_contain_text("a ")
     stop_button(page).click()
 
     expect_prompt_title(page)
@@ -155,12 +159,17 @@ def test_other_chats_titled_in_the_background_keep_their_titles(page_for, make_u
     expect_prompt_title(page)
     new_chat_id = page.url.rsplit("/", 1)[-1]
     assert new_chat_id not in others.values()
+    # bounded: background title events must not overwrite this chat's title
     page.wait_for_timeout(1500)
     expect_prompt_title(page)
 
     with account.client() as client:
         for prompt, chat_id in others.items():
-            assert client.get(f"/api/v1/chats/{chat_id}").json()["title"] == prompt
+            fetched = client.get(f"/api/v1/chats/{chat_id}")
+            fetched.raise_for_status()
+            assert fetched.json()["title"] == prompt
             expect(page.locator(f'a[href="/c/{chat_id}"]')).to_contain_text(prompt)
-        assert client.get(f"/api/v1/chats/{new_chat_id}").json()["title"] == PROMPT
+        fetched_new = client.get(f"/api/v1/chats/{new_chat_id}")
+        fetched_new.raise_for_status()
+        assert fetched_new.json()["title"] == PROMPT
     expect(page.locator(f'a[href="/c/{new_chat_id}"]')).to_contain_text(PROMPT)

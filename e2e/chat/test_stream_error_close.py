@@ -49,7 +49,10 @@ def chat_page(chat_for, make_user):
 
 
 def test_a_provider_error_is_shown_and_the_next_message_still_sends(chat_page, upstream):
-    upstream.queue(reply.error(400, "\n".join(ERROR_LINES)), reply.text("back again"))
+    upstream.queue(
+        reply.error(400, "\n".join(ERROR_LINES), match=reply.answering("hello?")),
+        reply.text("back again", match=reply.answering("hello again")),
+    )
     send(chat_page, "hello?")
     expect_reply(chat_page, ERROR_LINES[0])
     expect(stop_button(chat_page)).to_be_hidden()
@@ -70,4 +73,6 @@ def test_a_provider_error_is_shown_and_the_next_message_still_sends(chat_page, u
     send(chat_page, "hello again")
     expect_reply(chat_page, "back again")
     expect(chat_page.page.get_by_text(REFUSAL)).to_have_count(0)
-    assert reply.conversation(upstream.chat_requests()[-1])[-1]["content"] == "hello again"
+    follow_up = [body for body in upstream.chat_requests() if reply.answering("hello again")(body)]
+    assert follow_up, "the next message never reached the provider"
+    assert reply.conversation(follow_up[-1])[-1]["content"] == "hello again"

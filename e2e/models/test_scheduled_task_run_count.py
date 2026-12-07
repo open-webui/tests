@@ -71,9 +71,7 @@ def test_a_four_run_schedule_shows_the_two_runs_left(page_for, automation_author
     assert response.status_code == 200, response.text
     created.append(response.json()["id"])
 
-    page = page_for(author, **IN_UTC)
-    with page.expect_response(lambda response: "/calendars/events?" in response.url):
-        page.goto("/calendar")
+    page = page_for(author, path="/calendar", **IN_UTC)
     expect(_run_chips(page, name).first).to_be_visible()
 
     shown = _run_chips(page, name).count()

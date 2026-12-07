@@ -26,16 +26,16 @@ Usage:
 """
 
 import re
+import time
 
 import pytest
-from playwright.sync_api import BrowserContext, Page, expect
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page, expect
 
 from conftest import (
     ADMIN_ROUTES,
     PUBLIC_ROUTES,
     USER_ROUTES,
-    AppConfig,
-    AuthHelper,
 )
 
 
@@ -100,9 +100,6 @@ def check_page_accessibility(
     result = PageAccessibilityResult(path=path, description=description)
 
     try:
-        # Navigate to the page
-        import time
-
         start_time = time.time()
         response = page.goto(path)
         wait_until_loaded(page)
@@ -110,12 +107,10 @@ def check_page_accessibility(
 
         result.load_time_ms = int((end_time - start_time) * 1000)
 
-        # Check HTTP response
         if response is None:
             result.error_message = "No response received"
             return result
 
-        # Allow redirects (e.g., auth redirect)
         if expected_redirect:
             current_url = page.url
             if expected_redirect not in current_url:
@@ -127,24 +122,22 @@ def check_page_accessibility(
             result.error_message = f"HTTP {response.status}"
             return result
 
-        # Check for page title
         result.title = page.title()
 
-        # Check for basic page structure
-        # The page should have visible content (not blank)
         try:
             expect(page.locator("body")).to_be_visible()
         except AssertionError:
             result.error_message = "Page body not visible"
             return result
 
-        # Record console errors
         result.console_errors = console_errors
 
         result.success = True
 
-    except Exception as e:
+    except (PlaywrightError, AssertionError) as e:
         result.error_message = str(e)
+    finally:
+        page.remove_listener("console", handle_console)
 
     return result
 
@@ -218,14 +211,7 @@ class TestUserPages:
     @pytest.mark.auth_required
     def test_home_page_structure(self, authenticated_page: Page):
         """Test that the home page has expected structure."""
-        authenticated_page.goto("/")
-        wait_until_loaded(authenticated_page)
-
-        # Should have visible content - Open WebUI uses #app as the main container
-        main_content = authenticated_page.locator("main, [role='main'], #main, #app, .app")
-        expect(main_content.first).to_be_visible(timeout=10000)
-
-        # Page should have a title
+        expect(authenticated_page.get_by_role("main")).to_be_visible()
         assert authenticated_page.title(), "Page should have a title"
 
     @pytest.mark.auth_required
@@ -262,35 +248,8 @@ class TestAdminPages:
         assert not failures, "\n".join(failures)
 
     @pytest.mark.admin_required
-    def test_regular_user_cannot_access_admin(
-        self,
-        context: BrowserContext,
-        config: AppConfig,
-    ):
-        """Test that regular (non-admin) users cannot access admin pages.
+    def test_regular_user_cannot_access_admin(self, page_for, make_user):
+        """Test that regular (non-admin) users cannot access admin pages."""
+        page = page_for(make_user(), path="/admin")
 
-        This test is skipped if TEST_USER and ADMIN_USER are the same,
-        since we need a non-admin user to test access denial.
-        """
-        # Skip if using the same credentials for both users
-        if (
-            config.test_user_email == config.admin_user_email
-            and config.test_user_password == config.admin_user_password
-        ):
-            pytest.skip(
-                "TEST_USER and ADMIN_USER are the same - cannot test non-admin access denial"
-            )
-
-        # Login as regular user (not admin)
-        page = context.new_page()
-        auth = AuthHelper(page, config)
-
-        if not auth.login(config.test_user_email, config.test_user_password):
-            pytest.skip("Could not authenticate as regular test user")
-
-        page.goto("/admin")
-
-        # Regular user is sent away from the admin page
         expect(page).not_to_have_url(re.compile(r"/admin"))
-
-        page.close()

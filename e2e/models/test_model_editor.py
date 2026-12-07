@@ -70,7 +70,14 @@ from harness.realtime_provider import (
 )
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
-from utils.chat_ui import chat_input, expect_reply, open_input_menu, open_integrations_menu, send
+from utils.chat_ui import (
+    chat_input,
+    conversation,
+    expect_reply,
+    open_input_menu,
+    open_integrations_menu,
+    send,
+)
 from utils.member_picker import pick_member
 from utils.model_editor import pick, section, selector_row, set_checkbox, set_default_feature
 from utils.model_params import set_number
@@ -144,8 +151,18 @@ def web_search_on(admin, preserve, listener) -> None:
         save_web_settings(client, **serve_search_results(listener, []))
 
 
+def editor_path(model: dict) -> str:
+    return f"/workspace/models/edit?id={model['id']}"
+
+
+def chat_path(model: dict) -> str:
+    return f"/?model={model['id']}"
+
+
 def open_editor(page: Page, model: dict) -> Locator:
-    page.goto(f"/workspace/models/edit?id={model['id']}")
+    target = editor_path(model)
+    if not page.url.endswith(target):
+        page.goto(target)
     editor = page.get_by_role("main")
     expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
     return editor
@@ -157,7 +174,9 @@ def save(editor: Locator) -> None:
 
 
 def open_chat_on(page: Page, model: dict) -> None:
-    page.goto(f"/?model={model['id']}")
+    target = chat_path(model)
+    if not page.url.endswith(target):
+        page.goto(target)
     expect(page.get_by_role("button", name=f"Selected model: {model['name']}")).to_be_visible()
     expect(chat_input(page)).to_be_visible()
 
@@ -181,7 +200,7 @@ def sent_request(page: Page, upstream, question: str) -> dict:
 
 
 def test_unticking_file_upload_leaves_the_upload_unsupported(page_for, builder, preset):
-    page = page_for(builder)
+    page = page_for(builder, path=chat_path(preset))
     open_chat_on(page, preset)
     with page.expect_file_chooser():
         open_input_menu(page).get_by_role("menuitem", name="Upload Files").click()
@@ -199,7 +218,7 @@ def test_unticking_file_upload_leaves_the_upload_unsupported(page_for, builder, 
 def test_unticking_web_search_takes_the_toggle_out_of_the_chat(
     page_for, builder, preset, web_search_on
 ):
-    page = page_for(builder)
+    page = page_for(builder, path=chat_path(preset))
     open_chat_on(page, preset)
     open_integrations_menu(page)
     expect(web_search_toggle(page)).to_be_visible()
@@ -216,7 +235,7 @@ def test_unticking_web_search_takes_the_toggle_out_of_the_chat(
 def test_web_search_as_a_default_feature_is_on_in_a_new_chat(
     page_for, builder, preset, upstream, web_search_on
 ):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     set_default_feature(editor, "Web Search", True)
     save(editor)
@@ -243,7 +262,7 @@ def offered_tool_names(page: Page, upstream, question: str) -> set[str]:
 
 
 def test_an_unticked_builtin_tool_is_left_out_of_the_chat(page_for, builder, preset, upstream):
-    page = page_for(builder)
+    page = page_for(builder, path=chat_path(preset))
     open_chat_on(page, preset)
     before = offered_tool_names(page, upstream, "what time is it?")
     assert TIME_TOOLS | {"ask_user"} <= before, before
@@ -261,7 +280,7 @@ def test_an_unticked_builtin_tool_is_left_out_of_the_chat(page_for, builder, pre
 def test_unticking_the_builtin_tools_capability_offers_none_of_them(
     page_for, builder, preset, upstream
 ):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     set_checkbox(editor, "Features", "Builtin Tools", False)
     save(editor)
@@ -273,7 +292,7 @@ def test_unticking_the_builtin_tools_capability_offers_none_of_them(
 
 
 def test_advanced_params_reach_the_provider(page_for, builder, preset, upstream):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     editor.get_by_role("button", name="Advanced Params").click()
     set_number(editor, "Temperature", "0.3")
@@ -289,7 +308,7 @@ def test_advanced_params_reach_the_provider(page_for, builder, preset, upstream)
 
 def test_a_tag_filters_the_model_selector(page_for, builder, preset):
     tag = f"harbour{uuid.uuid4().hex[:6]}"
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     editor.get_by_placeholder("Add a tag...").fill(tag)
     editor.get_by_placeholder("Add a tag...").press("Enter")
@@ -308,7 +327,7 @@ def test_a_tag_filters_the_model_selector(page_for, builder, preset):
 
 def test_a_prompt_suggestion_shows_on_the_new_chat_and_sends(page_for, builder, preset, upstream):
     title, content = unique("Tide times"), unique("When is high tide in the harbour today?")
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     prompts = section(editor, "Prompts")
     prompts.get_by_role("button", name="Customize").click()
@@ -331,7 +350,7 @@ def test_a_tool_ticked_in_the_editor_is_offered_with_the_chat(
 ):
     tool_name = unique("Locker desk")
     with python_tool(admin, LOCKER_TOOL, name=tool_name):
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
         pick(editor, "Tools", tool_name)
         save(editor)
@@ -353,15 +372,16 @@ def test_a_knowledge_base_attached_in_the_editor_is_searched_for_the_chat(
         knowledge_base(client, name=base_name) as knowledge_id,
     ):
         add_text_file(client, knowledge_id, "keepers.txt", "The lighthouse keeper is Morag.")
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
-        editor.get_by_role("button", name=re.compile("^Knowledge")).and_(
+        knowledge_button = editor.get_by_role("button", name=re.compile("^Knowledge")).and_(
             editor.locator("button[aria-expanded]")
-        ).click()
+        )
+        knowledge_button.click()
         page.get_by_placeholder("Search knowledge").fill(base_name)
         page.get_by_role("menuitem", name=base_name).click()
         page.get_by_role("menuitem", name="Done").click()
-        expect(editor.get_by_text(base_name)).to_be_visible()
+        expect(knowledge_button).to_contain_text(base_name)
         save(editor)
 
         open_chat_on(page, preset)
@@ -385,7 +405,7 @@ def test_a_knowledge_base_attached_in_the_editor_is_searched_for_the_chat(
 
 def test_a_filter_ticked_in_the_editor_runs_on_the_chat(page_for, admin, builder, preset, upstream):
     with installed_function(admin, FILTER_SOURCE) as filter_id:
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
         pick(editor, "Filters", filter_id)
         save(editor)
@@ -418,7 +438,7 @@ def test_a_toggleable_filter_runs_only_while_switched_on_in_the_chat(
     page_for, admin, builder, preset, upstream
 ):
     with installed_function(admin, TOGGLE_FILTER_SOURCE) as filter_id:
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
         pick(editor, "Filters", filter_id)
         save(editor)
@@ -447,7 +467,7 @@ def test_a_default_filter_starts_switched_on_in_a_new_chat(
     page_for, admin, builder, preset, upstream
 ):
     with installed_function(admin, TOGGLE_FILTER_SOURCE) as filter_id:
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
         pick(editor, "Filters", filter_id)
         selector_row(editor, "Filters").click()
@@ -470,7 +490,7 @@ def test_an_action_ticked_in_the_editor_shows_under_the_reply_and_runs(
     page_for, admin, builder, preset, upstream
 ):
     with installed_function(admin, ACTION_SOURCE) as action_id:
-        page = page_for(builder)
+        page = page_for(builder, path=editor_path(preset))
         editor = open_editor(page, preset)
         pick(editor, "Actions", action_id)
         save(editor)
@@ -531,7 +551,7 @@ def test_a_new_model_is_private_until_shared_with_a_group(page_for, builder, cre
     picker.get_by_role("button", name="Add", exact=True).click()
     expect(access.get_by_text(group_name)).to_be_visible()
     # a saved model's access is stored as soon as it changes, not by Save & Update
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.locator("[data-sonner-toast]").get_by_text("Saved", exact=True)).to_be_visible()
     page.keyboard.press("Escape")
 
     member_page = page_for(member)
@@ -550,7 +570,9 @@ def realtime_calls(admin):
 
 def stored_meta(actor, model: dict) -> dict:
     with actor.client() as client:
-        return client.get("/api/v1/models/model", params={"id": model["id"]}).json()["meta"]
+        fetched = client.get("/api/v1/models/model", params={"id": model["id"]})
+        fetched.raise_for_status()
+        return fetched.json()["meta"]
 
 
 def call_voice(actor, model: dict) -> str:
@@ -562,7 +584,7 @@ def call_voice(actor, model: dict) -> str:
 def test_a_realtime_voice_set_in_the_editor_is_the_voice_of_calls_on_the_model(
     page_for, builder, preset, realtime_calls, make_user
 ):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     voice_box = section(editor, "Voice").get_by_role("combobox", name="Realtime Voice")
     expect(voice_box).to_have_attribute("placeholder", "Admin default")
@@ -586,7 +608,7 @@ def test_a_realtime_voice_set_in_the_editor_is_the_voice_of_calls_on_the_model(
 
 
 def test_the_editor_offers_no_realtime_voice_while_calls_are_standard(page_for, builder, preset):
-    voice = section(open_editor(page_for(builder), preset), "Voice")
+    voice = section(open_editor(page_for(builder, path=editor_path(preset)), preset), "Voice")
 
     expect(voice.get_by_text("TTS Voice", exact=True)).to_be_visible()
     expect(voice.get_by_role("combobox", name="Realtime Voice")).to_have_count(0)
@@ -607,11 +629,11 @@ def test_a_tts_voice_set_in_the_editor_reads_the_replies_over_the_users_own(
     assert saved.status_code == 200, saved.text
 
     with admin.client() as client, using_audio_engine(client, engine):
-        editor = open_editor(page_for(builder), preset)
+        editor = open_editor(page_for(builder, path=editor_path(preset)), preset)
         section(editor, "Voice").get_by_placeholder("e.g. alloy, echo, shimmer").fill("lighthouse")
         save(editor)
 
-        page = page_for(reader)
+        page = page_for(reader, path=chat_path(preset))
         open_chat_on(page, preset)
         question = unique("which light is that?")
         answer = unique("That is the harbour light.")
@@ -619,7 +641,7 @@ def test_a_tts_voice_set_in_the_editor_reads_the_replies_over_the_users_own(
         send(page, question)
         expect_reply(page, answer)
         with page.expect_response(lambda response: "/api/v1/audio/speech" in response.url):
-            page.get_by_role("button", name="Read Aloud").click()
+            conversation(page).get_by_role("button", name="Read Aloud").last.click()
 
     spoken = engine.speech_requests()
     voices = [request["voice"] for request in spoken if answer in request["input"]]
@@ -629,7 +651,7 @@ def test_a_tts_voice_set_in_the_editor_reads_the_replies_over_the_users_own(
 def test_a_revision_applied_from_compare_is_the_saved_system_prompt(page_for, builder, preset):
     original = "Answer as the harbour master."
     revised = unique("Answer as the harbour master, in one short sentence.")
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     editor = open_editor(page, preset)
     prompt_box = editor.get_by_role("textbox", name="System Prompt", exact=True)
     prompt_box.fill(original)
@@ -645,7 +667,9 @@ def test_a_revision_applied_from_compare_is_the_saved_system_prompt(page_for, bu
     expect(prompt_box).to_have_value(revised)
     save(editor)
     with builder.client() as client:
-        stored = client.get("/api/v1/models/model", params={"id": preset["id"]}).json()
+        fetched = client.get("/api/v1/models/model", params={"id": preset["id"]})
+        fetched.raise_for_status()
+        stored = fetched.json()
     assert stored["params"]["system"] == revised
 
 
@@ -666,7 +690,7 @@ def test_the_tools_list_shows_each_tools_description(page_for, admin, builder, p
         )
         assert created.status_code == 200, created.text
     try:
-        editor = open_editor(page_for(builder), preset)
+        editor = open_editor(page_for(builder, path=editor_path(preset)), preset)
         selector_row(editor, "Tools").click()
         editor.page.get_by_placeholder("Search tools").fill(name)
         item = editor.page.get_by_role("menuitem", name=re.compile(re.escape(name)))

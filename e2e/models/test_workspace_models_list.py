@@ -56,7 +56,8 @@ def stored_is_active(builder, model_id: str) -> bool:
 
 
 def find_in_list(page: Page, model: dict) -> None:
-    page.goto("/workspace/models")
+    if not page.url.rstrip("/").endswith("/workspace/models"):
+        page.goto("/workspace/models")
 
     def is_search(response) -> bool:
         return "/api/v1/models/list" in response.url and "query=" in response.url
@@ -68,7 +69,7 @@ def find_in_list(page: Page, model: dict) -> None:
 
 
 def test_the_name_in_the_list_opens_the_models_editor(page_for, builder, own_model):
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/models")
     find_in_list(page, own_model)
 
     page.get_by_role("link", name=own_model["name"], exact=True).click()
@@ -78,7 +79,7 @@ def test_the_name_in_the_list_opens_the_models_editor(page_for, builder, own_mod
 
 
 def test_try_in_chat_opens_a_chat_on_that_model(page_for, builder, own_model):
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/models")
     find_in_list(page, own_model)
 
     try_in_chat = page.get_by_role("link", name=f"Try in chat: {own_model['name']}")
@@ -91,7 +92,7 @@ def test_try_in_chat_opens_a_chat_on_that_model(page_for, builder, own_model):
 def test_the_rows_switch_turns_the_model_off_and_on_and_the_selector_follows(
     page_for, builder, own_model
 ):
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/models")
     find_in_list(page, own_model)
     switch = page.get_by_role("switch", name=f"Enabled: {own_model['name']}")
     expect(switch).to_be_checked()

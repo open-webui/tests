@@ -65,14 +65,15 @@ def chat_id(owner) -> str:
 
 
 def _header_menu(page: Page, chat_id: str) -> Locator:
-    page.goto(f"/c/{chat_id}")
-    expect(page.get_by_text(SECOND_ANSWER)).to_be_visible()
+    target = f"/c/{chat_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
+    expect(conversation(page).get_by_text(SECOND_ANSWER)).to_be_visible()
     page.get_by_label("Chat actions").click()
     return page.get_by_role("menu")
 
 
 def _sidebar_menu(page: Page) -> Locator:
-    page.goto("/")
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
     row = sidebar.locator("#sidebar-chat-group").filter(has_text=TITLE)
@@ -96,7 +97,7 @@ def _download(page: Page, menu: Locator, entry: str, tmp_path: Path) -> Path:
 def test_the_header_text_download_holds_every_message_under_its_role(
     page_for, owner, chat_id, tmp_path
 ):
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     saved = _download(page, _header_menu(page, chat_id), "Plain text (.txt)", tmp_path)
 
     assert saved.name == f"chat-{TITLE}.txt"
@@ -131,7 +132,7 @@ def reply_chain(history: dict) -> list[str]:
 
 
 def test_the_header_json_export_is_the_stored_chat(page_for, owner, chat_id, tmp_path):
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     saved = _download(page, _header_menu(page, chat_id), "Export chat (.json)", tmp_path)
 
     exported = _exported_chat(saved)
@@ -152,15 +153,15 @@ def test_the_sidebar_json_export_is_the_stored_chat(page_for, owner, chat_id, tm
 
 
 def test_copy_puts_the_whole_chat_on_the_clipboard(page_for, owner, chat_id):
-    page = page_for(owner, permissions=["clipboard-read", "clipboard-write"])
+    page = page_for(owner, path=f"/c/{chat_id}", permissions=["clipboard-read", "clipboard-write"])
     _header_menu(page, chat_id).get_by_role("menuitem", name="Copy", exact=True).click()
 
-    expect(page.get_by_text("Copied to clipboard")).to_be_visible()
+    expect(page.locator("[data-sonner-toast]").get_by_text("Copied to clipboard")).to_be_visible()
     assert read_text(page) == CHAT_TEXT
 
 
 def test_the_default_pdf_is_a_picture_of_the_chat(page_for, owner, chat_id, tmp_path):
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     saved = _download(page, _header_menu(page, chat_id), "PDF document (.pdf)", tmp_path)
 
     assert saved.name == f"chat-{TITLE}.pdf"
@@ -175,7 +176,7 @@ def test_a_pdf_without_styling_is_written_from_the_chat_text(page_for, owner, ch
             "/api/v1/users/user/settings/update", json={"ui": {"stylizedPdfExport": False}}
         )
         assert saved_settings.status_code == 200, saved_settings.text
-    page = page_for(owner)
+    page = page_for(owner, path=f"/c/{chat_id}")
     saved = _download(page, _header_menu(page, chat_id), "PDF document (.pdf)", tmp_path)
 
     written = saved.read_bytes()

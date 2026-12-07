@@ -51,15 +51,8 @@ TAPS_LEAVE_BUTTONS_UNFOCUSED = """document.addEventListener('mousedown', (event)
 }, true);"""
 
 
-def on_a_phone(page: Page) -> Page:
-    page.set_viewport_size(PHONE)
-    page.add_init_script(TAPS_LEAVE_BUTTONS_UNFOCUSED)
-    page.reload()
-    expect(chat_input(page)).to_be_visible()
-    # since dev 1588ce1bf a phone gets no focus on load; the person taps into the box first
-    chat_input(page).click()
-    expect(chat_input(page)).to_be_focused()
-    return page
+def on_a_phone(page_for, actor, path: str = "/") -> Page:
+    return page_for(actor, path=path, init_script=TAPS_LEAVE_BUTTONS_UNFOCUSED, viewport=PHONE)
 
 
 def focused_text_field(page: Page) -> str | None:
@@ -81,7 +74,11 @@ def open_and_close_the_integrations_menu(page: Page) -> None:
 
 
 def test_closing_the_integrations_menu_on_a_phone_leaves_the_message_box_alone(page_for, make_user):
-    page = on_a_phone(page_for(make_user()))
+    page = on_a_phone(page_for, make_user())
+    expect(chat_input(page)).to_be_visible()
+    # since dev 1588ce1bf a phone gets no focus on load; the person taps into the box first
+    chat_input(page).click()
+    expect(chat_input(page)).to_be_focused()
     dismiss_the_keyboard(page)
 
     open_and_close_the_integrations_menu(page)
@@ -103,8 +100,7 @@ def test_opening_a_dropdown_in_the_automation_dialog_on_a_phone_focuses_no_text_
     page_for, make_user
 ):
     # plain accounts need the automations permission, an admin has it
-    page = on_a_phone(page_for(make_user(role="admin")))
-    page.goto("/automations")
+    page = on_a_phone(page_for, make_user(role="admin"), path="/automations")
     create_manually(page)
     # on a phone the open Tabs are a dialog too
     creating = page.get_by_role("dialog", name="Automation", exact=True)

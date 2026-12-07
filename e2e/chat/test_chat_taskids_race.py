@@ -104,7 +104,9 @@ def test_a_late_reload_answer_keeps_the_new_generation_tracked(
     send(chat, "/compact")
     wait_until_held(chat.page, held)
     with account.client() as client:
-        stale = client.get(f"/api/v1/chats/{chat_id}").json()
+        fetched = client.get(f"/api/v1/chats/{chat_id}")
+        fetched.raise_for_status()
+        stale = fetched.json()
     assert not stale.get("run_ids"), stale.get("run_ids")
 
     send(chat, second)
@@ -112,6 +114,7 @@ def test_a_late_reload_answer_keeps_the_new_generation_tracked(
     for route in held:
         route.fulfill(json=stale)
     chat.page.unroute(chat_reload(chat_id))
+    # bounded: the stale reload must not clear Stop or restore Delete
     chat.page.wait_for_timeout(1_000)
 
     expect(stop_button(chat)).to_be_visible()

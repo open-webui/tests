@@ -53,13 +53,18 @@ def account(admin, make_user):
 
 
 def test_a_chat_with_the_model_gets_its_reply(chat_for, account, upstream):
-    upstream.queue(reply.text("the report is ready"))
+    prompt = f"is the report ready? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("the report is ready", match=reply.answering(prompt)))
     chat = chat_for(account)
 
     chat.panel.get_by_role("button", name=re.compile("^Selected model")).first.click()
-    chat.page.get_by_role("option", name=f"Select {MODEL_NAME} model").click()
+    chat.page.get_by_role("listbox", name="Available models").get_by_role(
+        "option", name=f"Select {MODEL_NAME} model"
+    ).click()
     expect(chat.button(f"Selected model: {MODEL_NAME}").first).to_be_visible()
-    send(chat, "is the report ready?")
+    send(chat, prompt)
 
     expect_reply(chat, "the report is ready")
-    assert upstream.chat_requests()[-1]["model"] == MOCK_MODEL_ID
+    answered = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert answered, "the request never reached the provider"
+    assert answered[-1]["model"] == MOCK_MODEL_ID

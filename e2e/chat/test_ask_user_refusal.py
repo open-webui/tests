@@ -27,7 +27,7 @@ from playwright.sync_api import expect
 
 from harness import upstream as reply
 from harness.upstream import Reply
-from utils.chat_ui import expect_reply, send
+from utils.chat_ui import REPLY_TIMEOUT_MS, expect_reply, send
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -70,10 +70,17 @@ def chat_page(chat_for, make_user):
 
 
 def test_a_refused_double_question_still_gets_a_reply(chat_page, upstream):
-    two_questions = Reply(tool_calls=[ask_user_call("call_a"), ask_user_call("call_b")])
-    upstream.queue(two_questions, reply.text("Let me ask one question at a time."))
+    prompt = "help me choose a plan"
+    two_questions = Reply(
+        tool_calls=[ask_user_call("call_a"), ask_user_call("call_b")],
+        match=reply.answering(prompt),
+    )
+    upstream.queue(
+        two_questions,
+        reply.text("Let me ask one question at a time.", match=reply.answering(prompt)),
+    )
 
-    send(chat_page, "help me choose a plan")
+    send(chat_page, prompt)
 
     expect_reply(chat_page, "Let me ask one question at a time.")
 
@@ -82,23 +89,32 @@ def test_a_question_card_opens_left_to_right_in_english_and_right_to_left_in_heb
     chat_for, make_user, upstream
 ):
     english = chat_for(make_user())
-    upstream.queue(Reply(tool_calls=[ask_user_call("call_plan")]))
+    english_prompt = "help me choose an English plan"
+    upstream.queue(
+        Reply(tool_calls=[ask_user_call("call_plan")], match=reply.answering(english_prompt))
+    )
 
-    send(english, "help me choose a plan")
+    send(english, english_prompt)
 
     plan = english.panel.get_by_text("Which plan fits you best?")
-    expect(plan).to_be_visible(timeout=30_000)
+    expect(plan).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(english.panel.get_by_text("The cheapest one")).to_be_visible()
     expect(english.panel.get_by_text("The fastest one")).to_be_visible()
     expect(plan).to_have_css("direction", "ltr")
 
     chat_page = chat_for(make_user())
-    upstream.queue(Reply(tool_calls=[ask_user_call("call_plan", HEBREW_QUESTION)]))
+    hebrew_prompt = "help me choose a plan in hebrew"
+    upstream.queue(
+        Reply(
+            tool_calls=[ask_user_call("call_plan", HEBREW_QUESTION)],
+            match=reply.answering(hebrew_prompt),
+        )
+    )
 
-    send(chat_page, "help me choose a plan in hebrew")
+    send(chat_page, hebrew_prompt)
 
     question = chat_page.panel.get_by_text(HEBREW_QUESTION["question"])
-    expect(question).to_be_visible(timeout=30_000)
+    expect(question).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(question, "the Hebrew question reads left to right").to_have_css("direction", "rtl")
     other = chat_page.panel.get_by_placeholder("Type your answer")
     other.fill(HEBREW_ANSWER)

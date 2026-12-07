@@ -436,6 +436,8 @@ def test_deleting_a_folder_with_its_contents_deletes_its_chats_and_subfolders(
     page_for, filed_owner
 ):
     owner, chat_ids = filed_owner
+    anchor = "Unfiled anchor"
+    create_chat(owner, anchor)
     sidebar = open_sidebar(page_for(owner))
 
     delete_from_the_sidebar(sidebar, "Trips", delete_contents=True)
@@ -444,6 +446,7 @@ def test_deleting_a_folder_with_its_contents_deletes_its_chats_and_subfolders(
     assert stored_folders(owner) == {}
     assert [stored_chat(owner, chat_id) for chat_id in chat_ids] == [None, None]
     reloaded(sidebar)
+    expect(chat_row(sidebar, anchor)).to_be_visible()
     expect(chat_row(sidebar, "Ferry times")).to_have_count(0)
 
 
@@ -526,7 +529,9 @@ def test_new_chat_in_a_folders_menu_starts_a_chat_filed_in_that_folder(
 def test_new_chat_in_a_folders_menu_opens_a_tab_beside_a_chat_of_that_folder(
     page_for, make_user, upstream
 ):
-    """New Chat from the folder's menu did nothing while its chat was open: open-webui/open-webui#35002."""
+    """New Chat from the folder's menu did nothing while its chat was open
+    (open-webui/open-webui#35002).
+    """
     owner = make_user()
     folder_id = create_folder(owner, "Voyages")
     chat_id = create_chat(owner, "Harbour list", folder_id)
@@ -589,6 +594,7 @@ def test_a_folder_stays_open_or_shut_across_reloads(page_for, make_user):
     folder_id = create_folder(owner, "Letters")
     create_chat(owner, "Dear Ada", folder_id)
     sidebar = open_sidebar(page_for(owner))
+    expect(folder_row(sidebar, "Letters")).to_be_visible()
     expect(chat_row(sidebar, "Dear Ada")).to_have_count(0)
 
     with sidebar.page.expect_response(re.compile(f"/folders/{folder_id}/update/expanded")):

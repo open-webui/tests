@@ -48,19 +48,14 @@ def _question() -> str:
     return f"when is high tide? {uuid.uuid4().hex[:6]}"
 
 
-def _open(page: Page, query: str) -> None:
-    page.goto(f"/?{query}")
-
-
 def _request_for(upstream, question: str) -> dict:
     return next(filter(reply.answering(question), upstream.chat_requests()))
 
 
 def test_q_fills_the_message_box_and_waits_for_the_person_to_send(page_for, make_user, upstream):
-    page = page_for(make_user())
     question = _question()
     upstream.queue(reply.text("At noon.", match=reply.answering(question)))
-    _open(page, f"q={quote(question)}")
+    page = page_for(make_user(), path=f"/?q={quote(question)}")
 
     expect(chat_input(page)).to_have_text(question)
     page.wait_for_timeout(1000)  # a link that sends on its own sends at once
@@ -74,9 +69,8 @@ def test_q_fills_the_message_box_and_waits_for_the_person_to_send(page_for, make
 
 
 def test_q_with_submit_false_only_fills_the_message_box(page_for, make_user, upstream):
-    page = page_for(make_user())
     question = _question()
-    _open(page, f"q={quote(question)}&submit=false")
+    page = page_for(make_user(), path=f"/?q={quote(question)}&submit=false")
 
     expect(chat_input(page)).to_have_text(question)
     expect(replies(page)).to_have_count(0)
@@ -98,13 +92,12 @@ def second_model(make_user):
 
 def test_models_opens_the_chat_on_every_model_listed(page_for, second_model, upstream):
     account, model_id = second_model
-    page = page_for(account)
     question = _question()
     upstream.queue(
         reply.text("First says noon.", match=reply.answering(question)),
         reply.text("Second says noon.", match=reply.answering(question)),
     )
-    _open(page, f"models={MOCK_MODEL_ID},{model_id}")
+    page = page_for(account, path=f"/?models={MOCK_MODEL_ID},{model_id}")
     send(page, question)
 
     expect(replies(page)).to_have_count(2)
@@ -114,24 +107,24 @@ def test_models_opens_the_chat_on_every_model_listed(page_for, second_model, ups
 
 def test_temporary_chat_true_keeps_the_chat_out_of_storage(page_for, make_user, upstream):
     account = make_user()
-    page = page_for(account)
     question = _question()
     upstream.queue(reply.text("Noon, unrecorded.", match=reply.answering(question)))
-    _open(page, "temporary-chat=true")
+    page = page_for(account, path="/?temporary-chat=true")
     send(page, question)
 
     expect_reply(page, "Noon, unrecorded.")
     expect(page).not_to_have_url(re.compile(r"/c/"))
     with account.client() as client:
-        assert client.get("/api/v1/chats/", params={"page": 1}).json() == []
+        listed = client.get("/api/v1/chats/", params={"page": 1})
+        listed.raise_for_status()
+        assert listed.json() == []
 
 
 def test_tools_turns_the_tool_on_for_the_chat(page_for, admin, make_user, upstream):
     with python_tool(admin, TIDE_TOOL, name="Tide times") as tool_id:
-        page = page_for(make_user())
         question = _question()
         upstream.queue(reply.text("Noon.", match=reply.answering(question)))
-        _open(page, f"tools={tool_id}")
+        page = page_for(make_user(), path=f"/?tools={tool_id}")
         send(page, question)
         expect_reply(page, "Noon.")
 
@@ -141,10 +134,9 @@ def test_tools_turns_the_tool_on_for_the_chat(page_for, admin, make_user, upstre
 
 def test_tool_ids_turns_the_tool_on_like_tools(page_for, admin, make_user, upstream):
     with python_tool(admin, TIDE_TOOL, name="Tide times") as tool_id:
-        page = page_for(make_user())
         question = _question()
         upstream.queue(reply.text("Noon.", match=reply.answering(question)))
-        _open(page, f"tool-ids={tool_id}")
+        page = page_for(make_user(), path=f"/?tool-ids={tool_id}")
         send(page, question)
         expect_reply(page, "Noon.")
 
@@ -171,10 +163,9 @@ def _chat_request_features(page: Page, question: str) -> dict:
 def test_image_generation_true_offers_the_model_the_image_tool(
     page_for, make_user, upstream, image_generation_on
 ):
-    page = page_for(make_user())
     question = _question()
     upstream.queue(reply.text("Drawn.", match=reply.answering(question)))
-    _open(page, "image-generation=true")
+    page = page_for(make_user(), path="/?image-generation=true")
 
     features = _chat_request_features(page, question)
     expect_reply(page, "Drawn.")
@@ -187,10 +178,9 @@ def test_image_generation_true_offers_the_model_the_image_tool(
 def test_without_the_parameter_image_generation_stays_off(
     page_for, make_user, upstream, image_generation_on
 ):
-    page = page_for(make_user())
     question = _question()
     upstream.queue(reply.text("Not drawn.", match=reply.answering(question)))
-    _open(page, "")
+    page = page_for(make_user())
 
     features = _chat_request_features(page, question)
     expect_reply(page, "Not drawn.")
@@ -212,14 +202,13 @@ def web_search_on(admin, preserve, listener) -> None:
 def test_web_search_true_sends_the_message_with_web_search_on(
     page_for, make_user, upstream, web_search_on
 ):
-    page = page_for(make_user())
     question = _question()
     upstream.queue(reply.text("Searched.", match=reply.answering(question)))
 
     def is_chat_request(request) -> bool:
         return request.method == "POST" and request.url.endswith("/api/chat/completions")
 
-    _open(page, "web-search=true")
+    page = page_for(make_user(), path="/?web-search=true")
     with page.expect_request(is_chat_request) as sent:
         send(page, question)
     assert (sent.value.post_data_json.get("features") or {}).get("web_search") is True

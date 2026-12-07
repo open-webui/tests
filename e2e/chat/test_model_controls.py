@@ -277,9 +277,9 @@ def test_the_chats_own_controls_are_sent_with_the_pick(chat_for, make_user, tune
 
 
 def test_on_a_phone_the_options_open_in_place_with_a_way_back(page_for, make_user, tuned, upstream):
-    page = page_for(make_user())
-    page.set_viewport_size({"width": 400, "height": 800})
-    page.goto(f"/?models={tuned['id']}")
+    page = page_for(
+        make_user(), path=f"/?models={tuned['id']}", viewport={"width": 400, "height": 800}
+    )
     expect(chat_input(page)).to_be_visible()
     _open_menu(page)
 

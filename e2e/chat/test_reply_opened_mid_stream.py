@@ -24,7 +24,6 @@ build (4.4 times).
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 
 import pytest
@@ -32,7 +31,8 @@ from playwright.sync_api import expect
 
 from harness import upstream as reply
 from harness.chat import send_message, wait_for_reply
-from harness.inflight import LAST_PIECE, start_slow_reply
+from harness.inflight import LAST_PIECE, SLOW_PIECES, wait_until_streaming
+from harness.socket_client import connected
 from utils.chat_ui import REPLY_TIMEOUT_MS, last_reply
 from utils.socket_traffic import COUNT_RECEIVED, received
 
@@ -43,15 +43,27 @@ ESSAY_END = "That is the whole essay."
 
 def test_a_chat_opened_mid_stream_shows_the_reply_so_far(page_for, make_user, upstream):
     account = make_user()
-    page = page_for(account)
-    with account.client() as client:
-        turn = start_slow_reply(client, upstream, chunk_delay=0.5)
-        time.sleep(1.5)
-
-        page.goto(f"/c/{turn.chat_id}")
-        reply = last_reply(page)
-        expect(reply).to_contain_text("part-0", timeout=5000)
-        shown_mid_stream = reply.inner_text()
+    prompt = f"tell me a long story {uuid.uuid4().hex[:8]}"
+    resume = threading.Event()
+    upstream.queue(
+        reply.text(
+            SLOW_PIECES,
+            chunk_delay=0.05,
+            hold=resume,
+            hold_after=3,
+            match=reply.answering(prompt),
+        )
+    )
+    with account.client() as client, connected(account) as tab:
+        turn = send_message(client, prompt)
+        try:
+            wait_until_streaming(tab, turn.chat_id)
+            page = page_for(account, path=f"/c/{turn.chat_id}")
+            answer = last_reply(page)
+            expect(answer).to_contain_text("part-0")
+            shown_mid_stream = answer.inner_text()
+        finally:
+            resume.set()
 
         wait_for_reply(client, turn)
 

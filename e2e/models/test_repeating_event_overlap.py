@@ -23,7 +23,14 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from harness.calendar_api import HOUR_NS, create_event, default_calendar_id, set_timezone, to_ns
+from harness.calendar_api import (
+    HOUR_NS,
+    NO_REMINDER,
+    create_event,
+    default_calendar_id,
+    set_timezone,
+    to_ns,
+)
 from utils.calendar_month import days_showing
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -65,12 +72,11 @@ def test_a_weekly_overnight_event_shows_on_the_first_day_of_the_month_view(page_
             start_at=to_ns(series_start),
             end_at=to_ns(series_start) + 2 * HOUR_NS,
             rrule="RRULE:FREQ=WEEKLY",
+            meta=NO_REMINDER,
         )
     assert created.status_code == 200, created.text
 
-    page = page_for(owner, **IN_UTC)
-    with page.expect_response(lambda response: "/calendars/events?" in response.url):
-        page.goto("/calendar")
+    page = page_for(owner, path="/calendar", **IN_UTC)
     expect(_chip(page, title).first).to_be_visible()
 
     weekend_days = [day.day for day in grid if day.weekday() in (5, 6)]

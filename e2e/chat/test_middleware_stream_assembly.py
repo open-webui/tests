@@ -30,6 +30,8 @@ the dev frontend build unchanged (one mutation each).
 from __future__ import annotations
 
 import re
+import threading
+import uuid
 
 import pytest
 from playwright.sync_api import expect
@@ -38,7 +40,14 @@ from harness import upstream as reply
 from harness.plugins import installed_function
 from harness.second_provider import OPENAI_CONFIG, attach, sse, tool_call_delta
 from harness.socket_client import connected
-from utils.chat_ui import conversation, expect_reply, last_reply, send, start_from_link
+from utils.chat_ui import (
+    REPLY_TIMEOUT_MS,
+    conversation,
+    expect_reply,
+    last_reply,
+    send,
+    start_from_link,
+)
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -145,16 +154,34 @@ def test_a_plain_json_error_line_shows_after_a_reload(chat_for, make_user, secon
 
 def test_thinking_after_a_tool_call_does_not_stream_as_the_answer(chat_page_for_user, upstream):
     chat = chat_page_for_user
+    prompt = f"what time is it? {uuid.uuid4().hex[:6]}"
     pieces = [f"piece-{index} " for index in range(15)]
+    resume = threading.Event()
     upstream.queue(
-        reply.tool_call("get_current_timestamp", {}, reasoning="I should check the clock"),
-        reply.text(pieces, reasoning="the clock says now", chunk_delay=0.4),
+        reply.tool_call(
+            "get_current_timestamp",
+            {},
+            reasoning="I should check the clock",
+            match=reply.answering(prompt),
+        ),
+        reply.text(
+            pieces,
+            reasoning="the clock says now",
+            chunk_delay=0.05,
+            hold=resume,
+            hold_after=6,
+            match=reply.answering(prompt),
+        ),
     )
-    send(chat, "what time is it?")
-    expect(last_reply(chat)).to_contain_text("piece-1 ", timeout=30_000)
+    try:
+        send(chat, prompt)
+        expect(last_reply(chat)).to_contain_text("piece-1 ", timeout=REPLY_TIMEOUT_MS)
 
-    thought_shown_as_answer = conversation(chat).get_by_text("the clock says now").is_visible()
-    assert "piece-14" not in last_reply(chat).inner_text(), "the reply finished before the check"
+        thought_shown_as_answer = conversation(chat).get_by_text("the clock says now").is_visible()
+        finished_early = "piece-14" in last_reply(chat).inner_text()
+    finally:
+        resume.set()
+    assert not finished_early, "the reply finished before the check"
     assert not thought_shown_as_answer, (
         "the thinking after a tool call streamed into the empty message item the tool round "
         "left behind, so it rendered as the answer until the turn finished (#29040)"

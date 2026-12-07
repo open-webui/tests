@@ -59,12 +59,15 @@ def test_an_event_moved_a_week_later_in_the_editor_shows_on_its_new_day(page_for
     page.get_by_role("button", name=title).last.click()
 
     moved_start = _this_month_at_ten(8)
-    pick_date(date_field(page.get_by_role("dialog"), "Start date"), moved_start.date())
-    page.get_by_role("button", name="Save").click()
+    dialog = page.get_by_role("dialog")
+    pick_date(date_field(dialog, "Start date"), moved_start.date())
+    dialog.get_by_role("button", name="Save").click()
 
     expect(_day_cell(page, title).get_by_text("8", exact=True)).to_be_visible()
     with owner.client() as client:
-        stored = client.get(f"/api/v1/calendars/events/{created.json()['id']}").json()
+        fetched = client.get(f"/api/v1/calendars/events/{created.json()['id']}")
+        fetched.raise_for_status()
+        stored = fetched.json()
     assert (stored["start_at"], stored["end_at"]) == (
         to_ns(moved_start),
         to_ns(moved_start) + HOUR_NS,

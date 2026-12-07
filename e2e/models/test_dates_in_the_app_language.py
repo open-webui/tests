@@ -59,7 +59,8 @@ SHARED_AT = dt.datetime(2026, 3, 3, 10, 45, tzinfo=dt.timezone.utc)
 
 def in_german(page: Page) -> Page:
     """Pick Deutsch in Settings > General, then reload as a returning visit would."""
-    page.goto("/?settings=general")
+    if not page.url.endswith("/?settings=general"):
+        page.goto("/?settings=general")
     tab = page.locator("#tab-general")
     tab.get_by_role("combobox", name="Language").select_option("de-DE")
     expect(page.locator("html")).to_have_attribute("lang", "de-DE")
@@ -88,7 +89,7 @@ def create_automation(owner: Actor, rrule: str) -> dict:
 def test_a_schedule_is_worded_in_the_chosen_language(page_for, scheduler, kind):
     rrule, worded, kind_name = SCHEDULES[kind]
     automation = create_automation(scheduler, rrule)
-    page = in_german(page_for(scheduler, **ENGLISH_BROWSER))
+    page = in_german(page_for(scheduler, path="/?settings=general", **ENGLISH_BROWSER))
 
     page.goto("/automations")
     page.get_by_role("textbox", name="Automatisierungen suchen").fill(automation["name"])
@@ -116,7 +117,7 @@ def test_a_shared_chat_shows_its_date_in_the_chosen_language(page_for, make_user
         assert created.status_code == 200, created.text
         shared = client.post(f"/api/v1/chats/{created.json()['id']}/share")
     assert shared.status_code == 200, shared.text
-    page = in_german(page_for(owner, **ENGLISH_BROWSER))
+    page = in_german(page_for(owner, path="/?settings=general", **ENGLISH_BROWSER))
 
     page.goto(f"/s/{shared.json()['share_id']}")
 

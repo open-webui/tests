@@ -224,6 +224,7 @@ def test_the_link_lands_in_the_owners_chat_even_when_that_chat_loads_slowly(
     expect(member_page).to_have_url(re.compile(f"/c/{chat_id}$"))
     expect(chat_input(member_page)).to_be_visible()
     assert held, "the page never asked for the owner's chat"
+    # bounded: the page must stay on the owner's chat and not redirect home
     member_page.wait_for_timeout(3_000)
     expect(member_page).to_have_url(re.compile(f"/c/{chat_id}$"))
     expect(conversation(member_page).get_by_text(ANSWER)).to_be_visible()
@@ -483,7 +484,10 @@ def _folder_with_chat(owner) -> tuple[str, str, str]:
         created = client.post("/api/v1/folders/", json={"name": name})
         assert created.status_code == 200, created.text
         folder_id = created.json()["id"]
-        client.post(f"/api/v1/folders/{folder_id}/update/expanded", json={"is_expanded": True})
+        expanded = client.post(
+            f"/api/v1/folders/{folder_id}/update/expanded", json={"is_expanded": True}
+        )
+        assert expanded.status_code == 200, expanded.text
         chat_id, _ = seed_chat(
             client,
             [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER}],

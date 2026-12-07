@@ -23,11 +23,12 @@ from harness.image_engines import IMAGES_CONFIG, save_image_settings
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
-def test_a_generated_image_shows_in_the_channel(
-    page_for, admin, admin_token, upstream, listener, preserve
-):
+def test_a_generated_image_shows_in_the_channel(page_for, admin, upstream, listener, preserve):
     preserve("admin_config", IMAGES_CONFIG)
-    upstream.queue(reply.tool_call("generate_image", {"prompt": "a cat"}), reply.text("a cat"))
+    upstream.queue(
+        reply.tool_call("generate_image", {"prompt": "a cat"}, match=reply.answering("draw a cat")),
+        reply.text("a cat", match=reply.answering("draw a cat")),
+    )
     with admin.client() as client, channel_chat.drawing_model(client) as model:
         channel_chat.enable_channels(client, reply_mode="channel")
         save_image_settings(client, **channel_chat.serve_openai_images(listener))
@@ -35,6 +36,7 @@ def test_a_generated_image_shows_in_the_channel(
         channel_chat.model_reply(client, channel_id)
 
         page = page_for(admin, path=f"/channels/{channel_id}")
+        channel = page.get_by_role("main")
 
-        expect(page.get_by_text("a cat", exact=True)).to_be_visible()
-        expect(page.get_by_role("img", name="generated-image.png")).to_be_visible()
+        expect(channel.get_by_text("a cat", exact=True)).to_be_visible()
+        expect(channel.get_by_role("img", name="generated-image.png")).to_be_visible()

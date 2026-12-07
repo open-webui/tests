@@ -32,6 +32,7 @@ import re
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from utils.chat_ui import conversation
 from utils.sidebar_chats import chat_menu, chat_row
 from utils.sidebar_folders import folder_row
 from utils.user_menu import open_settings
@@ -141,11 +142,21 @@ def test_a_pinned_chat_stays_pinned(sidebar):
     expect(menu.get_by_role("menuitem", name="Unpin")).to_be_visible()
 
 
-def test_an_archived_chat_leaves_the_sidebar_for_the_archive(sidebar):
+def _create_chat(account, title: str) -> str:
+    with account.client() as client:
+        created = client.post("/api/v1/chats/new", json={"chat": {"title": title}})
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+def test_an_archived_chat_leaves_the_sidebar_for_the_archive(sidebar, owner):
+    anchor = "Still active chat"
+    _create_chat(owner, anchor)
     chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Archive").click()
     expect(chat_row(sidebar, TITLE)).to_have_count(0)
 
     page = _reloaded(sidebar).page
+    expect(chat_row(sidebar, anchor)).to_be_visible()
     expect(chat_row(sidebar, TITLE)).to_have_count(0)
     open_settings(page)
     settings = page.get_by_role("dialog")
@@ -221,19 +232,24 @@ def test_the_archived_filter_shows_an_archived_chat_and_restores_it_in_place(sid
     expect(chat_row(sidebar, TITLE)).to_be_visible()
 
 
-def test_a_deleted_chat_stays_gone(sidebar):
+def test_a_deleted_chat_stays_gone(sidebar, owner):
+    anchor = "Kept chat"
+    _create_chat(owner, anchor)
     chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Delete").click()
     confirm = sidebar.page.get_by_role("dialog", name="Delete chat?")
     confirm.get_by_role("button", name="Confirm").click()
     expect(chat_row(sidebar, TITLE)).to_have_count(0)
 
     _reloaded(sidebar)
+    expect(chat_row(sidebar, anchor)).to_be_visible()
     expect(chat_row(sidebar, TITLE)).to_have_count(0)
 
 
 def test_a_chat_moved_into_a_folder_stays_there(sidebar):
     folders = sidebar.get_by_role("button", name="Folders", exact=True)
-    folders.click()
+    expect(folders).to_be_visible()
+    if folders.get_attribute("aria-expanded") != "true":
+        folders.click()
     folder = folder_row(sidebar, "Holidays")
     expect(folder).to_be_visible()
     expect(sidebar.get_by_text("No chats")).to_be_visible()
@@ -254,13 +270,13 @@ def test_a_clone_holds_the_conversation_and_leaves_the_original(sidebar):
     chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Clone").click()
     clone_title = f"Clone of {TITLE}"
     expect(chat_row(sidebar, clone_title)).to_be_visible()
-    expect(page.get_by_text("A cottage above the harbour.")).to_be_visible()
+    expect(conversation(page).get_by_text("A cottage above the harbour.")).to_be_visible()
 
     _reloaded(sidebar)
     expect(chat_row(sidebar, clone_title)).to_be_visible()
-    expect(page.get_by_text("A cottage above the harbour.")).to_be_visible()
+    expect(conversation(page).get_by_text("A cottage above the harbour.")).to_be_visible()
     chat_row(sidebar, TITLE).first.click()
-    expect(page.get_by_text("A cottage above the harbour.")).to_be_visible()
+    expect(conversation(page).get_by_text("A cottage above the harbour.")).to_be_visible()
 
 
 def _unread_dot(sidebar: Locator, title: str) -> Locator:
@@ -277,7 +293,7 @@ def test_a_chat_marked_unread_keeps_its_dot_until_it_is_opened(sidebar):
     _reloaded(sidebar)
     expect(_unread_dot(sidebar, TITLE)).to_be_visible()
     chat_row(sidebar, TITLE).first.click()
-    expect(sidebar.page.get_by_text("A cottage above the harbour.")).to_be_visible()
+    expect(conversation(sidebar.page).get_by_text("A cottage above the harbour.")).to_be_visible()
     sidebar.page.goto("/")
     expect(chat_row(sidebar, TITLE).first).to_be_visible()
     expect(_unread_dot(sidebar, TITLE)).to_have_count(0)

@@ -95,8 +95,14 @@ def _stored(account: Actor, model_id: str) -> tuple[dict, list[dict]]:
     return model.json(), versions.json()
 
 
+def _editor_path(model: dict) -> str:
+    return f"/workspace/models/edit?id={model['id']}"
+
+
 def _open_editor(page: Page, model: dict) -> Locator:
-    page.goto(f"/workspace/models/edit?id={model['id']}")
+    target = _editor_path(model)
+    if not page.url.endswith(target):
+        page.goto(target)
     editor = page.get_by_role("main")
     expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
     return editor
@@ -128,7 +134,7 @@ def test_a_save_with_a_message_is_listed_as_the_production_version(page_for, cur
     }
     with curator.client() as client:
         assert client.post("/api/v1/models/create", json=model).status_code == 200
-    page = page_for(curator)
+    page = page_for(curator, path=_editor_path(model))
     editor = _open_editor(page, model)
 
     _system_prompt(editor).fill("second draft")
@@ -149,7 +155,7 @@ def test_a_save_with_a_message_is_listed_as_the_production_version(page_for, cur
 
 def test_an_older_version_opens_read_only_beside_the_production_one(page_for, curator):
     model = _model_with_two_versions(curator)
-    page = page_for(curator)
+    page = page_for(curator, path=_editor_path(model))
     _open_editor(page, model)
 
     preview = _pick_first_version(page, model)
@@ -165,7 +171,7 @@ def test_set_as_production_brings_the_old_prompt_back_into_the_editor_and_the_ch
     """Red on dev b40891e0a: a model without controls opens as edited, so Set as Production stops
     on the discard dialog (open-webui/open-webui#32207)."""
     model = _model_with_two_versions(curator)
-    page = page_for(curator)
+    page = page_for(curator, path=_editor_path(model))
     editor = _open_editor(page, model)
     _pick_first_version(page, model)
 
@@ -188,7 +194,7 @@ def test_set_as_production_brings_the_old_prompt_back_into_the_editor_and_the_ch
 
 def test_unsaved_edits_are_confirmed_before_an_old_version_replaces_them(page_for, curator):
     model = _model_with_two_versions(curator)
-    page = page_for(curator)
+    page = page_for(curator, path=_editor_path(model))
     editor = _open_editor(page, model)
     _system_prompt(editor).fill("an edit nobody saved")
     _pick_first_version(page, model)
@@ -208,7 +214,7 @@ def test_unsaved_edits_are_confirmed_before_an_old_version_replaces_them(page_fo
 
 def test_an_older_version_can_be_deleted_but_not_the_production_one(page_for, curator):
     model = _model_with_two_versions(curator)
-    page = page_for(curator)
+    page = page_for(curator, path=_editor_path(model))
     _open_editor(page, model)
     menu = _version_menu(page)
     older = menu.get_by_role("menuitemradio", name=model["first_version"][:7])

@@ -85,7 +85,8 @@ def _days_showing(page: Page, title: str) -> list[int]:
 
 
 def _open_editor(page: Page) -> Locator:
-    page.goto("/calendar")
+    if not page.url.rstrip("/").endswith("/calendar"):
+        page.goto("/calendar")
     page.get_by_role("button", name="Create", exact=True).click()
     return page.get_by_role("dialog")
 
@@ -163,7 +164,9 @@ def _default_calendar(owner: Actor) -> str:
 
 def _stored(owner: Actor, event_id: str) -> dict:
     with owner.client() as client:
-        return client.get(f"/api/v1/calendars/events/{event_id}").json()
+        fetched = client.get(f"/api/v1/calendars/events/{event_id}")
+        fetched.raise_for_status()
+        return fetched.json()
 
 
 def _by_title(owner: Actor, title: str, around: dt.datetime) -> dict:
@@ -188,7 +191,7 @@ def test_a_reminder_raises_a_toast_that_opens_the_calendar_and_none_stays_quiet(
     # the toast arrives on the account's other open page, which is not on the calendar
     listener = page_for(owner, **context)
     expect(listener.locator("#chat-input")).to_be_visible()
-    editor_page = page_for(owner, **context)
+    editor_page = page_for(owner, path="/calendar", **context)
 
     start = dt.datetime.now(zone).replace(second=0, microsecond=0) + dt.timedelta(minutes=8)
     end = start + dt.timedelta(hours=1)
@@ -222,7 +225,7 @@ def test_the_editor_shows_the_chosen_reminder_when_the_event_is_reopened(
     owner = make_user()
     title = _title("Visit")
     day = dt.date.today().replace(day=20)
-    page = page_for(owner)
+    page = page_for(owner, path="/calendar")
 
     _make_in_editor(page, title, day, "10:00", "11:00", reminder=reminder)
     page.reload()
@@ -250,7 +253,7 @@ def test_a_shared_event_shows_to_the_reader_at_the_readers_time_and_day(page_for
         )
     assert shared.status_code == 200, shared.text
 
-    owner_page = page_for(owner, timezone_id="Asia/Tokyo", locale="en-US")
+    owner_page = page_for(owner, path="/calendar", timezone_id="Asia/Tokyo", locale="en-US")
     editor = _open_editor(owner_page)
     editor.get_by_placeholder("Event title").fill(title)
     _select(editor, "Remote team").select_option(label="Remote team")
@@ -280,7 +283,7 @@ def test_turning_a_daily_event_back_to_no_repeat_leaves_only_its_first_day(page_
     owner = make_user()
     title = _title("Walk")
     first_day = _month_grid(dt.date.today())[10]
-    page = page_for(owner)
+    page = page_for(owner, path="/calendar")
 
     _make_in_editor(page, title, first_day, "07:30", "08:00", repeat="Daily")
     expect(_chip(page, title).first).to_be_visible()
@@ -308,7 +311,7 @@ def test_deleting_a_repeating_event_from_one_occurrence_removes_every_occurrence
 
     _chip(page, title).nth(3).click()
     page.get_by_role("dialog").get_by_role("button", name="Delete", exact=True).click()
-    page.get_by_role("button", name="Confirm", exact=True).click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Confirm", exact=True).click()
 
     expect(_chip(page, title)).to_have_count(0)
     with owner.client() as client:
