@@ -16,8 +16,8 @@ writing mojibake or orjson request parsing that mangles non-ASCII turns every cr
 orjson side red and the stdlib codec writing mojibake every crossing with a stdlib side, leaving
 the stdlib-only and orjson-only crossings green respectively; the analytics summary counting one
 extra message with the switch on turns the analytics test red. Retargeted for 9bbb95048, where a
-skill's export holds its instructions as the file SKILL.md, and for b34885efc, where a note keeps
-its versions on its page.
+skill's export holds its instructions as the file SKILL.md, for b34885efc, where a note keeps
+its versions on its page, and for e230a7c09, where notes dropped page versions.
 """
 
 from __future__ import annotations
@@ -219,9 +219,9 @@ class Family:
 
 
 def _stored_note(sent: dict) -> dict:
-    """A note keeps its versions on the page they belong to, here its only page."""
-    content, versions = sent["data"]["content"], sent["data"]["versions"]
-    page = {"id": "main", "content": content, "versions": versions}
+    """A note stores its initial content on its default main page."""
+    content = sent["data"]["content"]
+    page = {"id": "main", "content": content}
     return {**sent, "data": {"content": content, "pages": [page]}}
 
 
@@ -391,8 +391,11 @@ FAMILIES = [
         form=lambda tag: {
             "title": f"{MIXED_TEXT['russian']} {tag}",
             "data": {
-                "content": {"md": MIXED_TEXT["markdown"], "html": MIXED_TEXT["html"]},
-                "versions": [nested()],
+                "content": {
+                    "md": MIXED_TEXT["markdown"],
+                    "html": MIXED_TEXT["html"],
+                    "json": nested(),
+                },
             },
             "meta": {"tags": ["größe"], "extra": nested()},
         },
