@@ -257,7 +257,8 @@ def test_a_cited_word_document_opens_beside_the_chat_at_the_cited_passage(
             if reply.answering(question)(request)
             for message in request["messages"]
         )
-        assert passage.strip() in sent, "the model was not sent the passage the reply cites"
+        sent_plain = re.sub(r"\[\d+#\d+\] ", "", sent)
+        assert passage.strip() in sent_plain, "the model was not sent the passage the reply cites"
         cited = sorted(int(number) for number in SECTION.findall(passage))
         assert cited, f"the cited passage names no section: {passage!r}"
         uncited = next(number for number in range(60) if number not in cited)
@@ -274,7 +275,11 @@ def test_a_cited_word_document_opens_beside_the_chat_at_the_cited_passage(
         expect(markers).to_have_count(2)
 
         def section(number: int):
-            return file_panel(page, "ledger.docx").get_by_text(LEDGER[number], exact=True)
+            return (
+                file_panel(page, "ledger.docx")
+                .get_by_role("article")
+                .get_by_text(LEDGER[number], exact=True)
+            )
 
         def expect_opened_at_the_passage(marked: list[int]) -> None:
             expect(file_tab(page, "ledger.docx")).to_have_attribute("aria-selected", "true")
@@ -292,11 +297,10 @@ def test_a_cited_word_document_opens_beside_the_chat_at_the_cited_passage(
         markers.first.click()
         expect_opened_at_the_passage(cited)
 
-        # resting on the highlight shows the passage retrieval cited
+        # resting on the highlight shows the cited paragraph
         hover_mark_over(page, section(cited[-1]))
-        card = page.get_by_role("tooltip").filter(has_text=LEDGER[cited[0]])
+        card = page.get_by_role("tooltip").filter(has_text=LEDGER[cited[-1]])
         expect(card).to_be_visible()
-        expect(card).to_contain_text(LEDGER[cited[-1]])
         expect_card_at(card, section(cited[-1]))
         page.mouse.move(0, 0)
 
@@ -352,9 +356,10 @@ def _ledger_answer(request: dict) -> str:
     sent = "\n".join(str(message.get("content")) for message in request["messages"])
     entries = [number for number, line in enumerate(LEDGER) if line in sent]
     first, last = (entries[0], entries[-1]) if entries else (0, 0)
+    paragraphs = "".join(re.findall(r"\[1#\d+\]", sent)) or "[1]"
     return (
-        f"Shipments went north [1]. Entry {first} records {first * 7} crates, and entry {last} "
-        f"records {last * 7} crates [1]. End."
+        f"Shipments went north {paragraphs}. Entry {first} records {first * 7} crates, and entry "
+        f"{last} records {last * 7} crates [1]. End."
     )
 
 
