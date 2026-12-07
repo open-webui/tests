@@ -325,6 +325,14 @@ jobs:
           path: tests/test-results
           if-no-files-found: ignore
 
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-junit-${{ matrix.shard }}
+          path: tests/test-results/junit.xml
+          if-no-files-found: ignore
+
   # The integration suite again with every instance on Postgres and Redis. Reports without
   # gating a release until that mode has settled.
   integration-postgres-redis:
@@ -490,6 +498,14 @@ jobs:
           path: tests/test-results
           if-no-files-found: ignore
 
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-postgres-redis-junit-${{ matrix.shard }}
+          path: tests/test-results/junit.xml
+          if-no-files-found: ignore
+
   # Each mode's shards split on its own timings in durations/. This folds the run's timings into
   # them; the refresh-durations workflow commits the result after a completed run on main.
   durations:
@@ -508,19 +524,19 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download the shard reports
+      - name: Download the shard JUnit reports
         uses: actions/download-artifact@v4
         with:
-          pattern: '*-report-*'
+          pattern: '*-junit-*'
           path: reports
 
       # A run of selected tests has reports of some modes only.
       - name: Refresh the durations
         run: |
           shopt -s nullglob
-          python scripts/refresh_durations.py durations/integration.json reports/integration-report-*/junit.xml
-          python scripts/refresh_durations.py durations/integration-postgres-redis.json reports/integration-postgres-redis-report-*/junit.xml
-          python scripts/refresh_durations.py durations/e2e.json reports/e2e-report-*/junit.xml
+          python scripts/refresh_durations.py durations/integration.json reports/integration-junit-*/junit.xml
+          python scripts/refresh_durations.py durations/integration-postgres-redis.json reports/integration-postgres-redis-junit-*/junit.xml
+          python scripts/refresh_durations.py durations/e2e.json reports/e2e-junit-*/junit.xml
           git rev-parse HEAD > durations/tested-commit
 
       - name: Upload the refreshed durations
@@ -746,6 +762,14 @@ jobs:
         with:
           name: e2e-report-${{ matrix.shard }}
           path: tests/test-results
+          if-no-files-found: ignore
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-junit-${{ matrix.shard }}
+          path: tests/test-results/junit.xml
           if-no-files-found: ignore
 
   # The vitest suite drives the frontend source, so it needs the checkout's node_modules.

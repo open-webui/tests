@@ -1,6 +1,6 @@
 """Refresh a pytest-split durations file from the JUnit reports of a CI run.
 
-python scripts/refresh_durations.py durations/e2e.json reports/e2e-report-*/junit.xml
+python scripts/refresh_durations.py durations/e2e.json reports/e2e-junit-*/junit.xml
 
 Every passing test a report measured gets the mean of that time and its previous one (setup, call
 and teardown, so a module's instance boot counts against its first test). A failed, errored or
