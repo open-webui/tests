@@ -210,7 +210,13 @@ def choose_directory(page: Page, folder: Path) -> None:
 def where_pwd_ran(page: Page, upstream) -> str:
     """The model runs `pwd` in the open chat; the folder Open Terminal says it ran in."""
     prompt = f"where are we? {uuid.uuid4().hex[:8]}"
-    ask(page, upstream, prompt, calling("run_command", {"command": "pwd"}), reply.text("found"))
+    ask(
+        page,
+        upstream,
+        prompt,
+        calling("run_command", {"command": "pwd", "wait": 10}),
+        reply.text("found"),
+    )
     answered = [request for request in upstream.chat_requests() if reply.answering(prompt)(request)]
     results = [entry["content"] for entry in conversation(answered[-1]) if entry["role"] == "tool"]
     assert results, f"run_command never ran; the model was sent {conversation(answered[-1])}"

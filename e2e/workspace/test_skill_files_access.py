@@ -33,6 +33,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.access import grant, make_group
 from harness.actors import Actor
 from utils.skill_editor import actions
+from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -274,8 +275,9 @@ def test_export_entries_follow_the_skills_export_permission(
                 page.keyboard.press("Escape")
 
             page.get_by_placeholder("Search Skills").fill(skill["name"])
-            expect(page.get_by_text(skill["name"])).to_be_visible()
-            page.get_by_label("Skill Menu").click()
+            row = item_row(page, skill["name"])
+            expect(row).to_be_visible()
+            row.get_by_label("Skill Menu").click()
             expect(page.get_by_role("menuitem", name="Clone")).to_be_visible()
             expect(page.get_by_role("menuitem", name="Export ZIP")).to_have_count(expected)
             expect(page.get_by_role("menuitem", name="Export JSON")).to_have_count(expected)
