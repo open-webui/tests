@@ -91,7 +91,9 @@ def refused_chat(restricted: LaunchedInstance, client: httpx.Client, model_id: s
             "stream": False,
         },
     )
-    assert refused.status_code >= 400, refused.text
+    assert refused.status_code in (400, 401, 403, 404), (
+        f"expected refusal, got HTTP {refused.status_code}: {refused.text}"
+    )
     assert not restricted.upstream.chat_requests()
 
 

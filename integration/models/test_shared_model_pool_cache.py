@@ -35,6 +35,7 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import json
+import uuid
 
 import pytest
 
@@ -98,12 +99,16 @@ def test_a_chat_request_reads_the_pool_from_redis_at_most_once(pooled_instance, 
 
 
 def test_a_model_added_to_the_pool_answers_at_once(pooled_instance):
+    late_model = f"late-model-{uuid.uuid4().hex[:6]}"
     with pooled_instance.client() as client:
         _refreshed_models(client)
-        pooled_instance.upstream.models.append("late-model")
-        assert "late-model" in {model["id"] for model in _refreshed_models(client)}
+        pooled_instance.upstream.models.append(late_model)
+        try:
+            assert late_model in {model["id"] for model in _refreshed_models(client)}
 
-        _, answer = ask(client, "hello", model="late-model")
+            _, answer = ask(client, "hello", model=late_model)
+        finally:
+            pooled_instance.upstream.models.remove(late_model)
 
     assert answer["done"] and not answer.get("error"), (
         f"the worker kept serving its cached copy of the pool without the new model: {answer}"
@@ -187,11 +192,14 @@ def test_a_refresh_where_only_the_countdown_moved_does_not_rewrite_the_pool(
 
 
 def test_a_changed_model_list_is_still_written(ollama_countdown, pool_redis, pooled_instance):
+    another_model = f"another-model-{uuid.uuid4().hex[:6]}"
     _refreshed_models(ollama_countdown)
     pool_redis.clear_log()
-    pooled_instance.upstream.models.append("another-model")
+    pooled_instance.upstream.models.append(another_model)
+    try:
+        listed = {model["id"] for model in _refreshed_models(ollama_countdown)}
+    finally:
+        pooled_instance.upstream.models.remove(another_model)
 
-    listed = {model["id"] for model in _refreshed_models(ollama_countdown)}
-
-    assert "another-model" in listed
+    assert another_model in listed
     assert pool_redis.count("HSET", MODEL_POOL) == 1

@@ -9,6 +9,8 @@ accounts in Postgres and its model pool in Redis, so a green run in that mode me
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from harness import backends
@@ -20,18 +22,20 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.api, pytest.mark.requires_source]
 
 
-def test_a_scripted_reply_is_stored_on_the_chat(user, upstream):
-    upstream.queue(reply.text("scripted answer"))
-    with user.client() as client:
-        _, message = ask(client, "hello")
-    assert message["content"] == "scripted answer"
+def test_a_scripted_reply_is_stored_on_the_chat(make_user, upstream):
+    prompt = f"hello {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text("scripted answer", match=reply.answering(prompt)))
+    with make_user().client() as client:
+        _, message = ask(client, prompt)
+    assert message["content"] == "scripted answer", message
 
 
-def test_the_provider_records_the_prompt_it_was_sent(user, upstream):
-    with user.client() as client:
-        ask(client, "a distinctive prompt")
-    sent = upstream.chat_requests()[-1]["messages"]
-    assert any(entry.get("content") == "a distinctive prompt" for entry in sent)
+def test_the_provider_records_the_prompt_it_was_sent(make_user, upstream):
+    prompt = f"a distinctive prompt {uuid.uuid4().hex[:8]}"
+    with make_user().client() as client:
+        ask(client, prompt)
+    matching = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert matching, f"the provider never recorded {prompt!r}: {upstream.chat_requests()}"
 
 
 @pytest.mark.skipif(backends.DATABASE != "postgres", reason="OWUI_TEST_DATABASE is not postgres")

@@ -65,7 +65,9 @@ def _sent(client, upstream, model_id: str, selections: dict, **options) -> dict:
 
 def _set_chat_permissions(admin, **flags: bool) -> None:
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        perm_resp = client.get("/api/v1/users/default/permissions")
+        assert perm_resp.status_code == 200, perm_resp.text
+        permissions = perm_resp.json()
         permissions["chat"].update(flags)
         saved = client.post("/api/v1/users/default/permissions", json=permissions)
     assert saved.status_code == 200, saved.text
@@ -193,6 +195,7 @@ def test_picks_not_keyed_by_model_are_refused(make_user, upstream):
 
     assert refused.status_code == 400
     assert refused.json()["detail"] == "Model control options must be keyed by model."
+    assert upstream.chat_requests() == [], "refused picks still reached the provider"
 
 
 @pytest.mark.parametrize("withheld", ["controls", "params"])
@@ -211,8 +214,12 @@ def test_without_the_chat_parameter_permissions_a_pick_is_kept_and_sent_for_a_us
         assert upstream.chat_requests() == [], "a user without access to the model reached it"
         pick(picker, picks)
         with picker.client() as client:
-            permissions = client.get("/api/v1/auths/").json()["permissions"]
-            stored = client.get("/api/v1/users/user/settings").json()
+            auth_resp = client.get("/api/v1/auths/")
+            assert auth_resp.status_code == 200, auth_resp.text
+            permissions = auth_resp.json()["permissions"]
+            settings_resp = client.get("/api/v1/users/user/settings")
+            assert settings_resp.status_code == 200, settings_resp.text
+            stored = settings_resp.json()
             sent = _sent(client, upstream, model["id"], picks)
 
     assert permissions["chat"][withheld] is False, permissions["chat"]
@@ -229,7 +236,9 @@ def test_without_the_chat_parameter_permissions_a_pick_is_kept_and_sent_for_a_us
 def test_people_see_the_labels_and_never_what_an_option_sends(admin, make_user):
     with preset_with_controls(admin, {"thinking": THINKING, "length": LENGTH}) as model:
         with make_user().client() as client:
-            listed = client.get("/api/models").json()["data"]
+            listed_resp = client.get("/api/models")
+            assert listed_resp.status_code == 200, listed_resp.text
+            listed = listed_resp.json()["data"]
     offered = next(entry for entry in listed if entry["id"] == model["id"])
 
     assert offered["info"]["params"] == {
@@ -262,8 +271,12 @@ def test_writers_read_the_controls_from_the_model_routes_and_readers_do_not(admi
         seen = {}
         for name, account in (("writer", writer), ("reader", reader)):
             with account.client() as client:
-                loaded = client.get("/api/v1/models/model", params={"id": model["id"]}).json()
-                listed = client.get("/api/v1/models/list").json()["items"]
+                loaded_resp = client.get("/api/v1/models/model", params={"id": model["id"]})
+                assert loaded_resp.status_code == 200, loaded_resp.text
+                listed_resp = client.get("/api/v1/models/list")
+                assert listed_resp.status_code == 200, listed_resp.text
+                loaded = loaded_resp.json()
+                listed = listed_resp.json()["items"]
             entry = next(entry for entry in listed if entry["id"] == model["id"])
             seen[name] = (loaded["params"], entry["params"])
 
@@ -278,7 +291,9 @@ def test_a_writer_saving_without_controls_keeps_the_admins(admin, make_user):
         admin, {"thinking": THINKING}, access_grants=_writer_grants(writer)
     ) as model:
         with writer.client() as client:
-            loaded = client.get("/api/v1/models/model", params={"id": model["id"]}).json()
+            loaded_resp = client.get("/api/v1/models/model", params={"id": model["id"]})
+            assert loaded_resp.status_code == 200, loaded_resp.text
+            loaded = loaded_resp.json()
             saved = client.post(
                 "/api/v1/models/model/update", json={**loaded, "name": "Renamed by the writer"}
             )
@@ -295,7 +310,9 @@ def test_a_writer_changes_the_controls_and_a_reader_cannot(admin, make_user):
     grants = [*_writer_grants(writer), _reader_grant(reader)]
     with preset_with_controls(admin, {"thinking": THINKING}, access_grants=grants) as model:
         with writer.client() as client:
-            loaded = client.get("/api/v1/models/model", params={"id": model["id"]}).json()
+            loaded_resp = client.get("/api/v1/models/model", params={"id": model["id"]})
+            assert loaded_resp.status_code == 200, loaded_resp.text
+            loaded = loaded_resp.json()
         with reader.client() as client:
             params = {**loaded["params"], "model_controls": {}}
             refused = client.post("/api/v1/models/model/update", json={**loaded, "params": params})
@@ -320,7 +337,9 @@ def test_a_user_with_the_models_permission_creates_a_model_with_controls(
 ):
     preserve("permissions")
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        perm_resp = client.get("/api/v1/users/default/permissions")
+        assert perm_resp.status_code == 200, perm_resp.text
+        permissions = perm_resp.json()
         permissions["workspace"]["models"] = True
         client.post("/api/v1/users/default/permissions", json=permissions).raise_for_status()
 

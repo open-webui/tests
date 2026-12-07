@@ -178,7 +178,8 @@ def test_cookies_are_not_forwarded_unless_asked(operator, ollama):
     connect(operator, ollama, **GATED)
 
     with operator.client() as client:
-        client.get("/ollama/api/tags", headers={"Cookie": "CF_Authorization=gate-jwt"})
+        listed = client.get("/ollama/api/tags", headers={"Cookie": "CF_Authorization=gate-jwt"})
+    assert listed.status_code == 200, listed.text
 
     assert "gate-jwt" not in (header(last_request_to(ollama, "/api/tags"), "Cookie") or "")
 

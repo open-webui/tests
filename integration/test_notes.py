@@ -22,7 +22,8 @@ def _delete_note_silently(api_client: httpx.Client, note_id: str) -> None:
 @pytest.mark.api
 @pytest.mark.auth_required
 @pytest.mark.regression
-def test_note_create_and_get_roundtrip_does_not_crash(api_client: httpx.Client):
+@pytest.mark.requires_source
+def test_note_create_and_get_roundtrip_does_not_crash(make_user):
     """Regression for open-webui/open-webui#24484.
 
     In v0.9.3-v0.9.4:
@@ -38,51 +39,46 @@ def test_note_create_and_get_roundtrip_does_not_crash(api_client: httpx.Client):
     Fixed in v0.9.5 (PR #24486). The test exercises both endpoints and
     asserts neither regression resurfaces.
     """
-    # 1. Create
     title = f"regression-24484-{uuid.uuid4().hex[:8]}"
-    create_resp = api_client.post(
-        "/api/v1/notes/create",
-        json={"title": title, "data": {"content": {"md": "ping"}}},
-    )
+    with make_user().client() as client:
+        create_resp = client.post(
+            "/api/v1/notes/create",
+            json={"title": title, "data": {"content": {"md": "ping"}}},
+        )
 
-    if create_resp.status_code == 401:
-        pytest.skip("Test user lacks features.notes permission")
-
-    if create_resp.status_code == 400:
-        detail = ""
-        try:
-            detail = create_resp.json().get("detail", "")
-        except ValueError:
-            detail = create_resp.text
-        assert "is_pinned" not in detail, f"Regression of #24484 (create path): HTTP 400 {detail!r}"
-
-    assert create_resp.status_code == 200, (
-        f"Note create failed unexpectedly: HTTP {create_resp.status_code} {create_resp.text}"
-    )
-    note = create_resp.json()
-    note_id = note["id"]
-
-    try:
-        # 2. Get by id
-        get_resp = api_client.get(f"/api/v1/notes/{note_id}")
-
-        if get_resp.status_code == 500:
-            detail = ""
+        if create_resp.status_code == 400:
             try:
-                detail = get_resp.json().get("detail", "")
+                detail = create_resp.json().get("detail", "")
             except ValueError:
-                detail = get_resp.text
+                detail = create_resp.text
             assert "is_pinned" not in detail, (
-                f"Regression of #24484 (get path): HTTP 500 {detail!r}"
+                f"Regression of #24484 (create path): HTTP 400 {detail!r}"
             )
 
-        assert get_resp.status_code == 200, (
-            f"Note get failed unexpectedly: HTTP {get_resp.status_code} {get_resp.text}"
+        assert create_resp.status_code == 200, (
+            f"Note create failed unexpectedly: HTTP {create_resp.status_code} {create_resp.text}"
         )
-        fetched = get_resp.json()
-        assert fetched["id"] == note_id
-        assert fetched["title"] == title
-        # Field is part of the response contract — guard against accidental removal.
-        assert "is_pinned" in fetched
-    finally:
-        _delete_note_silently(api_client, note_id)
+        note_id = create_resp.json()["id"]
+
+        try:
+            get_resp = client.get(f"/api/v1/notes/{note_id}")
+
+            if get_resp.status_code == 500:
+                try:
+                    detail = get_resp.json().get("detail", "")
+                except ValueError:
+                    detail = get_resp.text
+                assert "is_pinned" not in detail, (
+                    f"Regression of #24484 (get path): HTTP 500 {detail!r}"
+                )
+
+            assert get_resp.status_code == 200, (
+                f"Note get failed unexpectedly: HTTP {get_resp.status_code} {get_resp.text}"
+            )
+            fetched = get_resp.json()
+            assert fetched["id"] == note_id
+            assert fetched["title"] == title
+            assert fetched["data"]["content"]["md"] == "ping"
+            assert "is_pinned" in fetched
+        finally:
+            _delete_note_silently(client, note_id)

@@ -112,7 +112,9 @@ def test_someone_without_a_grant_on_the_note_cannot_open_its_file(shared_note, m
     _, _, _, uploaded = shared_note
     stranger = make_user()
     statuses = opens_chip(stranger, uploaded["id"])
-    assert all(status >= 400 for status in statuses), statuses
+    assert all(status in (401, 403, 404) for status in statuses), (
+        f"expected refusal, got {statuses}"
+    )
 
 
 def test_a_reader_is_refused_again_once_the_owner_detaches_the_file(shared_note):
@@ -122,7 +124,9 @@ def test_a_reader_is_refused_again_once_the_owner_detaches_the_file(shared_note)
     save_files(owner, note_id)
 
     statuses = opens_chip(reader, uploaded["id"])
-    assert all(status >= 400 for status in statuses), statuses
+    assert all(status in (401, 403, 404) for status in statuses), (
+        f"expected refusal, got {statuses}"
+    )
 
 
 def test_a_reader_is_refused_again_once_the_owner_unshares_the_note(shared_note):
@@ -132,7 +136,9 @@ def test_a_reader_is_refused_again_once_the_owner_unshares_the_note(shared_note)
     share(owner, note_id, [])
 
     statuses = opens_chip(reader, uploaded["id"])
-    assert all(status >= 400 for status in statuses), statuses
+    assert all(status in (401, 403, 404) for status in statuses), (
+        f"expected refusal, got {statuses}"
+    )
 
 
 def test_a_file_a_writer_attaches_from_their_own_account_stays_closed_to_readers(make_user):
@@ -159,4 +165,6 @@ def test_a_file_a_writer_attaches_from_their_own_account_stays_closed_to_readers
 
     assert read_file(reader, owners_file["id"]) == FILE_TEXT
     statuses = opens_chip(reader, writers_file["id"])
-    assert all(status >= 400 for status in statuses), statuses
+    assert all(status in (401, 403, 404) for status in statuses), (
+        f"expected refusal, got {statuses}"
+    )

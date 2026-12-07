@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -124,7 +125,9 @@ def test_backend_boots_subprocess(tmp_path: Path) -> None:
         pytest.skip("open-webui backend source not found (set OPEN_WEBUI_SOURCE_DIR)")
 
     py = os.getenv("OPEN_WEBUI_TEST_PYTHON", sys.executable)
-    port = "8615"
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
     env = {
         **os.environ,
         "WEBUI_SECRET_KEY": "dep-gate-test",

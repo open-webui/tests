@@ -71,14 +71,17 @@ def owner(make_user, automations_allowed) -> Actor:
 
 def _set_config(admin: Actor, **values) -> None:
     with admin.client() as client:
-        config = client.get(ADMIN_CONFIG).json()
-        saved = client.post(ADMIN_CONFIG, json={**config, **values})
+        config_resp = client.get(ADMIN_CONFIG)
+        assert config_resp.status_code == 200, config_resp.text
+        saved = client.post(ADMIN_CONFIG, json={**config_resp.json(), **values})
     assert saved.status_code == 200, saved.text
 
 
 def _set_automations_permission(admin: Actor, allowed: bool) -> None:
     with admin.client() as client:
-        permissions = client.get(PERMISSIONS).json()
+        perm_resp = client.get(PERMISSIONS)
+        assert perm_resp.status_code == 200, perm_resp.text
+        permissions = perm_resp.json()
         permissions["features"]["automations"] = allowed
         saved = client.post(PERMISSIONS, json=permissions)
     assert saved.status_code == 200, saved.text
@@ -173,7 +176,9 @@ def test_the_triggers_a_user_sets_are_stored_listed_and_decide_the_next_run(
     automation = _create(owner, triggers)
     stored = _read(owner, automation["id"])
     with owner.client() as client:
-        listed = client.get("/api/v1/automations/list", params={"view": "mine"}).json()["items"]
+        listed_resp = client.get("/api/v1/automations/list", params={"view": "mine"})
+        assert listed_resp.status_code == 200, listed_resp.text
+        listed = listed_resp.json()["items"]
     entry = next((item for item in listed if item["id"] == automation["id"]), None)
 
     expected_rules = [trigger["rrule"] for trigger in triggers if trigger["type"] == "schedule"]
@@ -358,7 +363,8 @@ def test_a_paused_automation_does_not_run_from_its_webhook(owner):
     )
     assert _runs(owner, automation["id"]) == [], "a paused automation ran from its webhook"
     with owner.client() as client:
-        assert client.post(f"/api/v1/automations/{automation['id']}/toggle").json()["is_active"]
+        toggled = client.post(f"/api/v1/automations/{automation['id']}/toggle")
+        assert toggled.status_code == 200 and toggled.json()["is_active"], toggled.text
     resumed = _call_hook(owner, path, json={})
     assert resumed.status_code == 202, resumed.text
     _wait_for_runs(owner, automation["id"])
@@ -382,7 +388,9 @@ def test_only_the_owner_sees_or_regenerates_the_webhook_token(owner, admin, make
     for viewer, role in ((reader, "reader"), (writer, "writer"), (admin, "admin")):
         with viewer.client() as client:
             page = client.get(f"/api/v1/automations/{automation['id']}")
-            listed = client.get("/api/v1/automations/list").json()["items"]
+            listed_resp = client.get("/api/v1/automations/list")
+            assert listed_resp.status_code == 200, f"{role}: {listed_resp.text}"
+            listed = listed_resp.json()["items"]
             regenerate = client.post(f"/api/v1/automations/{automation['id']}/token/regenerate")
         assert page.status_code == 200, f"{role}: {page.text}"
         views = [(page.json(), "page")]
@@ -408,7 +416,10 @@ def test_only_the_owner_sees_or_regenerates_the_webhook_token(owner, admin, make
     assert auto.webhook_of(after)["token"] == token, (
         f"a writer's edit changed or dropped the owner's webhook: {after['data']['triggers']}"
     )
-    assert _call_hook(owner, _hook_path(automation, token), json={}).status_code == 202
+    called = _call_hook(owner, _hook_path(automation, token), json={})
+    assert called.status_code == 202, called.text
+    runs = _wait_for_runs(owner, automation["id"])
+    assert runs[0]["status"] == "success", runs[0]
 
 
 def test_the_webhook_permission_gates_creating_and_calling_a_webhook(owner, admin, make_user):

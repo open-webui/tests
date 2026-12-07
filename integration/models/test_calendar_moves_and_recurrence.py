@@ -176,6 +176,7 @@ def test_every_frequency_steps_from_the_events_start(calendar, freq, days, step)
     client, calendar_id = calendar
     starts = _occurrence_starts(client, calendar_id, f"{FOREIGN_DTSTART}\nRRULE:FREQ={freq}", days)
 
+    assert len(starts) >= 2, f"expected multiple occurrences for {freq}, got {starts}"
     assert starts[0] == EVENT_START
     assert all(later - earlier == step for earlier, later in zip(starts, starts[1:]))
 
@@ -187,6 +188,7 @@ def test_a_rule_without_a_dtstart_is_unchanged(calendar):
     client, calendar_id = calendar
     starts = _occurrence_starts(client, calendar_id, "RRULE:FREQ=WEEKLY", 30)
 
+    assert len(starts) >= 2, f"expected multiple weekly occurrences, got {starts}"
     assert starts[0] == EVENT_START
     assert all(
         later - earlier == dt.timedelta(weeks=1) for earlier, later in zip(starts, starts[1:])
@@ -227,8 +229,9 @@ def test_an_event_cannot_be_changed_to_repeat_hourly(calendar):
 
     assert updated.status_code == 422, f"an event was switched to hourly: {updated.text}"
     assert TOO_FREQUENT in updated.text
-    stored = client.get(f"/api/v1/calendars/events/{event_id}").json()
-    assert stored["rrule"] == "RRULE:FREQ=DAILY"
+    stored_resp = client.get(f"/api/v1/calendars/events/{event_id}")
+    assert stored_resp.status_code == 200, stored_resp.text
+    assert stored_resp.json()["rrule"] == "RRULE:FREQ=DAILY"
 
 
 # ---------------------------------------------------------------- broad
@@ -274,7 +277,9 @@ def automation_author(make_user, preserve, admin):
     """A user allowed to create automations, with the minimum interval left to the test."""
     preserve("permissions", "admin_config")
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        perm_resp = client.get("/api/v1/users/default/permissions")
+        assert perm_resp.status_code == 200, perm_resp.text
+        permissions = perm_resp.json()
         permissions["features"]["automations"] = True
         granted = client.post("/api/v1/users/default/permissions", json=permissions)
     assert granted.status_code == 200, granted.text
@@ -288,9 +293,11 @@ def automation_author(make_user, preserve, admin):
 
 def _set_min_interval(admin, seconds: int) -> None:
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
+        config_resp = client.get("/api/v1/auths/admin/config")
+        assert config_resp.status_code == 200, config_resp.text
         updated = client.post(
-            "/api/v1/auths/admin/config", json={**config, "AUTOMATION_MIN_INTERVAL": seconds}
+            "/api/v1/auths/admin/config",
+            json={**config_resp.json(), "AUTOMATION_MIN_INTERVAL": seconds},
         )
     assert updated.status_code == 200, updated.text
 

@@ -166,7 +166,9 @@ def lone_instance(instance_with, provider):
     alone = instance_with({**CACHE_ON, "WEBUI_NAME": "alone"})
     provider.serving = [FIRST_MODEL]
     with alone.client() as client:
-        current = client.get(OPENAI_CONFIG[0]).json()
+        current_resp = client.get(OPENAI_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
+        current = current_resp.json()
     if not any(provider.listener.base_url in url for url in current["OPENAI_API_BASE_URLS"]):
         provider.attach_to(alone)
     return alone
@@ -184,9 +186,10 @@ def test_with_the_cache_off_every_listing_asks_the_provider(workers, provider, p
     first, second = workers
     preserve(CONNECTIONS_CONFIG, on=first)
     with first.client() as client:
-        current = client.get(CONNECTIONS_CONFIG[0]).json()
+        current_resp = client.get(CONNECTIONS_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
         switched = client.post(
-            CONNECTIONS_CONFIG[1], json={**current, "ENABLE_BASE_MODELS_CACHE": False}
+            CONNECTIONS_CONFIG[1], json={**current_resp.json(), "ENABLE_BASE_MODELS_CACHE": False}
         )
     assert switched.status_code == 200, switched.text
     provider.serving = [FIRST_MODEL]
@@ -201,14 +204,23 @@ def test_with_the_cache_off_every_listing_asks_the_provider(workers, provider, p
 def test_providers_answering_nothing_keep_the_last_list(lone_instance, provider, preserve):
     preserve(CONNECTIONS_CONFIG, on=lone_instance)
     with lone_instance.client() as client:
-        current = client.get(CONNECTIONS_CONFIG[0]).json()
-        client.post(CONNECTIONS_CONFIG[1], json={**current, "ENABLE_BASE_MODELS_CACHE": False})
+        current_resp = client.get(CONNECTIONS_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
+        switched = client.post(
+            CONNECTIONS_CONFIG[1], json={**current_resp.json(), "ENABLE_BASE_MODELS_CACHE": False}
+        )
+        assert switched.status_code == 200, switched.text
     assert listed_models(lone_instance) == [FIRST_MODEL]
 
+    original_models = list(lone_instance.upstream.models)
     provider.serving = []
     lone_instance.upstream.models = []
-    time.sleep(1.1)  # the providers' per-account cache
+    try:
+        time.sleep(1.1)  # the providers' per-account cache
+        kept = listed_models(lone_instance)
+    finally:
+        lone_instance.upstream.models = original_models
 
-    assert listed_models(lone_instance) == [FIRST_MODEL], (
+    assert kept == [FIRST_MODEL], (
         "providers that answered with no models at all wiped the list the instance was serving"
     )

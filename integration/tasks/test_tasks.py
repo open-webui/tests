@@ -236,7 +236,7 @@ def test_switching_tasks_off_refuses_every_route_and_on_brings_them_back(
     ]
     for actor in (owner, admin):
         with actor.client() as client:
-            assert client.get("/api/config").json()["features"]["enable_tasks"] is False, (
+            assert _ok(client.get("/api/config"))["features"]["enable_tasks"] is False, (
                 "the app still offers Tasks after the admin switched them off"
             )
             answered = {
@@ -723,9 +723,10 @@ def idp():
 
 
 @pytest.fixture
-def directory(instance_with, idp):
+def directory(instance_with, idp, preserve):
     """An instance whose groups a directory manages, through SCIM and the SSO groups claim."""
     managed = instance_with({**SCIM_ENV, **sso_env(idp)})
+    preserve("admin_config", on=managed)
     # SSO accounts start as users, so they can use what their groups give them.
     _set_config(admin_of(managed), ENABLE_TASKS=True, ENABLE_FOLDERS=True, DEFAULT_USER_ROLE="user")
     return managed

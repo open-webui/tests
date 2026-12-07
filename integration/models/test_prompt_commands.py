@@ -57,13 +57,16 @@ def writers(admin, make_user) -> Iterator[Writers]:
 
 def _texts(account: Actor, command: str) -> list[str]:
     with account.client() as client:
-        listed = client.get("/api/v1/prompts/").json()
-    return [prompt["content"] for prompt in listed if prompt["command"] == command]
+        resp = client.get("/api/v1/prompts/")
+    assert resp.status_code == 200, resp.text
+    return [prompt["content"] for prompt in resp.json() if prompt["command"] == command]
 
 
 def _command_of(account: Actor, prompt_id: str) -> str:
     with account.client() as client:
-        return client.get(f"/api/v1/prompts/id/{prompt_id}").json()["command"]
+        resp = client.get(f"/api/v1/prompts/id/{prompt_id}")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["command"]
 
 
 def test_a_second_prompt_with_the_same_command_is_refused_and_the_first_keeps_its_text(writers):
@@ -97,8 +100,11 @@ def test_renaming_a_command_to_a_taken_one_is_refused_and_keeps_the_old_command(
     first, save = writers.first, writers.save
     suffix = uuid.uuid4().hex[:8]
     held, moving = f"held-{suffix}", f"moving-{suffix}"
-    save(first, held, "Held text.")
-    prompt_id = save(first, moving, "Moving text.")["body"]["id"]
+    held_resp = save(first, held, "Held text.")
+    assert held_resp["status"] == 200, held_resp
+    moving_resp = save(first, moving, "Moving text.")
+    assert moving_resp["status"] == 200, moving_resp
+    prompt_id = moving_resp["body"]["id"]
     form = {"name": "Renamed", "command": held}
     if route == "update":
         form["content"] = "Moving text."
@@ -116,7 +122,9 @@ def test_a_command_freed_by_a_rename_can_be_created_again(writers):
     first, second, save = writers.first, writers.second, writers.save
     suffix = uuid.uuid4().hex[:8]
     old, new = f"old-{suffix}", f"new-{suffix}"
-    prompt_id = save(first, old, "Original.")["body"]["id"]
+    created = save(first, old, "Original.")
+    assert created["status"] == 200, created
+    prompt_id = created["body"]["id"]
     with first.client() as client:
         renamed = client.post(
             f"/api/v1/prompts/id/{prompt_id}/update/meta", json={"name": "Renamed", "command": new}

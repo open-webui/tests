@@ -298,10 +298,11 @@ def test_the_decisions_api_key_stays_with_the_admins(admin, make_user, smart_rou
 
 
 def test_a_pattern_route_costs_no_decisions_call_and_a_condition_route_one_per_message(
-    user, upstream, targets, smart_router, decider
+    make_user, upstream, targets, smart_router, decider
 ):
-    code_prompt = "```python print(1)```"
-    legal_prompt = "can my landlord keep the deposit"
+    tag = uuid.uuid4().hex[:6]
+    code_prompt = f"```python print(1)``` {tag}"
+    legal_prompt = f"can my landlord keep the deposit {tag}"
     usage = {"prompt_tokens": 11, "completion_tokens": 22, "total_tokens": 33}
     upstream.queue(
         reply.text([f"code {n} " for n in range(20)], match=reply.answering(code_prompt)),
@@ -309,7 +310,7 @@ def test_a_pattern_route_costs_no_decisions_call_and_a_condition_route_one_per_m
             [f"legal {n} " for n in range(20)], usage=usage, match=reply.answering(legal_prompt)
         ),
     )
-    with user.client() as client:
+    with make_user().client() as client:
         ask(client, code_prompt, model=smart_router.id)
         assert decider.calls() == [], "a pattern match called the Decisions API"
 
@@ -334,7 +335,9 @@ def test_titles_tags_and_follow_ups_come_from_the_model_that_answered(
 ):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        current_resp = client.get("/api/v1/system_model/config")
+        assert current_resp.status_code == 200, current_resp.text
+        current = current_resp.json()
         enabled = {
             **current,
             "SYSTEM_MODEL": "",
@@ -440,7 +443,9 @@ def test_autocomplete_in_a_router_chat_is_routed_on_the_typed_text_like_a_messag
 ):
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        current_resp = client.get("/api/v1/system_model/config")
+        assert current_resp.status_code == 200, current_resp.text
+        current = current_resp.json()
         enabled = {
             **current,
             "SYSTEM_MODEL": "",

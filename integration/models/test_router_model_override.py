@@ -120,32 +120,37 @@ def test_a_user_still_sees_and_chats_with_an_edited_public_router_model(
 ):
     _edit_in_settings_models(admin, router_model)
     member = make_user()
-    upstream.queue(reply.text("from the router"))
+    prompt = f"hello router {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text("from the router", match=reply.answering(prompt)))
 
     with member.client() as client:
         assert _listed(client, router_model) is not None, "the user lost the router model (#29564)"
-        _, answer = ask(client, "hello router", model=router_model)
+        _, answer = ask(client, prompt, model=router_model)
 
     assert answer["content"] == "from the router"
 
 
 def test_chats_on_an_edited_router_model_stay_on_its_routes(
-    admin, upstream, router_model, routed_model
+    admin, make_user, upstream, router_model, routed_model
 ):
     _edit_in_settings_models(admin, router_model)
     upstream.reset()
+    tag = uuid.uuid4().hex[:8]
 
     picked = set()
-    with admin.client() as client:
+    with make_user().client() as client:
         _listed(client, router_model)
         for turn in range(6):
-            _, answer = ask(client, f"router round {turn}", model=router_model)
+            prompt = f"router round {turn} {tag}"
+            upstream.queue(reply.text(f"ok {turn}", match=reply.answering(prompt)))
+            _, answer = ask(client, prompt, model=router_model)
             picked.add(answer.get("selectedModelId"))
 
     assert picked == {routed_model}, f"the router picked outside its routes (#29564): {picked}"
     system_prompts = [
         message["content"]
         for request in upstream.chat_requests()
+        if reply.answering(tag)(request)
         for message in request["messages"]
         if message["role"] == "system"
     ]

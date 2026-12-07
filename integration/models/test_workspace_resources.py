@@ -83,6 +83,7 @@ def test_note_data_that_is_plain_text_becomes_the_body(make_user):
 def test_an_update_with_a_dict_body_is_rendered_too(make_user):
     with make_user().client() as client:
         created = client.post("/api/v1/notes/create", json={"title": "shape", "data": None})
+        assert created.status_code == 200, created.text
         note_id = created.json()["id"]
         updated = client.post(
             f"/api/v1/notes/{note_id}/update",
@@ -92,7 +93,9 @@ def test_an_update_with_a_dict_body_is_rendered_too(make_user):
             },
         )
         assert updated.status_code == 200, updated.text
-        data = client.get(f"/api/v1/notes/{note_id}").json()["data"]
+        fetched = client.get(f"/api/v1/notes/{note_id}")
+        assert fetched.status_code == 200, fetched.text
+        data = fetched.json()["data"]
 
     [page] = data["pages"]
     assert data["content"]["md"] == '```json\n{\n  "a": "über"\n}\n```'
@@ -154,7 +157,9 @@ def test_the_same_name_in_any_case_is_still_a_duplicate(make_user, existing, can
 
 def test_a_similar_name_or_another_parent_is_not_a_duplicate(make_user):
     with make_user().client() as client:
-        parent = _create_folder(client, "Projects").json()
+        parent_resp = _create_folder(client, "Projects")
+        assert parent_resp.status_code == 200, parent_resp.text
+        parent = parent_resp.json()
 
         assert _create_folder(client, "Project").status_code == 200
         assert _create_folder(client, "Projects", parent_id=parent["id"]).status_code == 200
@@ -267,9 +272,15 @@ def test_writable_and_own_notes_stay_out_of_the_read_only_list(admin, make_user)
 def test_shared_child_folders_are_listed_most_recently_updated_first(make_user):
     owner, viewer = make_user(), make_user()
     with owner.client() as client:
-        parent = _create_folder(client, "Shared").json()
-        first = _create_folder(client, "First", parent_id=parent["id"]).json()
-        second = _create_folder(client, "Second", parent_id=parent["id"]).json()
+        parent_resp = _create_folder(client, "Shared")
+        assert parent_resp.status_code == 200, parent_resp.text
+        parent = parent_resp.json()
+        first_resp = _create_folder(client, "First", parent_id=parent["id"])
+        assert first_resp.status_code == 200, first_resp.text
+        first = first_resp.json()
+        second_resp = _create_folder(client, "Second", parent_id=parent["id"])
+        assert second_resp.status_code == 200, second_resp.text
+        second = second_resp.json()
         client.post(
             f"/api/v1/folders/{parent['id']}/access/update",
             json={"access_grants": [_grant(viewer.id, "read")]},
@@ -292,13 +303,17 @@ def test_shared_child_folders_are_listed_most_recently_updated_first(make_user):
 def test_shared_folders_are_listed_most_recently_updated_first(make_user):
     owner, viewer = make_user(), make_user()
     with owner.client() as client:
-        folders = [_create_folder(client, name).json() for name in ("One", "Two")]
+        folders = []
+        for name in ("One", "Two"):
+            created = _create_folder(client, name)
+            assert created.status_code == 200, created.text
+            folders.append(created.json())
         for folder in folders:
             client.post(
                 f"/api/v1/folders/{folder['id']}/access/update",
                 json={"access_grants": [_grant(viewer.id, "read")]},
             ).raise_for_status()
-        time.sleep(1.1)
+        time.sleep(1.1)  # updated_at has one-second resolution
         # the id SQLite's primary-key index lists last, so storage order cannot put it first
         renamed = max(folders, key=lambda folder: folder["id"])
         client.post(
@@ -306,7 +321,9 @@ def test_shared_folders_are_listed_most_recently_updated_first(make_user):
         ).raise_for_status()
 
     with viewer.client() as client:
-        shared = client.get("/api/v1/folders/shared").json()
+        shared_resp = client.get("/api/v1/folders/shared")
+    assert shared_resp.status_code == 200, shared_resp.text
+    shared = shared_resp.json()
 
     assert [folder["id"] for folder in shared][0] == renamed["id"], (
         "the shared folders came back in storage order, not most recently updated first"

@@ -99,9 +99,10 @@ def ollama_llama(admin, preserve, listener):
     listener.route("GET", "/api/version", json_answer({"version": "0.9.1"}))
     preserve(OLLAMA_CONFIG)
     with admin.client() as client:
-        current = client.get(OLLAMA_CONFIG[0]).json()
+        current_resp = client.get(OLLAMA_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
         enabled = {
-            **current,
+            **current_resp.json(),
             "ENABLE_OLLAMA_API": True,
             "OLLAMA_BASE_URLS": [listener.base_url],
             "OLLAMA_API_CONFIGS": {},
@@ -118,7 +119,9 @@ def test_switching_off_both_aliases_of_an_ollama_model_keeps_the_model_list(
             created = client.post("/api/v1/models/create", json=_model_form(alias, None))
             assert created.status_code == 200, created.text
             switched = client.post("/api/v1/models/model/toggle", params={"id": alias})
-            assert switched.json()["is_active"] is False, switched.text
+            assert switched.status_code == 200 and switched.json()["is_active"] is False, (
+                switched.text
+            )
 
         listed = client.get("/api/models")
 
@@ -163,7 +166,9 @@ def test_switched_off_models_leave_the_admins_and_users_model_lists(
             assert created.status_code == 200, created.text
         for model_id in ("catalog-b", "catalog-d"):
             switched = client.post("/api/v1/models/model/toggle", params={"id": model_id})
-            assert switched.json()["is_active"] is False, switched.text
+            assert switched.status_code == 200 and switched.json()["is_active"] is False, (
+                switched.text
+            )
 
     expected = _shared("catalog-a", "catalog-c", "catalog-e")
     for actor in (admin, user):
@@ -175,7 +180,7 @@ def test_switched_off_models_leave_the_admins_and_users_model_lists(
 
     with admin.client() as client:
         switched = client.post("/api/v1/models/model/toggle", params={"id": "catalog-d"})
-        assert switched.json()["is_active"] is True, switched.text
+        assert switched.status_code == 200 and switched.json()["is_active"] is True, switched.text
 
     expected = _shared("catalog-a", "catalog-c", "catalog-d", "catalog-e")
     for actor in (admin, user):
@@ -346,8 +351,9 @@ def test_the_responses_api_sends_an_unprefixed_model_id_as_is(admin, second_conn
     provider = second_connection()
     provider.route("POST", "/v1/responses", json_answer({"id": "resp_1", "output": []}))
     with admin.client() as client:
-        client.post("/openai/responses", json={"model": SECOND_MODEL, "input": "hi"})
+        answered = client.post("/openai/responses", json={"model": SECOND_MODEL, "input": "hi"})
 
+    assert answered.status_code == 200, answered.text
     assert provider.requests_to("/v1/responses")[0].json()["model"] == SECOND_MODEL
 
 
@@ -407,12 +413,12 @@ def orphaned_preset(fallback_instance, preserve):
         client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-def _completion(actor, model_id: str):
+def _completion(actor, model_id: str, prompt: str):
     """A plain API completion: no chat and no socket session, so no per-model fan-out."""
     with actor.client() as client:
         return client.post(
             "/api/chat/completions",
-            json={"model": model_id, "messages": [{"role": "user", "content": "hello"}]},
+            json={"model": model_id, "messages": [{"role": "user", "content": prompt}]},
         )
 
 
@@ -420,32 +426,47 @@ def _completion(actor, model_id: str):
 def test_a_regular_user_gets_the_fallback_for_a_preset_whose_base_is_gone(
     fallback_instance, orphaned_preset
 ):
-    fallback_instance.upstream.queue(reply.text("answered by the fallback"))
-    answered = _completion(create_user(fallback_instance), orphaned_preset)
+    prompt = f"hello {uuid.uuid4().hex[:8]}"
+    fallback_instance.upstream.queue(
+        reply.text("answered by the fallback", match=reply.answering(prompt))
+    )
+    answered = _completion(create_user(fallback_instance), orphaned_preset, prompt)
 
     assert answered.status_code == 200, (
         "a regular user was refused a preset whose base model is gone before the fallback "
         f"could apply, so only admins ever reached it: {answered.text}"
     )
     assert answered.json()["choices"][0]["message"]["content"] == "answered by the fallback"
-    assert fallback_instance.upstream.chat_requests()[-1]["model"] == reply.MOCK_MODEL_ID
+    sent = [
+        req for req in fallback_instance.upstream.chat_requests() if reply.answering(prompt)(req)
+    ]
+    assert sent and sent[-1]["model"] == reply.MOCK_MODEL_ID, sent
 
 
 @pytest.mark.slow
 def test_an_admin_still_gets_the_fallback(fallback_instance, orphaned_preset):
-    fallback_instance.upstream.queue(reply.text("answered by the fallback"))
-    answered = _completion(admin_of(fallback_instance), orphaned_preset)
+    prompt = f"hello {uuid.uuid4().hex[:8]}"
+    fallback_instance.upstream.queue(
+        reply.text("answered by the fallback", match=reply.answering(prompt))
+    )
+    answered = _completion(admin_of(fallback_instance), orphaned_preset, prompt)
 
     assert answered.status_code == 200, answered.text
-    assert fallback_instance.upstream.chat_requests()[-1]["model"] == reply.MOCK_MODEL_ID
+    sent = [
+        req for req in fallback_instance.upstream.chat_requests() if reply.answering(prompt)(req)
+    ]
+    assert sent and sent[-1]["model"] == reply.MOCK_MODEL_ID, sent
 
 
 @pytest.mark.slow
 def test_the_web_client_path_also_gets_the_fallback(fallback_instance, orphaned_preset):
     """#31345: the per-model fan-out rebuilt the request with the requested model id."""
-    fallback_instance.upstream.queue(reply.text("answered by the fallback"))
+    prompt = f"hello {uuid.uuid4().hex[:8]}"
+    fallback_instance.upstream.queue(
+        reply.text("answered by the fallback", match=reply.answering(prompt))
+    )
     with create_user(fallback_instance).client() as client:
-        _, message = ask(client, "hello", model=orphaned_preset)
+        _, message = ask(client, prompt, model=orphaned_preset)
 
     assert message["content"] == "answered by the fallback", message.get("error")
 
@@ -459,8 +480,11 @@ def _sync_twice(target) -> tuple[list[dict], dict]:
     synced.update(updated_at=now, created_at=now)
     with admin.client() as client:
         # sync replaces every model, so the existing ones go back in with it
-        existing = client.get("/api/v1/models/all").json()
+        existing_resp = client.get("/api/v1/models/all")
+        assert existing_resp.status_code == 200, existing_resp.text
+        existing = existing_resp.json()
         first = client.post("/api/v1/models/sync", json={"models": [*existing, synced]})
+        assert first.status_code == 200, first.text
         assert model_id in [model["id"] for model in first.json()], first.text
 
         renamed = {**synced, "name": "Renamed on the second sync"}
@@ -511,16 +535,22 @@ def two_ollama_backends(instance_with):
         serving = serve_ollama(serving_listener, SERVED_MODEL)
         other = serve_ollama(other_listener, "other:latest")
         with admin_of(bypassing).client() as client:
-            current = client.get(OLLAMA_CONFIG[0]).json()
+            current_resp = client.get(OLLAMA_CONFIG[0])
+            assert current_resp.status_code == 200, current_resp.text
+            original = current_resp.json()
             both = {
-                **current,
+                **original,
                 "ENABLE_OLLAMA_API": True,
                 "OLLAMA_BASE_URLS": [serving_listener.base_url, other_listener.base_url],
                 "OLLAMA_API_CONFIGS": {},
             }
             client.post(OLLAMA_CONFIG[1], json=both).raise_for_status()
             client.get("/api/models", params={"refresh": "true"}).raise_for_status()
-        yield bypassing, serving, other
+        try:
+            yield bypassing, serving, other
+        finally:
+            with admin_of(bypassing).client() as client:
+                client.post(OLLAMA_CONFIG[1], json=original).raise_for_status()
 
 
 def _ollama_call(actor, route: str, backend: int | None) -> int:

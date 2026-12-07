@@ -110,7 +110,9 @@ def _save_openai(client: httpx.Client, **changes) -> None:
 
 
 def _add_openai_connection(client: httpx.Client, base_url: str, **config) -> None:
-    current = client.get(OPENAI_CONFIG[0]).json()
+    current_resp = client.get(OPENAI_CONFIG[0])
+    assert current_resp.status_code == 200, current_resp.text
+    current = current_resp.json()
     index = str(len(current["OPENAI_API_BASE_URLS"]))
     _save_openai(
         client,
@@ -325,9 +327,10 @@ def cached_base_models(admin, preserve):
     """The base model list kept between requests, so only a config update can refresh it."""
     preserve(OPENAI_CONFIG, OLLAMA_CONFIG, CONNECTIONS_CONFIG)
     with admin.client() as client:
-        current = client.get(CONNECTIONS_CONFIG[0]).json()
+        current_resp = client.get(CONNECTIONS_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
         saved = client.post(
-            CONNECTIONS_CONFIG[1], json={**current, "ENABLE_BASE_MODELS_CACHE": True}
+            CONNECTIONS_CONFIG[1], json={**current_resp.json(), "ENABLE_BASE_MODELS_CACHE": True}
         )
         assert saved.status_code == 200, saved.text
         assert MOCK_MODEL_ID in _listed_ids(client)
@@ -382,8 +385,12 @@ def test_a_disabled_ollama_api_refuses_a_chat_request(admin, preserve, listener)
     ollama = serve_ollama(listener, "llama3:latest")
     with admin.client() as client:
         connect_ollama(client, listener)
-        current = client.get(OLLAMA_CONFIG[0]).json()
-        client.post(OLLAMA_CONFIG[1], json={**current, "ENABLE_OLLAMA_API": False})
+        current_resp = client.get(OLLAMA_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
+        disabled = client.post(
+            OLLAMA_CONFIG[1], json={**current_resp.json(), "ENABLE_OLLAMA_API": False}
+        )
+        assert disabled.status_code == 200, disabled.text
         answered = client.post(
             "/ollama/api/chat", json={"model": "llama3:latest", "messages": HELLO, "stream": False}
         )
@@ -427,7 +434,9 @@ def test_a_tool_without_an_owner_leaves_the_tool_list_working(instance, admin):
 def test_a_function_with_an_owner_still_reports_it(admin):
     with installed_function(admin, EMPTY_PIPE) as pipe_id:
         with admin.client() as client:
-            functions = client.get("/api/v1/functions/").json()
+            resp = client.get("/api/v1/functions/")
+            assert resp.status_code == 200, resp.text
+            functions = resp.json()
 
     assert {function["id"]: function["user_id"] for function in functions}[pipe_id] == admin.id
 

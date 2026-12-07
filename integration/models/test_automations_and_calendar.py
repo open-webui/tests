@@ -162,6 +162,7 @@ def test_a_one_off_event_is_listed_unchanged(make_user):
         created = create_event(
             client, default_calendar_id(client), start_at=EVENT_START_NS, end_at=None
         )
+        assert created.status_code == 200, created.text
         listed = events_between(client, EVENT_START_NS - DAY_NS, EVENT_START_NS + DAY_NS)
 
     assert [event["start_at"] for event in listed if event["id"] == created.json()["id"]] == [
@@ -273,8 +274,9 @@ def remind(second_instance):
 
 
 def _alerted_at(client: httpx.Client, event_id: str):
-    event = client.get(f"/api/v1/calendars/events/{event_id}").json()
-    return (event.get("meta") or {}).get("alerted_at")
+    fetched = client.get(f"/api/v1/calendars/events/{event_id}")
+    assert fetched.status_code == 200, fetched.text
+    return (fetched.json().get("meta") or {}).get("alerted_at")
 
 
 def _alerted(client: httpx.Client, event_id: str) -> bool:
@@ -385,7 +387,9 @@ def test_automation_search_finds_a_non_ascii_prompt(instance, admin_client, spel
     automation_id = created.json()["id"]
     try:
         _respell(instance, spelling, "automation", "data", automation_id)
-        found = admin_client.get("/api/v1/automations/list", params={"query": CJK}).json()
+        found_resp = admin_client.get("/api/v1/automations/list", params={"query": CJK})
+        assert found_resp.status_code == 200, found_resp.text
+        found = found_resp.json()
     finally:
         admin_client.delete(f"/api/v1/automations/{automation_id}/delete")
 
@@ -455,14 +459,28 @@ TIMER_PROMPT = "The bread is out of the oven."
 def timers_enabled(preserve, admin):
     preserve(SUBAGENTS)
     with admin.client() as client:
-        current = client.get(SUBAGENTS[0]).json()
-        client.post(SUBAGENTS[1], json={**current, "ENABLE_SUBAGENTS": True}).raise_for_status()
+        current_resp = client.get(SUBAGENTS[0])
+        assert current_resp.status_code == 200, current_resp.text
+        client.post(
+            SUBAGENTS[1], json={**current_resp.json(), "ENABLE_SUBAGENTS": True}
+        ).raise_for_status()
 
 
-def _set_timer(client: httpx.Client, upstream, at: str) -> None:
-    upstream.queue(reply.tool_call("timer", {"prompt": TIMER_PROMPT, "at": at}), reply.text("Set."))
-    _turn, message = ask(client, "tell me when the bread is done")
+def _set_timer(client: httpx.Client, upstream, at: str) -> str:
+    tag = uuid.uuid4().hex[:8]
+    timer_prompt = f"{TIMER_PROMPT} ({tag})"
+    question = f"tell me when the bread is done ({tag})"
+    upstream.queue(
+        reply.tool_call(
+            "timer",
+            {"prompt": timer_prompt, "at": at},
+            match=reply.answering(question),
+        ),
+        reply.text("Set.", match=reply.mentioning(question)),
+    )
+    _turn, message = ask(client, question)
     assert message["content"].endswith("Set."), message
+    return timer_prompt
 
 
 def _pending_timer_ids(instance, owner_id: str) -> list[str]:
@@ -481,16 +499,16 @@ def _pending_timer_ids(instance, owner_id: str) -> list[str]:
         engine.dispose()
 
 
-def _timer_prompts_sent(upstream) -> int:
+def _timer_prompts_sent(upstream, timer_prompt: str) -> int:
     last_messages = [conversation(request)[-1] for request in upstream.chat_requests()]
-    return sum(TIMER_PROMPT in str(message.get("content")) for message in last_messages)
+    return sum(timer_prompt in str(message.get("content")) for message in last_messages)
 
 
-def _wait_for_timer_prompts(upstream, count: int, within: float) -> int:
+def _wait_for_timer_prompts(upstream, timer_prompt: str, count: int, within: float) -> int:
     deadline = time.monotonic() + within
-    while time.monotonic() < deadline and _timer_prompts_sent(upstream) < count:
+    while time.monotonic() < deadline and _timer_prompts_sent(upstream, timer_prompt) < count:
         time.sleep(0.2)
-    return _timer_prompts_sent(upstream)
+    return _timer_prompts_sent(upstream, timer_prompt)
 
 
 def test_a_forked_timer_chat_does_not_fire_a_second_time(
@@ -498,14 +516,16 @@ def test_a_forked_timer_chat_does_not_fire_a_second_time(
 ):
     owner = make_user()
     with owner.client() as client:
-        _set_timer(client, upstream, at="4s")
+        timer_prompt = _set_timer(client, upstream, at="4s")
         [timer_id] = _pending_timer_ids(instance, owner.id)
         forked = client.post(f"/api/v1/chats/{timer_id}/fork")
         assert forked.status_code == 200, forked.text
 
-    assert _wait_for_timer_prompts(upstream, 1, within=20) == 1, "the timer never fired"
+    assert _wait_for_timer_prompts(upstream, timer_prompt, 1, within=20) == 1, (
+        "the timer never fired"
+    )
     # polled every second, so a second claim would fire within a few seconds
-    assert _wait_for_timer_prompts(upstream, 2, within=5) == 1, (
+    assert _wait_for_timer_prompts(upstream, timer_prompt, 2, within=5) == 1, (
         "the fork of a waiting timer chat was claimed as a second timer and fired again "
         "(#27622, #27745)"
     )
@@ -517,7 +537,9 @@ def test_a_forked_timer_chat_does_not_fire_a_second_time(
 def test_a_timer_not_yet_due_does_not_fire(timers_enabled, instance, make_user, upstream):
     owner = make_user()
     with owner.client() as client:
-        _set_timer(client, upstream, at="1h")
+        timer_prompt = _set_timer(client, upstream, at="1h")
 
     assert _pending_timer_ids(instance, owner.id), "the timer was not stored as waiting"
-    assert _wait_for_timer_prompts(upstream, 1, within=4) == 0, "a timer fired an hour early"
+    assert _wait_for_timer_prompts(upstream, timer_prompt, 1, within=4) == 0, (
+        "a timer fired an hour early"
+    )

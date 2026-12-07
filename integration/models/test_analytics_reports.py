@@ -311,7 +311,8 @@ def test_compare_lines_each_bucket_up_with_the_period_before(admin, accounts, ma
         unbounded = client.get("/api/v1/analytics/daily", params={"compare": True})
     assert unbounded.status_code == 400, unbounded.text
     plain = report(admin, "daily", granularity="hourly", group_id=group_id, **bounds)["data"]
-    assert all(entry.get("previous") is None for entry in plain)
+    assert plain, "the uncompared chart has no buckets"
+    assert all(entry.get("previous") is None for entry in plain), plain
 
 
 def test_a_window_after_the_oldest_reply_leaves_it_out_of_every_report(
@@ -543,7 +544,9 @@ def test_with_analytics_off_the_dashboard_is_hidden_and_its_api_gone(instance_wi
     disabled = instance_with({"ENABLE_ADMIN_ANALYTICS": "False"})
     admin = admin_of(disabled)
     with admin.client() as client:
-        features = client.get("/api/config").json()["features"]
+        config_resp = client.get("/api/config")
+        assert config_resp.status_code == 200, config_resp.text
+        features = config_resp.json()["features"]
         summary = client.get("/api/v1/analytics/summary")
     assert features["enable_admin_analytics"] is False, features
     # an unknown path: the web app's page, or a 404 when no frontend is built

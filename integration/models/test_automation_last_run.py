@@ -82,16 +82,26 @@ def _create(
     return created.json()
 
 
-def _run_and_wait(client: httpx.Client, automation_id: str) -> dict:
-    started = client.post(f"/api/v1/automations/{automation_id}/run")
-    assert started.status_code == 200, started.text
+def _runs(client: httpx.Client, automation_id: str) -> list[dict]:
+    listed = client.get(f"/api/v1/automations/{automation_id}/runs")
+    assert listed.status_code == 200, listed.text
+    return listed.json()
+
+
+def _wait_for_run(client: httpx.Client, automation_id: str) -> dict:
     deadline = time.monotonic() + RUN_WAIT
     while time.monotonic() < deadline:
-        runs = client.get(f"/api/v1/automations/{automation_id}/runs").json()
+        runs = _runs(client, automation_id)
         if runs:
             return runs[0]
         time.sleep(0.2)
     raise AssertionError(f"no run was recorded within {RUN_WAIT}s")
+
+
+def _run_and_wait(client: httpx.Client, automation_id: str) -> dict:
+    started = client.post(f"/api/v1/automations/{automation_id}/run")
+    assert started.status_code == 200, started.text
+    return _wait_for_run(client, automation_id)
 
 
 def test_a_run_is_recorded_as_a_success_with_its_chat(scheduler, upstream):
@@ -132,8 +142,12 @@ def test_a_run_now_run_sets_the_last_run_time(scheduler, upstream):
         prompt = automations.action_of(automation)["prompt"]
         upstream.queue(reply.text("All quiet.", match=reply.answering(prompt)))
         run = _run_and_wait(client, automation["id"])
-        stored = client.get(f"/api/v1/automations/{automation['id']}").json()
-        listed = client.get("/api/v1/automations/list").json()["items"]
+        stored_resp = client.get(f"/api/v1/automations/{automation['id']}")
+        assert stored_resp.status_code == 200, stored_resp.text
+        stored = stored_resp.json()
+        listed_resp = client.get("/api/v1/automations/list")
+        assert listed_resp.status_code == 200, listed_resp.text
+        listed = listed_resp.json()["items"]
 
     listed_entry = next(item for item in listed if item["id"] == automation["id"])
     assert stored["last_run_at"] is not None and listed_entry["last_run_at"] is not None, (
@@ -192,12 +206,12 @@ def test_a_channel_run_is_recorded_as_a_success_only_once_the_answer_is_posted(
             ), "the run never asked the model"
             # the answer is half written; a run recorded now would not know how it ends
             time.sleep(1)
-            early = client.get(f"/api/v1/automations/{automation['id']}/runs").json()
+            early = _runs(client, automation["id"])
         finally:
             release.set()
         assert early == [], f"the run was recorded before its answer was finished: {early}"
 
-        run = _run_and_wait(client, automation["id"])
+        run = _wait_for_run(client, automation["id"])
         posted = _channel_messages(client, channel_of)
 
     assert run["status"] == "success" and run["error"] is None, run
@@ -245,14 +259,19 @@ NEEDED_APPROVAL = "needed approval, and nobody was there to give it"
 def tool_approval_on(admin, preserve) -> None:
     preserve(CHAT_CONFIG)
     with admin.client() as client:
-        current = client.get(CHAT_CONFIG[0]).json()
-        saved = client.post(CHAT_CONFIG[1], json={**current, "ENABLE_TOOL_PERMISSIONS": True})
+        current_resp = client.get(CHAT_CONFIG[0])
+        assert current_resp.status_code == 200, current_resp.text
+        saved = client.post(
+            CHAT_CONFIG[1], json={**current_resp.json(), "ENABLE_TOOL_PERMISSIONS": True}
+        )
     assert saved.status_code == 200, saved.text
 
 
 def _set_default_approval(client: httpx.Client, mode: str) -> None:
     """Pick the account's default Tool Permissions, as the chat's menu saves it."""
-    settings = client.get("/api/v1/users/user/settings").json() or {}
+    settings_resp = client.get("/api/v1/users/user/settings")
+    assert settings_resp.status_code == 200, settings_resp.text
+    settings = settings_resp.json() or {}
     ui = settings.get("ui") or {}
     ui["params"] = {**(ui.get("params") or {}), "tool_approval_mode": mode}
     saved = client.post("/api/v1/users/user/settings/update", json={**settings, "ui": ui})
@@ -289,7 +308,10 @@ def test_a_run_whose_tool_needs_approval_fails_without_running_the_tool(
         _set_default_approval(client, "ask")
         automation = _create(client)
         prompt = automations.action_of(automation)["prompt"]
-        upstream.queue(_timestamp_call(prompt, call_id), reply.text("It is nine."))
+        upstream.queue(
+            _timestamp_call(prompt, call_id),
+            reply.text("It is nine.", match=reply.mentioning(prompt)),
+        )
         run = _run_and_wait(client, automation["id"])
         answer = _reply_of(client, run["chat_id"])
 
@@ -330,14 +352,17 @@ def test_a_run_follows_the_approval_mode_of_the_chat_it_continues(
             f"/api/v1/chats/{first['chat_id']}/params", json={"tool_approval_mode": "ask"}
         )
         assert switched.status_code == 200, switched.text
-        upstream.queue(_timestamp_call(prompt, second_call), reply.text("It is ten."))
+        upstream.queue(
+            _timestamp_call(prompt, second_call),
+            reply.text("It is ten.", match=reply.mentioning(prompt)),
+        )
         started = client.post(f"/api/v1/automations/{automation['id']}/run")
         assert started.status_code == 200, started.text
         assert wait_until(
-            lambda: len(client.get(f"/api/v1/automations/{automation['id']}/runs").json()) == 2,
+            lambda: len(_runs(client, automation["id"])) == 2,
             RUN_WAIT,
         ), "the second run was never recorded"
-        second = client.get(f"/api/v1/automations/{automation['id']}/runs").json()[0]
+        second = _runs(client, automation["id"])[0]
 
     assert second["chat_id"] == first["chat_id"], (first, second)
     assert second["status"] == "error" and NEEDED_APPROVAL in (second["error"] or ""), (
