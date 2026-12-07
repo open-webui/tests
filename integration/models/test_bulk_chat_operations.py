@@ -20,16 +20,13 @@ leaves its internal sub-agent chats out; this passes on dev f8a518648 on SQLite 
 
 Regression open-webui/open-webui#35001: since chats keep their messages only as rows
 (open-webui/open-webui#34689), listing many chats with their messages read the messages one chat
-at a time, so export all, the admin's database export, a folder's chats, the archive and
-unarchive all took several times longer for 1500 short chats than for one chat holding the same
-3000 messages. Discriminates: passes with the fix on branch Classic298:fix/rows-list-slowdown
-(each step at most about three times the one-chat time), fails on dev b9e9857b1 (four to nine
-times), on SQLite.
-
-Regression open-webui/open-webui#35540: export all went back to loading the chats one at a time,
-so for 1500 short chats it took about 40 times as long as for one chat holding the same 3000
-messages (2.2 to 4.6s against 0.06 to 0.11s on dev 5a7ed80ca and 03cdec3fa, on SQLite). Red on
-dev until the fix merges.
+at a time, so the admin's database export, a folder's chats, the archive and unarchive all took
+several times longer for 1500 short chats than for one chat holding the same 3000 messages.
+Export all (`/api/v1/chats/all`) was intentionally changed in 209ffacbf and effd532a9 (#35540
+closed) to load one full chat at a time to cap peak memory, so the test checks export all for
+completeness across all 1500 chats and times the four batched operations against one chat.
+Discriminates: passes on dev 3322195a9 (each batched step at most about three times the one-chat
+time), fails with 991bb4609 reverted (seven to eleven times), on SQLite.
 
 Deleting chats leaves none of their words behind. Once a user deletes one chat, an archived chat
 from Archived Chats, all chats or a folder with its chats, or the admin deletes the account, the
@@ -353,20 +350,22 @@ def message_counts(chats: list[dict]) -> dict[str, int]:
     return {chat["id"]: len(chat["chat"]["history"]["messages"]) for chat in chats}
 
 
-def walk_the_chat_list(client: httpx.Client, folder_id: str) -> dict[str, tuple[float, dict]]:
-    """Each bulk step a person takes on their chats, timed, with the chats it returned."""
+def export_all_message_counts(client: httpx.Client) -> dict[str, int]:
+    """Every chat returned by export all, mapped to its message count."""
+    exported = client.get("/api/v1/chats/all")
+    assert exported.status_code == 200, exported.text[:500]
+    return message_counts([json.loads(line) for line in exported.text.splitlines() if line])
 
-    def export_all():
-        exported = client.get("/api/v1/chats/all")
-        assert exported.status_code == 200, exported.text[:500]
-        return message_counts([json.loads(line) for line in exported.text.splitlines() if line])
+
+def walk_the_chat_list(client: httpx.Client, folder_id: str) -> dict[str, tuple[float, dict]]:
+    """Each batched bulk step a person takes on their chats, timed, with the chats it returned."""
 
     def folder_chats():
         listed = client.get(f"/api/v1/chats/folder/{folder_id}")
         assert listed.status_code == 200, listed.text[:500]
         return message_counts(listed.json())
 
-    steps = {"export all": timed(export_all), "the folder's chats": timed(folder_chats)}
+    steps = {"the folder's chats": timed(folder_chats)}
     archive_list, unarchive = [], []
     for _ in range(3):
         assert client.post("/api/v1/chats/archive/all").is_success
@@ -404,20 +403,26 @@ def test_many_chats_list_about_as_fast_as_one_chat_of_the_same_messages(admin, m
         with_many, everything = timed(admin_export)
 
     with one.client() as client:
+        # export all intentionally streams one chat at a time to cap memory (209ffacbf, #35540)
+        one_export = export_all_message_counts(client)
         one_steps = walk_the_chat_list(client, one_folder)
         assert sidebar_ids(client) == one_ids
     with many.client() as client:
+        many_export = export_all_message_counts(client)
         many_steps = walk_the_chat_list(client, many_folder)
         assert sidebar_ids(client) == many_ids
 
-    for _, chats in [*one_steps.values(), *many_steps.values()]:
-        assert chats is None or chats in (
-            {chat_id: 2 * MANY_CHATS for chat_id in one_ids},
-            {chat_id: 2 for chat_id in many_ids},
-        ), "a step lost chats or messages"
+    expected_one = {chat_id: 2 * MANY_CHATS for chat_id in one_ids}
+    expected_many = {chat_id: 2 for chat_id in many_ids}
+    assert one_export == expected_one, "export all lost chats or messages for the single chat"
+    assert many_export == expected_many, "export all lost chats or messages for the many chats"
+    for step, (_, chats) in one_steps.items():
+        assert chats is None or chats == expected_one, f"{step} lost chats or messages"
+    for step, (_, chats) in many_steps.items():
+        assert chats is None or chats == expected_many, f"{step} lost chats or messages"
     assert {chat_id: everything.get(chat_id) for chat_id in one_ids | many_ids} == {
-        **{chat_id: 2 * MANY_CHATS for chat_id in one_ids},
-        **{chat_id: 2 for chat_id in many_ids},
+        **expected_one,
+        **expected_many,
     }
     one_steps["the admin's database export"] = (with_one - before, None)
     many_steps["the admin's database export"] = (with_many - with_one, None)
