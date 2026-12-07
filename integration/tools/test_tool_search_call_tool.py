@@ -111,6 +111,26 @@ so the image was drawn but never shown and the model was told the drawing failed
 f36490bf2 with 93ba628f3 reverted in a backend copy every case of the paused-turn image test
 fails (no image on the reply, the model told the operand error of the issue).
 
+Since dev 0b7f8b249 the admin can also pick Structured Outputs, which asks a connected model to
+score each held-back tool the caller may use with a strict JSON schema (`response_format` on Chat
+Completions or `text.format` on the Responses API), sharing the Decisions threshold and prompt and
+needing no Decisions API address or key. Found tools run through `call_tool` as before, exact tool
+names skip the scoring model, tools the caller cannot use stay out of the candidate schema and
+questions, and broken, incomplete, out-of-range, unknown-tool, missing-model or router-model
+scoring responses reach the chat model as search errors without leaking private tools. Saving
+Structured Outputs in use without a model or with a threshold outside 0 to 1 is refused, an unused
+setup is saved as typed, an older client without the setting keeps the saved model and the
+environment sets `TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL` on a new instance.
+
+Discriminates (dev c4588285f backend copies): routing `structured_outputs` to BM25 fails all three
+Structured Outputs tests; setting `strict` to False fails the Chat Completions and Responses API
+tests; allowing router models in `post_structured_outputs` or ignoring unknown tool names in
+`parse_decision_scores` fails the error and rejection test; removing the Responses API
+`response_format` conversion in `routers/openai.py` fails the Responses API test; dropping the
+required-model validation or older-client preservation in `routers/chats.py` fails the bad-setup
+and older-client tests; and ignoring `TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL` in `config.py` fails
+the environment test.
+
 The stored output a test reads leaves out the context rounds Open WebUI preloads before a reply
 (003c9e085): a skill another test shared with everyone added a hidden skills round to the mixed
 round test's stored output on CI (dev 97ca2144b) and failed it there.
@@ -141,7 +161,9 @@ from harness.mcp_server import TOOL_SERVERS, mcp_connection, serving_mcp
 from harness.ollama_provider import OLLAMA_CONFIG, chat_stream, connect_ollama, serve_ollama
 from harness.plugins import installed_function
 from harness.python_tools import EVERYONE_READS, python_tool
+from harness.router_models import ROUTER_MODELS_CONFIG, default_routes, save_router_model
 from harness.second_provider import OPENAI_CONFIG
+from harness.second_provider import attach as attach_provider
 from harness.socket_client import connected
 from harness.terminal_server import read_grant
 from harness.tool_calls import without_hidden_calls
@@ -1773,7 +1795,7 @@ def test_the_admin_chat_settings_store_the_tool_search_settings(admin, make_user
         assert refused.status_code == 401, refused.text
 
 
-# --- the search engine: BM25, the embedding model or a decisions model ------------------------
+# --- the search engine: BM25, embeddings, Decisions API or Structured Outputs ----------------
 
 EMBEDDING_SETTINGS = ("/api/v1/retrieval/embedding", "/api/v1/retrieval/embedding/update")
 # a query sharing no word with any tool, so only meaning can find the beacon
@@ -1781,6 +1803,12 @@ MEANING_QUERY = "blinking"
 # words that mean the same thing share one dimension of the stand-in embedding model
 MEANINGS = [("flashing", "blinking"), ("tide", "water"), ("weather", "rain"), ("lit", "lamp")]
 DECISIONS_KEY = "sk-decisions-test"
+PRIVATE_VAULT_TOOL = '''
+class Tools:
+    async def harbour_vault_code(self) -> str:
+        """Read the private harbour vault code."""
+        return "vault-999"
+'''
 
 
 def meaning_vector(text: str) -> list[float]:
@@ -1994,6 +2022,372 @@ def test_a_failing_decisions_model_reaches_the_model_as_a_search_error(
     assert found_names(working) == ["beacon_status"], working
 
 
+def search_calls(*queries: str | dict) -> list[dict]:
+    return [
+        {
+            "id": f"search_{index}",
+            "type": "function",
+            "function": {
+                "name": "search_tools",
+                "arguments": json.dumps(query if isinstance(query, dict) else {"query": query}),
+            },
+        }
+        for index, query in enumerate(queries)
+    ]
+
+
+def search_results_for(
+    client: httpx.Client,
+    upstream,
+    tool_ids: list[str],
+    *queries: str | dict,
+) -> list[dict]:
+    prompt = f"which tool fits? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        Reply(tool_calls=search_calls(*queries), match=answering),
+        reply.text("searched", match=answering),
+    )
+    _, message = ask(client, prompt, tool_ids=tool_ids)
+    assert message["content"] == "searched"
+    results = tool_messages(requests_for(upstream, answering)[-1])
+    return [json.loads(results[f"search_{index}"]) for index in range(len(queries))]
+
+
+def expected_decisions_schema(names: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {name: {"type": "number"} for name in names},
+        "required": names,
+        "additionalProperties": False,
+    }
+
+
+def chat_completion_answer(model_id: str, content: str) -> Answer:
+    return json_answer(
+        {
+            "id": "scorer",
+            "object": "chat.completion",
+            "model": model_id,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+    )
+
+
+def responses_json_answer(model_id: str, content: str) -> Answer:
+    return json_answer(
+        {
+            "id": "resp_scorer",
+            "object": "response",
+            "status": "completed",
+            "model": model_id,
+            "output": [
+                {
+                    "type": "message",
+                    "id": "msg_scorer",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": content}],
+                }
+            ],
+        }
+    )
+
+
+@contextlib.contextmanager
+def structured_outputs_model(
+    admin: Actor,
+    listener,
+    preserve,
+    handler,
+    *,
+    api_type: str | None = None,
+) -> Iterator[str]:
+    """Attach a listener-backed OpenAI model readable by everyone for Structured Outputs."""
+    preserve(OPENAI_CONFIG)
+    model_id = f"scorer-{uuid.uuid4().hex[:8]}"
+    path = "/v1/responses" if api_type == "responses" else "/v1/chat/completions"
+    listener.route("POST", path, handler)
+    config = {"api_type": api_type} if api_type else {}
+    with admin.client() as client:
+        attach_provider(client, listener, model_id, **config)
+        access = client.post(
+            "/api/v1/models/model/access/update",
+            json={"id": model_id, "name": model_id, "access_grants": [EVERYONE_READS]},
+        )
+        assert access.status_code == 200, access.text
+        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        try:
+            yield model_id
+        finally:
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
+
+
+def test_structured_outputs_finds_eligible_tools_in_order_and_runs_a_found_tool_through_call_tool(
+    desk_search, admin, make_user, upstream, preserve, listener
+):
+    scores = {
+        "beacon_status": 0.9,
+        "harbour_lights": 0.75,
+        "weather_report": 0.69,
+        "tide_table": 0.1,
+        "harbour_vault_code": 0.95,
+    }
+
+    def score_tools(request: ReceivedRequest) -> Answer:
+        body = request.json()
+        required = body["response_format"]["json_schema"]["schema"]["required"]
+        answer = {name: scores.get(name, 0.0) for name in required}
+        return chat_completion_answer(body["model"], json.dumps(answer))
+
+    typed_prompt = "Rate how well this harbour tool fits."
+    with (
+        structured_outputs_model(admin, listener, preserve, score_tools) as scorer_id,
+        python_tool(admin, HARBOUR_DESK_TOOLS) as shared_id,
+        private_tool(admin, PRIVATE_VAULT_TOOL) as private_id,
+    ):
+        desk_search(
+            TOOL_SEARCH_ENGINE="structured_outputs",
+            TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL=f" {scorer_id} ",
+            TOOL_SEARCH_DECISIONS_API_BASE_URL="not-a-url",
+            TOOL_SEARCH_DECISIONS_THRESHOLD=0.7,
+            TOOL_SEARCH_DECISIONS_PROMPT=typed_prompt,
+        )
+        tool_ids = [shared_id, private_id]
+        journey_prompt = f"check the blinking beacon in Pula ({uuid.uuid4().hex[:8]})"
+        in_journey = reply.answering(journey_prompt)
+        upstream.queue(
+            Reply(
+                tool_calls=search_calls(
+                    MEANING_QUERY, {"query": MEANING_QUERY, "count": 1}, "tide_table"
+                ),
+                match=in_journey,
+            ),
+            dispatch("beacon_status", {"harbour": "Pula"}, call_id="call_run", match=in_journey),
+            reply.text("The Pula beacon is flashing.", match=in_journey),
+        )
+        with make_user().client() as client:
+            _, message = ask(client, journey_prompt, tool_ids=tool_ids)
+            desk_search(TOOL_SEARCH_DECISIONS_THRESHOLD=0.8, TOOL_SEARCH_DECISIONS_PROMPT="  ")
+            [at_eighty] = search_results_for(client, upstream, tool_ids, MEANING_QUERY)
+
+        with admin.client() as client:
+            default_prompt = client.get(CHAT_CONFIG[0]).json()[
+                "DEFAULT_TOOL_SEARCH_DECISIONS_PROMPT"
+            ]
+            [admin_found] = search_results_for(client, upstream, tool_ids, MEANING_QUERY)
+
+    _, after_search, after_call = requests_for(upstream, in_journey)
+    search_replies = tool_messages(after_search)
+    at_seventy = json.loads(search_replies["search_0"])
+    best_only = json.loads(search_replies["search_1"])
+    by_name = json.loads(search_replies["search_2"])
+
+    assert found_names(at_seventy) == ["beacon_status", "harbour_lights"], at_seventy
+    assert "harbour" in at_seventy["tools"][0]["parameters"]["properties"], at_seventy
+    assert found_names(best_only) == ["beacon_status"], best_only
+    assert found_names(by_name) == ["tide_table"], by_name
+    assert found_names(at_eighty) == ["beacon_status"], at_eighty
+
+    assert tool_messages(after_call)["call_run"] == "flashing"
+    shown = items(message, "function_call")["call_run"]
+    assert (shown["name"], json.loads(shown["arguments"]), shown["status"]) == (
+        "beacon_status",
+        {"harbour": "Pula"},
+        "completed",
+    )
+    assert message["content"] == "The Pula beacon is flashing."
+
+    assert found_names(admin_found) == ["harbour_vault_code", "beacon_status"], admin_found
+
+    asked = [request.json() for request in listener.requests_to("/v1/chat/completions")]
+    assert len(asked) == 4, [json.loads(body["messages"][1]["content"])["input"] for body in asked]
+
+    user_schema = expected_decisions_schema(DESK_NAMES)
+    for body, prompt in zip(asked[:3], [typed_prompt, typed_prompt, default_prompt]):
+        assert (body["model"], body["stream"]) == (scorer_id, False)
+        assert body["response_format"] == {
+            "type": "json_schema",
+            "json_schema": {"name": "decisions", "strict": True, "schema": user_schema},
+        }
+        assert "harbour_vault_code" not in json.dumps(body), (
+            f"a private tool leaked into the structured outputs request: {body}"
+        )
+        assert body["messages"][0]["role"] == "system"
+        user_payload = json.loads(body["messages"][1]["content"])
+        assert user_payload["input"] == MEANING_QUERY
+        questions = user_payload["questions"]
+        assert [question["name"] for question in questions] == DESK_NAMES
+        for question in questions:
+            assert question["type"] == "predicate"
+            assert question["instructions"].startswith(prompt), question["instructions"]
+            assert f'"name":"{question["name"]}"' in question["instructions"].replace(" ", "")
+
+    admin_names = sorted([*DESK_NAMES, "harbour_vault_code"])
+    assert asked[3]["response_format"]["json_schema"]["schema"] == expected_decisions_schema(
+        admin_names
+    )
+    admin_questions = json.loads(asked[3]["messages"][1]["content"])["questions"]
+    assert [question["name"] for question in admin_questions] == admin_names
+
+
+def test_structured_outputs_rejects_broken_answers_unknown_tools_and_router_models(
+    desk_search, admin, make_user, upstream, preserve, listener
+):
+    preserve(ROUTER_MODELS_CONFIG)
+
+    def broken_scorer(request: ReceivedRequest) -> Answer:
+        body = request.json()
+        model_id = body["model"]
+        query = json.loads(body["messages"][1]["content"])["input"]
+        required = body["response_format"]["json_schema"]["schema"]["required"]
+        base = {name: 0.1 for name in required}
+        if query == "outage":
+            return json_answer({"error": {"message": "down"}}, status=500)
+        if query == "malformed":
+            return chat_completion_answer(model_id, "not json at all")
+        if query == "not-object":
+            return chat_completion_answer(model_id, "[0.9]")
+        if query == "unknown-tool":
+            return chat_completion_answer(
+                model_id, json.dumps({**base, "harbour_vault_code": 0.99})
+            )
+        if query == "missing-tool":
+            partial = {name: 0.1 for name in required[1:]}
+            return chat_completion_answer(model_id, json.dumps(partial))
+        if query == "bad-score":
+            return chat_completion_answer(model_id, json.dumps({**base, "beacon_status": 1.5}))
+        if query == "bool-score":
+            return chat_completion_answer(model_id, json.dumps({**base, "beacon_status": True}))
+        return chat_completion_answer(model_id, json.dumps({**base, "beacon_status": 0.9}))
+
+    with (
+        structured_outputs_model(admin, listener, preserve, broken_scorer) as scorer_id,
+        python_tool(admin, HARBOUR_DESK_TOOLS) as shared_id,
+        private_tool(admin, PRIVATE_VAULT_TOOL) as private_id,
+    ):
+        desk_search(
+            TOOL_SEARCH_ENGINE="structured_outputs",
+            TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL=scorer_id,
+            TOOL_SEARCH_DECISIONS_THRESHOLD=0.5,
+        )
+        tool_ids = [shared_id, private_id]
+        with make_user().client() as client:
+            (
+                outage,
+                malformed,
+                not_object,
+                unknown_tool,
+                missing_tool,
+                bad_score,
+                bool_score,
+                by_name,
+                working,
+            ) = search_results_for(
+                client,
+                upstream,
+                tool_ids,
+                "outage",
+                "malformed",
+                "not-object",
+                "unknown-tool",
+                "missing-tool",
+                "bad-score",
+                "bool-score",
+                "tide_table",
+                MEANING_QUERY,
+            )
+
+        router_id = f"router-{uuid.uuid4().hex[:8]}"
+        with admin.client() as admin_client:
+            save_router_model(
+                admin_client,
+                router_id,
+                f"Router {router_id}",
+                default_routes(scorer_id),
+                [EVERYONE_READS],
+                strategy="first",
+            )
+            admin_client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+
+        calls_before_router = len(listener.requests_to("/v1/chat/completions"))
+        desk_search(TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL=router_id)
+        with make_user().client() as client:
+            [router_rejected] = search_results_for(client, upstream, tool_ids, MEANING_QUERY)
+            desk_search(TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL=f"missing-{uuid.uuid4().hex[:8]}")
+            [missing_model] = search_results_for(client, upstream, tool_ids, MEANING_QUERY)
+        calls_after_router = len(listener.requests_to("/v1/chat/completions"))
+
+    invalid_response = {
+        "error": "Structured Outputs model returned an invalid response or could not be reached."
+    }
+    assert outage == invalid_response, outage
+    assert malformed == invalid_response, malformed
+    assert not_object == invalid_response, not_object
+    assert unknown_tool == {"error": "Decisions API returned invalid tool identifiers."}, (
+        unknown_tool
+    )
+    assert "harbour_vault_code" not in json.dumps(unknown_tool)
+    assert missing_tool == {"error": "Decisions API omitted tool relevance scores."}, missing_tool
+    assert bad_score == {"error": "Decisions API returned an invalid probability."}, bad_score
+    assert bool_score == {"error": "Decisions API returned an invalid probability."}, bool_score
+    assert found_names(by_name) == ["tide_table"], by_name
+    assert found_names(working) == ["beacon_status"], working
+
+    unavailable = {"error": "Structured Outputs model is not available."}
+    assert router_rejected == unavailable, router_rejected
+    assert missing_model == unavailable, missing_model
+    assert calls_after_router == calls_before_router, (
+        "a router or missing model still sent a scoring request"
+    )
+
+
+def test_structured_outputs_sends_the_schema_to_a_responses_api_model(
+    desk_search, admin, make_user, upstream, preserve, listener
+):
+    scores = {
+        "beacon_status": 0.9,
+        "harbour_lights": 0.75,
+        "tide_table": 0.1,
+        "weather_report": 0.2,
+    }
+
+    def score_responses(request: ReceivedRequest) -> Answer:
+        body = request.json()
+        return responses_json_answer(body["model"], json.dumps(scores))
+
+    with (
+        structured_outputs_model(
+            admin, listener, preserve, score_responses, api_type="responses"
+        ) as scorer_id,
+        python_tool(admin, HARBOUR_DESK_TOOLS) as tool_id,
+    ):
+        desk_search(
+            TOOL_SEARCH_ENGINE="structured_outputs",
+            TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL=scorer_id,
+            TOOL_SEARCH_DECISIONS_THRESHOLD=0.7,
+        )
+        with make_user().client() as client:
+            [found] = search_results_for(client, upstream, [tool_id], MEANING_QUERY)
+
+    assert found_names(found) == ["beacon_status", "harbour_lights"], found
+    [sent] = [request.json() for request in listener.requests_to("/v1/responses")]
+    assert (sent["model"], sent["stream"]) == (scorer_id, False)
+    assert "response_format" not in sent, sent
+    assert sent["text"]["format"] == {
+        "type": "json_schema",
+        "name": "decisions",
+        "strict": True,
+        "schema": expected_decisions_schema(DESK_NAMES),
+    }
+
+
 BAD_DECISIONS_SETUPS = [
     pytest.param({"TOOL_SEARCH_DECISIONS_API_BASE_URL": "ftp://decide.test/v1"}, id="not-http"),
     pytest.param({"TOOL_SEARCH_DECISIONS_API_BASE_URL": "decide.test/v1"}, id="no-scheme"),
@@ -2014,6 +2408,18 @@ BAD_DECISIONS_SETUPS = [
     pytest.param({"TOOL_SEARCH_DECISIONS_THRESHOLD": 1.5}, id="threshold-over-one"),
     pytest.param({"TOOL_SEARCH_DECISIONS_THRESHOLD": -0.1}, id="threshold-negative"),
     pytest.param({"TOOL_SEARCH_ENGINE": "magic"}, id="unknown-engine"),
+    pytest.param(
+        {"TOOL_SEARCH_ENGINE": "structured_outputs", "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "   "},
+        id="structured-outputs-no-model",
+    ),
+    pytest.param(
+        {
+            "TOOL_SEARCH_ENGINE": "structured_outputs",
+            "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "scorer-1",
+            "TOOL_SEARCH_DECISIONS_THRESHOLD": 1.5,
+        },
+        id="structured-outputs-threshold-over-one",
+    ),
 ]
 GOOD_DECISIONS = {
     "ENABLE_TOOL_SEARCH": True,
@@ -2023,6 +2429,7 @@ GOOD_DECISIONS = {
     "TOOL_SEARCH_DECISIONS_MODEL": "judge-1",
     "TOOL_SEARCH_DECISIONS_THRESHOLD": 0.6,
     "TOOL_SEARCH_DECISIONS_PROMPT": "Rate the tool.",
+    "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "scorer-1",
 }
 ENGINE_SETTINGS = [key for key in GOOD_DECISIONS if key != "ENABLE_TOOL_SEARCH"]
 
@@ -2057,12 +2464,27 @@ def test_decisions_settings_not_in_use_are_saved_as_typed(admin, preserve):
         for unused in (
             {"ENABLE_TOOL_SEARCH": False, "TOOL_SEARCH_ENGINE": "decisions"},
             {"ENABLE_TOOL_SEARCH": True, "TOOL_SEARCH_ENGINE": "bm25"},
+            {
+                "ENABLE_TOOL_SEARCH": False,
+                "TOOL_SEARCH_ENGINE": "structured_outputs",
+                "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "",
+            },
+            {
+                "ENABLE_TOOL_SEARCH": True,
+                "TOOL_SEARCH_ENGINE": "structured_outputs",
+                "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": " scorer-1 ",
+            },
         ):
             saved = client.post(CHAT_CONFIG[1], json={**current, **unused, **draft})
             assert saved.status_code == 200, f"{unused}: {saved.text}"
             stored = client.get(CHAT_CONFIG[0]).json()
             assert stored["TOOL_SEARCH_ENGINE"] == unused["TOOL_SEARCH_ENGINE"]
             assert {key: stored[key] for key in draft} == draft
+            if "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL" in unused:
+                assert (
+                    stored["TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL"]
+                    == unused["TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL"].strip()
+                )
 
 
 def test_a_save_without_the_engine_settings_keeps_the_saved_ones(admin, preserve):
@@ -2071,6 +2493,7 @@ def test_a_save_without_the_engine_settings_keeps_the_saved_ones(admin, preserve
         **GOOD_DECISIONS,
         "TOOL_SEARCH_DECISIONS_API_BASE_URL": " https://decide.test/v1/ ",
         "TOOL_SEARCH_DECISIONS_MODEL": " judge-1 ",
+        "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": " scorer-1 ",
     }
     with admin.client() as client:
         current = client.get(CHAT_CONFIG[0]).json()
@@ -2215,6 +2638,7 @@ def test_the_search_engine_and_decisions_setup_can_be_set_by_environment(instanc
             "TOOL_SEARCH_DECISIONS_MODEL": "judge-env",
             "TOOL_SEARCH_DECISIONS_THRESHOLD": "0.3",
             "TOOL_SEARCH_DECISIONS_PROMPT": "Rate it from the environment.",
+            "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "scorer-env",
         }
     )
     with admin_of(launched).client() as client:
@@ -2227,6 +2651,7 @@ def test_the_search_engine_and_decisions_setup_can_be_set_by_environment(instanc
         "TOOL_SEARCH_DECISIONS_MODEL": "judge-env",
         "TOOL_SEARCH_DECISIONS_THRESHOLD": 0.3,
         "TOOL_SEARCH_DECISIONS_PROMPT": "Rate it from the environment.",
+        "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "scorer-env",
     }
 
 
