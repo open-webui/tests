@@ -69,6 +69,15 @@ def _switch_in_workspace(page: Page, name: str) -> None:
     expect(chat_input(page)).to_be_visible()
 
 
+def _close_the_menus(page: Page) -> None:
+    """Escape closes one menu level at a time: the Skills list, then the Integrations menu."""
+    menus = page.get_by_role("menu")
+    while menus.count():
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+    expect(menus).to_have_count(0)
+
+
 def _skills_in_chat_menu(page: Page, anchor: str):
     """Open the chat's Integrations > Skills list; returns it once `anchor` shows in it."""
     expect(chat_input(page)).to_be_visible()
@@ -90,7 +99,7 @@ def test_a_skill_turned_off_leaves_the_chat_menu_at_once(page_for, skill_owner):
     expect(
         before.get_by_role("menuitemcheckbox", name=re.compile(re.escape(switched)))
     ).to_be_visible()
-    page.keyboard.press("Escape")
+    _close_the_menus(page)
 
     _switch_in_workspace(page, switched)
     after = _skills_in_chat_menu(page, anchor)
@@ -111,7 +120,7 @@ def test_a_skill_turned_on_joins_the_chat_menu_at_once(page_for, skill_owner):
     expect(
         before.get_by_role("menuitemcheckbox", name=re.compile(re.escape(switched)))
     ).to_have_count(0)
-    page.keyboard.press("Escape")
+    _close_the_menus(page)
 
     _switch_in_workspace(page, switched)
     after = _skills_in_chat_menu(page, anchor)

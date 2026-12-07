@@ -392,6 +392,8 @@ def in_german(page: Page) -> Page:
     expect(page.locator("html")).to_have_attribute("lang", "de-DE")
     page.reload()
     expect(page.locator("html")).to_have_attribute("lang", "de-DE")
+    # the settings are an address of their own and stay open through a reload
+    page.get_by_role("dialog").get_by_role("button", name="Zurück", exact=True).click()
     return page
 
 
