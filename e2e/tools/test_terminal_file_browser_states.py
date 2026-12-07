@@ -197,7 +197,7 @@ def test_a_folder_the_terminal_refuses_to_list_says_so_and_lists_again_on_refres
     disk = terminal.disk
     for status in (401, 403, 500):
         disk.refused[HOME] = status
-        with browser.page.expect_response(lambda response: "/files/list" in response.url) as told:
+        with _listing_of(browser.page, HOME) as told:
             refresh(browser)
         assert told.value.status == status, f"the page got {told.value.status} for a {status}"
         expect(browser.get_by_text(LOAD_FAILED), f"after a {status}").to_be_visible()
