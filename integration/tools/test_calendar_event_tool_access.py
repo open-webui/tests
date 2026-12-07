@@ -6,20 +6,43 @@ on the calendar. Before, whoever had created the event passed without any grant 
 access was withdrawn kept editing and deleting their old events), and the calendar's owner was
 asked for a grant like everyone else (so they could not change an event a writer created).
 
+Also covers `list_calendars` (visibility and `writable` flags for owned, shared read-only, shared
+writable, CalDAV and subscribed iCal calendars) and `create_calendar_event` with `rrule` expanded
+across a date range.
+
+`test_list_calendars_marks_a_subscribed_calendar_as_not_writable` is currently red on dev
+`c4588285f`: `list_calendars` checks `((c.data or {}).get('source') or {}).get('type', 'caldav')
+== 'caldav'`, which defaults to `'caldav'` when an iCal subscription's `source` has no `type` key
+and wrongly reports `writable: True` even though `create_calendar_event` refuses writes to it.
+
 Discriminates: passes on dev a5bc78300, fails with the fix reverted (a writer whose grant was
 withdrawn still changes and deletes the event they created, and the owner is refused on an event
-a writer created).
+a writer created). On dev c4588285f, hardcoding `writable=True` in `list_calendars` fails the
+shared read-only test, dropping `rrule` in `create_calendar_event` fails the recurring expansion
+test, and checking `not (bool(source) and source.get('type') != 'caldav')` in `list_calendars`
+turns the subscribed-calendar `writable` test green.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 
 import pytest
 
 from harness.access import grant
-from harness.calendar_api import create_event
+from harness.actors import create_user
+from harness.caldav_server import serve_caldav, vcalendar, vevent
+from harness.calendar_api import (
+    create_event,
+    default_calendar_id,
+    events_between,
+    set_timezone,
+    to_ns,
+    to_utc,
+)
 from harness.tool_calls import run_tool
+from harness.web_retrieval import LOCAL_WEB_FETCH
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -147,3 +170,139 @@ def test_a_reader_cannot_change_or_delete_an_event_in_the_shared_calendar(
 
     assert updated == deleted == {"error": "Access denied"}
     assert _stored_event(owner, event_id).json()["title"] == "Planning"
+
+
+@pytest.fixture(scope="module")
+def fetching_instance(instance_with):
+    return instance_with(LOCAL_WEB_FETCH)
+
+
+def test_list_calendars_returns_only_readable_calendars_with_accurate_writable_flags(
+    make_user, upstream
+):
+    owner, member = make_user(), make_user()
+    with member.client() as member_client:
+        personal_id = default_calendar_id(member_client)
+    with owner.client() as owner_client:
+        private = owner_client.post("/api/v1/calendars/create", json={"name": "Owner Private"})
+        read_only = owner_client.post(
+            "/api/v1/calendars/create",
+            json={"name": "Team Read", "access_grants": [grant("user", member.id, "read")]},
+        )
+        writable = owner_client.post(
+            "/api/v1/calendars/create",
+            json={"name": "Team Write", "access_grants": _write_grants(member)},
+        )
+    assert private.status_code == 200, private.text
+    assert read_only.status_code == 200, read_only.text
+    assert writable.status_code == 200, writable.text
+
+    listed = _call(member, upstream, "list_calendars")
+    assert "calendars" in listed, listed
+    by_name = {cal["name"]: cal for cal in listed["calendars"]}
+
+    assert "Owner Private" not in by_name, f"unshared private calendar leaked: {by_name}"
+    assert by_name["Personal"]["id"] == personal_id
+    assert by_name["Personal"]["is_default"] is True
+    assert by_name["Personal"]["writable"] is True
+    assert by_name["Team Write"]["id"] == writable.json()["id"]
+    assert by_name["Team Write"]["writable"] is True
+    assert by_name["Team Read"]["id"] == read_only.json()["id"]
+    assert by_name["Team Read"]["writable"] is False
+
+
+def test_list_calendars_marks_a_subscribed_calendar_as_not_writable(fetching_instance, listener):
+    """open-webui/open-webui#35812: read-only iCal subscriptions must report writable=False."""
+    feed = vcalendar(
+        [vevent("sub-1@example.com", "Holiday", "20300510", "20300511", all_day=True)],
+        name="Holiday Feed",
+    )
+    listener.route("GET", "/holidays.ics", (200, {"Content-Type": "text/calendar"}, feed))
+    caldav = serve_caldav(listener)
+    member = create_user(fetching_instance)
+    with member.client() as client:
+        subscribed = client.post(
+            "/api/v1/calendars/subscribe", json={"url": f"{listener.base_url}/holidays.ics"}
+        )
+        assert subscribed.status_code == 200, subscribed.text
+        sub_id = subscribed.json()["id"]
+        connected = client.post(
+            "/api/v1/calendars/caldav/connect",
+            json={
+                "url": caldav.base_url,
+                "username": caldav.username,
+                "password": caldav.password,
+                "calendars": [{"url": caldav.calendar_url("work"), "name": "Work"}],
+            },
+        )
+        assert connected.status_code == 200, connected.text
+        caldav_id = connected.json()[0]["id"]
+
+        listed = _call(member, fetching_instance.upstream, "list_calendars")
+        refused = _call(
+            member,
+            fetching_instance.upstream,
+            "create_calendar_event",
+            title="Blocked On Sub",
+            start="2030-05-12 09:00",
+            calendar_id=sub_id,
+            reminder_minutes=-1,
+        )
+
+    assert "error" in refused, f"create_calendar_event allowed writing to a subscription: {refused}"
+    by_id = {cal["id"]: cal for cal in listed["calendars"]}
+    assert caldav_id in by_id and by_id[caldav_id]["writable"] is True, by_id
+    assert sub_id in by_id, listed
+    assert by_id[sub_id]["writable"] is False, (
+        f"list_calendars reported a read-only iCal subscription as writable: {by_id[sub_id]}"
+    )
+
+
+def test_create_calendar_event_with_rrule_expands_occurrences_across_a_range(make_user, upstream):
+    owner = make_user()
+    with owner.client() as client:
+        set_timezone(client, "UTC")
+
+    created = _call(
+        owner,
+        upstream,
+        "create_calendar_event",
+        title="Weekly Standup",
+        start="2030-05-06 09:00",
+        end="2030-05-06 10:00",
+        rrule="FREQ=WEEKLY;BYDAY=MO,WE",
+        reminder_minutes=-1,
+    )
+    assert created.get("status") == "success", created
+    assert created["rrule"] == "FREQ=WEEKLY;BYDAY=MO,WE"
+    event_id = created["id"]
+
+    searched = _call(
+        owner,
+        upstream,
+        "search_calendar_events",
+        start="2030-05-06 00:00",
+        end="2030-05-20 00:00",
+        count=10,
+    )
+    expected_starts = [
+        "2030-05-06 09:00",
+        "2030-05-08 09:00",
+        "2030-05-13 09:00",
+        "2030-05-15 09:00",
+    ]
+    tool_occurrences = [ev for ev in searched["events"] if ev["id"] == event_id]
+    assert [ev["start"] for ev in tool_occurrences] == expected_starts, tool_occurrences
+    assert {ev["end"] for ev in tool_occurrences} == {
+        s.replace("09:00", "10:00") for s in expected_starts
+    }
+
+    range_start = to_ns(dt.datetime(2030, 5, 6, 0, 0, tzinfo=dt.timezone.utc))
+    range_end = to_ns(dt.datetime(2030, 5, 20, 0, 0, tzinfo=dt.timezone.utc))
+    with owner.client() as client:
+        api_occurrences = [
+            ev for ev in events_between(client, range_start, range_end) if ev["id"] == event_id
+        ]
+    assert [to_utc(ev["start_at"]).strftime("%Y-%m-%d %H:%M") for ev in api_occurrences] == (
+        expected_starts
+    )

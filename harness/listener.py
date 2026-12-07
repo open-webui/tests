@@ -152,6 +152,7 @@ def listening(
                 getattr(chunks, "close", lambda: None)()
 
         do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _serve
+        do_PROPFIND = do_REPORT = _serve
 
     server_class = IPv6HTTPServer if ":" in host else ThreadingHTTPServer
     server = server_class((host, port), RequestHandler)
