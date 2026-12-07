@@ -41,6 +41,7 @@ before the answer) and passes there for `[]` and a left-out `content`.
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 
@@ -189,7 +190,9 @@ def _stream_over_the_api(admin, content: str) -> list[dict]:
     body = {"model": RESPONSES_MODEL, "messages": [{"role": "user", "content": content}]}
     with admin.client() as client:
         with client.stream("POST", "/api/chat/completions", json={**body, "stream": True}) as sent:
-            lines = sent.read().decode().splitlines()
+            raw = sent.read().decode()
+            assert sent.status_code == 200, raw
+            lines = raw.splitlines()
     payloads = [line.removeprefix("data:").strip() for line in lines if line.startswith("data:")]
     return [json.loads(payload) for payload in payloads if payload != "[DONE]"]
 
@@ -313,9 +316,14 @@ def _tool_output(message: dict) -> dict:
 
 
 def test_a_failed_tool_call_is_stamped_failed(make_user, upstream):
-    upstream.queue(reply.tool_call("get_current_timestamp", "{not json"), reply.text("that failed"))
+    prompt = f"what time is it? {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("get_current_timestamp", "{not json", match=answering),
+        reply.text("that failed", match=answering),
+    )
     with make_user().client() as client:
-        _, message = ask(client, "what time is it?")
+        _, message = ask(client, prompt)
 
     tool_output = _tool_output(message)
     assert tool_output["output"][0]["text"].startswith("Error:")
@@ -325,20 +333,28 @@ def test_a_failed_tool_call_is_stamped_failed(make_user, upstream):
 
 
 def test_a_successful_tool_call_is_stamped_completed(make_user, upstream):
-    upstream.queue(reply.tool_call("get_current_timestamp", {}), reply.text("It is now."))
+    prompt = f"what time is it? {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("get_current_timestamp", {}, match=answering),
+        reply.text("It is now.", match=answering),
+    )
     with make_user().client() as client:
-        _, message = ask(client, "what time is it?")
+        _, message = ask(client, prompt)
 
     assert _tool_output(message)["status"] == "completed"
     assert message["content"].endswith("It is now.")
 
 
 def test_a_provider_error_after_a_tool_ran_is_stored(make_user, upstream):
+    prompt = f"what time is it? {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call("get_current_timestamp", {}), reply.error(502, "upstream exploded")
+        reply.tool_call("get_current_timestamp", {}, match=answering),
+        reply.error(502, "upstream exploded", match=answering),
     )
     with make_user().client() as client:
-        _, message = ask(client, "what time is it?")
+        _, message = ask(client, prompt)
 
     assert (message.get("error") or {}).get("content") == "upstream exploded", (
         f"a 502 after the tool ran ended the reply silently (#28633): {message}"
@@ -379,9 +395,14 @@ def echo_tool(admin):
 def test_every_error_shaped_tool_result_is_stamped_failed(
     admin, upstream, echo_tool, tool_result, status
 ):
-    upstream.queue(reply.tool_call("echo_result", {"text": tool_result}), reply.text("noted"))
+    prompt = f"run the tool {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("echo_result", {"text": tool_result}, match=answering),
+        reply.text("noted", match=answering),
+    )
     with admin.client() as client:
-        _, message = ask(client, "run the tool", tool_ids=[echo_tool])
+        _, message = ask(client, prompt, tool_ids=[echo_tool])
 
     assert _tool_output(message)["status"] == status
 

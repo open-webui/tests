@@ -20,6 +20,7 @@ e1aa2e30f^ in a backend copy (both answer 404).
 from __future__ import annotations
 
 import contextlib
+import uuid
 from typing import Iterator
 
 import pytest
@@ -28,7 +29,6 @@ from harness import upstream as reply
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
-GATED_MODEL = "task-gated-model"
 TASK_CONFIG = ("/api/v1/system_model/config", "/api/v1/system_model/config/update")
 TASKS_ON = {
     "ENABLE_TITLE_GENERATION": True,
@@ -65,26 +65,31 @@ TASKS = {
 
 
 @pytest.fixture
-def tasks_on(admin, preserve, upstream):
+def tasks_on(admin, preserve, upstream) -> Iterator[str]:
     """Every gated task switched on, with a provider model only the admin can use so far."""
     preserve("tasks")
-    upstream.models.append(GATED_MODEL)
-    with admin.client() as client:
-        current = client.get(TASK_CONFIG[0]).json()
-        client.post(TASK_CONFIG[1], json={**current, **TASKS_ON}).raise_for_status()
-        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
-    yield
-    upstream.models.remove(GATED_MODEL)
-    with admin.client() as client:
-        client.get("/api/models", params={"refresh": "true"})
+    gated_model = f"task-gated-{uuid.uuid4().hex[:8]}"
+    upstream.models.append(gated_model)
+    try:
+        with admin.client() as client:
+            current = client.get(TASK_CONFIG[0])
+            assert current.status_code == 200, current.text
+            client.post(TASK_CONFIG[1], json={**current.json(), **TASKS_ON}).raise_for_status()
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+        yield gated_model
+    finally:
+        if gated_model in upstream.models:
+            upstream.models.remove(gated_model)
+        with admin.client() as client:
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
 
 
 @contextlib.contextmanager
-def _workspace_entry(admin, access_grants: list[dict]) -> Iterator[None]:
+def _workspace_entry(admin, model_id: str, access_grants: list[dict]) -> Iterator[None]:
     form = {
-        "id": GATED_MODEL,
+        "id": model_id,
         "base_model_id": None,
-        "name": GATED_MODEL,
+        "name": model_id,
         "meta": {},
         "params": {},
         "access_grants": access_grants,
@@ -95,13 +100,13 @@ def _workspace_entry(admin, access_grants: list[dict]) -> Iterator[None]:
         try:
             yield
         finally:
-            client.post("/api/v1/models/model/delete", json={"id": GATED_MODEL})
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-def _run_task(actor, task: str):
+def _run_task(actor, task: str, model_id: str):
     path, body = TASKS[task]
     with actor.client() as client:
-        return client.post(path, json={**body, "model": GATED_MODEL})
+        return client.post(path, json={**body, "model": model_id})
 
 
 @pytest.mark.parametrize("task", TASKS)
@@ -109,39 +114,52 @@ def _run_task(actor, task: str):
 def test_a_task_on_a_model_the_user_cannot_read_is_refused(
     task, entry, tasks_on, admin, make_user, upstream
 ):
+    gated_model = tasks_on
     with contextlib.ExitStack() as stack:
         if entry == "unshared":
-            stack.enter_context(_workspace_entry(admin, []))
-        answered = _run_task(make_user(), task)
+            stack.enter_context(_workspace_entry(admin, gated_model, []))
+        answered = _run_task(make_user(), task, gated_model)
 
     assert answered.status_code >= 400, (
-        f"a user ran {task} generation on the {entry} {GATED_MODEL}: {answered.text[:200]}"
+        f"a user ran {task} generation on the {entry} {gated_model}: {answered.text[:200]}"
     )
-    assert upstream.chat_requests() == []
+    assert [body for body in upstream.chat_requests() if body.get("model") == gated_model] == []
 
 
 @pytest.mark.parametrize("task", TASKS)
 def test_a_task_on_a_model_shared_with_the_user_runs(task, tasks_on, admin, make_user, upstream):
+    gated_model = tasks_on
     reader = make_user()
-    upstream.queue(reply.text('{"title": "Heron fishing"}'))
+    upstream.queue(
+        reply.text(
+            '{"title": "Heron fishing"}', match=lambda body: body.get("model") == gated_model
+        )
+    )
     grant = {"principal_type": "user", "principal_id": reader.id, "permission": "read"}
-    with _workspace_entry(admin, [grant]):
-        answered = _run_task(reader, task)
+    with _workspace_entry(admin, gated_model, [grant]):
+        answered = _run_task(reader, task, gated_model)
 
     assert answered.status_code == 200, answered.text
-    assert [body["model"] for body in upstream.chat_requests()] == [GATED_MODEL]
+    models = [
+        body["model"] for body in upstream.chat_requests() if body.get("model") == gated_model
+    ]
+    assert models == [gated_model], f"expected one call to {gated_model}, got {models}"
 
 
 def test_a_user_cannot_change_the_task_settings(admin, make_user, preserve):
     preserve("tasks")
     with admin.client() as client:
-        before = client.get(TASK_CONFIG[0]).json()
+        read_before = client.get(TASK_CONFIG[0])
+        assert read_before.status_code == 200, read_before.text
+        before = read_before.json()
     changed = {**before, "ENABLE_TITLE_GENERATION": not before["ENABLE_TITLE_GENERATION"]}
 
     with make_user().client() as client:
         refused = client.post(TASK_CONFIG[1], json=changed)
     with admin.client() as client:
-        after = client.get(TASK_CONFIG[0]).json()
+        read_after = client.get(TASK_CONFIG[0])
+        assert read_after.status_code == 200, read_after.text
+        after = read_after.json()
 
     assert refused.status_code == 401, refused.text
     assert after == before
@@ -160,24 +178,30 @@ def test_autocompletion_in_an_agent_chat_runs_on_the_task_model(
     tasks_on, admin, make_user, upstream
 ):
     with admin.client() as client:
-        current = client.get(TASK_CONFIG[0]).json()
-        saved = client.post(TASK_CONFIG[1], json={**current, "SYSTEM_MODEL_EXTERNAL": "mock-model"})
+        read = client.get(TASK_CONFIG[0])
+        assert read.status_code == 200, read.text
+        saved = client.post(
+            TASK_CONFIG[1], json={**read.json(), "SYSTEM_MODEL_EXTERNAL": "mock-model"}
+        )
     assert saved.status_code == 200, saved.text
-    upstream.queue(reply.text('{"text": " stand still"}'))
+    answering = reply.answering("herons")
+    upstream.queue(reply.text('{"text": " stand still"}', match=answering))
 
     answered = _autocomplete_for_an_agent_chat(make_user())
 
     assert answered.status_code == 200, f"autocompletion in an agent chat failed: {answered.text}"
-    assert [body["model"] for body in upstream.chat_requests()] == ["mock-model"]
+    models = [body["model"] for body in upstream.chat_requests() if answering(body)]
+    assert models == ["mock-model"], f"autocompletion ran on {models}"
 
 
 def test_autocompletion_in_an_agent_chat_without_a_task_model_is_skipped(
     tasks_on, admin, make_user, upstream
 ):
     with admin.client() as client:
-        current = client.get(TASK_CONFIG[0]).json()
+        read = client.get(TASK_CONFIG[0])
+        assert read.status_code == 200, read.text
         saved = client.post(
-            TASK_CONFIG[1], json={**current, "SYSTEM_MODEL": "", "SYSTEM_MODEL_EXTERNAL": ""}
+            TASK_CONFIG[1], json={**read.json(), "SYSTEM_MODEL": "", "SYSTEM_MODEL_EXTERNAL": ""}
         )
     assert saved.status_code == 200, saved.text
 
@@ -185,4 +209,6 @@ def test_autocompletion_in_an_agent_chat_without_a_task_model_is_skipped(
 
     assert answered.status_code == 200, f"autocompletion in an agent chat failed: {answered.text}"
     assert "choices" not in answered.json(), answered.json()
-    assert upstream.chat_requests() == [], "the agent model was asked to autocomplete"
+    assert [body for body in upstream.chat_requests() if reply.answering("herons")(body)] == [], (
+        "the agent model was asked to autocomplete"
+    )

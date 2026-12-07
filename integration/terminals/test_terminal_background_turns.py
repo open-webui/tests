@@ -74,7 +74,9 @@ def subagents_on(admin, preserve):
     preserve(SUBAGENTS)
     switches = {"ENABLE_SUBAGENTS": True, "SUBAGENTS_BACKGROUND_ENABLED": True}
     with admin.client() as client:
-        current = client.get(SUBAGENTS[0]).json()
+        current_res = client.get(SUBAGENTS[0])
+        assert current_res.status_code == 200, current_res.text
+        current = current_res.json()
         client.post(SUBAGENTS[1], json={**current, **switches}).raise_for_status()
 
 
@@ -124,7 +126,9 @@ def _told(request: dict) -> str:
 
 def _report_waiting_in(client, chat_id: str) -> bool:
     """Whether a sub-agent's report is stored in the chat, waiting for the reply to end."""
-    chat = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]
+    response = client.get(f"/api/v1/chats/{chat_id}")
+    assert response.status_code == 200, response.text
+    chat = response.json()["chat"]
     return any(
         (message.get("meta") or {}).get("type") == "subagent"
         for message in chat["history"]["messages"].values()
@@ -152,6 +156,9 @@ def test_a_sub_agent_in_the_foreground_or_the_background_keeps_the_terminal(
     with person.client() as client:
         ask(client, prompt, machine_id=terminal_id)
     counted = wait_until(lambda: len(_requests(upstream, _handed(task))) == 2, TURN_WAIT)
+    if background:
+        reported = wait_until(lambda: len(_requests(upstream, _report_of(task))) >= 1, TURN_WAIT)
+        assert reported, "the background sub-agent never delivered its report turn"
 
     delegated = _requests(upstream, _handed(task))
     assert counted, f"the sub-agent never came back from its command: {delegated}"

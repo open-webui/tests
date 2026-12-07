@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 
 import pytest
 
@@ -606,7 +607,9 @@ def test_continuing_a_reply_extends_the_stored_text(streaming, owner):
     turn, first, _ = _ask_watched(owner, "tell a tale")
     assert first["content"] == "Once upon a time"
 
-    streaming.upstream.queue(reply.text([" there ", "was ", "a fox."]))
+    streaming.upstream.queue(
+        reply.text([" there ", "was ", "a fox."], match=reply.answering("tell a tale"))
+    )
     history = [
         {"role": "user", "content": "tell a tale"},
         {"role": "assistant", "content": "Once upon a time"},
@@ -698,7 +701,9 @@ def test_regenerating_keeps_both_versions(streaming, owner):
     )
     turn, _, _ = _ask_watched(owner, "say something")
 
-    streaming.upstream.queue(reply.text(["Second ", "take, ", "better."]))
+    streaming.upstream.queue(
+        reply.text(["Second ", "take, ", "better."], match=reply.answering("say something"))
+    )
     regenerated_id = "regenerated-" + turn.assistant_message_id
     with owner.client() as client:
         _resend(client, turn, regenerated_id, [{"role": "user", "content": "say something"}])
@@ -776,19 +781,20 @@ def test_merged_deltas_carry_split_tool_arguments_whole(
 def batching_model(streaming, owner):
     """A workspace model whose admin set the socket batch size in its advanced params."""
     form = {
-        "id": "batching-model",
+        "id": f"batching-model-{uuid.uuid4().hex[:8]}",
         "base_model_id": reply.MOCK_MODEL_ID,
         "name": "Batching",
         "meta": {},
         "params": {"stream_delta_chunk_size": 5},
     }
     with owner.client() as client:
-        client.post("/api/v1/models/model/delete", json={"id": form["id"]})
         created = client.post("/api/v1/models/create", json=form)
         assert created.status_code == 200, created.text
-        client.get("/api/models").raise_for_status()  # registers the model for chats
-        yield form["id"]
-        client.post("/api/v1/models/model/delete", json={"id": form["id"]})
+        try:
+            client.get("/api/models").raise_for_status()  # registers the model for chats
+            yield form["id"]
+        finally:
+            client.post("/api/v1/models/model/delete", json={"id": form["id"]})
 
 
 def test_a_models_own_batch_size_merges_the_deltas(streaming, owner, batching_model):
@@ -914,7 +920,9 @@ def test_a_chat_read_mid_stream_shows_whole_pieces_so_far(streaming, owner):
     snapshots = []
     with owner.client() as client:
         turn = send_message(client, "show your work")
+        deadline = time.monotonic() + 30.0
         while not (message := _in_progress(client, turn)).get("done"):
+            assert time.monotonic() < deadline, f"reply never finished: {message}"
             if message.get("output"):
                 snapshots.append(message)
             time.sleep(0.05)
@@ -971,7 +979,9 @@ def kernel(streaming, preserve):
 
     preserve(CODE_EXECUTION_CONFIG, on=streaming)
     with fake_jupyter() as jupyter, streaming.client() as client:
-        current = client.get(CODE_EXECUTION_CONFIG[0]).json()
+        current_res = client.get(CODE_EXECUTION_CONFIG[0])
+        assert current_res.status_code == 200, current_res.text
+        current = current_res.json()
         on_kernel = {
             **current,
             "ENABLE_CODE_INTERPRETER": True,

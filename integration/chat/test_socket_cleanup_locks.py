@@ -244,13 +244,16 @@ def test_a_sweep_that_fails_is_retried(cleanup_instance, store, held_locks):
     offset = cleanup_instance.log_size()
     store.delete(SESSION_POOL)
     store.set(SESSION_POOL, "not a hash")  # every sweep now fails with WRONGTYPE
-    store.set(SESSION_LOCK, SOMEONE_ELSE, ex=1)  # so the instance takes it again and sweeps
+    try:
+        store.set(SESSION_LOCK, SOMEONE_ELSE, ex=1)  # so the instance takes it again and sweeps
 
-    failed = _wait_until(
-        lambda: "Session pool cleanup failed" in cleanup_instance.log_since(offset), timeout=20
-    )
-    assert failed, "the broken pool never failed a sweep; the test set it up wrongly"
-    store.delete(SESSION_POOL)
+        failed = _wait_until(
+            lambda: "Session pool cleanup failed" in cleanup_instance.log_since(offset), timeout=20
+        )
+        assert failed, "the broken pool never failed a sweep; the test set it up wrongly"
+    finally:
+        if store.type(SESSION_POOL) != "hash":
+            store.delete(SESSION_POOL)
     store.hset(SESSION_POOL, mapping={"stale-after-failure": _session(0)})
 
     assert _wait_until(lambda: store.hlen(SESSION_POOL) == 0, timeout=20), (

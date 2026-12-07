@@ -190,9 +190,13 @@ def test_no_memories_adds_no_memory_context(make_user, upstream):
 def test_custom_params_merge_with_the_global_defaults(admin, make_user, upstream, preserve):
     preserve(MODELS_CONFIG)
     with admin.client() as client:
-        current = client.get(MODELS_CONFIG[0]).json()
+        read = client.get(MODELS_CONFIG[0])
+        assert read.status_code == 200, read.text
         defaults = {"custom_params": {"x_global": "kept", "x_shared": "global"}}
-        client.post(MODELS_CONFIG[1], json={**current, "DEFAULT_MODEL_PARAMS": defaults})
+        saved = client.post(
+            MODELS_CONFIG[1], json={**read.json(), "DEFAULT_MODEL_PARAMS": defaults}
+        )
+        assert saved.status_code == 200, saved.text
 
     with make_user().client() as client:
         turn = send_message(client, "hello", params={"custom_params": {"x_shared": "request"}})
@@ -403,11 +407,12 @@ def compaction_at(admin, preserve):
 
     def enable(threshold: int, model: str = "") -> None:
         with admin.client() as client:
-            current = client.get(CHATS_CONFIG[0]).json()
+            read = client.get(CHATS_CONFIG[0])
+            assert read.status_code == 200, read.text
             updated = client.post(
                 CHATS_CONFIG[1],
                 json={
-                    **current,
+                    **read.json(),
                     "ENABLE_CONTEXT_COMPACTION": True,
                     "CONTEXT_COMPACTION_TOKEN_THRESHOLD": threshold,
                     "CONTEXT_COMPACTION_TOKEN_CAP": threshold,
@@ -469,18 +474,28 @@ def test_compaction_counts_cached_prompt_tokens_once(
 
 @pytest.fixture
 def task_model(admin, upstream, preserve):
-    """A second provider model, configured as the task model; the next reset drops it."""
+    """A second provider model, configured as the task model."""
     preserve("tasks")
     upstream.models.append(TASK_MODEL_ID)
-    time.sleep(1.1)  # the provider model list is cached for a second
-    with admin.client() as client:
-        assert TASK_MODEL_ID in {model["id"] for model in client.get("/api/models").json()["data"]}
-        current = client.get("/api/v1/system_model/config").json()
-        client.post(
-            "/api/v1/system_model/config/update",
-            json={**current, "SYSTEM_MODEL": TASK_MODEL_ID, "SYSTEM_MODEL_EXTERNAL": TASK_MODEL_ID},
-        ).raise_for_status()
-    return TASK_MODEL_ID
+    try:
+        with admin.client() as client:
+            models = client.get("/api/models", params={"refresh": "true"})
+            assert models.status_code == 200, models.text
+            assert TASK_MODEL_ID in {model["id"] for model in models.json()["data"]}
+            read = client.get("/api/v1/system_model/config")
+            assert read.status_code == 200, read.text
+            client.post(
+                "/api/v1/system_model/config/update",
+                json={
+                    **read.json(),
+                    "SYSTEM_MODEL": TASK_MODEL_ID,
+                    "SYSTEM_MODEL_EXTERNAL": TASK_MODEL_ID,
+                },
+            ).raise_for_status()
+        yield TASK_MODEL_ID
+    finally:
+        if TASK_MODEL_ID in upstream.models:
+            upstream.models.remove(TASK_MODEL_ID)
 
 
 @pytest.mark.parametrize(
@@ -889,15 +904,17 @@ def test_compaction_lists_the_context_again(admin, preserve, upstream, context_c
     with account.client() as client:
         turn = _chat_turns(client, model_id, 3)
         with admin.client() as admin_client:
-            current = admin_client.get(CHATS_CONFIG[0]).json()
+            read = admin_client.get(CHATS_CONFIG[0])
+            assert read.status_code == 200, read.text
             compacting = {
-                **current,
+                **read.json(),
                 "ENABLE_CONTEXT_COMPACTION": True,
                 "CONTEXT_COMPACTION_TOKEN_THRESHOLD": 1,
                 "CONTEXT_COMPACTION_TOKEN_CAP": 1,
                 "CONTEXT_COMPACTION_RETENTION_PERCENTAGE": 40,
             }
-            assert admin_client.post(CHATS_CONFIG[1], json=compacting).status_code == 200
+            saved = admin_client.post(CHATS_CONFIG[1], json=compacting)
+            assert saved.status_code == 200, saved.text
         _chat_turns(client, model_id, 1, turn)
 
     assert [body for body in upstream.chat_requests() if not body.get("stream")], (
@@ -927,7 +944,9 @@ def test_an_own_recall_memories_tool_sends_no_memories_past_the_gate(
     else:
         preserve("permissions")
         with admin.client() as client:
-            current = client.get("/api/v1/users/default/permissions").json()
+            read = client.get("/api/v1/users/default/permissions")
+            assert read.status_code == 200, read.text
+            current = read.json()
             barred = {**current, "features": {**current["features"], "memories": False}}
             client.post("/api/v1/users/default/permissions", json=barred).raise_for_status()
     with (

@@ -116,15 +116,22 @@ def test_a_model_without_a_system_prompt_gets_none(ollama):
 
 
 def test_the_openai_path_keeps_the_prompt_on_the_follow_up(admin, upstream):
+    question = f"what time is it? {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(question)
     with admin.client() as client:
         preset_id = _create_preset(client, reply.MOCK_MODEL_ID, SYSTEM_PROMPT)
         try:
             upstream.queue(
-                reply.tool_call("get_current_timestamp", {}), reply.text("Arr, it be late.")
+                reply.tool_call("get_current_timestamp", {}, match=answering),
+                reply.text("Arr, it be late.", match=answering),
             )
-            ask(client, "what time is it?", model=preset_id)
+            _, message = ask(client, question, model=preset_id)
         finally:
             client.post("/api/v1/models/model/delete", json={"id": preset_id})
 
-    first, follow_up = upstream.chat_requests()[-2:]
+    assert message["content"] == "Arr, it be late.", message
+    requests = [body for body in upstream.chat_requests() if answering(body)]
+    assert len(requests) == 2, f"expected two requests for the tool turn, got {len(requests)}"
+    first, follow_up = requests
+    assert follow_up["messages"][-1]["role"] == "tool", "the tool never ran"
     assert _system_messages(first) == _system_messages(follow_up) == [SYSTEM_PROMPT]

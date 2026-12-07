@@ -22,6 +22,7 @@ error next to the continued answer) and passes with the fix.
 from __future__ import annotations
 
 import time
+import uuid
 
 import httpx
 import pytest
@@ -32,12 +33,18 @@ from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, ask, send_message
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
 
+def _stored_chat(client: httpx.Client, chat_id: str) -> dict:
+    fetched = client.get(f"/api/v1/chats/{chat_id}")
+    assert fetched.status_code == 200, fetched.text
+    return fetched.json()["chat"]
+
+
 def wait_for_stored_error(client: httpx.Client, turn: ChatTurn, timeout: float = 30.0) -> dict:
     """The assistant message once its error is stored, without waiting on `done`."""
     deadline = time.monotonic() + timeout
     message: dict = {}
     while time.monotonic() < deadline:
-        chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        chat = _stored_chat(client, turn.chat_id)
         message = chat["history"]["messages"].get(turn.assistant_message_id, {})
         if message.get("error"):
             return message
@@ -50,7 +57,7 @@ def wait_for_stored(client: httpx.Client, turn: ChatTurn, settled, timeout: floa
     deadline = time.monotonic() + timeout
     message: dict = {}
     while time.monotonic() < deadline:
-        chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        chat = _stored_chat(client, turn.chat_id)
         message = chat["history"]["messages"].get(turn.assistant_message_id, {})
         if settled(message):
             return message
@@ -60,7 +67,7 @@ def wait_for_stored(client: httpx.Client, turn: ChatTurn, settled, timeout: floa
 
 def continue_reply(client: httpx.Client, turn: ChatTurn, prompt: str, partial: str) -> None:
     """Press Continue Response on the reply, as the web client sends it."""
-    chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+    chat = _stored_chat(client, turn.chat_id)
     user_message = chat["history"]["messages"][turn.user_message_id]
     accepted = client.post(
         "/api/chat/completions",
@@ -94,8 +101,9 @@ def client(make_user):
 
 
 def test_a_failed_reply_is_stored_finished_with_its_error(client, upstream):
-    upstream.queue(reply.error(500, "the provider is down"))
-    failed = wait_for_stored_error(client, send_message(client, "hello?"))
+    prompt = f"hello? {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.error(500, "the provider is down", match=reply.answering(prompt)))
+    failed = wait_for_stored_error(client, send_message(client, prompt))
 
     assert "the provider is down" in failed["error"]["content"]
     assert failed.get("done") is True, (
@@ -104,47 +112,64 @@ def test_a_failed_reply_is_stored_finished_with_its_error(client, upstream):
 
 
 def test_the_next_turn_does_not_replay_the_empty_failed_reply(client, upstream):
-    upstream.queue(reply.error(500, "the provider is down"), reply.text("back again"))
-    failed_turn = send_message(client, "hello?")
+    tag = uuid.uuid4().hex[:8]
+    first_prompt, second_prompt = f"hello? {tag}", f"hello again {tag}"
+    upstream.queue(
+        reply.error(500, "the provider is down", match=reply.answering(first_prompt)),
+        reply.text("back again", match=reply.answering(second_prompt)),
+    )
+    failed_turn = send_message(client, first_prompt)
     wait_for_stored_error(client, failed_turn)
 
     _, answer = ask(
         client,
-        "hello again",
+        second_prompt,
         chat_id=failed_turn.chat_id,
         parent_id=failed_turn.assistant_message_id,
     )
 
     assert answer["content"] == "back again"
-    assert replayed_roles_and_contents(upstream.chat_requests()[-1]) == [
-        ("user", "hello?"),
-        ("user", "hello again"),
+    [second_request] = [
+        body for body in upstream.chat_requests() if reply.answering(second_prompt)(body)
+    ]
+    assert replayed_roles_and_contents(second_request) == [
+        ("user", first_prompt),
+        ("user", second_prompt),
     ], "the failed reply was replayed to the provider as an empty assistant turn"
 
 
 def test_an_answered_turn_is_still_replayed(client, upstream):
-    upstream.queue(reply.text("first answer"), reply.text("second answer"))
-    first_turn, _ = ask(client, "first question")
+    tag = uuid.uuid4().hex[:8]
+    first_prompt, second_prompt = f"first question {tag}", f"second question {tag}"
+    upstream.queue(
+        reply.text("first answer", match=reply.answering(first_prompt)),
+        reply.text("second answer", match=reply.answering(second_prompt)),
+    )
+    first_turn, _ = ask(client, first_prompt)
 
     ask(
         client,
-        "second question",
+        second_prompt,
         chat_id=first_turn.chat_id,
         parent_id=first_turn.assistant_message_id,
     )
 
-    assert replayed_roles_and_contents(upstream.chat_requests()[-1]) == [
-        ("user", "first question"),
+    [second_request] = [
+        body for body in upstream.chat_requests() if reply.answering(second_prompt)(body)
+    ]
+    assert replayed_roles_and_contents(second_request) == [
+        ("user", first_prompt),
         ("assistant", "first answer"),
-        ("user", "second question"),
+        ("user", second_prompt),
     ]
 
 
 def test_continuing_a_dropped_reply_clears_its_error(client, upstream):
-    prompt = "tell a tale"
+    prompt = f"tell a tale {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
     upstream.queue(
-        reply.text(["Once ", "upon ", "a time"], hang_up_after=1, match=reply.answering(prompt)),
-        reply.text([" there ", "was ", "a fox."]),
+        reply.text(["Once ", "upon ", "a time"], hang_up_after=1, match=answering),
+        reply.text([" there ", "was ", "a fox."], match=answering),
     )
     dropped_turn = send_message(client, prompt)
     dropped = wait_for_stored_error(client, dropped_turn)
@@ -160,10 +185,11 @@ def test_continuing_a_dropped_reply_clears_its_error(client, upstream):
 
 
 def test_a_continuation_that_fails_again_stores_its_own_error(client, upstream):
-    prompt = "tell another tale"
+    prompt = f"tell another tale {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
     upstream.queue(
-        reply.text(["Once ", "upon ", "a time"], hang_up_after=1, match=reply.answering(prompt)),
-        reply.error(500, "the provider is down again"),
+        reply.text(["Once ", "upon ", "a time"], hang_up_after=1, match=answering),
+        reply.error(500, "the provider is down again", match=answering),
     )
     dropped_turn = send_message(client, prompt)
     dropped = wait_for_stored_error(client, dropped_turn)

@@ -56,7 +56,7 @@ def ollama(admin, preserve, listener):
 
 
 def _send(client, model: str = OLLAMA_MODEL, **body) -> None:
-    client.post(
+    answered = client.post(
         "/api/chat/completions",
         json={
             "model": model,
@@ -66,6 +66,7 @@ def _send(client, model: str = OLLAMA_MODEL, **body) -> None:
         },
         timeout=60,
     )
+    assert answered.status_code == 200, answered.text
 
 
 def test_an_api_clients_max_tokens_reaches_ollama_as_an_option(ollama):
@@ -135,7 +136,8 @@ def ollama_preset(ollama):
     assert created.status_code == 200, created.text
     client.get("/api/models").raise_for_status()
     yield server, client, preset_id
-    client.post("/api/v1/models/model/delete", json={"id": preset_id})
+    deleted = client.post("/api/v1/models/model/delete", json={"id": preset_id})
+    assert deleted.status_code == 200, deleted.text
 
 
 def test_a_workspace_models_saved_settings_only_fill_in_what_the_request_left_out(ollama_preset):

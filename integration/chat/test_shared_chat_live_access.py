@@ -343,6 +343,7 @@ def test_only_accounts_that_can_read_the_live_chat_may_join_it(make_user, upstre
 
         # a refused tab neither shows up in the presence list nor receives it
         _wait_for_presence(owner_tab, live_chat, _people(owner, live_member))
+        # bounded: confirm no presence event leaks to refused tabs over the quiet window
         time.sleep(QUIET_SECONDS)
         allowed = {owner.id, live_member.id}
         for people in _presence_lists(owner_tab, live_chat):
@@ -383,6 +384,7 @@ def test_removing_a_member_from_the_group_cuts_their_live_feed_and_presence(
         assert _entry_for_turn(stayer_tab, chat_id, turn.user_message_id) is not None, (
             "the member who stayed lost the feed"
         )
+        # bounded: confirm no live turn event arrives at the removed member's tab
         time.sleep(QUIET_SECONDS)
         assert _entry_for_turn(leaver_tab, chat_id, turn.user_message_id, timeout=0) is None, (
             "the removed member's tab still got the chat's new turn"
@@ -415,8 +417,7 @@ def test_a_folder_writer_replies_only_while_the_folder_allows_replies(admin, mak
 
     turn, _ = _reply_in(writer, upstream, chat_id, last_id, "is the tide table up to date?")
 
-    with owner.client() as client:
-        stored = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    stored = _messages_of(owner, chat_id)
     assert stored[turn.user_message_id]["content"] == "is the tide table up to date?"
     assert stored[turn.user_message_id]["user_id"] == writer.id
     assert stored[turn.user_message_id]["user"] == {"id": writer.id, "name": writer.name}
@@ -441,8 +442,7 @@ def test_a_folder_writer_replies_only_while_the_folder_allows_replies(admin, mak
                 client, "one more thing", chat_id=chat_id, parent_id=turn.assistant_message_id
             )
 
-    with owner.client() as client:
-        after = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    after = _messages_of(owner, chat_id)
     assert not [m for m in after.values() if m.get("content") == "one more thing"]
 
 
@@ -588,6 +588,7 @@ def test_taking_a_grant_off_a_folder_cuts_the_readers_live_feed_and_presence(
         assert read.status_code in {401, 404}, read.text
 
         turn, _ = _reply_in(owner, upstream, chat_id, last_id, "is anyone still listening?")
+        # bounded: confirm no live turn event arrives after the folder grant was removed
         time.sleep(QUIET_SECONDS)
         assert _entry_for_turn(reader_tab, chat_id, turn.user_message_id, timeout=0) is None
 

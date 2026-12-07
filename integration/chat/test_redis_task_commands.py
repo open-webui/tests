@@ -121,13 +121,17 @@ def test_only_a_stop_command_cancels_the_reply(redis_instance, restartable_redis
     assert wait_until(lambda: _subscribers(restartable_redis.url) >= 1, timeout=15)
     account = create_user(redis_instance)
     publisher = redis.Redis.from_url(restartable_redis.url)
-    with account.client() as client:
-        turn = start_slow_reply(client, redis_instance.upstream, chunk_delay=0.1)
-        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
-        publisher.publish(STOP_CHANNEL, json.dumps({"action": "ping", "run_id": task_id}))
-        publisher.publish(STOP_CHANNEL, b"not json")
-        content = wait_for_reply(client, turn, timeout=30)["content"]
-    publisher.close()
+    try:
+        with account.client() as client:
+            turn = start_slow_reply(client, redis_instance.upstream, chunk_delay=0.1)
+            runs = client.get(f"/api/v1/chats/{turn.chat_id}/runs")
+            assert runs.status_code == 200, runs.text
+            [task_id] = runs.json()["run_ids"]
+            publisher.publish(STOP_CHANNEL, json.dumps({"action": "ping", "run_id": task_id}))
+            publisher.publish(STOP_CHANNEL, b"not json")
+            content = wait_for_reply(client, turn, timeout=30)["content"]
+    finally:
+        publisher.close()
 
     assert LAST_PIECE in content, "a command other than stop cut the reply short"
 
@@ -138,13 +142,13 @@ def test_a_slow_redis_answer_is_waited_for_by_default(redis_instance, restartabl
         client.post("/api/v1/auths/signout").raise_for_status()
         assert client.get("/api/v1/auths/").status_code == 401, "signing out did not revoke"
 
-        stall = threading.Thread(target=_stall, args=(restartable_redis.url,))
+        stall = threading.Thread(target=_stall, args=(restartable_redis.url,), daemon=True)
         stall.start()
-        time.sleep(0.5)
         try:
+            time.sleep(0.5)  # let DEBUG SLEEP reach Redis before sending the auth check
             during_stall = client.get("/api/v1/auths/")
         finally:
-            stall.join()
+            stall.join(timeout=STALL_SECONDS + 5)
 
     assert during_stall.status_code == 401, (
         "a Redis read gave up on a slow answer, so the revocation check let a signed-out token "
@@ -155,8 +159,10 @@ def test_a_slow_redis_answer_is_waited_for_by_default(redis_instance, restartabl
 def test_after_a_redis_restart_a_stop_still_reaches_the_reply(redis_instance, restartable_redis):
     assert wait_until(lambda: _subscribers(restartable_redis.url) >= 1, timeout=15)
     restartable_redis.stop()
-    time.sleep(OUTAGE_SECONDS)
-    restartable_redis.start()
+    try:
+        time.sleep(OUTAGE_SECONDS)  # longer than redis-py's reconnect loop so the stream ends
+    finally:
+        restartable_redis.start()
 
     assert wait_until(lambda: _subscribers(restartable_redis.url) >= 1, timeout=60), (
         "after Redis came back the instance never subscribed to stop commands again (#28909)"
@@ -177,14 +183,18 @@ def cluster_redis() -> Iterator[RedisProcess]:
         str(free_port()),
     )
     server.start()
-    client = redis.Redis(port=server.port, decode_responses=True)
-    client.execute_command("CLUSTER", "ADDSLOTSRANGE", "0", "16383")
-    assert wait_until(
-        lambda: "cluster_state:ok" in client.execute_command("CLUSTER", "INFO"), timeout=15
-    )
-    client.close()
-    yield server
-    server.close()
+    try:
+        client = redis.Redis(port=server.port, decode_responses=True)
+        try:
+            client.execute_command("CLUSTER", "ADDSLOTSRANGE", "0", "16383")
+            assert wait_until(
+                lambda: "cluster_state:ok" in client.execute_command("CLUSTER", "INFO"), timeout=15
+            )
+        finally:
+            client.close()
+        yield server
+    finally:
+        server.close()
 
 
 @pytest.fixture(scope="module")

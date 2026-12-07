@@ -13,6 +13,8 @@ the later block, and the result saved before its call, are sent unpaired).
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from harness import upstream as reply
@@ -55,16 +57,20 @@ def assistant(*output: dict) -> dict:
     return {"role": "assistant", "content": visible, "output": list(output)}
 
 
-def replay(user, upstream, *replies: dict) -> list[dict]:
+def replay(make_user, upstream, *replies: dict) -> list[dict]:
     """Seed one user turn per stored reply, send the next message, return what the model got."""
     history = []
     for index, stored in enumerate(replies):
         history += [{"role": "user", "content": f"question {index}"}, stored]
-    upstream.queue(reply.text("next answer"))
-    with user.client() as client:
+    question = f"and now? {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(question)
+    upstream.queue(reply.text("next answer", match=answering))
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, history)
-        ask(client, "and now?", chat_id=chat_id, parent_id=last_id)
-    return conversation(upstream.chat_requests()[-1])
+        ask(client, question, chat_id=chat_id, parent_id=last_id)
+    requests = [body for body in upstream.chat_requests() if answering(body)]
+    assert requests, f"the provider never received {question!r}"
+    return conversation(requests[-1])
 
 
 def unpaired_pieces(messages: list[dict]) -> list[str]:
@@ -95,7 +101,7 @@ def tool_call_ids(messages: list[dict]) -> list[str]:
 ANSWERED = assistant(call(REUSED_ID), result(REUSED_ID), text("Found it."))
 
 
-def test_leftover_results_under_a_later_call_block_are_left_out(user, upstream):
+def test_leftover_results_under_a_later_call_block_are_left_out(make_user, upstream):
     # the shape in the issue: a second round of one reply declares one call, gets two results
     rounds = assistant(
         call(REUSED_ID),
@@ -109,20 +115,20 @@ def test_leftover_results_under_a_later_call_block_are_left_out(user, upstream):
         text("Found it."),
     )
 
-    messages = replay(user, upstream, rounds)
+    messages = replay(make_user, upstream, rounds)
 
     assert unpaired_pieces(messages) == [], messages
-    assert tool_call_ids(messages) == [REUSED_ID, "call_1", REUSED_ID]
-    assert [message["role"] for message in messages].count("tool") == 3
+    assert tool_call_ids(messages) == [REUSED_ID, "call_1", REUSED_ID], messages
+    assert [message["role"] for message in messages].count("tool") == 3, messages
 
 
-def test_a_result_saved_before_its_reused_call_is_left_out(user, upstream):
+def test_a_result_saved_before_its_reused_call_is_left_out(make_user, upstream):
     later = assistant(result(REUSED_ID), text("Checking again."), call(REUSED_ID))
 
-    messages = replay(user, upstream, ANSWERED, later)
+    messages = replay(make_user, upstream, ANSWERED, later)
 
     assert unpaired_pieces(messages) == [], messages
-    assert tool_call_ids(messages) == [REUSED_ID]
+    assert tool_call_ids(messages) == [REUSED_ID], messages
 
 
 @pytest.mark.parametrize(
@@ -138,27 +144,31 @@ def test_a_result_saved_before_its_reused_call_is_left_out(user, upstream):
         ),
     ],
 )
-def test_no_broken_shape_after_an_answered_call_reaches_the_provider(user, upstream, later_reply):
-    messages = replay(user, upstream, ANSWERED, later_reply)
+def test_no_broken_shape_after_an_answered_call_reaches_the_provider(
+    make_user, upstream, later_reply
+):
+    messages = replay(make_user, upstream, ANSWERED, later_reply)
 
     assert unpaired_pieces(messages) == [], messages
 
 
-def test_the_text_of_a_reply_with_a_dropped_call_survives(user, upstream):
-    messages = replay(user, upstream, ANSWERED, assistant(text("Checking again."), call(REUSED_ID)))
+def test_the_text_of_a_reply_with_a_dropped_call_survives(make_user, upstream):
+    messages = replay(
+        make_user, upstream, ANSWERED, assistant(text("Checking again."), call(REUSED_ID))
+    )
 
     assistant_text = [message["content"] for message in messages if message["role"] == "assistant"]
-    assert "Checking again." in assistant_text
+    assert "Checking again." in assistant_text, assistant_text
 
 
-def test_well_formed_replies_reusing_an_id_are_sent_whole(user, upstream):
+def test_well_formed_replies_reusing_an_id_are_sent_whole(make_user, upstream):
     messages = replay(
-        user,
+        make_user,
         upstream,
         ANSWERED,
         assistant(call(REUSED_ID), result(REUSED_ID), text("Found it again.")),
     )
 
     assert unpaired_pieces(messages) == [], messages
-    assert tool_call_ids(messages) == [REUSED_ID, REUSED_ID]
-    assert [message["role"] for message in messages].count("tool") == 2
+    assert tool_call_ids(messages) == [REUSED_ID, REUSED_ID], messages
+    assert [message["role"] for message in messages].count("tool") == 2, messages

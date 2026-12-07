@@ -43,7 +43,7 @@ import pytest
 from harness import upstream as reply
 from harness.actors import admin_of
 from harness.chat import ask, wait_for_reply
-from harness.inflight import start_slow_reply, wait_until_streaming
+from harness.inflight import LAST_PIECE, start_slow_reply, wait_until_streaming
 from harness.python_tools import python_tool
 from harness.socket_client import connected
 from harness.tool_calls import without_hidden_calls
@@ -60,9 +60,10 @@ def _reasoning_text(message: dict) -> list[str]:
 
 
 def _ask_streamed(make_user, upstream, pieces: list[str], **options) -> dict:
-    upstream.queue(reply.text(pieces))
+    prompt = f"think it over {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(pieces, match=reply.answering(prompt)))
     with make_user().client() as client:
-        _, message = ask(client, "think it over", **options)
+        _, message = ask(client, prompt, **options)
     return message
 
 
@@ -134,7 +135,9 @@ def test_a_reply_of_only_whitespace_is_stored_empty(make_user, upstream):
 def test_an_admin_stops_a_reply_and_keeps_what_arrived(admin, upstream):
     with admin.client() as client, connected(admin) as tab:
         turn = start_slow_reply(client, upstream, chunk_delay=0.2)
-        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        runs = client.get(f"/api/v1/chats/{turn.chat_id}/runs")
+        assert runs.status_code == 200, runs.text
+        [task_id] = runs.json()["run_ids"]
         wait_until_streaming(tab, turn.chat_id)
         stopped = client.post(f"/api/v1/runs/{task_id}/cancel")
         assert stopped.status_code == 200, stopped.text
@@ -150,23 +153,35 @@ def test_an_admin_stops_a_reply_and_keeps_what_arrived(admin, upstream):
 def test_only_an_admin_may_stop_a_task_by_id(make_user, upstream):
     with make_user().client() as client:
         turn = start_slow_reply(client, upstream, chunk_delay=0.05)
-        [task_id] = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        runs = client.get(f"/api/v1/chats/{turn.chat_id}/runs")
+        assert runs.status_code == 200, runs.text
+        [task_id] = runs.json()["run_ids"]
         refused = client.post(f"/api/v1/runs/{task_id}/cancel")
+        message = wait_for_reply(client, turn)
 
     assert refused.status_code in (401, 403), refused.text
+    assert LAST_PIECE in message["content"], (
+        f"a refused stop cut the reply short: {message['content']!r}"
+    )
 
 
 @pytest.mark.slow
 def test_a_model_that_keeps_calling_tools_is_cut_off(instance_with):
     limited = instance_with({"CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS": "2"})
+    question = f"what time is it, again and again? {uuid.uuid4().hex[:8]}"
+    asking = reply.answering(question)
     limited.upstream.queue(
-        *(reply.tool_call("get_current_timestamp", {}, call_id=f"call_{n}") for n in range(3)),
+        *(
+            reply.tool_call("get_current_timestamp", {}, call_id=f"call_{n}", match=asking)
+            for n in range(3)
+        ),
     )
     with admin_of(limited).client() as client:
-        _, message = ask(client, "what time is it, again and again?")
+        _, message = ask(client, question)
 
     # the third call is asked for but never run
-    assert len(limited.upstream.chat_requests()) == 3
+    requests = [body for body in limited.upstream.chat_requests() if asking(body)]
+    assert len(requests) == 3, len(requests)
     assert len(_items(message, "function_call")) == 3
     results = [item["output"][0]["text"] for item in _items(message, "function_call_output")]
     assert len(results) == 3, results
@@ -305,6 +320,7 @@ def test_a_model_that_still_calls_a_tool_after_tool_use_stopped_ends_with_an_err
     )
 
     assert len(requests) == 2 and _asks_for_a_final_answer(requests[1])
+    assert results, "expected tool-call outputs after the stopped calls"
     assert all(not result.startswith("{") for result in results), f"a call ran: {results}"
     assert message.get("error"), f"the reply ended without an error: {message}"
 

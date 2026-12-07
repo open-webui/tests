@@ -174,6 +174,7 @@ def test_typing_reaches_every_other_tab_that_has_the_chat_open(make_user):
             "the owner's typing never reached the member"
         )
 
+        # bounded: confirm no echoed or unjoined typing event arrives over the quiet window
         time.sleep(QUIET_SECONDS)
         assert _typing_events(member_tab, chat_id) == [owner_typing], (
             "the member's own tab got its own typing back"
@@ -239,6 +240,7 @@ def test_typing_from_a_tab_outside_the_chat_is_dropped(make_user):
         assert _type(owner_tab, chat_id, typing="yes") is False, (
             "a typing flag that is no bool was relayed"
         )
+        # bounded: confirm none of the rejected typing calls relayed over the quiet window
         time.sleep(QUIET_SECONDS)
         assert _typing_events(owner_tab, chat_id) == [], (
             f"the owner got typing from outside the chat: {_typing_events(owner_tab, chat_id)}"
@@ -270,6 +272,7 @@ def test_only_an_account_that_can_reply_shows_as_typing(admin, make_user):
         assert _type(reader_tab, chat_id) is False, "a reader of a folder without replies typed"
         assert _type(writer_tab, chat_id) is False, "a writer of a folder without replies typed"
         assert _type(onlooker_tab, chat_id) is False, "an admin who only reads the chat sent typing"
+        # bounded: confirm none of the rejected non-replier typing calls relayed
         time.sleep(QUIET_SECONDS)
         assert _typing_events(owner_tab, chat_id) == [], (
             f"the owner saw typing from a non-replier: {_typing_events(owner_tab, chat_id)}"
@@ -283,6 +286,7 @@ def test_only_an_account_that_can_reply_shows_as_typing(admin, make_user):
         assert _type(reader_tab, chat_id) is False, (
             "a reader without write access typed in a folder that allows replies"
         )
+        # bounded: confirm the rejected reader typing call did not relay
         time.sleep(QUIET_SECONDS)
         assert _typing_events(owner_tab, chat_id) == [_expected(writer, chat_id)], (
             f"the owner saw typing from the reader: {_typing_events(owner_tab, chat_id)}"

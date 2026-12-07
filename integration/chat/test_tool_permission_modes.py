@@ -93,7 +93,9 @@ def chat_settings(admin, preserve):
 
     def change(**changes) -> None:
         with admin.client() as client:
-            current = client.get(CHAT_CONFIG[0]).json()
+            current_res = client.get(CHAT_CONFIG[0])
+            assert current_res.status_code == 200, current_res.text
+            current = current_res.json()
             saved = client.post(CHAT_CONFIG[1], json={**current, **changes})
             assert saved.status_code == 200, f"saving {changes} failed: {saved.text}"
 
@@ -171,7 +173,9 @@ def posted(ledger: Path) -> list[str]:
 
 
 def statuses(client: httpx.Client, turn: ChatTurn) -> dict[str, str]:
-    chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+    response = client.get(f"/api/v1/chats/{turn.chat_id}")
+    assert response.status_code == 200, response.text
+    chat = response.json()["chat"]
     output = chat["history"]["messages"][turn.assistant_message_id].get("output") or []
     return {
         item.get("call_id"): item.get("status")
@@ -301,7 +305,9 @@ def test_auto_asks_when_the_reviewer_fails_and_hides_its_answer(
             client, question, tool_ids=[notice_tool], params={"tool_approval_mode": "auto"}
         )
         wait_until_pending(client, turn)
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").text
+        stored_res = client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert stored_res.status_code == 200, stored_res.text
+        stored = stored_res.text
 
     assert posted(ledger) == [], "a call ran although the reviewer could not rate it"
     assert "REVIEWER-INTERNAL-TRACE" not in stored, "the reviewer's error body reached the chat"
@@ -654,7 +660,8 @@ def test_outside_auto_the_model_is_not_asked_to_mark_its_calls(
         )
         if mode == "ask":
             wait_until_pending(client, turn)
-            resolve(client, turn, "approve")
+            allowed = resolve(client, turn, "approve")
+            assert allowed.status_code == 200, allowed.text
         wait_for_reply(client, turn)
 
     request = first_request(upstream, question)

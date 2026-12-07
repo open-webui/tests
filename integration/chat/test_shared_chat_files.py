@@ -55,7 +55,7 @@ def _reader_status(reader, file: dict) -> int:
 
 
 def _ask(client: httpx.Client, upstream, question: str, **options):
-    upstream.queue(reply.text(f"answer to {question}"))
+    upstream.queue(reply.text(f"answer to {question}", match=reply.answering(question)))
     return ask(client, question, **options)[0]
 
 

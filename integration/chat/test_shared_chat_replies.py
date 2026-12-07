@@ -170,7 +170,9 @@ def test_open_visitors_get_the_snapshot_while_a_granted_member_gets_the_live_cha
     grants = [*_read_grants(member), grant("anyone", "*", "read")]
     share_id = _share(owner, chat_id, grants, "continue")
     with owner.client() as client:
-        stored_grants = client.get(f"/api/v1/chats/shared/{chat_id}/access").json()
+        stored_grants_res = client.get(f"/api/v1/chats/shared/{chat_id}/access")
+        assert stored_grants_res.status_code == 200, stored_grants_res.text
+        stored_grants = stored_grants_res.json()
     assert "anyone" in {stored["principal_type"] for stored in stored_grants}
     later_question = f"after sharing {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("later answer", match=reply.answering(later_question)))
@@ -189,6 +191,7 @@ def test_open_visitors_get_the_snapshot_while_a_granted_member_gets_the_live_cha
         assert "before sharing" in str(response.json()["chat"]), who
         assert later_question not in str(response.json()["chat"]), who
     assert refused != ""
+    assert live.status_code == 200, live.text
     assert live.json()["id"] == chat_id
     assert live.json()["write_access"] is True
     assert later_question in str(live.json()["chat"])
@@ -212,9 +215,11 @@ def test_the_owners_private_settings_stay_with_the_owner(make_user, upstream):
     with member.client() as client:
         turn, _ = ask(client, question, chat_id=chat_id, parent_id=owner_reply_id)
 
+    shared_view = _open_share(member, share_id)
+    assert shared_view.status_code == 200, shared_view.text
     views = {
         "chat": _stored_chat(member, chat_id),
-        "share": _open_share(member, share_id).json(),
+        "share": shared_view.json(),
     }
     for where, view in views.items():
         for key in PRIVATE_SETTINGS:
@@ -241,13 +246,14 @@ def test_a_members_turn_runs_without_the_owners_chat_variables(admin, make_user,
     with admin.client() as client:
         created = client.post("/api/v1/models/create", json=form)
         assert created.status_code == 200, created.text
-        client.get("/api/models").raise_for_status()  # registers it for chat
-        published = client.post(
-            "/api/v1/models/model/access/update",
-            json={**form, "access_grants": [grant("user", "*", "read")]},
-        )
-    assert published.status_code == 200, published.text
     try:
+        with admin.client() as client:
+            client.get("/api/models").raise_for_status()  # registers it for chat
+            published = client.post(
+                "/api/v1/models/model/access/update",
+                json={**form, "access_grants": [grant("user", "*", "read")]},
+            )
+        assert published.status_code == 200, published.text
         first = f"first question {uuid.uuid4().hex[:6]}"
         chat_id, owner_reply_id = _answered(owner, upstream, first, model=model_id)
         with owner.client() as client:
@@ -294,12 +300,16 @@ def test_going_back_to_clone_only_freezes_a_fresh_snapshot(make_user, upstream):
         _, member_reply = ask(client, member_question, chat_id=chat_id, parent_id=owner_reply_id)
 
     _save_access(owner, chat_id, grants, None)
-    frozen = _open_share(member, share_id).json()
+    frozen_res = _open_share(member, share_id)
+    assert frozen_res.status_code == 200, frozen_res.text
+    frozen = frozen_res.json()
     later_question = f"owner afterwards {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("later answer", match=reply.answering(later_question)))
     with owner.client() as client:
         ask(client, later_question, chat_id=chat_id, parent_id=member_reply["id"])
-    still_frozen = _open_share(member, share_id).json()
+    still_frozen_res = _open_share(member, share_id)
+    assert still_frozen_res.status_code == 200, still_frozen_res.text
+    still_frozen = still_frozen_res.json()
     refused = _try_to_send(member, chat_id, member_reply["id"], "one more from me")
 
     assert frozen["chat"]["share_mode"] is None
@@ -404,9 +414,13 @@ def test_cloning_a_shared_chat_leaves_the_owners_folder_variables_and_settings_b
         cloned = client.post(f"/api/v1/chats/{share_id}/clone/shared")
         assert cloned.status_code == 200, cloned.text
         clone = cloned.json()
-        stored_clone = client.get(f"/api/v1/chats/{clone['id']}").json()
+        stored_clone_res = client.get(f"/api/v1/chats/{clone['id']}")
+        assert stored_clone_res.status_code == 200, stored_clone_res.text
+        stored_clone = stored_clone_res.json()
     with owner.client() as client:
-        folder_chats = client.get(f"/api/v1/chats/folder/{folder_id}").json()
+        folder_chats_res = client.get(f"/api/v1/chats/folder/{folder_id}")
+        assert folder_chats_res.status_code == 200, folder_chats_res.text
+        folder_chats = folder_chats_res.json()
 
     assert clone["user_id"] == member.id
     assert clone["id"] not in (chat_id, share_id)
