@@ -5,8 +5,12 @@
   of the day. Clicking an empty day in the month view opens that day, where clicking its nine
   o'clock slot starts an event at nine that day.
 * Opening an event lets its owner change it or delete it, and the page shows the result.
-* The month, week and day views each show the events of the days they cover, and the arrows
-  step the day view to the next day.
+* The month, week and day views each show the events of the days they cover, the arrows step the
+  day view to the next day, Today returns to the current day and switching back to month shows all
+  events again.
+* The event editor offers earlier reminder choices (two hours, one day, two days and one week
+  before), saves and reopens them across reloads, and preserves a non-preset reminder set outside
+  the editor (such as 45 minutes before).
 * A repeating event made in the editor shows on every day its rule names: a weekly one every
   seventh day, a weekday one Monday to Friday in the browser's own zone, which the page hands to
   the server so the occurrences are expanded there.
@@ -32,6 +36,19 @@
   next day, and since PR #31303 (6fdbe3ab6) the end keeps that one day offset from whatever day
   is typed, though the editor shows no end date. The other editor tests open it at noon, so they
   do not depend on when they run.
+* Calendar sync UI (0.14.0):
+  - Subscribing to an iCal link from the Calendars menu imports its events onto the grid, adopts
+    the feed name, opens subscribed events read-only (no Save or Delete), excludes the calendar
+    from the new-event picker and refreshes updates from the Edit modal.
+  - Adding a CalDAV account from the Calendars menu rejects bad credentials, lists only VEVENT
+    calendars for selection, connects the chosen calendar, pushes UI edits back to the server,
+    shows CalDAV details in Edit and marks connected calendars as Added when reopened.
+  - Publishing a local calendar from Edit shows and copies a working `.ics` link (and `webcal:`
+    link), rotates the token on Reset link (invalidating the old link) and revokes it on unpublish.
+  - On dev c4588285f, opening any modal from the Calendars menu (`Subscribe to calendar…`,
+    `Add CalDAV account…`, `Edit`, `New calendar`) leaves the Calendars dropdown open behind the
+    modal so it intercepts and swallows the user's next click on the calendar page; the iCal
+    subscription and CalDAV journeys stay red at clicking the newly synced event until fixed.
 * With Calendar switched off by the admin, or the calendar permission taken away, opening the
   page refuses a user as Notes and Automations do, issue open-webui/open-webui#32834. It stayed
   on an empty month grid with a "401 Unauthorized" toast. Since dev da850248d the refused page
@@ -53,6 +70,11 @@ whose edit dialog creates a new calendar instead of saving the one it opened. Th
 is red on dev c63565927, whose month view opened the editor on a clicked day instead of the day.
 The scheduled automation test passes on dev affe67b7d and fails in a backend copy whose calendar
 expands no schedule of an automation (no Backup on the calendar).
+On dev c4588285f, the earlier/custom reminder test and the publish/revoke link test pass and went
+red in a backend copy where `insert_new_event` hardcoded `alert_minutes` to 10 and where
+`unpublish_calendar` skipped clearing the publish token; the iCal subscription and CalDAV tests
+are red on dev c4588285f because the Calendars dropdown stays open after opening a modal and
+swallows the first click on the synced event.
 """
 
 from __future__ import annotations
@@ -61,13 +83,16 @@ import datetime as dt
 import re
 import uuid
 from calendar import monthrange
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import automations as auto
-from harness.actors import Actor
+from harness.actors import Actor, create_user
+from harness.caldav_server import CalDAVCollection, serve_caldav, vcalendar, vevent
 from harness.calendar_api import (
     DAY_NS,
     HOUR_NS,
@@ -78,7 +103,10 @@ from harness.calendar_api import (
     set_timezone,
     to_ns,
 )
+from harness.listener import Listener
+from harness.plain_http import loopback_url
 from harness.tool_calls import run_tool
+from harness.web_retrieval import LOCAL_WEB_FETCH
 from utils.calendar_menu import (
     calendar_item,
     close_menu,
@@ -89,6 +117,7 @@ from utils.calendar_menu import (
 )
 from utils.calendar_month import day_button, days_showing
 from utils.calendar_time_grid import hour_slot
+from utils.clipboard import copied, loopback_clipboard
 from utils.date_field import date_field, full_date, pick_date
 from utils.page_tabs import expect_no_permission
 
@@ -99,8 +128,38 @@ IN_TOKYO = {"timezone_id": "Asia/Tokyo", "locale": "en-US"}
 KIRITIMATI = ZoneInfo("Pacific/Kiritimati")
 
 
+@pytest.fixture(scope="module")
+def sync_instance(instance_with):
+    """One instance with local web fetch on for calendar subscription and CalDAV journeys."""
+    launched = instance_with(LOCAL_WEB_FETCH)
+    if not launched.serves_frontend:
+        pytest.skip("no built frontend (set OPEN_WEBUI_BUILD_DIR)")
+    return launched
+
+
 def _title(label: str) -> str:
     return f"{label} {uuid.uuid4().hex[:6]}"
+
+
+def _utc_stamp(day: dt.date, hour: int, minute: int = 0) -> str:
+    return f"{day:%Y%m%d}T{hour:02d}{minute:02d}00Z"
+
+
+def _serve_ics(listener: Listener, path: str, state: dict) -> str:
+    def handler(request):
+        if_none_match = next(
+            (v for k, v in request.headers.items() if k.lower() == "if-none-match"), None
+        )
+        etag = state.get("etag")
+        if etag and if_none_match == etag:
+            return 304, {"ETag": etag}, b""
+        headers = {"Content-Type": "text/calendar; charset=utf-8"}
+        if etag:
+            headers["ETag"] = etag
+        return 200, headers, state["body"]
+
+    listener.route("GET", path, handler)
+    return f"{listener.base_url}{path}"
 
 
 def _this_month(day: int, hour: int, minute: int = 0) -> dt.datetime:
@@ -115,7 +174,14 @@ def _month_grid(today: dt.date) -> list[dt.date]:
     return [grid_start + dt.timedelta(days=offset) for offset in range(42)]
 
 
-def _event(owner: Actor, title: str, start: dt.datetime, calendar_id: str | None = None, **fields):
+def _event(
+    owner: Actor,
+    title: str,
+    start: dt.datetime,
+    calendar_id: str | None = None,
+    meta: dict | None = None,
+    **fields,
+):
     with owner.client() as client:
         created = create_event(
             client,
@@ -123,7 +189,7 @@ def _event(owner: Actor, title: str, start: dt.datetime, calendar_id: str | None
             title=title,
             start_at=to_ns(start),
             end_at=to_ns(start) + HOUR_NS,
-            meta=NO_REMINDER,
+            meta=NO_REMINDER if meta is None else meta,
             **fields,
         )
     assert created.status_code == 200, created.text
@@ -168,11 +234,14 @@ def _fill_when(editor: Locator, day: dt.date, start: str, end: str) -> None:
     editor.locator('input[type="time"]').last.fill(end)
 
 
-def _no_reminder(editor: Locator) -> None:
-    reminder = editor.locator("select").filter(
+def _reminder_select(editor: Locator) -> Locator:
+    return editor.locator("select").filter(
         has=editor.page.get_by_role("option", name="At time of event")
     )
-    reminder.select_option(label="None")
+
+
+def _no_reminder(editor: Locator) -> None:
+    _reminder_select(editor).select_option(label="None")
 
 
 def _repeat(editor: Locator, label: str) -> None:
@@ -423,6 +492,68 @@ def test_the_week_and_day_views_show_only_their_own_days(page_for, make_user):
     expect(_chip(page, tomorrow_title)).to_be_visible()
     expect(_chip(page, today_title)).to_have_count(0)
 
+    page.get_by_role("button", name="Today", exact=True).click()
+    expect(page.get_by_text(today.strftime("%a, %B %-d, %Y"), exact=True)).to_be_visible()
+    expect(_chip(page, today_title)).to_be_visible()
+    expect(_chip(page, tomorrow_title)).to_have_count(0)
+
+    _switch_view(page, "Day", "Month")
+    expect(_chip(page, today_title)).to_be_visible()
+    expect(_chip(page, tomorrow_title)).to_be_visible()
+
+
+def test_earlier_and_custom_reminder_choices_save_and_reopen(page_for, make_user):
+    owner = make_user()
+    preset_title, custom_title = _title("Conference"), _title("Flight")
+    next_month = _months_later(dt.date.today().replace(day=20), 1)
+    custom_day = next_month.replace(day=21)
+    custom_id = _event(
+        owner,
+        custom_title,
+        dt.datetime.combine(custom_day, dt.time(11)).astimezone(),
+        meta={"alert_minutes": 45},
+    )
+    page = page_for(owner, path="/calendar", locale="en-US")
+
+    page.get_by_role("button", name="Create", exact=True).click()
+    editor = page.get_by_role("dialog")
+    reminder = _reminder_select(editor)
+    for choice in ("2 hours before", "1 day before", "2 days before", "1 week before"):
+        expect(reminder.get_by_role("option", name=choice, exact=True)).to_have_count(1)
+    editor.get_by_placeholder("Event title").fill(preset_title)
+    _fill_when(editor, next_month, "09:00", "10:00")
+    reminder.select_option(label="1 week before")
+    _save(editor, "Create")
+
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(_chip(page, preset_title)).to_be_visible()
+    assert _saved(owner, preset_title, next_month)["meta"]["alert_minutes"] == 10080
+
+    _chip(page, preset_title).click()
+    editor = page.get_by_role("dialog")
+    reminder = _reminder_select(editor)
+    expect(reminder.locator("option:checked")).to_have_text("1 week before")
+    reminder.select_option(label="1 day before")
+    _save(editor, "Save")
+
+    page.reload()
+    page.get_by_role("button", name="Next", exact=True).click()
+    expect(_chip(page, preset_title)).to_be_visible()
+    _chip(page, preset_title).click()
+    editor = page.get_by_role("dialog")
+    expect(_reminder_select(editor).locator("option:checked")).to_have_text("1 day before")
+    editor.get_by_role("button", name="Cancel", exact=True).click()
+    expect(editor).to_be_hidden()
+    assert _saved(owner, preset_title, next_month)["meta"]["alert_minutes"] == 1440
+
+    _chip(page, custom_title).click()
+    editor = page.get_by_role("dialog")
+    expect(_reminder_select(editor).locator("option:checked")).to_have_text("45 minutes before")
+    _save(editor, "Save")
+    with owner.client() as client:
+        stored = client.get(f"/api/v1/calendars/events/{custom_id}").json()
+    assert stored["meta"]["alert_minutes"] == 45
+
 
 # ---------------------------------------------------------------- repeating events
 
@@ -621,6 +752,330 @@ def test_a_scheduled_automation_shows_under_scheduled_tasks_and_opens_its_page(
         expect(_chip(page, names[kind])).to_have_count(0)
     backup.click()
     expect(page).to_have_url(re.compile(rf"/automations/{made['Backup']['id']}$"))
+
+
+# ---------------------------------------------------------------- calendar sync UI
+
+
+@pytest.mark.slow
+def test_subscribing_to_an_ical_link_shows_read_only_events_and_refreshes(
+    page_for, sync_instance, listener
+):
+    owner = create_user(sync_instance)
+    cal_name = _title("Team Feed")
+    initial_title, updated_title = _title("Sprint Planning"), _title("Sprint Demo")
+    day = dt.datetime.now(dt.timezone.utc).date().replace(day=15)
+    feed_state = {
+        "etag": '"v1"',
+        "body": vcalendar(
+            [
+                vevent(
+                    "sub-1@example.com",
+                    initial_title,
+                    _utc_stamp(day, 10),
+                    _utc_stamp(day, 11),
+                    location="Room C",
+                    description="Quarterly roadmap",
+                )
+            ],
+            name=cal_name,
+        ),
+    }
+    feed_url = _serve_ics(listener, f"/feed-{uuid.uuid4().hex[:6]}.ics", feed_state)
+    page = page_for(owner, path="/calendar", timezone_id="UTC", locale="en-US")
+
+    open_calendars_menu(page).get_by_role("menuitem", name="Subscribe to calendar…").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("iCal link").fill(feed_url)
+    with page.expect_response(lambda response: response.url.endswith("/calendars/subscribe")):
+        dialog.get_by_role("button", name="Subscribe", exact=True).click()
+    expect(dialog).to_be_hidden()
+
+    expect(_chip(page, initial_title)).to_be_visible()
+    assert _days_showing(page, initial_title) == [15]
+
+    _chip(page, initial_title).click()
+    editor = page.get_by_role("dialog")
+    expect(editor).to_be_visible()
+    expect(editor.get_by_label("Event title")).to_have_value(initial_title)
+    expect(editor.get_by_label("Event title")).to_be_disabled()
+    expect(editor.get_by_placeholder("Add location")).to_have_value("Room C")
+    expect(editor.get_by_placeholder("Add location")).to_be_disabled()
+    expect(editor.get_by_placeholder("Add description")).to_have_value("Quarterly roadmap")
+    expect(editor.get_by_placeholder("Add description")).to_be_disabled()
+    expect(editor.get_by_text("From a subscribed calendar", exact=True)).to_be_visible()
+    expect(editor.get_by_role("button", name="Save", exact=True)).to_have_count(0)
+    expect(editor.get_by_role("button", name="Delete", exact=True)).to_have_count(0)
+    editor.get_by_role("button", name="Close", exact=True).click()
+    expect(editor).to_be_hidden()
+
+    menu = open_calendars_menu(page)
+    expect(calendar_item(menu, cal_name)).to_have_attribute("aria-checked", "true")
+    close_menu(page, menu)
+
+    page.get_by_role("button", name="Create", exact=True).click()
+    new_editor = page.get_by_role("dialog")
+    expect(new_editor.get_by_role("option", name=cal_name, exact=True)).to_have_count(0)
+    new_editor.get_by_role("button", name="Cancel", exact=True).click()
+    expect(new_editor).to_be_hidden()
+
+    feed_state["etag"] = '"v2"'
+    feed_state["body"] = vcalendar(
+        [
+            vevent(
+                "sub-1@example.com",
+                updated_title,
+                _utc_stamp(day, 10),
+                _utc_stamp(day, 11),
+                location="Room C",
+                description="Quarterly roadmap",
+            )
+        ],
+        name=cal_name,
+    )
+    edit_dialog = open_calendar_editor(page, cal_name)
+    expect(edit_dialog.get_by_text("Subscribed from", exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_text(feed_url, exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_role("switch", name="Publish calendar")).to_have_count(0)
+    expect(edit_dialog.get_by_role("button", name="Import .ics", exact=True)).to_have_count(0)
+    refresh_button = edit_dialog.get_by_role("button", name="Refresh now", exact=True)
+    with page.expect_response(lambda response: response.url.endswith("/refresh")):
+        refresh_button.click()
+    expect(refresh_button).to_be_enabled()
+    edit_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(edit_dialog).to_be_hidden()
+
+    expect(_chip(page, updated_title)).to_be_visible()
+    expect(_chip(page, initial_title)).to_have_count(0)
+    assert _days_showing(page, updated_title) == [15]
+
+
+@pytest.mark.slow
+def test_connecting_a_caldav_account_discovers_and_syncs_its_calendar(
+    page_for, sync_instance, listener
+):
+    owner = create_user(sync_instance)
+    work_name, extra_name = _title("Work"), _title("Side")
+    remote_title, edited_title = _title("Team Sync"), _title("Team Sync Updated")
+    skipped_title = _title("Unselected")
+    day = dt.datetime.now(dt.timezone.utc).date().replace(day=16)
+    caldav = serve_caldav(
+        listener,
+        username="caluser",
+        password="cal-secret-v1",
+        collections=(
+            CalDAVCollection(slug="work", name=work_name, color="#0ea5e9", components=("VEVENT",)),
+            CalDAVCollection(slug="side", name=extra_name, color="#22c55e", components=("VEVENT",)),
+            CalDAVCollection(slug="tasks", name="Tasks Only", components=("VTODO",)),
+        ),
+    )
+    caldav.put_remote(
+        "work",
+        "remote-1.ics",
+        vcalendar(
+            [
+                vevent(
+                    "caldav-1@example.com",
+                    remote_title,
+                    _utc_stamp(day, 14),
+                    _utc_stamp(day, 15),
+                )
+            ],
+            name=work_name,
+        ),
+    )
+    caldav.put_remote(
+        "side",
+        "remote-2.ics",
+        vcalendar(
+            [
+                vevent(
+                    "caldav-2@example.com",
+                    skipped_title,
+                    _utc_stamp(day, 16),
+                    _utc_stamp(day, 17),
+                )
+            ],
+            name=extra_name,
+        ),
+    )
+    page = page_for(owner, path="/calendar", timezone_id="UTC", locale="en-US")
+
+    open_calendars_menu(page).get_by_role("menuitem", name="Add CalDAV account…").click()
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_label("Server").fill(caldav.base_url)
+    dialog.get_by_label("Username").fill("caluser")
+    dialog.get_by_label("Password").fill("wrong-password")
+    with page.expect_response(
+        lambda response: response.url.endswith("/calendars/caldav/discover")
+    ) as failed_discover:
+        dialog.get_by_role("button", name="Continue", exact=True).click()
+    assert failed_discover.value.status == 400
+    expect(dialog.get_by_label("Server")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Continue", exact=True)).to_be_enabled()
+
+    dialog.get_by_label("Password").fill("cal-secret-v1")
+    with page.expect_response(
+        lambda response: response.url.endswith("/calendars/caldav/discover")
+    ) as ok_discover:
+        dialog.get_by_role("button", name="Continue", exact=True).click()
+    assert ok_discover.value.status == 200
+
+    work_box = dialog.get_by_role("checkbox", name=work_name, exact=True)
+    extra_box = dialog.get_by_role("checkbox", name=extra_name, exact=True)
+    expect(work_box).to_have_attribute("aria-checked", "true")
+    expect(extra_box).to_have_attribute("aria-checked", "true")
+    expect(dialog.get_by_text("Tasks Only")).to_have_count(0)
+    extra_box.click()
+    expect(extra_box).to_have_attribute("aria-checked", "false")
+
+    with page.expect_response(
+        lambda response: response.url.endswith("/calendars/caldav/connect")
+    ) as connected:
+        dialog.get_by_role("button", name="Add", exact=True).click()
+    assert connected.value.status == 200
+    expect(dialog).to_be_hidden()
+
+    expect(_chip(page, remote_title)).to_be_visible()
+    assert _days_showing(page, remote_title) == [16]
+    expect(_chip(page, skipped_title)).to_have_count(0)
+
+    _chip(page, remote_title).click()
+    editor = page.get_by_role("dialog")
+    expect(editor).to_be_visible()
+    expect(editor.get_by_text("From a subscribed calendar")).to_have_count(0)
+    expect(editor.get_by_label("Event title")).to_be_enabled()
+    editor.get_by_label("Event title").fill(edited_title)
+    _save(editor, "Save")
+
+    expect(_chip(page, edited_title)).to_be_visible()
+    expect(_chip(page, remote_title)).to_have_count(0)
+    pushed = b"".join(item.content for item in caldav.stored_items("work").values())
+    assert f"SUMMARY:{edited_title}".encode("utf-8") in pushed, (
+        "saving a CalDAV event in the editor did not push the updated summary to the server"
+    )
+
+    menu = open_calendars_menu(page)
+    expect(calendar_item(menu, work_name)).to_have_attribute("aria-checked", "true")
+    expect(calendar_item(menu, extra_name)).to_have_count(0)
+    close_menu(page, menu)
+
+    edit_dialog = open_calendar_editor(page, work_name)
+    expect(edit_dialog.get_by_text("CalDAV calendar", exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_text(caldav.calendar_url("work"), exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_text("caluser", exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_role("button", name="Change password", exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_role("button", name="Refresh now", exact=True)).to_be_visible()
+    expect(edit_dialog.get_by_role("switch", name="Publish calendar")).to_have_count(0)
+    edit_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(edit_dialog).to_be_hidden()
+    expect(page.get_by_role("button", name="Calendars", exact=True)).to_have_attribute(
+        "aria-expanded", "false"
+    )
+
+    open_calendars_menu(page).get_by_role("menuitem", name="Add CalDAV account…").click()
+    reopen = page.get_by_role("dialog")
+    reopen.get_by_label("Server").fill(caldav.base_url)
+    reopen.get_by_label("Username").fill("caluser")
+    reopen.get_by_label("Password").fill("cal-secret-v1")
+    with page.expect_response(lambda response: response.url.endswith("/calendars/caldav/discover")):
+        reopen.get_by_role("button", name="Continue", exact=True).click()
+    expect(reopen.get_by_role("checkbox", name=work_name, exact=True)).to_be_disabled()
+    expect(reopen.get_by_text("Added", exact=True)).to_be_visible()
+    expect(reopen.get_by_role("checkbox", name=extra_name, exact=True)).to_be_enabled()
+    reopen.get_by_role("button", name="Cancel", exact=True).click()
+    expect(reopen).to_be_hidden()
+
+
+def test_publishing_a_calendar_copies_a_working_link_and_revoking_stops_it(page_for, make_user):
+    owner = make_user()
+    cal_name, event_title = _title("Roadmap"), _title("Launch")
+    with owner.client() as client:
+        created = client.post("/api/v1/calendars/create", json={"name": cal_name})
+    assert created.status_code == 200, created.text
+    calendar_id = created.json()["id"]
+    _event(owner, event_title, _this_month(18, 10), calendar_id=calendar_id)
+    page = page_for(owner, path="/calendar")
+    expect(_chip(page, event_title)).to_be_visible()
+
+    reader = loopback_clipboard(page, owner)
+    try:
+        dialog = open_calendar_editor(page, cal_name)
+        publish_switch = dialog.get_by_role("switch", name="Publish calendar")
+        link_input = dialog.get_by_label("iCal link")
+        expect(publish_switch).to_have_attribute("aria-checked", "false")
+        expect(link_input).to_have_count(0)
+
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith(f"/calendars/{calendar_id}/publish")
+                and response.request.method == "POST"
+            )
+        ):
+            publish_switch.click()
+        expect(publish_switch).to_have_attribute("aria-checked", "true")
+        expect(publish_switch).to_be_enabled()
+        expect(link_input).to_be_visible()
+        first_url = link_input.input_value()
+        assert re.search(
+            rf"/api/v1/calendars/{re.escape(calendar_id)}/publish/.+\.ics$", first_url
+        ), f"unexpected published link shown in dialog: {first_url!r}"
+        expect(dialog.get_by_role("link", name="Open in Calendar", exact=True)).to_have_attribute(
+            "href", re.sub(r"^https?:", "webcal:", first_url)
+        )
+
+        dialog.get_by_role("button", name="Copy", exact=True).click()
+        assert copied(reader) == first_url
+
+        first_feed = httpx.get(loopback_url(first_url, urlsplit(first_url).path), timeout=15.0)
+        assert first_feed.status_code == 200, first_feed.text
+        assert first_feed.headers["content-type"].startswith("text/calendar")
+        assert "BEGIN:VCALENDAR" in first_feed.text
+        assert f"SUMMARY:{event_title}" in first_feed.text
+
+        reset_button = dialog.get_by_role("button", name="Reset link", exact=True)
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith(f"/calendars/{calendar_id}/publish")
+                and response.request.method == "POST"
+            )
+        ):
+            reset_button.click()
+        expect(link_input).not_to_have_value(first_url)
+        expect(publish_switch).to_be_enabled()
+        rotated_url = link_input.input_value()
+        assert (
+            httpx.get(loopback_url(first_url, urlsplit(first_url).path), timeout=15.0).status_code
+            == 404
+        )
+        rotated_feed = httpx.get(
+            loopback_url(rotated_url, urlsplit(rotated_url).path), timeout=15.0
+        )
+        assert rotated_feed.status_code == 200, rotated_feed.text
+        assert f"SUMMARY:{event_title}" in rotated_feed.text
+
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith(f"/calendars/{calendar_id}/publish")
+                and response.request.method == "DELETE"
+            )
+        ):
+            publish_switch.click()
+        expect(publish_switch).to_have_attribute("aria-checked", "false")
+        expect(publish_switch).to_be_enabled()
+        expect(link_input).to_have_count(0)
+        expect(reset_button).to_have_count(0)
+        assert (
+            httpx.get(
+                loopback_url(rotated_url, urlsplit(rotated_url).path), timeout=15.0
+            ).status_code
+            == 404
+        )
+
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(dialog).to_be_hidden()
+    finally:
+        reader.close()
 
 
 # ---------------------------------------------------------------- calendar not available
