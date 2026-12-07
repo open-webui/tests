@@ -26,12 +26,17 @@ def open_interface_settings(page: Page) -> Locator:
     return interface_settings(page)
 
 
-def open_profile(page: Page) -> Locator:
-    """The Profile tab, once it shows the account's name."""
-    page.goto(PROFILE_PATH)
+def profile(page: Page) -> Locator:
+    """The Profile tab already open in `page`, once it shows the account's name."""
     tab = page.locator("#tab-account")
     expect(tab.get_by_role("textbox", name="Name")).not_to_have_value("")
     return tab
+
+
+def open_profile(page: Page) -> Locator:
+    """The Profile tab, once it shows the account's name."""
+    page.goto(PROFILE_PATH)
+    return profile(page)
 
 
 def profile_part(page: Page, title: str) -> Locator:

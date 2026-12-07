@@ -24,9 +24,9 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from utils.admin_areas import open_users, user_row
+from utils.admin_areas import USERS, user_row
+from utils.admin_areas import users as users_tab
 from utils.admin_settings import review_dialog
-from utils.chat_ui import chat_input
 from utils.phone import PHONE, SCREEN, expect_on_screen, expect_reachable, tap_on_screen
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -56,16 +56,10 @@ ADMIN_TABS = [
 LEGACY_TABS = ("Code Execution", "Pipelines")
 
 
-@pytest.fixture
-def phone(page_for, make_user) -> Page:
-    """A fresh admin's phone, so nothing here touches the shared admin's own settings."""
-    page = page_for(make_user(role="admin"), **PHONE)
-    expect_on_screen(chat_input(page))
-    return page
+FEATURES = "/admin/settings/features"
 
 
 def admin_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/features")
     settings = page.get_by_role("dialog")
     expect_on_screen(settings.get_by_role("tab", name="Features", selected=True))
     return settings
@@ -86,7 +80,8 @@ def open_legacy_tabs(settings: Locator) -> None:
     expect(legacy).to_have_attribute("aria-expanded", "true")
 
 
-def test_every_admin_tab_can_be_scrolled_onto_the_screen_and_opens_its_panel(phone):
+def test_every_admin_tab_can_be_scrolled_onto_the_screen_and_opens_its_panel(page_for, make_user):
+    phone = page_for(make_user(role="admin"), path=FEATURES, **PHONE)
     settings = admin_settings(phone)
 
     for name in ADMIN_TABS:
@@ -103,10 +98,11 @@ def test_every_admin_tab_can_be_scrolled_onto_the_screen_and_opens_its_panel(pho
         expect_on_screen(breadcrumb.locator("[aria-current=page]").get_by_text(name, exact=True))
 
 
-def test_a_switch_saved_on_a_phone_is_stored(phone, admin, preserve):
+def test_a_switch_saved_on_a_phone_is_stored(page_for, make_user, admin, preserve):
     preserve("admin_config")
     with admin.client() as client:
         sharing = client.get("/api/v1/auths/admin/config").json()["ENABLE_COMMUNITY_SHARING"]
+    phone = page_for(make_user(role="admin"), path=FEATURES, **PHONE)
     settings = admin_settings(phone)
     switch = settings.get_by_role("switch", name="Community Sharing")
     expect_reachable(switch)
@@ -121,10 +117,11 @@ def test_a_switch_saved_on_a_phone_is_stored(phone, admin, preserve):
     assert stored is (not sharing), f"Community Sharing stored as {stored}"
 
 
-def test_edit_user_is_reached_by_scrolling_the_row_and_saves_from_the_phone(phone, make_user):
+def test_edit_user_is_reached_by_scrolling_the_row_and_saves_from_the_phone(page_for, make_user):
     account = make_user()
     new_name = f"Renamed {uuid.uuid4().hex[:6]}"
-    users = open_users(phone)
+    phone = page_for(make_user(role="admin"), path=USERS, **PHONE)
+    users = users_tab(phone)
     search = users.get_by_role("textbox", name="Search")
     expect_on_screen(search)
     search.fill(account.email)

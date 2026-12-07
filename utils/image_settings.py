@@ -6,17 +6,23 @@ import re
 
 from playwright.sync_api import Locator, Page, expect
 
+IMAGE_SETTINGS_PATH = "/admin/settings/images"
 PARAMS_PLACEHOLDER = "Enter additional parameters in JSON format"
 SIZE_PLACEHOLDER = "Enter Image Size (e.g. 512x512)"
 STEPS_PLACEHOLDER = "Enter Number of Steps (e.g. 50)"
 
 
-def open_image_settings(page: Page) -> Locator:
-    """Admin Settings > Images, freshly loaded from the server."""
-    page.goto("/admin/settings/images")
+def image_settings(page: Page) -> Locator:
+    """Admin Settings > Images already open in `page`."""
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Image Generation")).to_be_visible()
     return settings
+
+
+def open_image_settings(page: Page) -> Locator:
+    """Admin Settings > Images, freshly loaded from the server."""
+    page.goto(IMAGE_SETTINGS_PATH)
+    return image_settings(page)
 
 
 def connection_dialog(page: Page) -> Locator:

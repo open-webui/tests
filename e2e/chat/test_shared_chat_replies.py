@@ -172,11 +172,15 @@ def _sent_home(page: Page, message: str | None = None) -> None:
     expect(conversation(page).get_by_text(ANSWER)).to_have_count(0)
 
 
+def _expect_live_chat(page: Page) -> None:
+    expect(conversation(page).get_by_text(ANSWER)).to_be_visible()
+    expect(chat_input(page)).to_be_visible()
+
+
 def _open_live_chat(page: Page, chat_id: str) -> None:
     # the address the link leads to; the link itself sends people home (the next test)
     page.goto(f"/c/{chat_id}")
-    expect(conversation(page).get_by_text(ANSWER)).to_be_visible()
-    expect(chat_input(page)).to_be_visible()
+    _expect_live_chat(page)
 
 
 def test_the_link_opens_the_owners_live_chat_straight_away(page_for, make_user, upstream):
@@ -291,8 +295,8 @@ def test_a_group_member_loses_the_open_chat_when_taken_out_of_the_group(
     chat_id = _start_chat(owner_page, upstream)
     _share_over_api(owner, chat_id, [grant("group", group_id, "read")], "continue")
 
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
     with admin.client() as client:
         removed = client.post(
             f"/api/v1/groups/id/{group_id}/users/remove", json={"user_ids": [member.id]}
@@ -307,8 +311,8 @@ def test_setting_the_mode_back_to_clone_only_leaves_a_frozen_copy(page_for, make
     owner_page = page_for(owner)
     chat_id = _start_chat(owner_page, upstream)
     share_path = _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
     _ask(member_page, upstream, "can bikes go on board?", "Bikes ride free.")
 
     owner_page.reload()
@@ -347,8 +351,8 @@ def test_a_visitor_through_open_visibility_reads_a_copy_without_a_message_box(
     expect(chat_input(visitor_page)).to_have_count(0)
     expect(conversation(visitor_page).get_by_text("Until six.")).to_have_count(0)
 
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
     expect(conversation(member_page).get_by_text("Until six.")).to_be_visible()
 
 
@@ -360,8 +364,8 @@ def test_someone_replying_does_not_get_the_owners_system_prompt(page_for, make_u
     assert _system_prompts(upstream.chat_requests()[-1]) == [OWNER_PROMPT]
     _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
 
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
     member_controls = open_chat_controls(member_page)
     expect(member_controls.get_by_role("textbox", name="System Prompt", exact=True)).to_have_value(
         ""
@@ -413,8 +417,8 @@ def test_people_with_the_chat_open_see_each_others_picture_until_one_leaves(
     owner_page = page_for(owner)
     chat_id = _start_chat(owner_page, upstream)
     _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
 
     expect(_present(owner_page, member)).to_be_visible()
     expect(_present(member_page, owner)).to_be_visible()
@@ -527,8 +531,7 @@ def _folder_menu(page: Page, name: str) -> Locator:
     return menu
 
 
-def _folder_page_menu(page: Page, folder_id: str) -> Locator:
-    page.goto(f"/folders/{folder_id}")
+def _folder_page_menu(page: Page) -> Locator:
     page.get_by_label("Folder options").click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Export")).to_be_visible()
@@ -553,11 +556,11 @@ def test_only_the_folders_owner_finds_access_editing_it(page_for, crew):
         "continue",
     )
 
-    member_page = page_for(member)
-    member_editor = _folder_editor(member_page, _folder_page_menu(member_page, folder_id), name)
+    member_page = page_for(member, path=f"/folders/{folder_id}")
+    member_editor = _folder_editor(member_page, _folder_page_menu(member_page), name)
     expect(member_editor.get_by_role("button", name="Access", exact=True)).to_have_count(0)
-    owner_page = page_for(owner)
-    owner_editor = _folder_editor(owner_page, _folder_page_menu(owner_page, folder_id), name)
+    owner_page = page_for(owner, path=f"/folders/{folder_id}")
+    owner_editor = _folder_editor(owner_page, _folder_page_menu(owner_page), name)
     expect(owner_editor.get_by_role("button", name="Access", exact=True)).to_be_visible()
 
 
@@ -586,8 +589,8 @@ def test_a_model_picked_by_someone_replying_is_kept_on_reopening(
     owner, member = _accounts(make_user)
     chat_id = _start_chat(page_for(owner), upstream)
     _share_over_api(owner, chat_id, [grant("user", member.id, "read")], "continue")
-    member_page = page_for(member)
-    _open_live_chat(member_page, chat_id)
+    member_page = page_for(member, path=f"/c/{chat_id}")
+    _expect_live_chat(member_page)
 
     with member_page.expect_response(
         lambda response: (

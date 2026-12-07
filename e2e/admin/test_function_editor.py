@@ -111,21 +111,33 @@ def ask_pipe(page: Page, pipe_id: str, question: str, answer: str) -> None:
     expect_reply(page, answer)
 
 
-def pipe_row(page: Page, name: str) -> Locator:
-    """The row of the function `name` in a freshly loaded Functions list, searched by its name."""
-    settings = open_functions(page)
+def find_pipe_row(page: Page, name: str) -> Locator:
+    """The row of the function `name` in the Functions tab already open in `page`."""
+    settings = functions(page)
     settings.get_by_role("textbox", name="Search Functions").fill(name)
     row = function_row(settings, name)
     expect(row).to_be_visible()
     return row
 
 
-def open_editor(page: Page, function_id: str) -> Locator:
-    """The editor of an existing function, opened from its row in Functions."""
-    pipe_row(page, function_id).get_by_role("button", name=function_id, exact=True).click()
+def pipe_row(page: Page, name: str) -> Locator:
+    """The row of the function `name` in a freshly loaded Functions list, searched by its name."""
+    open_functions(page)
+    return find_pipe_row(page, name)
+
+
+def open_listed_editor(page: Page, function_id: str) -> Locator:
+    """The editor of an existing function, opened from its row in the open Functions tab."""
+    find_pipe_row(page, function_id).get_by_role("button", name=function_id, exact=True).click()
     editor = admin_tab(page, "Functions")
     expect(editor.get_by_role("textbox", name="Code Editor")).to_contain_text("class Pipe")
     return editor
+
+
+def open_editor(page: Page, function_id: str) -> Locator:
+    """The editor of an existing function, opened after loading Functions."""
+    open_functions(page)
+    return open_listed_editor(page, function_id)
 
 
 def save_edit(editor: Locator) -> None:
@@ -163,7 +175,7 @@ def test_an_edit_that_does_not_parse_is_refused_and_the_pipe_keeps_its_old_code(
 ):
     with installed_function(admin, clock_pipe("High tide at nine.")) as pipe_id:
         page = page_for(editor_admin, path=FUNCTIONS)
-        editor = open_editor(page, pipe_id)
+        editor = open_listed_editor(page, pipe_id)
         replace_code(editor, MISSING_COLON)
         save_edit(editor)
 
@@ -175,8 +187,9 @@ def test_an_edit_that_does_not_parse_is_refused_and_the_pipe_keeps_its_old_code(
 
 def test_edited_code_answers_the_next_chat(page_for, admin, editor_admin):
     with installed_function(admin, clock_pipe("High tide at nine.")) as pipe_id:
-        page = page_for(editor_admin)
-        ask_pipe(page, pipe_id, "when is high tide?", "High tide at nine.")
+        page = page_for(editor_admin, path=f"/?models={pipe_id}")
+        send(page, "when is high tide?")
+        expect_reply(page, "High tide at nine.")
 
         editor = open_editor(page, pipe_id)
         replace_code(editor, clock_pipe("High tide at ten."))
@@ -245,7 +258,7 @@ def test_a_plain_def_hook_is_saved_as_async_def_and_one_that_cannot_be_is_refuse
 ):
     with installed_function(admin, clock_pipe("High tide at nine.")) as pipe_id:
         page = page_for(editor_admin, path=FUNCTIONS)
-        editor = open_editor(page, pipe_id)
+        editor = open_listed_editor(page, pipe_id)
         replace_code(editor, PLAIN_DEF_PIPE)
         save_edit(editor)
 

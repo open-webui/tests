@@ -20,7 +20,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from harness.access import Shareable, attempts, cast, create_shared, reads
+from harness.access import Shareable, attempts, cast_pool, create_shared, reads
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -72,14 +72,19 @@ MATRIX = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(FILE, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, expected", MATRIX, ids=[f"{row[0]} {row[1]}" for row in MATRIX]
 )
 def test_each_account_gets_what_the_knowledge_grant_allows(
-    method, path, body, expected, via, admin, make_user
+    method, path, body, expected, via, role_cast
 ):
-    accounts = cast(FILE, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, look=OWNERS_FILE)
 
@@ -113,8 +118,8 @@ def _batch(client: httpx.Client, collection: str, *files: dict) -> dict:
 
 
 @pytest.mark.parametrize("role", ["stranger", "reader"])
-def test_a_batch_processes_the_callers_own_file_and_refuses_the_owners(role, admin, make_user):
-    accounts = cast(FILE, admin, make_user)
+def test_a_batch_processes_the_callers_own_file_and_refuses_the_owners(role, role_cast):
+    accounts = role_cast()
     owners_file_id = create_shared(accounts)
     with accounts.owner.client() as owner_client:
         before = OWNERS_FILE(owner_client, {"id": owners_file_id})

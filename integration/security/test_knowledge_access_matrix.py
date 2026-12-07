@@ -22,7 +22,7 @@ import uuid
 import httpx
 import pytest
 
-from harness.access import ROLES, Shareable, attempts, cast, grant
+from harness.access import ROLES, Shareable, attempts, cast, cast_pool, grant
 from harness.actors import Actor
 from harness.knowledge_bases import knowledge_base
 
@@ -122,6 +122,11 @@ def knowledge_allowed(admin, preserve):
     _set_permissions(admin, workspace={"knowledge": True}, sharing={"public_knowledge": False})
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(KNOWLEDGE, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, setup, refused, allowed",
@@ -129,9 +134,9 @@ def knowledge_allowed(admin, preserve):
     ids=[f"{row[0]} {row[1].removeprefix('/api/v1/knowledge/')}" for row in MATRIX],
 )
 def test_each_account_gets_what_its_grant_allows(
-    method, path, body, setup, refused, allowed, via, knowledge_allowed, admin, make_user
+    method, path, body, setup, refused, allowed, via, knowledge_allowed, role_cast
 ):
-    accounts = cast(KNOWLEDGE, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, setup=setup, look=_owner_view)
 

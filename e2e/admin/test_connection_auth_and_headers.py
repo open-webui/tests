@@ -82,13 +82,17 @@ def add_signed_connection(page: Page, url: str, prefix: str, auth: str, headers:
     expect(form).to_be_hidden()
 
 
-def chat_once(page: Page, model_id: str) -> None:
-    page.goto("/")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+def chat_on_page(page: Page, model_id: str) -> None:
     expect(chat_input(page)).to_be_visible()
     select_model(page, model_id)
     send(page, f"Who signs this, {uuid.uuid4().hex[:6]}?")
     expect_reply(page, ANSWER)
+
+
+def chat_once(page: Page, model_id: str) -> None:
+    page.goto("/")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    chat_on_page(page, model_id)
 
 
 def test_auth_none_sends_no_key_and_a_custom_header_names_the_user(
@@ -106,7 +110,7 @@ def test_auth_none_sends_no_key_and_a_custom_header_names_the_user(
     publish(admin, f"{prefix}.keeper")
     asker = make_user(name=f"Harbor Keeper {prefix}")
 
-    chat_once(page_for(asker), f"{prefix}.keeper")
+    chat_on_page(page_for(asker), f"{prefix}.keeper")
 
     [chat] = provider.requests_to("/v1/chat/completions")
     assert "Authorization" not in chat.headers, "a connection set to no auth sent a key"
@@ -125,7 +129,7 @@ def test_session_auth_signs_with_the_users_session_and_cookies_follow_the_switch
     page = page_for(asker)
     page.context.add_cookies([{"name": "harbor_pref", "value": "blue", "url": page.url}])
 
-    chat_once(page, f"{prefix}.keeper")
+    chat_on_page(page, f"{prefix}.keeper")
     signed = provider.requests_to("/v1/chat/completions")[-1]
     assert signed.headers.get("Authorization") == f"Bearer {asker.token}"
     assert "harbor_pref" not in signed.headers.get("Cookie", ""), "cookies went out while off"

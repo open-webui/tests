@@ -196,9 +196,12 @@ def test_a_channel_message_shows_live_in_a_page_on_the_other_instance(
     near, far = PAIRS[mode]
     owner, member = create_user(fleet[near]), create_user(fleet[near])
     channel_id = group_channel(owner, member)
-    pages = page_for(owner), page_for(at(member, fleet[far].base_url))
+    channel_path = f"/channels/{channel_id}"
+    pages = (
+        page_for(owner, path=channel_path),
+        page_for(at(member, fleet[far].base_url), path=channel_path),
+    )
     for page in pages:
-        page.goto(f"/channels/{channel_id}")
         expect(chat_input(page)).to_be_visible()
     owner_page, member_page = pages
 
@@ -229,9 +232,9 @@ def test_text_typed_in_a_note_shows_live_in_the_page_on_the_other_instance(fleet
         )
     assert created.status_code == 200, created.text
     note_url = f"/notes/{created.json()['id']}"
-    owner_page, writer_page = page_for(owner), page_for(at(writer, fleet[far].base_url))
+    owner_page = page_for(owner, path=note_url)
+    writer_page = page_for(at(writer, fleet[far].base_url), path=note_url)
     for page in (owner_page, writer_page):
-        page.goto(note_url)
         expect(_note_editor(page)).to_contain_text("packing list")
 
     _note_editor(owner_page).click()

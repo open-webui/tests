@@ -136,10 +136,14 @@ def model_with_filter(admin: Actor, filter_id: str) -> Iterator[dict]:
             client.post("/api/v1/models/model/delete", json={"id": model["id"]})
 
 
-def open_chat_on(page: Page, model_id: str, model_name: str) -> None:
-    page.goto(f"/?model={model_id}")
+def expect_chat_on(page: Page, model_name: str) -> None:
     expect(page.get_by_role("button", name=f"Selected model: {model_name}")).to_be_visible()
     expect(chat_input(page)).to_be_visible()
+
+
+def open_chat_on(page: Page, model_id: str, model_name: str) -> None:
+    page.goto(f"/?model={model_id}")
+    expect_chat_on(page, model_name)
 
 
 def sent_text(page: Page, upstream, question: str) -> str:
@@ -165,8 +169,8 @@ def test_a_filter_on_one_model_reaches_the_others_once_made_global(
 ):
     with installed_function(admin, GATE_FILTER) as filter_id:
         with model_with_filter(admin, filter_id) as gated:
-            page = page_for(make_user())
-            open_chat_on(page, gated["id"], gated["name"])
+            page = page_for(make_user(), path=f"/?model={gated['id']}")
+            expect_chat_on(page, gated["name"])
             assert sent_text(page, upstream, "may I moor here?") == (
                 "may I moor here? (logged at the harbour gate)"
             )

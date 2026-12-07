@@ -232,6 +232,8 @@ def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[Launch
             "STATIC_DIR": str(scratch / "static"),
             "FRONTEND_BUILD_DIR": str(build or scratch / "build"),
             "OFFLINE_MODE": "true",
+            # argon2 is faster than bcrypt cost 12 at sign-up and sign-in; bcrypt tests override it
+            "PASSWORD_HASH_ALGORITHM": "argon2",
             # the stand-in video provider finishes a job in one poll; 5s between polls only waits
             "VIDEO_GENERATION_POLL_INTERVAL": "0.2",
             "RAG_EMBEDDING_ENGINE": "openai",  # served by the mock, so nothing is downloaded
@@ -342,6 +344,6 @@ def _wait_for_health(
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.5)
+        time.sleep(0.1)
     tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
     pytest.fail(f"backend did not become healthy within 300s:\n{tail}")

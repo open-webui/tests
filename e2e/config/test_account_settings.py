@@ -33,7 +33,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor
-from utils.admin_areas import USERS, open_default_permissions, user_row
+from utils.admin_areas import GROUPS, USERS, default_permissions, user_row
 from utils.admin_areas import users as users_tab
 from utils.clipboard import read_text
 from utils.setting_rows import setting_button
@@ -46,7 +46,7 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     target = dialog.get_by_role("switch", name=switch)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -94,7 +94,9 @@ def keys_allowed(admin, make_user, page_for, preserve) -> Actor:
     """An account whose default permissions offer API keys, with the admin's switch on."""
     preserve("admin_config", "permissions")
     _set_api_keys_switch(admin, True)
-    save_default_permission(page_for(make_user(role="admin")), "API Keys", turn_on=True)
+    save_default_permission(
+        page_for(make_user(role="admin"), path=GROUPS), "API Keys", turn_on=True
+    )
     return make_user()
 
 
@@ -237,7 +239,9 @@ def test_the_account_settings_offer_no_api_keys_when_either_is_off(
     if withdrawn == "the admin switch":
         _set_api_keys_switch(admin, False)
     else:
-        save_default_permission(page_for(make_user(role="admin")), "API Keys", turn_on=False)
+        save_default_permission(
+            page_for(make_user(role="admin"), path=GROUPS), "API Keys", turn_on=False
+        )
     settings = _account_settings(page_for(keys_allowed))
 
     expect(settings.get_by_role("textbox", name="Name")).to_be_visible()

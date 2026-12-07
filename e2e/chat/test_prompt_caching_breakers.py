@@ -304,7 +304,6 @@ def test_citations_on_only_append(model_with, chat_for, make_user, upstream):
 
 
 def add_memory_in_settings(page: Page, text: str) -> None:
-    page.goto("/?settings=personalization")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", name="Personalization")).to_have_attribute(
         "aria-selected", "true"
@@ -333,7 +332,7 @@ def test_a_memory_added_mid_chat_with_the_system_context_on_only_appends(
     start_from_link(chat, f"/?models={cached_setup.id}")
 
     ask(chat, upstream, "good morning", reply.text("Morning."))
-    add_memory_in_settings(page_for(person), SECOND_MEMORY)
+    add_memory_in_settings(page_for(person, path="/?settings=personalization"), SECOND_MEMORY)
     ask(chat, upstream, "what is the weather?", reply.text("Clear."))
 
     requests = chat_requests(upstream)
@@ -473,8 +472,7 @@ def test_a_skill_saved_between_turns_or_there_from_the_start_only_appends(
 # --- The model's tools and the Integrations menu --------------------------------------------
 
 
-def untick_builtin_tool(page: Page, model_id: str, label: str) -> None:
-    page.goto(f"/workspace/models/edit?id={model_id}")
+def untick_builtin_tool(page: Page, label: str) -> None:
     editor = page.get_by_role("main")
     checkbox = section(editor, "Builtin Tools").get_by_role("switch", name=label, exact=True)
     expect(checkbox).to_have_attribute("aria-checked", "true")
@@ -492,7 +490,8 @@ def test_unticking_a_builtin_tool_category_mid_chat_rewrites_the_prefix(
     start_from_link(chat, f"/?models={cached_setup.id}")
     ask(chat, upstream, "good morning", reply.text("Morning."))
 
-    untick_builtin_tool(page_for(admin), cached_setup.id, "Notes")
+    model_page = page_for(admin, path=f"/workspace/models/edit?id={cached_setup.id}")
+    untick_builtin_tool(model_page, "Notes")
     chat = chat.reload()
     ask(chat, upstream, "anything new?", reply.text("Nothing new."))
 

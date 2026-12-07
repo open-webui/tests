@@ -47,8 +47,8 @@ QUESTION = "Which bridge crosses the river first?"
 ANSWER = "The old stone bridge does."
 
 
-def test_a_new_chat_is_answered_over_plain_http(lan_page_for, make_user, upstream):
-    page = lan_page_for(make_user())
+def test_a_new_chat_is_answered_over_plain_http(page_for, make_user, upstream):
+    page = page_for(make_user())
     errors: list[str] = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.reload()
@@ -102,7 +102,7 @@ def held_embeddings(admin, preserve, listener):
 
 
 def test_another_chat_opens_while_many_attached_files_are_processing(
-    lan_page_for, make_user, held_embeddings
+    page_for, make_user, held_embeddings
 ):
     owner = make_user()
     with owner.client() as client:
@@ -113,7 +113,7 @@ def test_another_chat_opens_while_many_attached_files_are_processing(
                 {"role": "assistant", "content": "From the north pier at nine."},
             ],
         )
-    page = lan_page_for(owner)
+    page = page_for(owner)
     expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     seeded = chat_row(open_sidebar(page), "Seeded chat").first
     expect(seeded).to_be_visible()

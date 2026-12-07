@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -94,7 +95,9 @@ def _new_tool(account: Actor) -> dict:
 
 
 def _row(page: Page, section: str, name: str) -> Locator:
-    page.goto(f"/workspace/{section}")
+    target = f"/workspace/{section}"
+    if not page.url.endswith(target):
+        page.goto(target)
     page.get_by_role("textbox", name=f"Search {section.title()}").fill(name)
     row = item_row(page, name)
     expect(row).to_be_visible()
@@ -112,7 +115,8 @@ def _confirm(page: Page) -> None:
 
 
 def _model_menu_item(page: Page, model: dict, item: str) -> None:
-    page.goto("/workspace/models")
+    if not page.url.endswith("/workspace/models"):
+        page.goto("/workspace/models")
     page.get_by_role("textbox", name="Search Models").fill(model["name"])
     expect(page.get_by_role("link", name=model["name"], exact=True)).to_be_visible()
     page.get_by_label(f"More: {model['name']}").click()
@@ -121,7 +125,9 @@ def _model_menu_item(page: Page, model: dict, item: str) -> None:
 
 def _model_in_selector(page: Page, name: str) -> Locator:
     """The selector's options for `name` in a fresh chat, once the model list has loaded."""
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     expect(chat_input(page)).to_be_visible()
     expect(model_options(page, MOCK_MODEL_ID)).to_have_count(1)
     return model_options(page, name)
@@ -145,7 +151,7 @@ def _integration_tools(page: Page) -> Locator:
 
 def test_a_cloned_model_is_a_second_model_with_the_same_system_prompt(page_for, builder):
     original = _new_model(builder, system="Answer like a pirate.")
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/models")
 
     _model_menu_item(page, original, "Clone")
     page.get_by_role("button", name="Save & Create").click()
@@ -178,7 +184,7 @@ def test_a_hidden_model_leaves_the_selector_until_shown_again(page_for, builder)
 
 def test_a_deleted_model_leaves_the_list_and_the_selector(page_for, builder):
     kept, deleted = _new_model(builder), _new_model(builder)
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/models")
 
     _model_menu_item(page, deleted, "Delete")
     _confirm(page)
@@ -202,7 +208,7 @@ def test_a_cloned_prompt_is_saved_with_its_own_command_and_offered_by_the_slash_
         "/api/v1/prompts/create",
         {"command": command, "name": name, "content": "Write a short memo."},
     )
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/prompts")
 
     _menu_item(page, _row(page, "prompts", name), "Prompt Menu", "Clone")
     page.get_by_role("button", name="Save & Create").click()
@@ -223,7 +229,7 @@ def test_a_deleted_prompt_leaves_the_list_and_the_slash_menu(page_for, builder):
     for command in (kept, deleted):
         form = {"command": command, "name": f"Prompt {command}", "content": "Write a note."}
         _create(builder, "/api/v1/prompts/create", form)
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/prompts")
 
     _menu_item(page, _row(page, "prompts", f"Prompt {deleted}"), "Prompt Menu", "Delete")
     _confirm(page)
@@ -274,7 +280,7 @@ def test_a_version_in_the_prompt_history_can_be_deleted_but_not_the_live_one(pag
 
 def test_a_cloned_tool_is_saved_under_a_new_id_with_the_same_code(page_for, builder):
     tool = _new_tool(builder)
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/tools")
 
     _menu_item(page, _row(page, "tools", tool["name"]), "Tool Menu", "Clone")
     page.get_by_role("main").get_by_role("button", name="Save & Create").click()
@@ -289,7 +295,7 @@ def test_a_cloned_tool_is_saved_under_a_new_id_with_the_same_code(page_for, buil
 
 def test_a_deleted_tool_leaves_the_list_and_the_integrations_menu(page_for, builder):
     kept, deleted = _new_tool(builder), _new_tool(builder)
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/tools")
 
     _menu_item(page, _row(page, "tools", deleted["name"]), "Tool Menu", "Delete")
     _confirm(page)
@@ -309,7 +315,7 @@ def test_a_cloned_skill_is_saved_with_the_same_instructions(page_for, builder):
     skill = {"id": f"menu-skill-{suffix}", "name": f"Menu skill {suffix}"}
     form = {**skill, "content": "Answer in exactly three bullet points.", "meta": {}}
     _create(builder, "/api/v1/skills/create", {**form, "is_active": True})
-    page = page_for(builder)
+    page = page_for(builder, path="/workspace/skills")
 
     _menu_item(page, _row(page, "skills", skill["name"]), "Skill Menu", "Clone")
     # a skill's clone is saved at once under a short random suffix and opened in the editor

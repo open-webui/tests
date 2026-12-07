@@ -29,7 +29,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from harness import upstream as reply
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 from utils.chat_surface import SIDE_CHAT
 from utils.chat_ui import chat_input, expect_reply, send
 
@@ -40,13 +40,14 @@ ANSWER = "The Drau runs through Villach."
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     target = dialog.get_by_role("switch", name=switch)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
     expect(target).to_have_attribute("aria-checked", "true" if turn_on else "false")
     dialog.get_by_role("button", name="Save").click()
-    expect(page.get_by_text("Default permissions updated successfully")).to_be_visible()
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_text("Default permissions updated successfully").last).to_be_visible()
 
 
 def stored_chats(account) -> list[dict]:
@@ -64,7 +65,7 @@ def test_switching_allow_off_removes_the_button_and_chats_are_saved(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Temporary Chat", turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow Temporary Chat", turn_on=False)
     account = make_user()
     page = page_for(account)
     upstream.queue(reply.text(ANSWER, match=reply.answering(PROMPT)))
@@ -83,7 +84,7 @@ def test_enforce_left_on_under_a_switched_off_allow_does_not_make_chats_temporar
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=GROUPS)
     save_default_permission(admin_page, "Enforce Temporary Chat", turn_on=True)
     save_default_permission(admin_page, "Allow Temporary Chat", turn_on=False)
     account = make_user()
@@ -103,7 +104,7 @@ def test_enforcing_temporary_chat_makes_every_new_chat_temporary(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=GROUPS)
     save_default_permission(admin_page, "Enforce Temporary Chat", turn_on=True)
     account = make_user()
     page = page_for(account)
@@ -127,7 +128,7 @@ def test_enforcing_temporary_chat_keeps_a_side_chat_out_of_storage(
     page_for, chat_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Enforce Temporary Chat", turn_on=True)
+    save_default_permission(page_for(admin, path=GROUPS), "Enforce Temporary Chat", turn_on=True)
     account = make_user()
     side = chat_for(account)
     upstream.queue(reply.text(ANSWER, match=reply.answering(PROMPT)))

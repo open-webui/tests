@@ -70,7 +70,6 @@ def _wait_until_stored_image(author: Actor, note_id: str, timeout: float = 15.0)
 
 
 def _note_with_pasted_image(page: Page, author: Actor) -> tuple[str, Locator]:
-    page.goto("/notes")
     note_id = create_note(page)
     editor = page.get_by_role("main").get_by_label("Write something...")
     editor.click()
@@ -84,7 +83,7 @@ def _note_with_pasted_image(page: Page, author: Actor) -> tuple[str, Locator]:
 
 def test_a_pasted_image_survives_cutting_and_pasting_the_whole_note(page_for, make_user):
     author = make_user()
-    page = page_for(author, permissions=CLIPBOARD)
+    page = page_for(author, path="/notes", permissions=CLIPBOARD)
     note_id, editor = _note_with_pasted_image(page, author)
 
     editor.click()

@@ -76,7 +76,8 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 
 def _list_row(page: Page, name: str):
-    page.goto("/automations")
+    if not page.url.endswith("/automations"):
+        page.goto("/automations")
     page.get_by_role("textbox", name="Search Automations").fill(name)
     return automation_row(page, name)
 
@@ -90,7 +91,7 @@ def test_an_automation_is_listed_with_its_schedule_and_opens_from_the_list(
     page_for, scheduler, make_automation
 ):
     automation = make_automation(scheduler)
-    page = page_for(scheduler)
+    page = page_for(scheduler, path="/automations")
 
     row = _list_row(page, automation["name"])
     expect(row).to_contain_text("Daily at 9:00 AM · New chat")
@@ -109,8 +110,8 @@ def test_an_edit_to_title_prompt_and_schedule_survives_a_reload(
     automation = make_automation(scheduler)
     new_title = f"{automation['name']} (hourly)"
     new_prompt = "List the open incidents."
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, automations.action_of(automation)["prompt"])
 
     name_box(page).fill(new_title)
     edit_instructions(page, automations.action_of(automation)["prompt"]).fill(new_prompt)
@@ -133,8 +134,8 @@ def test_an_automation_made_in_a_chat_opens_without_unsaved_changes(
 ):
     # the schedule as the model's automation tool writes it, after the tool's own example
     automation = make_automation(scheduler, rrule="DTSTART:20990101T090000\nRRULE:FREQ=DAILY")
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, automations.action_of(automation)["prompt"])
     expect_no_runs(page)
 
     save = automation_page(page).get_by_role("button", name="Save", exact=True)
@@ -147,8 +148,8 @@ def test_an_automation_made_in_a_chat_opens_without_unsaved_changes(
 
 def test_pausing_and_resuming_sticks_on_both_pages(page_for, scheduler, make_automation):
     automation = make_automation(scheduler)
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, automations.action_of(automation)["prompt"])
 
     automation_page(page).get_by_role("switch", name="Active").click()
     expect(property_row(page, "Status")).to_contain_text("Paused")
@@ -168,8 +169,8 @@ def test_pausing_and_resuming_sticks_on_both_pages(page_for, scheduler, make_aut
 
 def test_deleting_from_its_page_takes_it_off_the_list(page_for, scheduler, make_automation):
     automation = make_automation(scheduler)
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, automations.action_of(automation)["prompt"])
 
     open_page_menu_entry(page, "Delete")
     confirm = page.get_by_role("dialog")
@@ -184,7 +185,7 @@ def test_deleting_from_its_page_takes_it_off_the_list(page_for, scheduler, make_
 def test_deleting_from_the_list_menu_takes_it_off_the_list(page_for, scheduler, make_automation):
     automation = make_automation(scheduler)
     kept = make_automation(scheduler)
-    page = page_for(scheduler)
+    page = page_for(scheduler, path="/automations")
 
     row = _list_row(page, automation["name"])
     row.get_by_role("button", name="Automation Menu").first.click()
@@ -261,8 +262,8 @@ def _what_it_does(automation: dict) -> dict:
 def test_duplicate_makes_a_copy_that_is_edited_on_its_own(page_for, scheduler, make_automation):
     original = make_automation(scheduler)
     before = _what_it_does(_stored(scheduler, original["id"]))
-    page = page_for(scheduler)
-    open_automation(page, original)
+    page = page_for(scheduler, path=f"/automations/{original['id']}")
+    expect_instructions(page, automations.action_of(original)["prompt"])
     next_run = property_row(page, "Next run").inner_text()
 
     open_page_menu_entry(page, "Duplicate")
@@ -313,8 +314,8 @@ def test_copy_link_opens_the_automation_for_its_owner_and_no_one_else(
     page_for, scheduler, make_automation, make_user, admin
 ):
     automation = make_automation(scheduler)
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, automations.action_of(automation)["prompt"])
     reader = loopback_clipboard(page, scheduler)
 
     automation_page(page).get_by_role("button", name="Copy link", exact=True).click()
@@ -355,8 +356,8 @@ def test_long_instructions_open_collapsed_and_expand_reveals_all_of_them(
     long_prompt = "\n".join(lines)
     automation = make_automation(scheduler, prompt=long_prompt)
     short = make_automation(scheduler)
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, long_prompt)
 
     expand = automation_page(page).get_by_role("button", name="Expand", exact=True)
     expect(expand).to_be_visible()

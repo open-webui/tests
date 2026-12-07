@@ -46,7 +46,16 @@ from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import EVERYWHERE, ChatSurface
 from utils.chat_ui import chat_input, start_from_link
-from utils.model_editor import open_chat_on, open_editor, save, sent_request
+from utils.model_editor import (
+    chat_on,
+    chat_path,
+    editor_path,
+    model_editor,
+    open_chat_on,
+    open_editor,
+    save,
+    sent_request,
+)
 from utils.user_menu import open_settings
 from utils.user_settings import PROFILE_TAB, profile_part
 
@@ -90,13 +99,20 @@ def preset(builder) -> dict:
 
 
 def write_system_prompt(page: Page, model: dict, system_prompt: str) -> None:
-    editor = open_editor(page, model)
+    editor = (
+        model_editor(page, model)
+        if page.url.endswith(editor_path(model))
+        else open_editor(page, model)
+    )
     editor.get_by_role("textbox", name="System Prompt", exact=True).fill(system_prompt)
     save(editor)
 
 
 def system_message(page: Page, upstream, model: dict, question: str) -> str:
-    open_chat_on(page, model)
+    if page.url.endswith(chat_path(model)):
+        chat_on(page, model)
+    else:
+        open_chat_on(page, model)
     messages = sent_request(page, upstream, question)["messages"]
     assert messages[0]["role"] == "system", messages
     return messages[0]["content"]
@@ -123,7 +139,7 @@ def test_the_browser_fills_who_the_person_is_and_their_day(
 ):
     """In a side chat: open-webui/open-webui#34032. Saving the model: #34087."""
     write_system_prompt(
-        page_for(builder),
+        page_for(builder, path=editor_path(preset)),
         preset,
         "You greet {{USER_NAME}} <{{USER_EMAIL}}>, who reads {{USER_LANGUAGE}}, "
         "in {{CURRENT_TIMEZONE}} on {{CURRENT_WEEKDAY}} {{CURRENT_DATE}}.",
@@ -152,14 +168,20 @@ def test_the_groups_of_the_person_chatting_fill_the_system_prompt(
     sailor, visitor = make_user(), make_user()
     staff_id = make_group(admin, [])
     crew_id = make_group(admin, [sailor], parent_id=staff_id)
-    write_system_prompt(page_for(builder), preset, "Groups of the caller: {{USER_GROUPS}}.")
+    write_system_prompt(
+        page_for(builder, path=editor_path(preset)),
+        preset,
+        "Groups of the caller: {{USER_GROUPS}}.",
+    )
 
-    filled = system_message(page_for(sailor), upstream, preset, "may I board?")
+    filled = system_message(
+        page_for(sailor, path=chat_path(preset)), upstream, preset, "may I board?"
+    )
     groups = filled.removeprefix("Groups of the caller: ").removesuffix(".").split(", ")
     assert sorted(groups) == sorted([group_name(admin, crew_id), group_name(admin, staff_id)])
-    assert system_message(page_for(visitor), upstream, preset, "may I board too?") == (
-        "Groups of the caller: ."
-    )
+    assert system_message(
+        page_for(visitor, path=chat_path(preset)), upstream, preset, "may I board too?"
+    ) == ("Groups of the caller: .")
 
 
 def save_user_variable(page: Page, key: str, value: str) -> None:
@@ -182,7 +204,11 @@ def test_a_user_variable_saved_in_the_account_settings_reaches_only_that_persons
     page_for, builder, preset, make_user, upstream
 ):
     """Saving the model: open-webui/open-webui#34087."""
-    write_system_prompt(page_for(builder), preset, "Moor at {{user.variables.home_port}}.")
+    write_system_prompt(
+        page_for(builder, path=editor_path(preset)),
+        preset,
+        "Moor at {{user.variables.home_port}}.",
+    )
     skipper, deckhand = make_user(), make_user()
     skipper_page = page_for(skipper)
     save_user_variable(skipper_page, "home_port", "Kirkwall")
@@ -190,9 +216,9 @@ def test_a_user_variable_saved_in_the_account_settings_reaches_only_that_persons
     assert system_message(skipper_page, upstream, preset, "where do I moor?") == (
         "Moor at Kirkwall."
     )
-    assert system_message(page_for(deckhand), upstream, preset, "where do I moor too?") == (
-        "Moor at ."
-    )
+    assert system_message(
+        page_for(deckhand, path=chat_path(preset)), upstream, preset, "where do I moor too?"
+    ) == ("Moor at .")
 
 
 # the browser offers the location only in a secure context; over plain HTTP it reads Unknown

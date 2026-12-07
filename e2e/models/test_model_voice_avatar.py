@@ -38,7 +38,7 @@ from harness.voice_avatars import (
     grown_to,
     upload,
 )
-from utils.model_editor import open_editor, save, section
+from utils.model_editor import editor_path, model_editor, open_editor, save, section
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -122,7 +122,7 @@ def test_an_uploaded_avatar_previews_and_is_saved_with_the_model(
 ):
     create(admin, model)
     content = avatar()
-    editor = open_editor(page_for(admin), model)
+    editor = model_editor(page_for(admin, path=editor_path(model)), model)
     expect(avatar_row(editor).get_by_text("Default", exact=True)).to_be_visible()
     setup = open_setup(editor)
 
@@ -148,7 +148,7 @@ def test_an_avatar_without_mouth_or_blink_is_flagged_in_the_preview(
     page_for, admin, realtime_on, model
 ):
     create(admin, model)
-    setup = open_setup(open_editor(page_for(admin), model))
+    setup = open_setup(model_editor(page_for(admin, path=editor_path(model)), model))
 
     choose_avatar(setup, avatar(expressions=()))
 
@@ -177,7 +177,7 @@ def test_an_avatar_the_preview_cannot_load_shows_why_and_cannot_be_applied(
     page_for, admin, realtime_on, model, name, content, reason
 ):
     create(admin, model)
-    editor = open_editor(page_for(admin), model)
+    editor = model_editor(page_for(admin, path=editor_path(model)), model)
     setup = open_setup(editor)
 
     choose_avatar(setup, content, name)
@@ -196,7 +196,7 @@ def test_a_file_of_the_wrong_kind_or_size_is_turned_away(
     page_for, admin, realtime_on, model, name, size
 ):
     create(admin, model)
-    setup = open_setup(open_editor(page_for(admin), model))
+    setup = open_setup(model_editor(page_for(admin, path=editor_path(model)), model))
 
     choose_avatar(setup, grown_to(avatar(), size) if size else avatar(), name)
 
@@ -206,8 +206,8 @@ def test_a_file_of_the_wrong_kind_or_size_is_turned_away(
 
 def test_state_clips_and_a_gesture_are_uploaded_and_saved(page_for, admin, realtime_on, model):
     create(admin, model)
-    page = page_for(admin)
-    editor = open_editor(page, model)
+    page = page_for(admin, path=editor_path(model))
+    editor = model_editor(page, model)
     setup = open_setup(editor)
     choose_avatar(setup, avatar())
     expect_preview_ready(setup)
@@ -247,8 +247,8 @@ def test_a_gesture_needs_a_lowercase_name_before_the_setup_applies(
     page_for, admin, realtime_on, model, name
 ):
     create(admin, model)
-    page = page_for(admin)
-    setup = open_setup(open_editor(page, model))
+    page = page_for(admin, path=editor_path(model))
+    setup = open_setup(model_editor(page, model))
     choose_avatar(setup, avatar())
     expect_preview_ready(setup)
     gestures = setup.get_by_role("region", name="Named gestures")
@@ -269,7 +269,7 @@ def test_a_gesture_needs_a_lowercase_name_before_the_setup_applies(
 def test_use_orb_removes_the_avatar_and_cancel_keeps_it(page_for, admin, realtime_on, model):
     model["meta"] = {"voice_avatar": {"file_id": upload(admin, "pilot.vrm", avatar())}}
     create(admin, model)
-    editor = open_editor(page_for(admin), model)
+    editor = model_editor(page_for(admin, path=editor_path(model)), model)
     expect(avatar_row(editor).get_by_text("Custom avatar")).to_be_visible()
 
     setup = open_setup(editor)
@@ -289,9 +289,9 @@ def test_use_orb_removes_the_avatar_and_cancel_keeps_it(page_for, admin, realtim
 
 def test_without_realtime_calls_the_avatar_row_is_still_offered(page_for, admin, model):
     create(admin, model)
-    page = page_for(admin)
+    page = page_for(admin, path=editor_path(model))
 
-    editor = open_editor(page, model)
+    editor = model_editor(page, model)
     expect(avatar_row(editor).get_by_text("Default", exact=True)).to_be_visible()
 
     with admin.client() as client:

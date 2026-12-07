@@ -27,11 +27,24 @@ from utils.chat_ui import Chat, chat_input, expect_reply, send, start_from_link
 DEFAULT_FEATURES_CAPTION = re.compile(r"^\s*Start enabled in new chats\s*$")
 
 
-def open_editor(page: Page, model: dict) -> Locator:
-    page.goto(f"/workspace/models/edit?id={model['id']}")
+def editor_path(model: dict) -> str:
+    return f"/workspace/models/edit?id={model['id']}"
+
+
+def chat_path(model: dict) -> str:
+    return f"/?model={model['id']}"
+
+
+def model_editor(page: Page, model: dict) -> Locator:
+    """The model editor already open in `page`, once its name has loaded."""
     editor = page.get_by_role("main")
     expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
     return editor
+
+
+def open_editor(page: Page, model: dict) -> Locator:
+    page.goto(editor_path(model))
+    return model_editor(page, model)
 
 
 def save(editor: Locator) -> None:
@@ -138,16 +151,23 @@ def pick(editor: Locator, label: str, name: str, ticked: bool = True) -> None:
     expect(editor.page.get_by_placeholder(f"Search {label.lower()}")).to_have_count(0)
 
 
-def open_chat_on(chat: Chat, model: dict) -> None:
-    """Start a new chat on the model: the page's chat opens the link, a side chat picks it."""
+def chat_on(chat: Chat, model: dict) -> None:
+    """Wait for the new chat already opened on `model` to show its model and input."""
     selected = f"Selected model: {model['name']}"
     if isinstance(chat, ChatSurface):
-        start_from_link(chat, f"/?model={model['id']}")
         expect(chat.button(selected)).to_be_visible()
     else:
-        chat.goto(f"/?model={model['id']}")
         expect(chat.get_by_role("button", name=selected)).to_be_visible()
     expect(chat_input(chat)).to_be_visible()
+
+
+def open_chat_on(chat: Chat, model: dict) -> None:
+    """Start a new chat on the model: the page's chat opens the link, a side chat picks it."""
+    if isinstance(chat, ChatSurface):
+        start_from_link(chat, chat_path(model))
+    else:
+        chat.goto(chat_path(model))
+    chat_on(chat, model)
 
 
 def open_menu(page: Page, button_name: str) -> Locator:

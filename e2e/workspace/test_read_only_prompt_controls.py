@@ -55,7 +55,6 @@ def shared_prompt(admin, make_user) -> tuple[str, Actor, Actor]:
 
 
 def _prompt_row(page: Page, name: str) -> Locator:
-    page.goto("/workspace/prompts")
     row = item_row(page, name)
     expect(row).to_be_visible()
     return row
@@ -69,7 +68,7 @@ def _open_menu(page: Page, row: Locator) -> None:
 
 def test_a_read_only_prompt_shows_its_write_controls_as_unavailable(page_for, shared_prompt):
     name, reader, _ = shared_prompt
-    page = page_for(reader)
+    page = page_for(reader, path="/workspace/prompts")
     row = _prompt_row(page, name)
 
     expect(row.get_by_role("switch", disabled=False)).to_have_count(0)
@@ -83,7 +82,7 @@ def test_a_read_only_prompt_shows_its_write_controls_as_unavailable(page_for, sh
 
 def test_a_read_only_prompt_can_still_be_cloned(page_for, shared_prompt):
     name, reader, _ = shared_prompt
-    page = page_for(reader)
+    page = page_for(reader, path="/workspace/prompts")
     _open_menu(page, _prompt_row(page, name))
 
     expect(page.get_by_role("menuitem", name="Clone", exact=True)).to_be_enabled()
@@ -91,7 +90,7 @@ def test_a_read_only_prompt_can_still_be_cloned(page_for, shared_prompt):
 
 def test_a_writable_prompt_keeps_its_controls(page_for, shared_prompt):
     name, _, writer = shared_prompt
-    page = page_for(writer)
+    page = page_for(writer, path="/workspace/prompts")
     row = _prompt_row(page, name)
 
     expect(row.get_by_role("switch")).to_be_enabled()

@@ -25,7 +25,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.tool_calls import offered_tools
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 from utils.chat_ui import chat_input, close_menu
 from utils.user_menu import settings_item
 
@@ -53,7 +53,7 @@ def features_on(admin, preserve):
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog and save once."""
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
@@ -123,7 +123,7 @@ def test_every_feature_is_offered_by_default(page_for, make_user, features_on):
 
 
 def test_every_feature_is_withdrawn_once_switched_off(page_for, admin, make_user, features_on):
-    save_default_permissions(page_for(admin), dict.fromkeys(FEATURES, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(FEATURES, False))
 
     page = page_for(make_user())
 
@@ -133,7 +133,7 @@ def test_every_feature_is_withdrawn_once_switched_off(page_for, admin, make_user
 def test_an_admin_keeps_every_feature_when_they_are_switched_off(
     page_for, admin, make_user, features_on
 ):
-    save_default_permissions(page_for(admin), dict.fromkeys(FEATURES, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(FEATURES, False))
 
     page = page_for(make_user(role="admin"))
 
@@ -156,7 +156,7 @@ def sub_agents_on(admin, preserve):
 def test_the_sub_agents_switch_saved_off_withdraws_delegation_from_a_user(
     page_for, admin, make_user, upstream, sub_agents_on
 ):
-    save_default_permissions(page_for(admin), {"Sub-agents": False})
+    save_default_permissions(page_for(admin, path=GROUPS), {"Sub-agents": False})
 
     with admin.client() as client:
         stored = client.get("/api/v1/users/default/permissions").json()["features"]

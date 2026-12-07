@@ -71,7 +71,8 @@ def test_a_saved_chord_moves_the_search_off_ctrl_k(page_for, make_user):
 
 
 def keyboard_settings(page: Page) -> Locator:
-    page.goto("/?settings=shortcuts")
+    if not page.url.endswith("/?settings=shortcuts"):
+        page.goto("/?settings=shortcuts")
     tab = page.locator("#tab-shortcuts")
     expect(tab.get_by_role("switch", name="Enable Keyboard Shortcuts")).to_be_visible()
     return tab
@@ -89,7 +90,7 @@ def close_settings(page: Page) -> None:
 
 
 def test_a_chord_recorded_in_settings_moves_the_search_off_ctrl_k(page_for, make_user):
-    page = open_app(page_for, make_user())
+    page = page_for(make_user(), path="/?settings=shortcuts")
     tab = keyboard_settings(page)
 
     chord_button(tab, "Search").click()
@@ -115,7 +116,7 @@ def test_reset_defaults_brings_ctrl_k_back(page_for, make_user):
             "/api/v1/users/user/settings/update", json={"keybindings": {"search": "Cmd+Shift+P"}}
         )
     saved.raise_for_status()
-    page = open_app(page_for, account)
+    page = page_for(account, path="/?settings=shortcuts")
     tab = keyboard_settings(page)
 
     tab.get_by_role("button", name="Reset Defaults").click()
@@ -128,7 +129,7 @@ def test_reset_defaults_brings_ctrl_k_back(page_for, make_user):
 
 
 def test_with_shortcuts_switched_off_ctrl_k_opens_nothing_on_the_next_load(page_for, make_user):
-    page = open_app(page_for, make_user())
+    page = page_for(make_user(), path="/?settings=shortcuts")
     tab = keyboard_settings(page)
     switch = tab.get_by_role("switch", name="Enable Keyboard Shortcuts")
 

@@ -57,8 +57,10 @@ def _open_sidebar(page: Page) -> Locator:
     return page.get_by_role("navigation", name="Chat history")
 
 
+DATA_CONTROLS = "/?settings=data_controls"
+
+
 def _data_controls(page: Page) -> Locator:
-    page.goto("/?settings=data_controls")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("Export Chats", exact=True)).to_be_visible()
     return settings
@@ -100,9 +102,9 @@ def test_exported_chats_import_into_a_fresh_account_and_carry_on(page_for, make_
     owner, newcomer = make_user(), make_user()
     title = f"Tide pools {uuid.uuid4().hex[:6]}"
     _store_chat(owner, title)
-    exported = _export(page_for(owner))
+    exported = _export(page_for(owner, path=DATA_CONTROLS))
 
-    page = page_for(newcomer)
+    page = page_for(newcomer, path=DATA_CONTROLS)
     _import(page, exported, 1)
     _open_imported(page, title)
     expect(conversation(page).get_by_text(QUESTION)).to_be_visible()
@@ -157,7 +159,7 @@ def test_a_chatgpt_export_imports_as_a_chat_of_its_turns(page_for, make_user):
     title = f"From ChatGPT {uuid.uuid4().hex[:6]}"
     project_entry = {"id": "project-1", "title": "A ChatGPT project"}
     export = [_chatgpt_conversation(title), project_entry]
-    page = page_for(account)
+    page = page_for(account, path=DATA_CONTROLS)
 
     _import(page, json.dumps(export).encode(), 1)
 
@@ -170,7 +172,7 @@ def test_a_chatgpt_export_imports_as_a_chat_of_its_turns(page_for, make_user):
 def test_bare_chat_objects_of_an_old_export_import(page_for, make_user):
     account = make_user()
     title = f"Old export {uuid.uuid4().hex[:6]}"
-    page = page_for(account)
+    page = page_for(account, path=DATA_CONTROLS)
 
     _import(page, json.dumps([_bare_chat(title)]).encode(), 1)
 
@@ -183,7 +185,7 @@ def test_exported_chats_dropped_on_the_sidebar_chat_list_are_imported(page_for, 
     owner, newcomer = make_user(), make_user()
     title = f"Dropped {uuid.uuid4().hex[:6]}"
     _store_chat(owner, title)
-    exported = _export(page_for(owner)).decode()
+    exported = _export(page_for(owner, path=DATA_CONTROLS)).decode()
     page = page_for(newcomer)
     sidebar = _open_sidebar(page)
     chats_section = sidebar.get_by_role("button", name="Chats", exact=True)

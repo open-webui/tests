@@ -67,7 +67,6 @@ def _edit_in_settings_models(admin: Actor, router_id: str, name: str) -> None:
 
 
 def _expect_offered(page: Page, name: str) -> None:
-    page.goto("/")
     page.get_by_role("button", name=re.compile("^Selected model")).click()
     model_search(page).fill(name)
     available = page.get_by_role("listbox", name="Available models")

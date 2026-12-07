@@ -146,7 +146,6 @@ def _read_note(account: Actor, note_id: str) -> int:
 
 
 def _list_row(page: Page, section: str, name: str) -> Locator:
-    page.goto(f"/workspace/{section}")
     page.get_by_role("textbox", name=f"Search {section.title()}").fill(name)
     row = item_row(page, name)
     expect(row).to_be_visible()
@@ -155,7 +154,6 @@ def _list_row(page: Page, section: str, name: str) -> Locator:
 
 def _searched_row(page: Page, section: str, name: str) -> Locator:
     """The item's row once the list searched by `name` has loaded."""
-    page.goto(f"/workspace/{section}")
 
     def is_search(response) -> bool:
         return f"/api/v1/{section}/" in response.url and "query=" in response.url
@@ -182,7 +180,6 @@ def _open_access(page: Page, row: Locator, trigger: str) -> Locator:
 
 
 def _note_row(page: Page, title: str) -> Locator:
-    page.goto("/notes")
     row = note_row(page, title)
     expect(row).to_be_visible()
     return row
@@ -219,7 +216,7 @@ def test_a_skill_shared_from_its_menu_is_readable_then_writable_then_withdrawn(
 ):
     person = make_user()
     skill = _new_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path="/workspace/skills")
     assert _read_skill(person, skill) != 200
 
     dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
@@ -245,7 +242,7 @@ def test_a_tool_shared_with_a_group_from_its_menu_reaches_the_member(
     member = make_user()
     _, group_name = group_name_of(member)
     tool = _new_tool(owner)
-    page = page_for(owner)
+    page = page_for(owner, path="/workspace/tools")
     assert _read_tool(member, tool) != 200
 
     dialog = _open_access(page, _list_row(page, "tools", tool["name"]), "Tool Menu")
@@ -371,7 +368,7 @@ def test_a_model_knowledge_base_or_prompt_shared_from_its_menu_is_readable_then_
     person = make_user()
     item = kind.create(owner)
     try:
-        page = page_for(owner)
+        page = page_for(owner, path=f"/workspace/{kind.section}")
         assert kind.read(person, item) != 200
 
         dialog = _open_access(page, _searched_row(page, kind.section, item["name"]), kind.trigger)
@@ -399,7 +396,7 @@ def test_a_note_shared_from_the_notes_list_opens_for_the_person_until_removed(
     person = make_user()
     title = _unique("Agenda")
     note_id = _new_note(sharer, title)
-    page = page_for(sharer)
+    page = page_for(sharer, path="/notes")
     assert _read_note(person, note_id) != 200
 
     open_row_menu(page, _note_row(page, title)).get_by_role(
@@ -431,7 +428,7 @@ def test_a_person_with_write_access_to_a_note_is_not_offered_access_in_its_menu(
             },
         )
     assert shared.status_code == 200, shared.text
-    page = page_for(writer)
+    page = page_for(writer, path="/notes")
 
     menu = open_row_menu(page, _note_row(page, title))
 
@@ -445,7 +442,7 @@ def test_without_the_public_sharing_permission_visibility_has_no_public_choice(
     sharer = make_user()
     make_group(admin, [sharer], {**SKILLS_WORKSPACE, "sharing": {"skills": True}})
     skill = _new_skill(sharer)
-    page = page_for(sharer)
+    page = page_for(sharer, path="/workspace/skills")
 
     dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
 
@@ -464,7 +461,7 @@ def test_with_the_public_sharing_permission_a_skill_made_public_reaches_anyone(
         admin, [sharer], {**SKILLS_WORKSPACE, "sharing": {"skills": True, "public_skills": True}}
     )
     skill = _new_skill(sharer)
-    page = page_for(sharer)
+    page = page_for(sharer, path="/workspace/skills")
     assert _read_skill(stranger, skill) != 200
 
     try:
@@ -502,12 +499,12 @@ def test_a_reader_has_no_menu_and_a_writer_is_offered_access(
         )
     assert shared.status_code == 200, shared.text
 
-    reader_page = page_for(reader)
+    reader_page = page_for(reader, path=f"/workspace/{section}")
     reader_row = _list_row(reader_page, section, item["name"])
     reader_row.hover()
     expect(reader_row.get_by_role("button", name=trigger)).to_have_count(0)
 
-    writer_page = page_for(writer)
+    writer_page = page_for(writer, path=f"/workspace/{section}")
     _open_row_menu(_list_row(writer_page, section, item["name"]), trigger)
     expect(writer_page.get_by_role("menuitem", name="Clone", exact=True)).to_be_visible()
     expect(writer_page.get_by_role("menuitem", name="Access", exact=True)).to_be_visible()

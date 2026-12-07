@@ -493,12 +493,12 @@ def test_copy_link_copies_the_results_address(page_for, make_user):
     assert read_text(page) == f"{origin}/c/{chat_id}?message=a"
 
 
-def test_copy_link_copies_the_results_address_over_plain_http(lan_page_for, make_user):
+def test_copy_link_copies_the_results_address_over_plain_http(page_for, make_user):
     account = make_user()
     word = unique_word()
     with account.client() as client:
         chat_id = import_chat(client, "Weather", answer=f"rain over the {word}")
-    page = lan_page_for(account)
+    page = page_for(account)
     reader = loopback_clipboard(page, account)
     dialog = open_search_from_sidebar(page)
     search(dialog, word)

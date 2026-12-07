@@ -67,9 +67,10 @@ def _share(owner: Actor, prompt_id: str, grants: list[dict]) -> None:
     assert shared.status_code == 200, shared.text
 
 
-def _slash_menu(page: Page, typed: str) -> Locator:
+def _slash_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
     """Type `/typed` into a fresh chat; returns the prompt list it opens."""
-    page.goto("/")
+    if reload:
+        page.goto("/")
     expect(chat_input(page)).to_be_visible()
     chat_input(page).click()
     # the chat keeps text inserted earlier as a draft
@@ -83,8 +84,8 @@ def _offered(menu: Locator, command: str) -> Locator:
     return menu.get_by_role("button", name=command)
 
 
-def _inserted_text(page: Page, command: str) -> Locator:
-    _offered(_slash_menu(page, command), command).click()
+def _inserted_text(page: Page, command: str, *, reload: bool = True) -> Locator:
+    _offered(_slash_menu(page, command, reload=reload), command).click()
     return chat_input(page)
 
 
@@ -178,12 +179,12 @@ def test_a_prompt_shared_with_a_group_reaches_only_its_members(
     _share(account, add(public, "Draft the public update."), [grant("user", "*", "read")])
 
     member_page = page_for(member)
-    expect(_inserted_text(member_page, shared)).to_have_text("Draft the team update.")
+    expect(_inserted_text(member_page, shared, reload=False)).to_have_text("Draft the team update.")
     member_page.goto(f"/workspace/prompts/{shared_id}")
     expect(member_page.get_by_text("Read Only", exact=True)).to_be_visible()
     expect(member_page.get_by_role("textbox", name="Prompt Content")).not_to_be_editable()
 
-    stranger_menu = _slash_menu(page_for(stranger), prefix)
+    stranger_menu = _slash_menu(page_for(stranger), prefix, reload=False)
     expect(_offered(stranger_menu, public)).to_be_visible()
     expect(_offered(stranger_menu, shared)).to_have_count(0)
 
@@ -215,8 +216,8 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
     expect(dialog.get_by_text(group_name)).to_be_visible()
 
     member_page, stranger_page = page_for(member), page_for(stranger)
-    expect(_inserted_text(member_page, command)).to_have_text("Brief the crew.")
-    stranger_menu = _slash_menu(stranger_page, prefix)
+    expect(_inserted_text(member_page, command, reload=False)).to_have_text("Brief the crew.")
+    stranger_menu = _slash_menu(stranger_page, prefix, reload=False)
     expect(_offered(stranger_menu, public)).to_be_visible()
     expect(_offered(stranger_menu, command)).to_have_count(0)
 

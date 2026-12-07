@@ -98,8 +98,7 @@ def _note_editor(page: Page) -> Locator:
     return page.get_by_role("main").get_by_label("Write something...")
 
 
-def _open_note(page: Page, note_id: str, text: str) -> Locator:
-    page.goto(f"/notes/{note_id}")
+def _open_note(page: Page, text: str) -> Locator:
     editor = _note_editor(page)
     expect(editor).to_contain_text(text)
     return editor
@@ -155,9 +154,9 @@ def test_a_note_with_a_footnote_reference_opens_with_its_text(page_for, make_use
     author = make_user()
     markdown = "Tide tables are posted daily.[^1] Ask at the office.\n\n[^1]: Harbour office"
     note_id = _create_note(author, _unique("Tides"), markdown)
-    page = page_for(author)
+    page = page_for(author, path=f"/notes/{note_id}")
 
-    editor = _open_note(page, note_id, "Tide tables are posted daily.")
+    editor = _open_note(page, "Tide tables are posted daily.")
 
     expect(editor, "the footnote marker was dropped").to_contain_text("daily.1 Ask at the office.")
 
@@ -169,9 +168,9 @@ def test_a_reader_sees_the_note_read_only(page_for, make_user):
     owner, reader = make_user(), make_user()
     text = "the reader may only look"
     note_id = _create_note(owner, _unique("Shared"), text, [grant("user", reader.id, "read")])
-    page = page_for(reader)
+    page = page_for(reader, path=f"/notes/{note_id}")
 
-    editor = _open_note(page, note_id, text)
+    editor = _open_note(page, text)
 
     main = page.get_by_role("main")
     expect(main.get_by_text("Read-Only Access")).to_be_visible()
@@ -193,9 +192,9 @@ def test_a_writer_in_a_shared_group_edits_the_note(page_for, make_user, admin):
     grants = [grant("group", group_id, "read"), grant("group", group_id, "write")]
     text = "packing list"
     note_id = _create_note(owner, _unique("Shared"), text, grants)
-    page = page_for(writer)
+    page = page_for(writer, path=f"/notes/{note_id}")
 
-    editor = _open_note(page, note_id, text)
+    editor = _open_note(page, text)
     expect(page.get_by_role("main").get_by_text("Read-Only Access")).to_have_count(0)
     editor.click()
     page.keyboard.press("End")

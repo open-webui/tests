@@ -40,7 +40,8 @@ def skill_writer(make_user):
 
 
 def _write_skill(page: Page, name: str, instructions: str) -> None:
-    page.goto("/workspace/skills")
+    if not page.url.endswith("/workspace/skills"):
+        page.goto("/workspace/skills")
     page.get_by_role("main").get_by_role("button", name="Create", exact=True).click()
     expect(page).to_have_url(re.compile(r"/workspace/skills/create$"))
     editor = page.get_by_role("main")
@@ -89,7 +90,7 @@ def test_a_skill_written_in_the_editor_reaches_the_model_when_mentioned(
     page_for, skill_writer, upstream
 ):
     name = f"Bullet {uuid.uuid4().hex[:6]}"
-    page = page_for(skill_writer)
+    page = page_for(skill_writer, path="/workspace/skills")
     _write_skill(page, name, "Answer in exactly three bullet points.")
 
     given = _skill_given_after_mention(page, upstream, name)
@@ -101,7 +102,7 @@ def test_changed_instructions_replace_the_old_ones_in_the_next_mention(
     page_for, skill_writer, upstream
 ):
     name = f"Tone {uuid.uuid4().hex[:6]}"
-    page = page_for(skill_writer)
+    page = page_for(skill_writer, path="/workspace/skills")
     _write_skill(page, name, "Answer formally.")
 
     _skill_menu_item(page, name, "Edit")
@@ -120,7 +121,7 @@ def test_changed_instructions_replace_the_old_ones_in_the_next_mention(
 def test_a_deleted_skill_leaves_the_list_and_the_dollar_picker(page_for, skill_writer):
     tag = uuid.uuid4().hex[:6]
     kept, deleted = f"Kept {tag}", f"Gone {tag}"
-    page = page_for(skill_writer)
+    page = page_for(skill_writer, path="/workspace/skills")
     _write_skill(page, kept, "Stay.")
     _write_skill(page, deleted, "Leave.")
 

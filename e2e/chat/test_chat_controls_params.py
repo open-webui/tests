@@ -65,6 +65,7 @@ from utils.chat_controls import open_chat_controls, open_section
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import REPLY_TIMEOUT_MS, close_menu, conversation, expect_reply, send
 from utils.model_params import add_custom_param, add_param, remove_button, remove_param, set_number
+from utils.user_settings import PROFILE_PATH
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -301,7 +302,6 @@ def test_two_tabs_changing_different_settings_keep_both(page_for, make_user, ups
 
 def _account_parameters(page: Page) -> Locator:
     """Settings > Profile with its Advanced Parameters open."""
-    page.goto("/?settings=account")
     settings = page.get_by_role("dialog")
     settings.get_by_text("Advanced", exact=True).click()
     settings.get_by_text("Advanced Parameters", exact=True).click()
@@ -316,7 +316,6 @@ def _save_account_parameters(page: Page, values: dict[str, str]) -> None:
         set_number(settings, label, value)
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         settings.get_by_role("button", name="Save", exact=True).click()
-    page.goto("/")
 
 
 @pytest.fixture
@@ -327,7 +326,7 @@ def tuned_account(make_user) -> Actor:
 def test_the_accounts_saved_parameters_reach_a_new_chat(
     page_for, chat_for, tuned_account, upstream
 ):
-    page = page_for(tuned_account)
+    page = page_for(tuned_account, path=PROFILE_PATH)
     _save_account_parameters(page, {"Temperature": "0.6", "max_tokens": "200"})
     chat = chat_for(tuned_account)
 
@@ -340,7 +339,7 @@ def test_a_decimal_typed_into_a_whole_number_parameter_is_refused(
     page_for, chat_for, tuned_account, upstream
 ):
     """#34416: num_ctx typed as 32.767 was saved and sent to the model as is."""
-    page = page_for(tuned_account)
+    page = page_for(tuned_account, path=PROFILE_PATH)
     settings = _account_parameters(page)
     decimals = {"num_ctx (Ollama)": "32.767", "max_tokens": "200.4", "Seed": "41.6"}
     kept = {}
@@ -355,7 +354,6 @@ def test_a_decimal_typed_into_a_whole_number_parameter_is_refused(
     set_number(settings, "Temperature", "0.65")
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         settings.get_by_role("button", name="Save", exact=True).click()
-    page.goto("/")
     chat = chat_for(tuned_account)
 
     request = _ask(chat, upstream)
@@ -370,7 +368,7 @@ def test_a_decimal_typed_into_a_whole_number_parameter_is_refused(
 
 def test_a_chat_value_wins_over_the_accounts_saved_one(page_for, chat_for, tuned_account, upstream):
     """Red in a side chat on dev c15f28649, which ignored its Controls (no filed issue)."""
-    page = page_for(tuned_account)
+    page = page_for(tuned_account, path=PROFILE_PATH)
     _save_account_parameters(page, {"Temperature": "0.6", "max_tokens": "200"})
     chat = chat_for(tuned_account)
     set_number(_advanced_params(chat), "Temperature", "0.2")
@@ -385,7 +383,7 @@ def test_a_chat_value_switched_back_to_default_leaves_the_accounts_one(
     page_for, chat_for, tuned_account, upstream
 ):
     """Red in a side chat on dev c15f28649, which ignored its Controls (no filed issue)."""
-    page = page_for(tuned_account)
+    page = page_for(tuned_account, path=PROFILE_PATH)
     _save_account_parameters(page, {"Temperature": "0.6"})
     chat = chat_for(tuned_account)
     panel = _advanced_params(chat)

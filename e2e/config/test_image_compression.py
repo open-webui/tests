@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import io
+from urllib.parse import urlparse
 
 import pytest
 from PIL import Image
@@ -40,7 +41,9 @@ def buoy_png(width: int = 96, height: int = 64) -> bytes:
 
 def attach_and_ask(page: Page, upstream, question: str = QUESTION) -> tuple[int, int]:
     """The size of the image the model was sent with the question."""
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
         menu.get_by_role("menuitem", name="Upload Files").click()

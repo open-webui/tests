@@ -124,8 +124,10 @@ def ranked(instance_with, embedder, preserve):
         yield launched
 
 
-def open_documents(page: Page) -> Locator:
-    page.goto("/admin/settings/documents")
+DOCUMENTS_PATH = "/admin/settings/documents"
+
+
+def _documents_tab(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     # the tab loads the embedding and retrieval settings before it renders
     expect(settings.get_by_text("Allowed File Extensions", exact=True)).to_be_visible(
@@ -134,10 +136,15 @@ def open_documents(page: Page) -> Locator:
     return settings
 
 
+def open_documents(page: Page) -> Locator:
+    page.goto(DOCUMENTS_PATH)
+    return _documents_tab(page)
+
+
 @pytest.fixture
 def documents(ranked, page_for) -> Locator:
     """The admin's Documents tab on the keyword-embedding instance."""
-    return open_documents(page_for(admin_of(ranked)))
+    return _documents_tab(page_for(admin_of(ranked), path=DOCUMENTS_PATH))
 
 
 @pytest.fixture

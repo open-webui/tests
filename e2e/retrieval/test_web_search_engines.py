@@ -94,12 +94,17 @@ def hits_on(apis: SearchApis) -> list[Hit]:
     ]
 
 
+WEB_SETTINGS_PATH = "/admin/settings/web"
+
+
 def fill_engine_form(page: Page, engine: Engine, values: dict[str, str]) -> None:
     """Web Search switched on and `engine` picked, with the fields named in `values` filled in."""
-    with page.expect_response(lambda response: response.url.endswith("/retrieval/config")):
-        page.goto("/admin/settings/web")
+    if not page.url.endswith(WEB_SETTINGS_PATH):
+        with page.expect_response(lambda response: response.url.endswith("/retrieval/config")):
+            page.goto(WEB_SETTINGS_PATH)
     settings = page.get_by_role("dialog")
     web_search = settings.get_by_role("switch", name="Web Search", exact=True)
+    expect(web_search).to_be_visible()
     if web_search.get_attribute("aria-checked") != "true":
         web_search.click()
     settings.get_by_role("combobox").filter(
@@ -136,7 +141,7 @@ def test_the_engine_set_up_by_the_admin_answers_a_chat_search(
 ):
     hits = hits_on(apis)
     engine.serve(apis, hits)
-    set_up_engine(page_for(searcher_admin), engine, apis)
+    set_up_engine(page_for(searcher_admin, path=WEB_SETTINGS_PATH), engine, apis)
     question = f"When does the ferry leave, says {engine.name}?"
     answering = reply.answering(question)
     searcher.upstream.queue(

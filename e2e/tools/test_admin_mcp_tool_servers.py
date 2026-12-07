@@ -27,14 +27,20 @@ from playwright.sync_api import expect
 
 from harness import upstream as reply
 from harness.mcp_server import TOOL_SERVERS, serving_mcp
+from utils.admin_areas import admin_tab
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
+    CONNECTION_TYPES,
+    INTEGRATIONS,
     choose_auth,
+    connection_form,
+    connectors_section,
+    expect_connectors_loaded,
     make_public,
-    open_add_connection,
     pick_tool,
     save,
     tool_output,
+    type_button,
     verify,
 )
 
@@ -46,11 +52,24 @@ KEY = "chart-room-key"
 @pytest.fixture
 def admin_page(page_for, make_user, preserve):
     preserve(TOOL_SERVERS)
-    return page_for(make_user(role="admin"))
+    return page_for(make_user(role="admin"), path=INTEGRATIONS)
+
+
+def _add_mcp_dialog(page):
+    settings = admin_tab(page, "Integrations")
+    expect_connectors_loaded(settings)
+    connectors_section(settings).get_by_role("button", name="Add Connection").click()
+    page.get_by_role("menu").get_by_role("menuitem", name="MCP", exact=True).click()
+    form = connection_form(page, "Add Connection")
+    expect(form).to_be_visible()
+    expect(type_button(form), "Add Connection > MCP opened another type").to_have_accessible_name(
+        CONNECTION_TYPES["MCP"]
+    )
+    return form
 
 
 def add_mcp_server(page, name: str, url: str, auth: str, key: str = "") -> None:
-    form = open_add_connection(page, "MCP")
+    form = _add_mcp_dialog(page)
     form.get_by_label("Name", exact=True).fill(name)
     form.get_by_label("URL", exact=True).fill(url)
     choose_auth(form, auth)
@@ -95,7 +114,7 @@ def test_an_mcp_server_the_admin_adds_is_called_in_chat(
 
 def test_the_check_refuses_a_wrong_key(admin_page):
     with serving_mcp(bearer_key=KEY) as url:
-        form = open_add_connection(admin_page, "MCP")
+        form = _add_mcp_dialog(admin_page)
         form.get_by_label("Name", exact=True).fill(f"Chart Room {secrets.token_hex(3)}")
         form.get_by_label("URL", exact=True).fill(url)
         choose_auth(form, "Bearer")

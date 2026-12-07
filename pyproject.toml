@@ -94,6 +94,7 @@ markers = [
     "journey: broad baseline coverage of a feature, not pinned to one issue",
     # ── cost ───────────────────────────────────────────────────────────────
     "slow: long-running (comprehensive scans, real postgres boot). Deselect with -m 'not slow'",
+    "backend_invariant: tests that boot their own fixed database and ignore OWUI_TEST_DATABASE/OWUI_TEST_REDIS",
     # ── scope / auth (browser + API tests) ─────────────────────────────────
     "public: public pages, no authentication",
     "auth_required: requires an authenticated user session",

@@ -50,7 +50,13 @@ from harness import backends
 from harness.calendar_api import HOUR_NS, create_event, default_calendar_id
 from harness.prepared_data import RunningBackend, manual_alembic, serving
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 PASSWORD = "lifecycle-admin-password-123"
 # Any one of these missing means the chain stopped before the migration creating it.
@@ -190,11 +196,17 @@ def _save_one_of_everything(client: httpx.Client) -> dict[str, str]:
 
 
 @pytest.fixture(scope="module", params=ENGINES)
-def installed(request, tmp_path_factory) -> Iterator[Install]:
+def installed(request, tmp_path_factory, mock_upstream) -> Iterator[Install]:
     """A new install that started once, took its first admin and saved one of everything."""
     root = tmp_path_factory.mktemp(f"install-{request.param}")
+    embed = {
+        "RAG_EMBEDDING_ENGINE": "openai",
+        "RAG_OPENAI_API_BASE_URL": f"{mock_upstream.base_url}/v1",
+        "RAG_OPENAI_API_KEY": "test-key",
+    }
     with _empty_database(request.param, root / "data") as database:
-        with serving(database.data_dir, database.settings) as server, server.client() as client:
+        settings = {**database.settings, **embed}
+        with serving(database.data_dir, settings) as server, server.client() as client:
             signed_up = client.post(
                 "/api/v1/auths/signup",
                 json={"name": "First", "email": "first@example.com", "password": PASSWORD},

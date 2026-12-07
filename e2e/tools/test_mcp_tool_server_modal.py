@@ -45,7 +45,6 @@ def named(connection: dict, name: str) -> dict:
 
 
 def open_tools_dialog(page: Page, server_name: str) -> Locator:
-    page.goto("/")
     menu = open_integrations_menu(page)
     menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
     menu.get_by_role("menuitemcheckbox", name=re.compile(server_name)).click()

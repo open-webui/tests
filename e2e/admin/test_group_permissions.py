@@ -63,9 +63,9 @@ KEPT_BY_DEFAULT = "This is a default user permission and will remain enabled."
 
 
 @pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
+def groups_page(make_user, page_for) -> Callable[[], Page]:
+    """`groups_page()` opens a fresh admin directly on Groups, after test setup."""
+    return lambda: page_for(make_user(role="admin"), path=admin_areas.GROUPS)
 
 
 @pytest.fixture
@@ -117,7 +117,7 @@ def make_named_group(admin) -> Iterator[Callable[..., str]]:
 
 
 def open_group(page: Page, name: str, tab: str) -> Locator:
-    editing = admin_areas.open_group(page, name)
+    editing = admin_areas.group(page, name)
     section = editing.get_by_role("tab", name=tab, exact=True)
     section.click()
     expect(section).to_have_attribute("aria-selected", "true")
@@ -133,7 +133,8 @@ def flip(editing: Locator, switch: str, turn_on: bool) -> None:
 
 def save_group(page: Page, editing: Locator) -> None:
     editing.get_by_role("button", name="Save").click()
-    expect(page.get_by_text("Group updated successfully")).to_be_visible()
+    expect(editing).to_be_hidden()
+    expect(page.get_by_text("Group updated successfully").last).to_be_visible()
 
 
 def save_group_switches(page: Page, name: str, switches: dict[str, bool]) -> None:
@@ -167,13 +168,13 @@ def user_menu_entry(page: Page, name: str) -> Locator:
 
 
 def test_prompts_access_with_import_reaches_the_members_and_not_an_outsider(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(workspace={"prompts": False, "prompts_import": False})
     member, outsider = make_user(), make_user()
     group = make_named_group([member])
 
-    save_group_switches(admin_page, group, {"Prompts Access": True, "Import Prompts": True})
+    save_group_switches(groups_page(), group, {"Prompts Access": True, "Import Prompts": True})
 
     member_page = page_for(member, path="/workspace/prompts")
     member_page.get_by_label("Open create menu").click()
@@ -184,17 +185,18 @@ def test_prompts_access_with_import_reaches_the_members_and_not_an_outsider(
     expect_no_permission(outsider_page, "/workspace/prompts")
 
 
-def _open_own_note(page: Page, owner: Actor) -> None:
+def _open_own_note(page_for, owner: Actor) -> Page:
     form = {"title": f"Berths {uuid.uuid4().hex[:6]}", "data": {"content": {"md": "Berth 4."}}}
     with owner.client() as client:
         created = client.post("/api/v1/notes/create", json=form)
     assert created.status_code == 200, created.text
-    page.goto(f"/notes/{created.json()['id']}")
+    page = page_for(owner, path=f"/notes/{created.json()['id']}")
     expect(page.get_by_role("main").get_by_text("Berth 4.")).to_be_visible()
+    return page
 
 
-def _note_access_dialog(page: Page, owner: Actor) -> Locator:
-    _open_own_note(page, owner)
+def _note_access_dialog(page_for, owner: Actor) -> Locator:
+    page = _open_own_note(page_for, owner)
     page.get_by_role("button", name="Access", exact=True).click()
     return page.get_by_role("dialog").filter(has_text="Access Control")
 
@@ -205,56 +207,56 @@ def _visibility_choices(dialog: Locator) -> Locator:
 
 
 def test_notes_sharing_with_public_reaches_the_members_and_not_an_outsider(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(sharing={"notes": False, "public_notes": False})
     member, outsider = make_user(), make_user()
     group = make_named_group([member])
 
-    save_group_switches(admin_page, group, {"Notes Sharing": True, "Notes Public Sharing": True})
+    save_group_switches(groups_page(), group, {"Notes Sharing": True, "Notes Public Sharing": True})
 
-    member_dialog = _note_access_dialog(page_for(member), member)
+    member_dialog = _note_access_dialog(page_for, member)
     expect(member_dialog.get_by_role("button", name="Add Access")).to_be_visible()
     expect(_visibility_choices(member_dialog)).to_have_text(["Private", "Public"])
-    outsider_page = page_for(outsider)
-    _open_own_note(outsider_page, outsider)
+    outsider_page = _open_own_note(page_for, outsider)
     expect(outsider_page.get_by_role("button", name="Access", exact=True)).to_have_count(0)
 
 
 def test_chat_controls_withdrawn_by_default_come_back_for_the_members(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(chat={"controls": False})
     member, outsider = make_user(), make_user()
     group = make_named_group([member])
 
-    save_group_switches(admin_page, group, {"Allow Chat Controls": True})
+    save_group_switches(groups_page(), group, {"Allow Chat Controls": True})
 
     expect(controls_entry(ready(page_for(member)))).to_be_visible()
     expect(controls_entry(ready(page_for(outsider)))).to_have_count(0)
 
 
 def test_a_member_of_two_groups_gets_notes_from_the_one_that_grants_it(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(features={"notes": False})
     in_both, in_denying_only = make_user(), make_user()
     granting = make_named_group([in_both])
     make_named_group([in_both, in_denying_only])
 
-    save_group_switches(admin_page, granting, {"Notes": True})
+    save_group_switches(groups_page(), granting, {"Notes": True})
 
     expect(user_menu_entry(page_for(in_both), "Notes")).to_be_visible()
     expect(user_menu_entry(page_for(in_denying_only), "Notes")).to_have_count(0)
 
 
 def test_a_group_switching_file_upload_off_leaves_the_default_in_place(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(chat={"file_upload": True})
     member = make_user()
     group = make_named_group([member])
 
+    admin_page = groups_page()
     editing = open_group(admin_page, group, "Permissions")
     flip(editing, "Allow File Upload", turn_on=False)
     upload_row = editing.get_by_role("switch", name="Allow File Upload").locator(
@@ -277,7 +279,7 @@ def test_a_group_switching_file_upload_off_leaves_the_default_in_place(
 
 
 def test_an_open_tab_gains_and_loses_the_workspace_as_the_group_changes(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(workspace=NO_WORKSPACE)
     member = make_user()
@@ -286,6 +288,7 @@ def test_an_open_tab_gains_and_loses_the_workspace_as_the_group_changes(
     workspace = user_menu_entry(member_page, "Workspace")
     expect(workspace).to_have_count(0)
 
+    admin_page = groups_page()
     save_group_switches(admin_page, group, {"Knowledge Access": True})
     expect(workspace).to_be_visible()
 
@@ -296,7 +299,7 @@ def test_an_open_tab_gains_and_loses_the_workspace_as_the_group_changes(
 
 
 def test_reset_to_defaults_takes_back_what_the_group_granted(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(workspace=NO_WORKSPACE)
     member = make_user()
@@ -304,6 +307,7 @@ def test_reset_to_defaults_takes_back_what_the_group_granted(
     workspace = user_menu_entry(ready(page_for(member)), "Workspace")
     expect(workspace).to_be_visible()
 
+    admin_page = groups_page()
     editing = open_group(admin_page, group, "Permissions")
     editing.get_by_role("button", name="Reset to Defaults").click()
     admin_page.get_by_role("dialog").filter(has_text="Reset to Defaults").get_by_role(
@@ -318,7 +322,7 @@ def test_reset_to_defaults_takes_back_what_the_group_granted(
 
 
 def test_the_sidebar_gains_the_workspace_entry_without_a_reload(
-    admin_page, page_for, make_user, set_defaults, make_named_group
+    groups_page, page_for, make_user, set_defaults, make_named_group
 ):
     set_defaults(workspace=NO_WORKSPACE)
     member = make_user()
@@ -326,7 +330,7 @@ def test_the_sidebar_gains_the_workspace_entry_without_a_reload(
     member_page = ready(page_for(member))
     expect(sidebar_entry(member_page, "Workspace")).to_have_count(0)
 
-    save_group_switches(admin_page, group, {"Knowledge Access": True})
+    save_group_switches(groups_page(), group, {"Knowledge Access": True})
 
     expect(user_menu_entry(member_page, "Workspace")).to_be_visible()
     member_page.keyboard.press("Escape")
@@ -369,7 +373,7 @@ def group_model(admin) -> Iterator[Callable[[str], dict]]:
 
 
 def test_unticking_a_member_takes_the_groups_permission_and_model_from_their_open_tab(
-    admin_page, page_for, make_user, set_defaults, make_named_group, group_model
+    groups_page, page_for, make_user, set_defaults, make_named_group, group_model
 ):
     set_defaults(workspace=NO_WORKSPACE)
     member = make_user()
@@ -381,6 +385,7 @@ def test_unticking_a_member_takes_the_groups_permission_and_model_from_their_ope
     workspace = user_menu_entry(member_page, "Workspace")
     expect(workspace).to_be_visible()
 
+    admin_page = groups_page()
     editing = open_group(admin_page, group, "Users")
     editing.get_by_role("textbox", name="Search").fill(member.name)
     with admin_page.expect_response(lambda response: response.url.endswith("/users/remove")):
@@ -393,7 +398,7 @@ def test_unticking_a_member_takes_the_groups_permission_and_model_from_their_ope
 
 
 def test_default_models_set_in_the_editor_start_the_members_next_new_chat(
-    admin_page, page_for, make_user, make_named_group, group_model
+    groups_page, page_for, make_user, make_named_group, group_model
 ):
     member, outsider = make_user(), make_user()
     group = make_named_group([member])
@@ -401,6 +406,7 @@ def test_default_models_set_in_the_editor_start_the_members_next_new_chat(
     member_page = ready(page_for(member))
     expect(member_page.get_by_role("button", name=re.compile("^Selected model"))).to_be_visible()
 
+    admin_page = groups_page()
     editing = open_group(admin_page, group, "General")
     editing.get_by_role("button", name="Inherit", exact=True).click()
     select_model(admin_page, model["name"])

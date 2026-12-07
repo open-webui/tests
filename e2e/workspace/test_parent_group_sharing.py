@@ -105,8 +105,9 @@ def _leave_child_group(admin: Actor, family: Family) -> None:
     assert removed.status_code == 200, removed.text
 
 
-def _slash_menu(page: Page, typed: str) -> Locator:
-    page.goto("/")
+def _slash_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
+    if reload:
+        page.goto("/")
     expect(chat_input(page)).to_be_visible()
     chat_input(page).click()
     # the composer keeps a draft across reloads
@@ -117,12 +118,15 @@ def _slash_menu(page: Page, typed: str) -> Locator:
     return page.get_by_role("tooltip")
 
 
-def _read_only_note(page: Page, title: str, listed: str | None = None) -> Locator:
+def _read_only_note(
+    page: Page, title: str, listed: str | None = None, *, reload: bool = True
+) -> Locator:
     """The row of a note the account can only read, on the Notes page's Read Only list.
 
     `listed` names a note the account surely reads, so a row missing next to it is truly absent.
     """
-    page.goto("/notes")
+    if reload:
+        page.goto("/notes")
     choose(page, "Filter", "Read Only")
     notes = note_rows(page)
     if listed:
@@ -161,13 +165,13 @@ def test_a_note_shared_with_the_parent_opens_for_a_subgroup_member_until_they_le
     with admin.client() as client:
         _create_note(client, title, _parent_reads(family))
 
-    page = page_for(family.member)
-    _read_only_note(page, title).click()
+    page = page_for(family.member, path="/notes")
+    _read_only_note(page, title, reload=False).click()
     expect(page.get_by_text("Ada takes the night watch.")).to_be_visible()
     expect(page.get_by_role("main").get_by_text("Read-Only Access")).to_be_visible()
 
-    outsider_page = page_for(family.outsider)
-    expect(_read_only_note(outsider_page, title, listed=open_note)).to_have_count(0)
+    outsider_page = page_for(family.outsider, path="/notes")
+    expect(_read_only_note(outsider_page, title, listed=open_note, reload=False)).to_have_count(0)
 
     _leave_child_group(admin, family)
     expect(_read_only_note(page, title, listed=open_note)).to_have_count(0)
@@ -188,9 +192,9 @@ def _create_prompt(admin: Actor, command: str, grants: list[dict]) -> None:
         )
 
 
-def _offered_prompt(page: Page, token: str, command: str) -> Locator:
+def _offered_prompt(page: Page, token: str, command: str, *, reload: bool = True) -> Locator:
     """`command` in the `/` list for `token`, once the prompt everyone reads under it is listed."""
-    menu = _slash_menu(page, f"/{token}")
+    menu = _slash_menu(page, f"/{token}", reload=reload)
     expect(menu.get_by_role("button", name=f"open-{token}")).to_be_visible()
     return menu.get_by_role("button", name=command)
 
@@ -203,9 +207,9 @@ def test_a_prompt_shared_with_the_parent_is_offered_until_the_subgroup_is_detach
     _create_prompt(admin, f"open-{token}", [EVERYONE_READS])
 
     page = page_for(family.member)
-    expect(_offered_prompt(page, token, f"rota-{token}")).to_be_visible()
+    expect(_offered_prompt(page, token, f"rota-{token}", reload=False)).to_be_visible()
     outsider_page = page_for(family.outsider)
-    expect(_offered_prompt(outsider_page, token, f"rota-{token}")).to_have_count(0)
+    expect(_offered_prompt(outsider_page, token, f"rota-{token}", reload=False)).to_have_count(0)
 
     moved = move_group(admin, family.child, None)
     assert moved.status_code == 200, moved.text
@@ -258,10 +262,10 @@ def test_a_knowledge_base_shared_with_the_parent_in_the_access_dialog_reaches_a_
     expect(dialog.get_by_text(parent_name)).to_be_visible()
 
     member_page = page_for(family.member)
-    offered = _slash_menu(member_page, "#Lighthouse").get_by_role("button", name=name)
+    offered = _slash_menu(member_page, "#Lighthouse", reload=False).get_by_role("button", name=name)
     expect(offered).to_be_visible()
     outsider_page = page_for(family.outsider)
-    outsider_menu = _slash_menu(outsider_page, "#Lighthouse")
+    outsider_menu = _slash_menu(outsider_page, "#Lighthouse", reload=False)
     expect(outsider_menu.get_by_role("button", name=open_name)).to_be_visible()
     expect(outsider_menu.get_by_role("button", name=name)).to_have_count(0)
 
@@ -402,8 +406,8 @@ def test_a_subgroup_member_shares_a_note_with_a_members_only_parent(
     picker.get_by_role("button", name="Add", exact=True).click()
     expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
-    sibling_page = page_for(sibling)
-    _read_only_note(sibling_page, title).click()
+    sibling_page = page_for(sibling, path="/notes")
+    _read_only_note(sibling_page, title, reload=False).click()
     expect(sibling_page.get_by_text("Berth 4 is free.")).to_be_visible()
 
     with outsider.client() as client:
@@ -423,10 +427,14 @@ def test_moving_a_group_under_the_parent_in_the_editor_gives_its_member_the_pare
     _create_prompt(admin, f"watch-{token}", [grant("group", parent, "read")])
     _create_prompt(admin, f"open-{token}", [EVERYONE_READS])
     member_page = page_for(member)
-    expect(_offered_prompt(member_page, token, f"watch-{token}")).to_have_count(0)
+    expect(_offered_prompt(member_page, token, f"watch-{token}", reload=False)).to_have_count(0)
 
-    admin_page = page_for(make_user(role="admin"))
-    editing = admin_areas.open_group(admin_page, loose_name)
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
+    groups = admin_areas.groups(admin_page)
+    groups.get_by_role("textbox", name="Search Groups").fill(loose_name)
+    admin_areas.group_row(groups, loose_name).click()
+    editing = admin_page.get_by_role("dialog", name="Edit User Group")
+    expect(editing).to_be_visible()
     editing.get_by_label("Parent group").click()
     admin_page.get_by_role("textbox", name="Search parent groups").fill(parent_name)
     admin_page.get_by_role("menuitemradio", name=parent_name).click()

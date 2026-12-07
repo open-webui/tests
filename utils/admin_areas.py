@@ -56,7 +56,7 @@ def choose_user_action(row: Locator, action: str) -> None:
 
 
 def groups(page: Page) -> Locator:
-    """The Groups tab already open in `page`."""
+    """The Groups tab already open in `page`, once its list has loaded."""
     settings = admin_tab(page, "Groups")
     expect(settings.get_by_role("textbox", name="Search Groups")).to_be_visible()
     return settings
@@ -96,14 +96,20 @@ def open_default_permissions(page: Page) -> Locator:
     return default_permissions(page)
 
 
-def open_group(page: Page, name: str) -> Locator:
-    """The Edit User Group dialog of the group `name`, opened from its row in Groups."""
-    settings = open_groups(page)
+def group(page: Page, name: str) -> Locator:
+    """The Edit User Group dialog of the group `name`, opened from the Groups tab already open."""
+    settings = groups(page)
     settings.get_by_role("textbox", name="Search Groups").fill(name)
     group_row(settings, name).click()
     dialog = page.get_by_role("dialog", name="Edit User Group")
     expect(dialog).to_be_visible()
     return dialog
+
+
+def open_group(page: Page, name: str) -> Locator:
+    """The Edit User Group dialog of the group `name`, opened from its row in Groups."""
+    _open(page, GROUPS)
+    return group(page, name)
 
 
 def functions(page: Page) -> Locator:

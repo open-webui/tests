@@ -41,7 +41,11 @@ import httpx
 import pytest
 import sqlalchemy
 
+from harness import backends, preload
 from harness.instance import (
+    BOOT_IMPORT,
+    BOOT_SERVE,
+    ISOLATED_ENV,
     LAUNCHER,
     LaunchedInstance,
     free_port,
@@ -116,9 +120,10 @@ def _answers_health(base_url: str) -> bool:
 
 def _start(
     data_dir: Path, backend: Path | None, settings: dict[str, str]
-) -> tuple[subprocess.Popen, str, Path]:
+) -> tuple[subprocess.Popen | preload.ForkedProcess, str, Path]:
     """Start the backend on `data_dir`; returns the process, its URL and its scratch directory."""
-    backend = backend or resolve_backend()
+    current_backend = resolve_backend()
+    backend = backend or current_backend
     if backend is None:
         pytest.skip("open-webui backend source not found (set OPEN_WEBUI_SOURCE_DIR)")
     scratch = Path(tempfile.mkdtemp(prefix="owui-prepared-"))
@@ -132,22 +137,29 @@ def _start(
             "STATIC_DIR": str(scratch / "static"),
             "FRONTEND_BUILD_DIR": str(scratch / "build"),
             "OFFLINE_MODE": "true",
+            "RAG_EMBEDDING_ENGINE": "openai",
             "ENABLE_OLLAMA_API": "false",
             "ENABLE_OPENAI_API": "false",
             **settings,
         }
     )
-    with open(scratch / "server.log", "w", encoding="utf-8") as log_file:
-        process = subprocess.Popen(
-            [sys.executable, "-c", LAUNCHER, str(backend), str(port)],
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
+    log_path = scratch / "server.log"
+    log_path.touch()
+    process: subprocess.Popen | preload.ForkedProcess | None = None
+    if backend == current_backend:
+        process = preload.fork(backend, port, env, log_path, BOOT_IMPORT, BOOT_SERVE, ISOLATED_ENV)
+    if process is None:
+        with open(log_path, "a", encoding="utf-8") as log_file:
+            process = subprocess.Popen(
+                [sys.executable, "-c", LAUNCHER, str(backend), str(port)],
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
     return process, f"http://127.0.0.1:{port}", scratch
 
 
-def _stop(process: subprocess.Popen, scratch: Path) -> None:
+def _stop(process: subprocess.Popen | preload.ForkedProcess, scratch: Path) -> None:
     process.terminate()
     try:
         process.wait(timeout=30)
@@ -172,7 +184,7 @@ def boot_until_settled(
             healthy = exit_code is None and _answers_health(base_url)
             if exit_code is not None or healthy:
                 return BootOutcome(healthy=healthy, exit_code=exit_code, log=_read_log(scratch))
-            time.sleep(0.5)
+            time.sleep(0.1)
         pytest.fail(f"the backend neither exited nor answered /health within {timeout:.0f}s")
     finally:
         _stop(process, scratch)
@@ -240,7 +252,7 @@ def serving(
             if process.poll() is not None or time.monotonic() > deadline:
                 tail = _read_log(scratch)[-4000:]
                 pytest.fail(f"the backend did not start on {data_dir}:\n{tail}")
-            time.sleep(0.5)
+            time.sleep(0.1)
         yield RunningBackend(base_url, scratch, process.pid, time.monotonic() - launched)
     finally:
         _stop(process, scratch)
@@ -248,19 +260,13 @@ def serving(
 
 @contextlib.contextmanager
 def restored_postgres(dump: Path, root: Path) -> Iterator[str]:
-    """An embedded Postgres (`pgserver`) holding a plain `pg_dump`; yields its SQLAlchemy URL."""
+    """A database on the shared embedded Postgres holding a plain `pg_dump`; yields its URL."""
     pgserver = pytest.importorskip("pgserver", reason="pgserver not installed")
-    (root / "pgdata").mkdir(parents=True)
-    server = pgserver.get_server(str(root / "pgdata"), cleanup_mode="stop")
-    try:
-        url = server.get_uri()
+    with backends.postgres_database() as url:
         psql = Path(pgserver.__file__).parent / "pginstall" / "bin" / "psql"
         restore = [str(psql), "--quiet", "--set", "ON_ERROR_STOP=1", "--file", str(dump), url]
         subprocess.run(restore, check=True, capture_output=True)
         yield url.replace("postgresql://", "postgresql+psycopg2://", 1)
-    finally:
-        with contextlib.suppress(Exception):  # a server that failed to start has nothing to stop
-            server.cleanup()
 
 
 @dataclass

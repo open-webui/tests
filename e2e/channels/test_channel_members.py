@@ -32,9 +32,10 @@ def channels_on(admin, preserve):
     enable_channels(admin)
 
 
-def _open_channel(page: Page, channel_id: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_channel(page_for, actor, channel_id: str) -> Page:
+    page = page_for(actor, path=f"/channels/{channel_id}")
     expect(chat_input(page)).to_be_visible()
+    return page
 
 
 def _open_member_list(page: Page) -> None:
@@ -57,8 +58,7 @@ def test_the_owner_adds_a_member_who_then_reads_the_earlier_messages(
     owner, member, newcomer = make_user(), make_user(), make_user()
     channel_id = group_channel(owner, member)
     post_message(owner, channel_id, "the harbour map is pinned")
-    page = page_for(owner)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
     expect(_member_count(page)).to_contain_text("2")
 
     _open_member_list(page)
@@ -71,16 +71,14 @@ def test_the_owner_adds_a_member_who_then_reads_the_earlier_messages(
 
     expect(page.get_by_text("Members added successfully")).to_be_visible()
     expect(_member_count(page)).to_contain_text("3")
-    newcomer_page = page_for(newcomer)
-    _open_channel(newcomer_page, channel_id)
+    newcomer_page = _open_channel(page_for, newcomer, channel_id)
     expect(newcomer_page.get_by_text("the harbour map is pinned")).to_be_visible()
 
 
 def test_the_owner_removes_a_member_who_is_then_sent_home(channels_on, make_user, page_for):
     owner, leaving, staying = make_user(), make_user(), make_user()
     channel_id = group_channel(owner, leaving, staying)
-    page = page_for(owner)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
     expect(_member_count(page)).to_contain_text("3")
 
     _open_member_list(page)
@@ -102,8 +100,7 @@ def test_the_owner_removes_a_member_who_is_then_sent_home(channels_on, make_user
 def test_a_plain_member_sees_the_list_without_add_or_remove(channels_on, make_user, page_for):
     owner, member = make_user(), make_user()
     channel_id = group_channel(owner, member)
-    page = page_for(member)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, member, channel_id)
 
     _open_member_list(page)
 

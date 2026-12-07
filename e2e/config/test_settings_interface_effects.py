@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -60,7 +61,11 @@ from utils.chat_ui import (
     send,
 )
 from utils.clipboard import on_clipboard, read_text, write_text
-from utils.user_settings import open_interface_settings
+from utils.user_settings import (
+    INTERFACE_SETTINGS_PATH,
+    interface_settings,
+    open_interface_settings,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -69,14 +74,21 @@ TITLE_TASK = "Generate a concise title"
 
 
 def interface_switch(page: Page, name: str) -> Locator:
-    switch = open_interface_settings(page).get_by_role("switch", name=name, exact=True)
+    tab = (
+        interface_settings(page)
+        if page.url.endswith(INTERFACE_SETTINGS_PATH)
+        else open_interface_settings(page)
+    )
+    switch = tab.get_by_role("switch", name=name, exact=True)
     expect(switch).to_be_visible()
     return switch
 
 
 def open_new_chat(page: Page) -> None:
     """A new chat, once it shows the model that answers: it drops a message sent before."""
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     expect(page.get_by_role("button", name=re.compile("^Selected model"))).to_be_visible(
         timeout=REPLY_TIMEOUT_MS
     )
@@ -106,7 +118,7 @@ def own_message_label(page: Page, text: str) -> Locator:
 
 
 def test_chat_bubble_off_labels_the_users_message_you(page_for, make_user, upstream):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Chat Bubble UI")
 
     chat_once(page, upstream, "Is the lamp lit?")
@@ -122,7 +134,7 @@ def test_chat_bubble_off_labels_the_users_message_you(page_for, make_user, upstr
 
 def test_display_the_username_puts_the_accounts_name_on_its_message(page_for, make_user, upstream):
     account = make_user(name="Keeper Brannigan")
-    page = page_for(account)
+    page = page_for(account, path=INTERFACE_SETTINGS_PATH)
     flip(page, "Chat Bubble UI")
     flip(page, "Display the Username Instead of You in the Chat")
 
@@ -135,7 +147,7 @@ def test_display_the_username_puts_the_accounts_name_on_its_message(page_for, ma
         interface_switch(page, "Display the Username Instead of You in the Chat")
     ).to_have_attribute("aria-checked", "true")
 
-    other = page_for(make_user(name="Keeper Other"))
+    other = page_for(make_user(name="Keeper Other"), path=INTERFACE_SETTINGS_PATH)
     flip(other, "Chat Bubble UI")
     chat_once(other, upstream, "Who is on watch tonight?")
     expect(own_message_label(other, "You")).to_be_visible()
@@ -150,7 +162,7 @@ def type_markdown(page: Page) -> Locator:
 
 
 def test_rich_text_input_off_leaves_markdown_as_typed(page_for, make_user):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Rich Text Input for Chat")
 
     composer = type_markdown(page)
@@ -185,7 +197,7 @@ def copy_reply(page: Page) -> tuple[str, str | None]:
 
 
 def test_copy_formatted_text_puts_html_on_the_clipboard(page_for, make_user, upstream):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Copy Formatted Text")
 
     chat_once(page, upstream, "Is the lamp lit tonight?")
@@ -231,7 +243,7 @@ def offer_a_title(upstream) -> None:
 def test_title_auto_generation_off_names_the_chat_after_its_first_message(
     page_for, make_user, upstream, title_generation_on
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Title Auto-Generation")
 
     question = "When does the ferry leave?"
@@ -262,7 +274,7 @@ def code_lines(page: Page) -> Locator:
 
 
 def test_always_collapse_code_blocks_shows_a_replys_code_collapsed(page_for, make_user, upstream):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Always Collapse Code Blocks")
 
     upstream.queue(reply.text(LONG_ANSWER, match=reply.answering("Show the script")))
@@ -296,7 +308,7 @@ def ask_with_reasoning(page: Page, upstream, question: str) -> None:
 
 
 def test_always_expand_details_shows_the_reasoning_expanded(page_for, make_user, upstream):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Always Expand Details")
 
     ask_with_reasoning(page, upstream, "Is the tide out?")
@@ -313,7 +325,7 @@ def test_always_expand_details_shows_the_reasoning_expanded(page_for, make_user,
 def test_display_chat_title_in_tab_off_keeps_the_app_name_as_tab_title(
     page_for, make_user, upstream, title_generation_on
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Display Chat Title in Tab")
 
     offer_a_title(upstream)
@@ -357,7 +369,7 @@ def follow_up_button(page: Page, question: str) -> Locator:
 def test_insert_follow_up_prompt_puts_the_question_in_the_input_instead_of_sending(
     page_for, make_user, upstream, follow_ups_on
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Insert Follow-Up Prompt to Input")
     open_new_chat(page)
     ask_with_follow_ups(page, upstream, "Is the lamp lit?", ["Who lit it?", "When did it go out?"])
@@ -382,7 +394,7 @@ def test_insert_follow_up_prompt_puts_the_question_in_the_input_instead_of_sendi
 def test_keep_follow_up_prompts_leaves_an_earlier_replys_follow_ups_in_the_chat(
     page_for, make_user, upstream, follow_ups_on
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Keep Follow-Up Prompts in Chat")
     open_new_chat(page)
     ask_with_follow_ups(page, upstream, "Is the lamp lit?", ["Who lit it?"])
@@ -423,7 +435,10 @@ def test_auto_copy_response_puts_a_finished_reply_on_the_clipboard(
 ):
     """In a side chat: open-webui/open-webui#34024."""
     account = make_user()
-    flip(page_for(account, permissions=CLIPBOARD), "Auto-Copy Response to Clipboard")
+    flip(
+        page_for(account, path=INTERFACE_SETTINGS_PATH, permissions=CLIPBOARD),
+        "Auto-Copy Response to Clipboard",
+    )
     chat = chat_for(account, permissions=CLIPBOARD)
     write_text(chat.page, "nothing copied")
 
@@ -463,7 +478,7 @@ def vibrations_while_answering(chat: ChatSurface, upstream, question: str) -> in
 def test_haptic_feedback_vibrates_while_a_reply_streams(page_for, chat_for, make_user, upstream):
     """In a side chat: open-webui/open-webui#34024."""
     account = make_user()
-    flip(page_for(account), "Haptic Feedback (Android)")
+    flip(page_for(account, path=INTERFACE_SETTINGS_PATH), "Haptic Feedback (Android)")
     chat = chat_for(account)
 
     vibrations = vibrations_while_answering(chat, upstream, "Is the lamp turning tonight?")
@@ -475,7 +490,7 @@ def test_haptic_feedback_vibrates_while_a_reply_streams(page_for, chat_for, make
 
 def test_auto_copy_response_over_plain_http_stays_off_and_says_why(page_for, make_user):
     account = make_user()
-    page = page_for(account)
+    page = page_for(account, path=INTERFACE_SETTINGS_PATH)
     switch = interface_switch(page, "Auto-Copy Response to Clipboard")
     expect(switch).to_have_attribute("aria-checked", "false")
 
@@ -499,7 +514,7 @@ def test_auto_copy_response_switched_on_elsewhere_can_be_switched_off_over_plain
             "/api/v1/users/user/settings/update", json={"ui": {"responseAutoCopy": True}}
         )
     assert saved.status_code == 200, saved.text
-    page = page_for(account)
+    page = page_for(account, path=INTERFACE_SETTINGS_PATH)
     switch = interface_switch(page, "Auto-Copy Response to Clipboard")
     expect(switch).to_have_attribute("aria-checked", "true")
 
@@ -526,7 +541,7 @@ def test_temporary_chat_by_default_starts_new_chats_temporary_and_unstored(
     page_for, make_user, upstream
 ):
     account = make_user()
-    page = page_for(account)
+    page = page_for(account, path=INTERFACE_SETTINGS_PATH)
     flip(page, "Temporary Chat by Default")
 
     open_new_chat(page)
@@ -574,7 +589,7 @@ def suggestion(page: Page) -> Locator:
 def test_insert_suggestion_prompt_fills_the_input_instead_of_sending(
     page_for, make_user, upstream, one_suggestion
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Insert Suggestion Prompt to Input")
     open_new_chat(page)
 
@@ -600,7 +615,7 @@ def select_typed_text(page: Page) -> None:
 
 
 def test_show_formatting_toolbar_appears_over_selected_input_text(page_for, make_user):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Show Formatting Toolbar")
 
     select_typed_text(page)
@@ -645,7 +660,7 @@ def ask_with_markdown(page: Page, upstream, question: str) -> Locator:
 def test_render_markdown_in_user_messages_off_shows_the_message_as_typed(
     page_for, make_user, upstream
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     flip(page, "Render Markdown in User Messages")
 
     message = ask_with_markdown(page, upstream, "Is the **lamp** lit?")

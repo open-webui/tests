@@ -40,7 +40,6 @@ from utils.admin_settings import save, submit
 from utils.image_settings import (
     PARAMS_PLACEHOLDER,
     configure_connection,
-    open_image_settings,
     save_connection,
     show_advanced,
 )
@@ -49,6 +48,13 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 OPENAI_PARAMS = {"quality": "hd"}
 AUTOMATIC1111_PARAMS = {"cfg_scale": 7}
+
+
+def open_images(page_for, make_user) -> tuple[Page, Locator]:
+    page = page_for(make_user(role="admin"), path="/admin/settings/images")
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("switch", name="Image Generation")).to_be_visible()
+    return page, settings
 
 
 def save_refused_then_fixed(page: Page, dialog: Locator, fixed: dict) -> None:
@@ -82,8 +88,7 @@ def test_invalid_openai_parameters_are_reported_and_save_works_once_fixed(
     )
     with admin.client() as client:
         save_image_settings(client, **image_settings(openai))
-    page = page_for(make_user(role="admin"))
-    settings = open_image_settings(page)
+    page, settings = open_images(page_for, make_user)
     dialog = configure_connection(page, settings, "openai")
 
     save_refused_then_fixed(page, dialog, OPENAI_PARAMS)
@@ -97,8 +102,7 @@ def test_invalid_automatic1111_parameters_are_reported_and_save_works_once_fixed
     preserve(IMAGES_CONFIG)
     with admin.client() as client:
         save_image_settings(client, **serve_automatic1111(listener))
-    page = page_for(make_user(role="admin"))
-    settings = open_image_settings(page)
+    page, settings = open_images(page_for, make_user)
     dialog = configure_connection(page, settings, "automatic1111")
 
     save_refused_then_fixed(page, dialog, AUTOMATIC1111_PARAMS)
@@ -111,8 +115,7 @@ def test_saving_with_image_generation_off_asks_for_no_key(page_for, make_user, a
     keyless = image_connection("openai", "openai", "http://127.0.0.1:9/v1", models=("gpt-image-1",))
     with admin.client() as client:
         save_image_settings(client, **image_settings(keyless, generation=False, edit=False))
-    page = page_for(make_user(role="admin"))
-    settings = open_image_settings(page)
+    page, settings = open_images(page_for, make_user)
 
     # the connections only show while image generation or editing is on
     add = settings.get_by_role("button", name="Add Connection")
@@ -145,8 +148,7 @@ def test_saving_with_image_edit_off_asks_for_no_edit_key(page_for, make_user, ad
     )
     with admin.client() as client:
         save_image_settings(client, **image_settings(generator, editor, edit=False))
-    page = page_for(make_user(role="admin"))
-    settings = open_image_settings(page)
+    page, settings = open_images(page_for, make_user)
     dialog = configure_connection(page, settings, "gemini")
 
     dialog.get_by_label("URL", exact=True).fill("http://127.0.0.1:9/v1beta/edited")

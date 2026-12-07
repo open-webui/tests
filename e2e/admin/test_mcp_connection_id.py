@@ -17,7 +17,12 @@ import pytest
 from playwright.sync_api import expect
 
 from harness.mcp_server import TOOL_SERVERS, mcp_connection
-from utils.tool_servers import choose_type, open_add_connection, open_admin_integrations
+from utils.tool_servers import (
+    INTEGRATIONS,
+    add_connection,
+    admin_integrations,
+    choose_type,
+)
 from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -38,11 +43,11 @@ def saved_mcp(admin, name: str) -> dict:
 @pytest.fixture
 def admin_page(page_for, make_user, preserve):
     preserve(TOOL_SERVERS)
-    return page_for(make_user(role="admin"))
+    return page_for(make_user(role="admin"), path=INTEGRATIONS)
 
 
 def test_the_connection_id_follows_the_name_of_an_mcp_server(admin_page):
-    form = open_add_connection(admin_page, "MCP")
+    form = add_connection(admin_page, "MCP")
 
     form.get_by_label("Name", exact=True).fill("Harbour Notes")
 
@@ -50,7 +55,7 @@ def test_the_connection_id_follows_the_name_of_an_mcp_server(admin_page):
 
 
 def test_a_typed_connection_id_is_the_one_saved(admin_page, admin):
-    form = open_add_connection(admin_page, "MCP")
+    form = add_connection(admin_page, "MCP")
     form.get_by_label("Name", exact=True).fill("Tide Table")
     form.get_by_label("Connection ID").fill("tides")
     form.get_by_label("URL", exact=True).fill(MCP_URL)
@@ -62,7 +67,7 @@ def test_a_typed_connection_id_is_the_one_saved(admin_page, admin):
 
 
 def test_an_empty_connection_id_is_generated_on_save(admin_page, admin):
-    form = open_add_connection(admin_page, "MCP")
+    form = add_connection(admin_page, "MCP")
     form.get_by_label("Name", exact=True).fill("Pilot Boat")
     form.get_by_label("Connection ID").fill("")
     form.get_by_label("URL", exact=True).fill(MCP_URL)
@@ -74,7 +79,7 @@ def test_an_empty_connection_id_is_generated_on_save(admin_page, admin):
 
 
 def test_a_connection_id_with_a_colon_is_refused(admin_page, admin):
-    form = open_add_connection(admin_page, "MCP")
+    form = add_connection(admin_page, "MCP")
     form.get_by_label("Name", exact=True).fill("Buoy Log")
     form.get_by_label("Connection ID").fill("buoy:log")
     form.get_by_label("URL", exact=True).fill(MCP_URL)
@@ -89,7 +94,7 @@ def test_a_connection_id_with_a_colon_is_refused(admin_page, admin):
 
 
 def test_an_openapi_connection_keeps_an_optional_id(admin_page):
-    form = open_add_connection(admin_page, "MCP")
+    form = add_connection(admin_page, "MCP")
     expect(form.get_by_label("Connection ID")).to_be_visible()
     choose_type(form, "OpenAPI")
 
@@ -98,14 +103,16 @@ def test_an_openapi_connection_keeps_an_optional_id(admin_page):
     expect(form.get_by_label("Connection ID")).to_have_count(0)
 
 
-def test_editing_a_saved_connection_shows_its_stored_id(admin_page, admin):
+def test_editing_a_saved_connection_shows_its_stored_id(page_for, make_user, admin, preserve):
+    preserve(TOOL_SERVERS)
     with admin.client() as client:
         saved = client.post(
             TOOL_SERVERS[1],
             json={"TOOL_SERVER_CONNECTIONS": [mcp_connection(MCP_URL, "customs-desk", [])]},
         )
     assert saved.status_code == 200, saved.text
-    settings = open_admin_integrations(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=INTEGRATIONS)
+    settings = admin_integrations(admin_page)
     expect(settings.get_by_text("customs-desk", exact=True)).to_be_visible()
 
     tooltip_button(settings, "Configure").click()

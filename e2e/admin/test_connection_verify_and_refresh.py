@@ -80,7 +80,7 @@ def test_the_refresh_button_brings_a_new_provider_model_into_a_cached_list(
     served = [{"id": "early"}, {"id": "late"}]
     listener.route("GET", "/v1/models", json_answer({"object": "list", "data": served}))
     viewer = page_for(make_user(role="admin"))
-    open_chat(viewer)
+    expect(chat_input(viewer)).to_be_visible()
     expect(model_options(viewer, f"{prefix}.early")).to_have_count(1)
     expect(model_options(viewer, f"{prefix}.late")).to_have_count(0)
 

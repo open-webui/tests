@@ -38,6 +38,7 @@ import re
 import textwrap
 import time
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -168,15 +169,15 @@ def tool_results(upstream, question: str) -> list[str]:
     return [entry["content"] for entry in conversation[asked:] if entry["role"] == "tool"]
 
 
-def start_fresh(chat: Chat) -> None:
+def start_fresh(chat: Chat, *, reload: bool = True) -> None:
     """Open the chat page anew; a side chat has no address of its own and stays as it is, with
     whatever menu a step before left open closed."""
     if isinstance(chat, ChatSurface):
         if chat.is_side:
             close_menu(chat)
-        else:
+        elif reload or urlparse(chat.page.url).path != "/" or urlparse(chat.page.url).query:
             chat.page.goto("/")
-    else:
+    elif reload or urlparse(chat.url).path != "/" or urlparse(chat.url).query:
         chat.goto("/")
 
 
@@ -191,12 +192,14 @@ def have_tool_on(chat: Chat, tool_name: str) -> None:
     close_menu(chat)
 
 
-def ask_tool(chat: Chat, upstream, tool_name: str, function_name: str, question: str) -> None:
+def ask_tool(
+    chat: Chat, upstream, tool_name: str, function_name: str, question: str, *, reload: bool = True
+) -> None:
     upstream.queue(
         reply.tool_call(function_name, {}, match=reply.answering(question)),
         reply.text(f"answered {question}", match=reply.answering(question)),
     )
-    start_fresh(chat)
+    start_fresh(chat, reload=reload)
     have_tool_on(chat, tool_name)
     send(chat, question)
     expect_reply(chat, f"answered {question}")
@@ -231,7 +234,8 @@ def _create_tool(owner, name: str, content: str, access_grants: list[dict] | Non
 
 
 def open_tool_valves(page: Page, name: str) -> Locator:
-    page.goto("/workspace/tools")
+    if not page.url.endswith("/workspace/tools"):
+        page.goto("/workspace/tools")
     page.get_by_role("textbox", name="Search Tools").fill(name)
     card = item_row(page, name)
     card.get_by_role("button", name="Valves").click()
@@ -243,7 +247,7 @@ def test_tool_valves_of_every_field_type_are_saved_and_reach_the_tool(
 ):
     name = f"Front desk {uuid.uuid4().hex[:6]}"
     _create_tool(desk_admin, name, FRONT_DESK_TOOL)
-    page = page_for(desk_admin)
+    page = page_for(desk_admin, path="/workspace/tools")
     dialog = open_tool_valves(page, name)
     expect(dialog.get_by_role("button", name="Default")).to_have_count(6)
     expect(dialog.get_by_role("textbox")).to_have_count(0)
@@ -300,14 +304,16 @@ def open_function_valves(settings: Locator, function_id: str) -> Locator:
 
 
 def ask_pipe(page: Page, pipe_id: str, question: str, answer: str) -> None:
-    page.goto(f"/?models={pipe_id}")
+    target = f"/?models={pipe_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     send(page, question)
     expect_reply(page, answer)
 
 
 def test_pipe_valves_saved_from_the_function_list_shape_its_next_reply(page_for, admin):
     with installed_function(admin, GREETING_PIPE) as pipe_id:
-        page = page_for(admin)
+        page = page_for(admin, path=f"/?models={pipe_id}")
         ask_pipe(page, pipe_id, "is the desk open?", "hello, 1 rooms, closed")
 
         dialog = open_function_valves(open_functions(page), pipe_id)
@@ -359,7 +365,7 @@ def naming_tool(admin, make_user):
 
 
 def set_nickname_from_integrations(chat: Chat, tool_name: str, nickname: str) -> None:
-    start_fresh(chat)
+    start_fresh(chat, reload=False)
     expect(chat_input(chat)).to_be_visible()
     open_integrations_menu(chat)
     chat.page.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
@@ -401,7 +407,7 @@ def open_chat_controls_valves(chat: Chat, tool_name: str) -> Locator:
 def test_user_valves_set_in_the_chat_controls_replace_the_default(chat_for, naming_tool, upstream):
     name, tool_id, first, _ = naming_tool
     chat = chat_for(first)
-    ask_tool(chat, upstream, name, "whoami", "who am I to you?")
+    ask_tool(chat, upstream, name, "whoami", "who am I to you?", reload=False)
 
     panel = open_chat_controls_valves(chat, name)
     nickname_valve = valve(panel, "Nickname", "What the tool calls you")
@@ -456,7 +462,7 @@ def test_an_unset_list_valve_keeps_its_default_when_the_chat_controls_save_anoth
 ):
     name, tool_id, booker = booking_tool
     chat = chat_for(booker)
-    ask_tool(chat, upstream, name, "booking", "what may I book?")
+    ask_tool(chat, upstream, name, "booking", "what may I book?", reload=False)
 
     panel = open_chat_controls_valves(chat, name)
     rooms_valve = valve(panel, "Rooms", "Rooms you may book")
@@ -485,7 +491,7 @@ def test_a_list_valve_set_in_the_chat_controls_drops_empty_entries_and_keeps_sav
         )
     assert seeded.status_code == 200, seeded.text
     chat = chat_for(booker)
-    ask_tool(chat, upstream, name, "booking", "which rooms are mine?")
+    ask_tool(chat, upstream, name, "booking", "which rooms are mine?", reload=False)
 
     panel = open_chat_controls_valves(chat, name)
     rooms_valve = valve(panel, "Rooms", "Rooms you may book")

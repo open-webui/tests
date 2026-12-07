@@ -32,7 +32,8 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor
-from utils.admin_areas import choose_user_action, open_users, user_row
+from utils.admin_areas import USERS, choose_user_action, user_row
+from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
 from utils.user_roles import expect_role, role_button
 
@@ -43,8 +44,8 @@ PAGE_TIMEOUT_MS = 30_000
 
 @pytest.fixture
 def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
+    """A fresh admin's page opened on Users, so nothing here touches the shared admin's settings."""
+    return page_for(make_user(role="admin"), path=USERS)
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ def _group_grant(group_id: str) -> list[dict]:
 
 
 def _user_row(page: Page, account: Actor) -> Locator:
-    users = open_users(page)
+    users = users_tab(page)
     users.get_by_role("textbox", name="Search").fill(account.email)
     return user_row(users, account.email)
 

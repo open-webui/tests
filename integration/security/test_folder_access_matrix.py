@@ -54,8 +54,8 @@ import uuid
 import httpx
 import pytest
 
-from harness.access import ROLES, Shareable, attempts, cast, grant
-from harness.actors import Actor
+from harness.access import ROLES, Shareable, attempts, cast_pool, grant
+from harness.actors import Actor, create_user
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -145,6 +145,16 @@ MATRIX = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(FOLDER, instance, admin)
+
+
+@pytest.fixture(scope="module")
+def extra_writer(instance):
+    return create_user(instance)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, setup, refused, allowed",
@@ -152,9 +162,9 @@ MATRIX = [
     ids=[f"{row[0]} {row[1].removeprefix('/api/v1/folders/')}" for row in MATRIX],
 )
 def test_each_account_gets_what_its_grant_allows(
-    method, path, body, setup, refused, allowed, via, admin, make_user
+    method, path, body, setup, refused, allowed, via, role_cast
 ):
-    accounts = cast(FOLDER, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, setup=setup, look=_owner_view)
 
@@ -166,8 +176,8 @@ def test_each_account_gets_what_its_grant_allows(
             assert attempt.after == attempt.before, f"a refused {role} changed the folder"
 
 
-def test_a_reader_lists_the_owners_chats_read_only(admin, make_user):
-    accounts = cast(FOLDER, admin, make_user)
+def test_a_reader_lists_the_owners_chats_read_only(role_cast):
+    accounts = role_cast()
     with accounts.owner.client() as client:
         created = client.post(FOLDER.create_path, json=FOLDER.create_body())
         folder_id = created.json()["id"]
@@ -270,14 +280,14 @@ def _share(owner: Actor, folder_id: str, grants: list[dict]) -> None:
 
 
 @pytest.fixture
-def harbour(admin, make_user):
+def harbour(role_cast, extra_writer):
     """The owner's private folder holding a shared folder with a sub-folder, and a member's chat.
 
     The writer starts the chat and files it in the shared folder; a second writer, the reader, a
     stranger and the admin stand by.
     """
-    accounts = cast(FOLDER, admin, make_user)
-    second_writer = make_user()
+    accounts = role_cast()
+    second_writer = extra_writer
     private_parent = _folder(accounts.owner)
     shared = _folder(accounts.owner, parent_id=private_parent)
     sub_folder = _folder(accounts.owner, parent_id=shared)

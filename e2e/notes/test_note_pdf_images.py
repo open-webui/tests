@@ -78,7 +78,6 @@ def _wait_until_stored(
 
 
 def _write_note(page: Page, author: Actor, title: str, with_image: bool) -> str:
-    page.goto("/notes")
     note_id = create_note(page)
 
     editor_page = page.get_by_role("main")
@@ -117,7 +116,7 @@ def _ink_pixels(picture: Image.Image) -> int:
 
 def test_a_pasted_image_is_drawn_into_the_note_pdf(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     title = "Harbour sketch"
     _write_note(page, author, title, with_image=True)
 
@@ -135,7 +134,7 @@ def test_a_pasted_image_is_drawn_into_the_note_pdf(page_for, make_user):
 
 def test_a_text_only_note_pdf_keeps_its_title_and_text(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     title = "Harbour notes"
     _write_note(page, author, title, with_image=False)
 

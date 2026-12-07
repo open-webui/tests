@@ -28,11 +28,13 @@ from harness import upstream as reply
 from harness.listener import json_answer, listening
 from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import openapi_connection, serve_openapi
+from utils.admin_areas import admin_tab
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
+    INTEGRATIONS,
     connection_form,
     connection_row,
-    open_admin_integrations,
+    expect_connectors_loaded,
     open_tools_menu,
     pick_tool,
     save,
@@ -44,12 +46,6 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 EVERYONE = {"principal_type": "user", "principal_id": "*", "permission": "read"}
 NAMED = ["get_tide", "get_tides", "get_wind", "get_winds", "old_get_tide", "old_wind"]
 OPERATIONS = NAMED + [f"gauge_{number:02d}" for number in range(24)]
-
-
-@pytest.fixture
-def admin_page(page_for, make_user, preserve):
-    preserve(TOOL_SERVERS)
-    return page_for(make_user(role="admin"))
 
 
 def save_connections(admin, *connections: dict) -> None:
@@ -120,8 +116,9 @@ def test_a_server_among_many_is_found_by_part_of_its_name_and_offered_alone(
     ids=["plain list", "exclusions only", "end of the name", "allowed and excluded"],
 )
 def test_a_filter_the_admin_types_leaves_a_person_the_operations_it_allows(
-    admin_page, admin, page_for, make_user, upstream, listener, entries, expected
+    admin, page_for, make_user, preserve, upstream, listener, entries, expected
 ):
+    preserve(TOOL_SERVERS)
     server_name = f"Tide Table {secrets.token_hex(3)}"
     serve_openapi(listener, server_name, {name: json_answer({}) for name in OPERATIONS})
     save_connections(admin, openapi_connection(listener.base_url, server_name, [EVERYONE]))
@@ -130,7 +127,9 @@ def test_a_filter_the_admin_types_leaves_a_person_the_operations_it_allows(
     question = ask(page, upstream)
     assert offered_operations(upstream, question, set(OPERATIONS)) == set(OPERATIONS)
 
-    settings = open_admin_integrations(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=INTEGRATIONS)
+    settings = admin_tab(admin_page, "Integrations")
+    expect_connectors_loaded(settings)
     tooltip_button(connection_row(settings, server_name), "Configure").click()
     form = connection_form(admin_page, "Edit Connection")
     form.get_by_role("button", name="Advanced", expanded=False).click()

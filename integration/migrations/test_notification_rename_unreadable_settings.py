@@ -27,6 +27,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.api,
     pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
 ]
 
 RELEASE = "v0.13.4-sqlite"

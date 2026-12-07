@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, expect
 
-from utils.admin_areas import default_permissions, open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -31,9 +31,9 @@ def test_enabled_folder_sharing_is_still_on_after_a_reload(page_for, admin, pres
         permissions["sharing"]["folders"] = False
         saved = client.post("/api/v1/users/default/permissions", json=permissions)
     assert saved.status_code == 200, saved.text
-    page = page_for(admin)
+    page = page_for(admin, path=GROUPS)
 
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     switch = _folder_sharing_switch(dialog)
     expect(switch).to_have_attribute("aria-checked", "false")
     switch.click()

@@ -26,11 +26,11 @@ import re
 import uuid
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, expect
 
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
-from utils.model_editor import section
+from utils.model_editor import editor_path, model_editor, section
 from utils.model_params import set_number
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -68,13 +68,6 @@ def preset(builder) -> dict:
     return model
 
 
-def _open_editor(page: Page, model: dict) -> Locator:
-    page.goto(f"/workspace/models/edit?id={model['id']}")
-    editor = page.get_by_role("main")
-    expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
-    return editor
-
-
 def _preview(editor: Locator) -> dict:
     """The model object the JSON Preview shows right now."""
     textarea = editor.locator("textarea[readonly]")
@@ -94,8 +87,8 @@ def _stored_name(account, model: dict) -> str:
 
 
 def test_the_json_preview_shows_unsaved_changes_of_the_editor(page_for, builder, preset):
-    page = page_for(builder)
-    editor = _open_editor(page, preset)
+    page = page_for(builder, path=editor_path(preset))
+    editor = model_editor(page, preset)
     _show_preview(editor)
     assert _preview(editor)["name"] == preset["name"]
 

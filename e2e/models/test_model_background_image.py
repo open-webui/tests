@@ -80,8 +80,7 @@ def model_id(admin):
         client.post("/api/v1/models/model/delete", json={"id": created_id})
 
 
-def _choose_background_and_save(page, model_id: str, content: bytes) -> None:
-    page.goto(f"/workspace/models/edit?id={model_id}")
+def _choose_background_and_save(page, content: bytes) -> None:
     with page.expect_file_chooser() as chooser:
         page.get_by_role("button", name="Add background").click()
     chooser.value.set_files({"name": "harbour.png", "mimeType": "image/png", "buffer": content})
@@ -95,18 +94,18 @@ def _stored_model(admin, model_id: str) -> dict:
 
 
 def test_a_background_pillow_cannot_decode_is_refused_on_save(page_for, admin, model_id):
-    page = page_for(admin)
+    page = page_for(admin, path=f"/workspace/models/edit?id={model_id}")
 
-    _choose_background_and_save(page, model_id, _png_short_of_pixels())
+    _choose_background_and_save(page, _png_short_of_pixels())
 
     expect(page.get_by_text("Invalid background image.")).to_be_visible()
     assert not _stored_model(admin, model_id)["meta"].get("background_image_url")
 
 
 def test_a_jpeg_named_png_is_saved_and_typed_as_a_jpeg(page_for, admin, model_id):
-    page = page_for(admin)
+    page = page_for(admin, path=f"/workspace/models/edit?id={model_id}")
 
-    _choose_background_and_save(page, model_id, _picture("JPEG"))
+    _choose_background_and_save(page, _picture("JPEG"))
 
     expect(page).to_have_url(re.compile(r"/workspace/models/?$"))
     background_url = _stored_model(admin, model_id)["meta"]["background_image_url"]

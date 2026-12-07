@@ -34,7 +34,13 @@ from harness.prepared_data import manual_alembic, release_data
 from harness.skill_rows import add_long_used_skills, skill_state
 from harness.upgraded_release import DATA_SETS, data_set_params
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 REVISION = "d6a8c3f912ab"
 

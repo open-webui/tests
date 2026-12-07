@@ -139,7 +139,8 @@ def test_a_run_whose_model_is_gone_is_listed_as_failed(page_for, scheduler, make
 
 
 def _list_row(page: Page, name: str):
-    page.goto("/automations")
+    if not page.url.endswith("/automations"):
+        page.goto("/automations")
     page.get_by_role("textbox", name="Search Automations").fill(name)
     row = automation_row(page, name)
     expect(row).to_contain_text("Daily at 9:00 AM")
@@ -150,7 +151,7 @@ def test_a_manual_run_shows_as_the_last_run(page_for, scheduler, make_automation
     automation = make_automation(scheduler)
     prompt = automations.action_of(automation)["prompt"]
     upstream.queue(reply.text("The report.", match=reply.answering(prompt)))
-    page = page_for(scheduler)
+    page = page_for(scheduler, path="/automations")
     expect(_list_row(page, automation["name"])).to_contain_text("Never")
 
     page.goto(f"/automations/{automation['id']}")

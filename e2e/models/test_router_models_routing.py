@@ -387,7 +387,6 @@ def offered_names(page: Page, search: str) -> Locator:
 
 def in_german(page: Page) -> Page:
     """Pick Deutsch in Settings > General, then reload as a returning visit would."""
-    page.goto("/?settings=general")
     page.locator("#tab-general").get_by_role("combobox", name="Language").select_option("de-DE")
     expect(page.locator("html")).to_have_attribute("lang", "de-DE")
     page.reload()
@@ -423,5 +422,5 @@ def test_a_router_name_translated_in_its_dialog_shows_in_the_users_language(
     english_user = page_for(make_user())
     expect(offered_names(english_user, tag)).to_have_text([english])
 
-    german_user = in_german(page_for(make_user()))
+    german_user = in_german(page_for(make_user(), path="/?settings=general"))
     expect(offered_names(german_user, tag)).to_have_text([german])

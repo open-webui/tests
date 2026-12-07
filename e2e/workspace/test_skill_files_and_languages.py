@@ -75,7 +75,8 @@ def _stored(keeper: Actor, skill_id: str) -> dict:
 
 
 def _import(page: Page, file_name: str, content: str, mime_type: str) -> None:
-    page.goto("/workspace/skills")
+    if not page.url.endswith("/workspace/skills"):
+        page.goto("/workspace/skills")
     page.get_by_label("Open create menu").click()
     with page.expect_file_chooser() as chooser:
         page.get_by_role("menuitem", name="Import", exact=True).click()
@@ -133,7 +134,7 @@ def test_a_skill_markdown_file_is_imported_named_from_its_front_matter(page_for,
         f"---\nname: tide-tables-{suffix}\ndescription: Reading tide tables\n---\n"
         "Read the high tide column first.\n"
     )
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/skills")
 
     _import(page, "SKILL.md", markdown, "text/markdown")
 
@@ -155,7 +156,7 @@ def test_a_json_file_of_several_skills_imports_each_of_them(page_for, keeper):
         {"id": f"{kind}-{suffix}", "name": f"{kind.title()} {suffix}", "content": f"{kind} rules"}
         for kind in ("anchoring", "docking")
     ]
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/skills")
 
     _import(page, "skills.json", json.dumps(skills), "application/json")
 
@@ -195,7 +196,9 @@ def test_a_rows_own_export_downloads_that_skill_alone_with_its_instructions(page
 
 
 def _name_in_german(page: Page, skill_id: str, name: str, description: str) -> None:
-    page.goto(f"/workspace/skills/edit?id={skill_id}")
+    target = f"/workspace/skills/edit?id={skill_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     editor = page.get_by_role("main")
     editor.get_by_role("combobox", name="Editing language").select_option("de-DE")
     # with a language picked the fields show the default text as their placeholder
@@ -218,7 +221,7 @@ def german_named(page_for, keeper) -> tuple[Page, str, str, str]:
     suffix = uuid.uuid4().hex[:6]
     default_name, german_name = f"Knots {suffix}", f"Knoten {suffix}"
     skill_id = _create(keeper, default_name, "Tie a bowline.", description="tying knots")
-    page = page_for(keeper)
+    page = page_for(keeper, path=f"/workspace/skills/edit?id={skill_id}")
     _name_in_german(page, skill_id, german_name, "Knoten knüpfen")
     return page, skill_id, default_name, german_name
 

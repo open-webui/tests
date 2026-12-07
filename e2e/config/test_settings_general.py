@@ -20,6 +20,7 @@ In a frontend build of dev 30f3f6a8f whose chat request leaves out the account's
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -28,7 +29,12 @@ from harness import upstream as reply
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_params import add_param, set_number
 from utils.setting_rows import setting_button
-from utils.user_settings import open_profile, profile_part
+from utils.user_settings import (
+    INTERFACE_SETTINGS_PATH,
+    PROFILE_PATH,
+    open_profile,
+    profile_part,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -38,9 +44,18 @@ SYSTEM_PROMPT_PLACEHOLDER = "Enter system prompt here"
 
 
 def general_tab(page: Page) -> Locator:
-    page.goto("/?settings=general")
+    if not page.url.endswith(INTERFACE_SETTINGS_PATH):
+        page.goto(INTERFACE_SETTINGS_PATH)
     tab = page.locator("#tab-general")
     expect(tab.get_by_role("combobox").first).to_be_visible()
+    return tab
+
+
+def profile_tab(page: Page) -> Locator:
+    if not page.url.endswith(PROFILE_PATH):
+        return open_profile(page)
+    tab = page.locator("#tab-account")
+    expect(tab.get_by_role("textbox", name="Name")).not_to_have_value("")
     return tab
 
 
@@ -52,7 +67,9 @@ def save(page: Page, tab: Locator) -> None:
 
 def ask(page: Page, upstream, question: str) -> dict:
     upstream.queue(reply.text("Aye, keeper here.", match=reply.answering(question)))
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     send(page, question)
     expect_reply(page, "Aye, keeper here.")
     return [body for body in upstream.chat_requests() if reply.answering(question)(body)][-1]
@@ -63,7 +80,7 @@ def system_prompts(body: dict) -> list[str]:
 
 
 def test_the_dark_theme_is_applied_and_kept_after_a_reload(page_for, make_user):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     tab = general_tab(page)
     expect(page.locator("html")).not_to_have_class(DARK)
 
@@ -81,7 +98,7 @@ def test_the_dark_theme_is_applied_and_kept_after_a_reload(page_for, make_user):
 
 
 def test_a_chosen_language_relabels_the_app_and_is_kept_after_a_reload(page_for, make_user):
-    page = page_for(make_user())
+    page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     tab = general_tab(page)
 
     tab.get_by_role("combobox", name="Language").select_option("de-DE")
@@ -99,8 +116,8 @@ def test_a_chosen_language_relabels_the_app_and_is_kept_after_a_reload(page_for,
 
 
 def test_the_system_prompt_and_temperature_reach_the_model(page_for, make_user, upstream):
-    page = page_for(make_user())
-    tab = open_profile(page)
+    page = page_for(make_user(), path=PROFILE_PATH)
+    tab = profile_tab(page)
     profile_part(page, "System Prompt").get_by_placeholder(SYSTEM_PROMPT_PLACEHOLDER).fill(
         SYSTEM_PROMPT
     )
@@ -125,8 +142,8 @@ def test_the_system_prompt_and_temperature_reach_the_model(page_for, make_user, 
 
 
 def test_stream_chat_response_off_asks_for_the_whole_reply_at_once(page_for, make_user, upstream):
-    page = page_for(make_user())
-    tab = open_profile(page)
+    page = page_for(make_user(), path=PROFILE_PATH)
+    tab = profile_tab(page)
     stream = setting_button(profile_part(page, "Advanced Parameters"), "Stream Chat Response")
     stream.click()
     stream.click()
@@ -139,8 +156,8 @@ def test_stream_chat_response_off_asks_for_the_whole_reply_at_once(page_for, mak
 
 
 def test_max_tokens_stop_and_reasoning_effort_reach_the_model(page_for, make_user, upstream):
-    page = page_for(make_user())
-    tab = open_profile(page)
+    page = page_for(make_user(), path=PROFILE_PATH)
+    tab = profile_tab(page)
     parameters = profile_part(page, "Advanced Parameters")
     set_number(parameters, "max_tokens", "64")
     for label in ("Stop Sequence", "Reasoning Effort"):

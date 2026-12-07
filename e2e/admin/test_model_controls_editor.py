@@ -107,8 +107,10 @@ def stored_controls(builder: Actor, model: dict) -> dict:
     return stored.json()["params"].get("model_controls") or {}
 
 
+ADMIN_MODELS = "/admin/settings/models"
+
+
 def open_admin_editor(page: Page, model: dict) -> Locator:
-    page.goto("/admin/settings/models")
     settings = page.get_by_role("dialog")
     settings.get_by_role("textbox", name="Search Models").fill(model["name"])
     row = settings.locator("#model-list > div").filter(has_text=model["name"])
@@ -170,10 +172,14 @@ def asked_in_chat(page: Page, upstream, model: dict) -> dict:
     return next(filter(reply.answering(prompt), upstream.chat_requests()))
 
 
-def open_chat(page: Page, model: dict) -> None:
-    page.goto(f"/?models={model['id']}")
+def expect_chat(page: Page, model: dict) -> None:
     expect(page.get_by_role("button", name=f"Selected model: {model['name']}")).to_be_visible()
     expect(chat_input(page)).to_be_visible()
+
+
+def open_chat(page: Page, model: dict) -> None:
+    page.goto(f"/?models={model['id']}")
+    expect_chat(page, model)
 
 
 def open_controls_menu(page: Page) -> Locator:
@@ -192,7 +198,7 @@ def listed_controls(page: Page) -> list[str]:
 def test_an_added_control_is_stored_as_entered_and_its_default_is_sent(
     page_for, builder, make_user, served_model, upstream
 ):
-    editor = open_admin_editor(page_for(builder), served_model)
+    editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     editor.get_by_role("button", name="Add control").click()
     form = control_form(editor.page)
     form.get_by_role("textbox", name="Control name").fill("Thinking")
@@ -223,8 +229,8 @@ def test_an_added_control_is_stored_as_entered_and_its_default_is_sent(
             },
         }
     }
-    page = page_for(make_user())
-    open_chat(page, served_model)
+    page = page_for(make_user(), path=f"/?models={served_model['id']}")
+    expect_chat(page, served_model)
     sent = asked_in_chat(page, upstream, served_model)
     assert sent["reasoning_effort"] == "high"
     assert sent["thinking"] == {"type": "enabled"}
@@ -235,7 +241,7 @@ def test_an_edited_control_keeps_its_option_keys_and_sends_the_new_default(
     page_for, builder, make_user, served_model, upstream
 ):
     store_controls(builder, served_model, QUICK_AND_DEEP)
-    editor = open_admin_editor(page_for(builder), served_model)
+    editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     editor.get_by_role("button", name="Edit Thinking").click()
     form = control_form(editor.page)
     form.get_by_role("textbox", name="Option name").nth(1).fill("Deeper")
@@ -258,8 +264,8 @@ def test_an_edited_control_keeps_its_option_keys_and_sends_the_new_default(
             },
         }
     }
-    page = page_for(make_user())
-    open_chat(page, served_model)
+    page = page_for(make_user(), path=f"/?models={served_model['id']}")
+    expect_chat(page, served_model)
     assert asked_in_chat(page, upstream, served_model)["reasoning_effort"] == "medium"
 
 
@@ -267,12 +273,12 @@ def test_a_removed_control_leaves_the_model_and_the_chat_input(
     page_for, builder, make_user, served_model
 ):
     store_controls(builder, served_model, {"thinking": THINKING})
-    user_page = page_for(make_user())
-    open_chat(user_page, served_model)
+    user_page = page_for(make_user(), path=f"/?models={served_model['id']}")
+    expect_chat(user_page, served_model)
     menu = open_controls_menu(user_page)
     expect(late_menu_entry(menu, "Thinking", exact=True)).to_be_visible()
     close_menu(user_page)
-    editor = open_admin_editor(page_for(builder), served_model)
+    editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     editor.get_by_role("button", name="Remove Thinking").click()
     expect(editor.get_by_role("button", name="Edit Thinking")).to_have_count(0)
     save_model(editor)
@@ -289,7 +295,7 @@ def test_controls_reordered_with_the_keyboard_are_stored_and_listed_in_that_orde
     page_for, builder, make_user, served_model
 ):
     store_controls(builder, served_model, {"thinking": THINKING, "length": LENGTH})
-    editor = open_admin_editor(page_for(builder), served_model)
+    editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     handle = editor.get_by_role("button", name="Reorder Thinking")
     handle.focus()
     handle.press("ArrowDown")
@@ -298,15 +304,15 @@ def test_controls_reordered_with_the_keyboard_are_stored_and_listed_in_that_orde
     save_model(editor)
 
     assert list(stored_controls(builder, served_model)) == ["length", "thinking"]
-    page = page_for(make_user())
-    open_chat(page, served_model)
+    page = page_for(make_user(), path=f"/?models={served_model['id']}")
+    expect_chat(page, served_model)
     assert listed_controls(page) == ["Answer length Default", "Thinking Medium", "Controls"]
 
 
 def test_apply_stays_off_while_the_control_name_or_an_option_name_is_blank(
     page_for, builder, served_model
 ):
-    editor = open_admin_editor(page_for(builder), served_model)
+    editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     editor.get_by_role("button", name="Add control").click()
     form = control_form(editor.page)
     apply = form.get_by_role("button", name="Apply")

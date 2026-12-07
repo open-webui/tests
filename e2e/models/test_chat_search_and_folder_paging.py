@@ -105,7 +105,6 @@ def _search_to_the_end(dialog: Locator, tag: str) -> Locator:
 
 
 def _open_shared_chats(page: Page) -> Locator:
-    page.goto("/?settings=data_controls")
     settings = page.get_by_role("dialog")
     setting_button(settings, "Shared Chats").click()
     # found by its search box: the Unshare All button leaves while a search is typed
@@ -129,7 +128,9 @@ def test_a_search_in_shared_chats_reaches_every_match(page_for, make_user):
     tag = uuid.uuid4().hex[:8]
     _chats_titled(owner, tag, shared=True)
 
-    matches = _search_to_the_end(_open_shared_chats(page_for(owner)), tag)
+    matches = _search_to_the_end(
+        _open_shared_chats(page_for(owner, path="/?settings=data_controls")), tag
+    )
 
     expect(matches, "a search in Shared Chats stopped at its first page (#32675)").to_have_count(
         SEARCHED_SIZE

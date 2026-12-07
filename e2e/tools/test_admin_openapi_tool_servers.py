@@ -35,19 +35,23 @@ from harness.group_tree import group_of
 from harness.listener import json_answer
 from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import authorization, calls_to, openapi_connection, serve_openapi
+from utils.admin_areas import admin_tab
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
+    CONNECTION_TYPES,
+    INTEGRATIONS,
     choose_auth,
     connection_form,
     connection_row,
+    connectors_section,
+    expect_connectors_loaded,
     make_public,
-    open_add_connection,
-    open_admin_integrations,
     open_tools_menu,
     pick_tool,
     save,
     share_with_group,
     tool_output,
+    type_button,
     verify,
 )
 from utils.tooltips import tooltip_button
@@ -61,7 +65,24 @@ EVERYONE = {"principal_type": "user", "principal_id": "*", "permission": "read"}
 @pytest.fixture
 def admin_page(page_for, make_user, preserve):
     preserve(TOOL_SERVERS)
-    return page_for(make_user(role="admin"))
+    return page_for(make_user(role="admin"), path=INTEGRATIONS)
+
+
+def _integrations(page):
+    settings = admin_tab(page, "Integrations")
+    expect_connectors_loaded(settings)
+    return settings
+
+
+def _add_openapi_dialog(page):
+    connectors_section(_integrations(page)).get_by_role("button", name="Add Connection").click()
+    page.get_by_role("menu").get_by_role("menuitem", name="OpenAPI", exact=True).click()
+    form = connection_form(page, "Add Connection")
+    expect(form).to_be_visible()
+    expect(
+        type_button(form), "Add Connection > OpenAPI opened another type"
+    ).to_have_accessible_name(CONNECTION_TYPES["OpenAPI"])
+    return form
 
 
 @pytest.fixture
@@ -92,7 +113,7 @@ def ask_for_the_tides(page, upstream) -> None:
 
 def test_verify_connection_tells_the_right_key_from_a_wrong_one(admin_page, listener, server_name):
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)}, bearer_key="sea-key")
-    form = open_add_connection(admin_page, "OpenAPI")
+    form = _add_openapi_dialog(admin_page)
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, "Bearer")
 
@@ -110,7 +131,7 @@ def test_a_server_the_admin_adds_is_called_in_chat_with_its_auth(
     admin_page, page_for, make_user, upstream, listener, server_name, auth
 ):
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)})
-    form = open_add_connection(admin_page, "OpenAPI")
+    form = _add_openapi_dialog(admin_page)
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, auth)
     if auth == "Bearer":
@@ -134,8 +155,9 @@ def test_a_server_the_admin_adds_is_called_in_chat_with_its_auth(
 
 
 def test_a_server_switched_off_is_no_longer_offered(
-    admin_page, admin, page_for, make_user, listener, server_name
+    admin, page_for, make_user, preserve, listener, server_name
 ):
+    preserve(TOOL_SERVERS)
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)})
     control = f"Wind Rose {secrets.token_hex(3)}"
     save_connections(
@@ -148,7 +170,8 @@ def test_a_server_switched_off_is_no_longer_offered(
         open_tools_menu(person_page).get_by_role("menuitemcheckbox", name=server_name)
     ).to_be_visible()
 
-    settings = open_admin_integrations(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=INTEGRATIONS)
+    settings = _integrations(admin_page)
     switch = connection_row(settings, server_name).get_by_role("switch")
     expect(switch).to_be_checked()
     switch.click()
@@ -160,8 +183,9 @@ def test_a_server_switched_off_is_no_longer_offered(
 
 
 def test_a_deleted_server_is_no_longer_offered(
-    admin_page, admin, page_for, make_user, listener, server_name
+    admin, page_for, make_user, preserve, listener, server_name
 ):
+    preserve(TOOL_SERVERS)
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)})
     control = f"Wind Rose {secrets.token_hex(3)}"
     save_connections(
@@ -174,7 +198,8 @@ def test_a_deleted_server_is_no_longer_offered(
         open_tools_menu(person_page).get_by_role("menuitemcheckbox", name=server_name)
     ).to_be_visible()
 
-    settings = open_admin_integrations(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=INTEGRATIONS)
+    settings = _integrations(admin_page)
     tooltip_button(connection_row(settings, server_name), "Configure").click()
     form = connection_form(admin_page, "Edit Connection")
     form.get_by_role("button", name="Delete").click()
@@ -188,15 +213,17 @@ def test_a_deleted_server_is_no_longer_offered(
 
 
 def test_a_server_shared_with_a_group_is_offered_to_its_members_only(
-    admin_page, admin, page_for, make_user, upstream, listener, server_name
+    admin, page_for, make_user, preserve, upstream, listener, server_name
 ):
+    preserve(TOOL_SERVERS)
     serve_openapi(listener, server_name, {"get_tides": json_answer(TIDES)})
     member, outsider = make_user(), make_user()
     group_name = group_of(admin, make_group(admin, [member]))["name"]
     control = f"Wind Rose {secrets.token_hex(3)}"
     save_connections(admin, openapi_connection(listener.base_url, control, [EVERYONE]))
 
-    form = open_add_connection(admin_page, "OpenAPI")
+    admin_page = page_for(make_user(role="admin"), path=INTEGRATIONS)
+    form = _add_openapi_dialog(admin_page)
     fill_connection(form, server_name, listener.base_url)
     choose_auth(form, "None")
     share_with_group(admin_page, form, group_name)

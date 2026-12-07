@@ -26,7 +26,7 @@ import uuid
 
 import pytest
 
-from harness.access import Shareable, attempts, cast, reads
+from harness.access import Shareable, attempts, cast, cast_pool, reads
 from harness.actors import Actor, admin_of, create_user
 from harness.upstream import MOCK_MODEL_ID
 
@@ -145,12 +145,17 @@ def _assert_matrix(accounts, method, path, body, setup, expected):
             assert attempt.after == attempt.before, f"a refused {role} changed the owner's chat"
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(CHAT, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize("method, path, body, setup, expected, admin_gets", MATRIX, ids=ROW_IDS)
 def test_each_account_gets_what_the_chat_share_allows(
-    method, path, body, setup, expected, admin_gets, via, admin, make_user
+    method, path, body, setup, expected, admin_gets, via, role_cast
 ):
-    accounts = cast(CHAT, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     _assert_matrix(accounts, method, path, body, setup, {**expected, "admin": admin_gets})
 
@@ -160,15 +165,18 @@ def test_each_account_gets_what_the_chat_share_allows(
 RESTRICTED_ROWS = [row for row in MATRIX if row[5] == REFUSED or row[4] is READ]
 
 
+@pytest.fixture(scope="module")
+def restricted_cast(instance_with):
+    launched = instance_with(RESTRICTED_ADMIN_ENV)
+    return cast(CHAT, admin_of(launched), lambda: create_user(launched))
+
+
 @pytest.mark.parametrize(
     "method, path, body, setup, expected, admin_gets",
     RESTRICTED_ROWS,
     ids=[f"{row[0]} {row[1]}" for row in RESTRICTED_ROWS],
 )
 def test_an_admin_without_chat_access_is_refused_like_a_stranger(
-    method, path, body, setup, expected, admin_gets, instance_with
+    method, path, body, setup, expected, admin_gets, restricted_cast
 ):
-    launched = instance_with(RESTRICTED_ADMIN_ENV)
-    accounts = cast(CHAT, admin_of(launched), lambda: create_user(launched))
-
-    _assert_matrix(accounts, method, path, body, setup, {**expected, "admin": REFUSED})
+    _assert_matrix(restricted_cast, method, path, body, setup, {**expected, "admin": REFUSED})

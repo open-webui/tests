@@ -14,7 +14,13 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from harness.plain_http import loopback_url
 from utils.chat_surface import REPLY_TIMEOUT_MS as REPLY_TIMEOUT_MS
-from utils.chat_surface import ChatSurface, main_chat, open_new_chat_tab, side_tab_name
+from utils.chat_surface import (
+    ChatSurface,
+    enter_chat_text,
+    main_chat,
+    open_new_chat_tab,
+    side_tab_name,
+)
 
 Chat = Page | ChatSurface
 
@@ -54,7 +60,7 @@ def send(chat: Chat, text: str) -> None:
         )
         expect(picker.first).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     chat_input(chat).click()
-    page.keyboard.type(text)
+    enter_chat_text(page, text)
     page.keyboard.press("Enter")
 
 

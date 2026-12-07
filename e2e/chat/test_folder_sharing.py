@@ -334,8 +334,7 @@ def open_row_menu(page: Page, name: str) -> Locator:
     return menu
 
 
-def open_page_menu(page: Page, folder_id: str) -> Locator:
-    page.goto(f"/folders/{folder_id}")
+def open_page_menu(page: Page) -> Locator:
     # the sidebar rows carry the same label, so look in the page itself
     page.get_by_role("button", name="Folder options").last.click()
     menu = page.get_by_role("menu")
@@ -363,13 +362,13 @@ def test_a_writing_member_finds_no_access_button_editing_from_the_folders_page(p
     name = folder_name()
     folder_id = create_folder(owner, name)
     share_over_api(owner, folder_id, group_id, "write")
-    member_page = page_for(member)
+    member_page = page_for(member, path=f"/folders/{folder_id}")
 
-    members_editor = open_editor(member_page, open_page_menu(member_page, folder_id), name)
+    members_editor = open_editor(member_page, open_page_menu(member_page), name)
 
     expect(members_editor.get_by_role("button", name="Access", exact=True)).to_have_count(0)
-    owner_page = page_for(owner)
-    owners_editor = open_editor(owner_page, open_page_menu(owner_page, folder_id), name)
+    owner_page = page_for(owner, path=f"/folders/{folder_id}")
+    owners_editor = open_editor(owner_page, open_page_menu(owner_page), name)
     expect(owners_editor.get_by_role("button", name="Access", exact=True)).to_be_visible()
 
 
@@ -379,9 +378,9 @@ def test_the_owner_shares_from_share_in_the_folders_menu_and_a_writing_member_fi
     owner, member, group_id, group_name = crew
     name = folder_name()
     folder_id = create_folder(owner, name)
-    owner_page = page_for(owner)
+    owner_page = page_for(owner, path=f"/folders/{folder_id}")
 
-    open_page_menu(owner_page, folder_id).get_by_role("menuitem", name="Share").click()
+    open_page_menu(owner_page).get_by_role("menuitem", name="Share").click()
     dialog = owner_page.get_by_role("dialog", name=f"Access: {name}")
     expect(dialog.get_by_role("button", name="Add Access")).to_be_visible()
     add_group(owner_page, dialog, group_name)
@@ -390,8 +389,8 @@ def test_the_owner_shares_from_share_in_the_folders_menu_and_a_writing_member_fi
     expect(dialog).to_be_hidden()
     expect(open_row_menu(owner_page, name).get_by_role("menuitem", name="Share")).to_be_visible()
 
-    member_page = page_for(member)
-    page_menu = open_page_menu(member_page, folder_id)
+    member_page = page_for(member, path=f"/folders/{folder_id}")
+    page_menu = open_page_menu(member_page)
     expect(page_menu.get_by_role("menuitem", name="Share")).to_have_count(0)
     member_page.keyboard.press("Escape")
     expect(page_menu).to_be_hidden()
@@ -414,8 +413,8 @@ def test_share_is_in_the_folder_menu_of_an_admin_but_not_of_an_owner_not_allowed
     for who, account in (("an admin", make_user(role="admin")), ("a plain owner", make_user())):
         name = folder_name()
         folder_id = create_folder(account, name)
-        page = page_for(account)
-        opened = open_row_menu(page, name) if menu == "sidebar" else open_page_menu(page, folder_id)
+        page = page_for(account, path="/" if menu == "sidebar" else f"/folders/{folder_id}")
+        opened = open_row_menu(page, name) if menu == "sidebar" else open_page_menu(page)
         seen[who] = opened.get_by_role("menuitem", name="Share").count()
 
     assert seen == {"an admin": 1, "a plain owner": 0}, f"Share entries in the folder menu: {seen}"

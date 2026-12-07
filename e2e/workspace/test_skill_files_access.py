@@ -131,7 +131,6 @@ def _server_paths(actor: Actor, skill_id: str) -> set[str]:
 
 
 def _open_checklist(page: Page, skill: dict) -> Locator:
-    page.goto(f"/workspace/skills/edit?id={skill['id']}")
     main = page.get_by_role("main")
     main.get_by_role("button", name=re.compile(r"^references")).click()
     main.get_by_role("button", name=re.compile(r"^checklist\.md")).first.click()
@@ -151,7 +150,7 @@ def test_a_reader_reads_the_files_but_meets_a_read_only_editor(
     reader = make_user()
     grant_permissions(reader)
     skill = _skill_with_two_versions(skill_owner, [(reader, ["read"])])
-    page = page_for(reader)
+    page = page_for(reader, path=f"/workspace/skills/edit?id={skill['id']}")
 
     main = _open_checklist(page, skill)
 
@@ -188,7 +187,7 @@ def test_a_writer_adds_a_file_and_sets_an_older_version_as_production(
     writer = make_user()
     grant_permissions(writer)
     skill = _skill_with_two_versions(skill_owner, [(writer, ["read", "write"])])
-    page = page_for(writer)
+    page = page_for(writer, path=f"/workspace/skills/edit?id={skill['id']}")
     main = _open_checklist(page, skill)
 
     expect(main.get_by_text("Read Only", exact=True)).to_have_count(0)

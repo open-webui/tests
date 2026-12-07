@@ -95,8 +95,12 @@ def two_servers(admin, preserve, listener):
         yield first, second
 
 
+ADMIN_MODELS_PATH = "/admin/settings/models"
+
+
 def manage_dialog(page: Page) -> Locator:
-    page.goto("/admin/settings/models")
+    if not page.url.endswith(ADMIN_MODELS_PATH):
+        page.goto(ADMIN_MODELS_PATH)
     return choose_manage(page)
 
 
@@ -137,7 +141,7 @@ def offered_in_chat(page: Page, name: str) -> Locator:
 
 def test_a_pulled_model_shows_its_progress_and_is_offered_in_chat(page_for, operator, ollama):
     ollama.hold_pulls()
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     pull(dialog, f"ollama pull {PULLED_MODEL}")
@@ -155,7 +159,7 @@ def test_a_pulled_model_shows_its_progress_and_is_offered_in_chat(page_for, oper
 def test_a_pull_ollama_refuses_shows_its_error(page_for, operator, ollama, listener):
     refusal = "pull model manifest: file does not exist"
     listener.route("POST", "/api/pull", ndjson({"status": "pulling manifest"}, {"error": refusal}))
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     pull(dialog, "nonexistent:latest")
@@ -168,7 +172,7 @@ def test_a_pull_ollama_refuses_shows_its_error(page_for, operator, ollama, liste
 
 def test_update_all_models_pulls_every_model_the_server_has(page_for, operator, ollama):
     ollama.models.append("mistral:7b")
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     tooltip_button(dialog, "Update All Models").click()
@@ -180,7 +184,7 @@ def test_update_all_models_pulls_every_model_the_server_has(page_for, operator, 
 def test_cancelling_update_all_models_stops_after_the_model_in_flight(page_for, operator, ollama):
     ollama.models.append("mistral:7b")
     ollama.hold_pulls()
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     tooltip_button(dialog, "Update All Models").click()
@@ -194,7 +198,7 @@ def test_cancelling_update_all_models_stops_after_the_model_in_flight(page_for, 
 
 def test_a_tag_already_downloading_is_not_pulled_twice(page_for, operator, ollama):
     ollama.hold_pulls()
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
     pull(dialog, PULLED_MODEL)
     expect(dialog.get_by_text("50%")).to_be_visible()
@@ -211,7 +215,7 @@ def test_a_tag_already_downloading_is_not_pulled_twice(page_for, operator, ollam
 
 def test_deleting_a_model_asks_first_and_removes_it_everywhere(page_for, operator, ollama):
     ollama.models.append("mistral:7b")
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     delete_choices(dialog).select_option(BASE_MODEL)
@@ -230,7 +234,7 @@ def test_deleting_a_model_asks_first_and_removes_it_everywhere(page_for, operato
 
 def test_a_model_created_from_a_recipe_is_offered_in_chat(page_for, operator, ollama):
     recipe = {"from": BASE_MODEL, "system": "Answer in one line."}
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     create(dialog, "brief", recipe)
@@ -248,7 +252,7 @@ def test_a_create_that_pulls_its_base_shows_the_download_progress(
     progress = {"status": "pulling 0f1e2d", "digest": "sha256:0f1e2d", "total": 100}
     lines = [{"status": "pulling manifest"}] + [{**progress, "completed": 40}] * 60
     listener.route("POST", "/api/create", lambda _request: ndjson_stream(lines))
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     create(dialog, "tiny", {"from": "tinyllama:latest"})
@@ -258,7 +262,7 @@ def test_a_create_that_pulls_its_base_shows_the_download_progress(
 
 
 def test_a_recipe_that_is_not_json_is_refused_before_ollama_is_asked(page_for, operator, ollama):
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     create(dialog, "brief", "FROM llama3")
@@ -271,7 +275,7 @@ def test_a_create_ollama_refuses_shows_its_error(page_for, operator, ollama, lis
     # red on dev: a refused create clears the form and shows no error
     refusal = "neither 'from' or 'files' was specified"
     listener.route("POST", "/api/create", json_answer({"error": refusal}, status=400))
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
     create(dialog, "orphan", {"system": "Answer in one line."})
@@ -284,7 +288,7 @@ def test_a_create_ollama_refuses_shows_its_error(page_for, operator, ollama, lis
 
 def test_the_picked_server_is_the_one_managed(page_for, operator, two_servers):
     first, second = two_servers
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
     servers = dialog.get_by_role("combobox", name="Select an Ollama instance")
     expect(servers.locator("option")).to_have_text(
@@ -311,7 +315,7 @@ def test_a_server_that_cannot_be_reached_is_reported_and_the_other_still_works(
     unreachable = "http://127.0.0.1:9"
     with admin.client() as client:
         _connect(client, unreachable, listener.base_url)
-    page = page_for(operator)
+    page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = manage_dialog(page)
 
     expect(page.get_by_text(re.compile("Cannot connect to host 127.0.0.1:9"))).to_be_visible()

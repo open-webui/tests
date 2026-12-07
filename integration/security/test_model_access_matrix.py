@@ -19,7 +19,7 @@ import uuid
 
 import pytest
 
-from harness.access import Shareable, attempts, cast, reads
+from harness.access import Shareable, attempts, cast_pool, reads
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 
@@ -73,14 +73,17 @@ MATRIX = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(MODEL, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, expected", MATRIX, ids=[f"{row[0]} {row[1]}" for row in MATRIX]
 )
-def test_each_account_gets_what_its_grant_allows(
-    method, path, body, expected, via, admin, make_user
-):
-    accounts = cast(MODEL, admin, make_user, via=via)
+def test_each_account_gets_what_its_grant_allows(method, path, body, expected, via, role_cast):
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, look=OWNERS_PRESET)
 
@@ -94,9 +97,9 @@ def test_each_account_gets_what_its_grant_allows(
 
 
 @pytest.fixture
-def private_preset(admin, make_user):
+def private_preset(role_cast):
     """A preset shared with nobody, its owner and a reader it was shared with instead."""
-    accounts = cast(MODEL, admin, make_user)
+    accounts = role_cast()
     with accounts.owner.client() as client:
         created = client.post("/api/v1/models/create", json=_preset())
         assert created.status_code == 200, created.text

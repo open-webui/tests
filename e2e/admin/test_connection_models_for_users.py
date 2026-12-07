@@ -35,6 +35,8 @@ from harness.listener import Listener, json_answer, listening
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, attach, sse
 from utils.admin_connections import (
+    CONNECTIONS,
+    admin_connections,
     connection_dialog,
     connection_row,
     is_ollama_save,
@@ -100,11 +102,23 @@ def models_sent(listener: Listener) -> list[str]:
     return [request.json()["model"] for request in listener.requests_to("/v1/chat/completions")]
 
 
-def open_chat(page: Page) -> None:
-    page.goto("/")
+def _chat_ready(page: Page) -> None:
     expect(chat_input(page)).to_be_visible()
     # the instance's own model shows the list has loaded
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
+
+
+def open_chat(page: Page) -> None:
+    page.goto("/")
+    _chat_ready(page)
+
+
+def ask_here(page: Page, model_id: str, answer: str) -> None:
+    """Send a message on `model_id` in the new chat already open in `page`."""
+    _chat_ready(page)
+    select_model(page, model_id)
+    send(page, f"Who answers, {uuid.uuid4().hex[:6]}?")
+    expect_reply(page, answer)
 
 
 def ask(page: Page, model_id: str, answer: str) -> None:
@@ -140,7 +154,7 @@ def test_a_connections_tag_and_type_filter_a_users_model_selector(
     )
     publish(admin, f"{prefix}.harbor", f"{prefix}.lighthouse")
     page = page_for(make_user())
-    open_chat(page)
+    _chat_ready(page)
 
     filter_selector(page, "All", tag)
     expect(model_options(page, f"{prefix}.harbor")).to_have_count(1)
@@ -173,7 +187,7 @@ def test_two_connections_serving_one_model_name_answer_under_their_own_prefixes(
         publish(admin, f"{north}.twin", f"{south}.twin")
         page = page_for(make_user())
 
-        ask(page, f"{north}.twin", "answered in the north")
+        ask_here(page, f"{north}.twin", "answered in the north")
         ask(page, f"{south}.twin", "answered in the south")
 
         assert models_sent(listener) == ["twin"]
@@ -193,12 +207,12 @@ def test_without_prefixes_the_first_connection_answers_until_the_admin_switches_
             attach(client, second, shared_name)
         publish(admin, shared_name)
         page = page_for(make_user())
-        open_chat(page)
+        _chat_ready(page)
         expect(model_options(page, shared_name)).to_have_count(1)
-        ask(page, shared_name, "the first connection answered")
+        ask_here(page, shared_name, "the first connection answered")
 
-        admin_page = page_for(make_user(role="admin"))
-        settings = open_admin_connections(admin_page)
+        admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
+        settings = admin_connections(admin_page)
         row = connection_row(settings, f"{listener.base_url}/v1")
         with admin_page.expect_response(is_openai_save):
             row.get_by_role("switch").click()
@@ -220,10 +234,10 @@ def test_a_connection_switched_off_mid_chat_answers_model_not_found_and_leaves_t
         attach(client, listener, "alpha", prefix_id=prefix)
     publish(admin, f"{prefix}.alpha")
     page = page_for(make_user())
-    ask(page, f"{prefix}.alpha", "still connected")
+    ask_here(page, f"{prefix}.alpha", "still connected")
 
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_admin_connections(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    settings = admin_connections(admin_page)
     row = connection_row(settings, f"{listener.base_url}/v1")
     with admin_page.expect_response(is_openai_save):
         row.get_by_role("switch").click()
@@ -248,7 +262,7 @@ def test_an_unreachable_provider_leaves_the_list_and_its_chat_shows_the_connecti
     publish(admin, f"{prefix}.ghost")
     page = page_for(make_user())
 
-    open_chat(page)
+    _chat_ready(page)
     select_model(page, f"{prefix}.ghost")
     send(page, "Is anyone out there?")
     expect_reply(page, "Open WebUI: Server Connection Error")
@@ -272,8 +286,8 @@ def test_a_prefix_the_admin_changes_renames_the_model_and_the_provider_gets_the_
     with admin.client() as client:
         attach(client, listener, "alpha", prefix_id=prefix)
     renamed = f"re{prefix}"
-    page = page_for(make_user(role="admin"))
-    settings = open_admin_connections(page)
+    page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    settings = admin_connections(page)
 
     tooltip_button(connection_row(settings, f"{listener.base_url}/v1"), "Configure").click()
     editing = connection_dialog(page, "Edit Connection")
@@ -286,7 +300,7 @@ def test_a_prefix_the_admin_changes_renames_the_model_and_the_provider_gets_the_
 
     open_chat(page)
     expect(model_options(page, f"{prefix}.alpha")).to_have_count(0)
-    ask(page, f"{renamed}.alpha", "answered under the new name")
+    ask_here(page, f"{renamed}.alpha", "answered under the new name")
     assert models_sent(listener) == ["alpha"]
 
 
@@ -301,7 +315,7 @@ def test_an_ollama_allowlist_keeps_one_model_and_deleting_the_connection_removes
     with admin.client() as client:
         connect_ollama(client, listener, prefix_id=prefix)
     page = page_for(make_user(role="admin"))
-    open_chat(page)
+    _chat_ready(page)
     expect(model_options(page, f"{prefix}.llama3:latest")).to_have_count(1)
 
     settings = open_admin_connections(page)
@@ -341,11 +355,11 @@ def test_an_ollama_connection_switched_off_in_its_row_leaves_a_users_selector_an
         connect_ollama(client, listener, prefix_id=prefix)
     publish(admin, f"{prefix}.llama3:latest")
     page = page_for(make_user())
-    open_chat(page)
+    _chat_ready(page)
     expect(model_options(page, f"{prefix}.llama3:latest")).to_have_count(1)
 
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_admin_connections(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    settings = admin_connections(admin_page)
     switch = connection_row(settings, listener.base_url).get_by_role("switch")
     with admin_page.expect_response(is_ollama_save):
         switch.click()

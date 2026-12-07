@@ -60,8 +60,10 @@ def serve_tika(listener, version: str) -> str:
     return path
 
 
+DOCUMENTS = "/admin/settings/documents"
+
+
 def pick_engine(page: Page, engine: str):
-    page.goto("/admin/settings/documents")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", selected=True)).to_be_visible()
     settings.get_by_role("combobox").filter(
@@ -80,7 +82,6 @@ def save_tika(page: Page, url: str, version: str) -> None:
 
 
 def ask_about(page: Page, upstream, name: str, mime_type: str, content: bytes) -> str:
-    page.goto("/")
     menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
         menu.get_by_role("menuitem", name="Upload Files").click()
@@ -98,7 +99,7 @@ def test_a_document_is_read_through_the_tika_version_picked(
 ):
     preserve(RETRIEVAL_CONFIG)
     path = serve_tika(listener, version)
-    save_tika(page_for(make_user(role="admin")), listener.base_url, version)
+    save_tika(page_for(make_user(role="admin"), path=DOCUMENTS), listener.base_url, version)
 
     sent = ask_about(
         page_for(make_user()), upstream, "report.pdf", "application/pdf", b"%PDF-1.4 scanned"
@@ -111,7 +112,7 @@ def test_a_document_is_read_through_the_tika_version_picked(
 def test_a_text_file_is_read_without_tika(page_for, make_user, upstream, listener, preserve):
     preserve(RETRIEVAL_CONFIG)
     serve_tika(listener, "3")
-    save_tika(page_for(make_user(role="admin")), listener.base_url, "3")
+    save_tika(page_for(make_user(role="admin"), path=DOCUMENTS), listener.base_url, "3")
     note = "The harbour master says high water is at 06:42."
 
     sent = ask_about(page_for(make_user()), upstream, "note.txt", "text/plain", note.encode())
@@ -125,7 +126,7 @@ def test_the_external_loader_gets_the_file_with_the_admins_key_and_headers(
 ):
     preserve(RETRIEVAL_CONFIG)
     listener.route("PUT", "/process", json_answer({"page_content": EXTRACTED, "metadata": {}}))
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = pick_engine(admin_page, "external")
     settings.get_by_placeholder("Enter External Document Loader URL").fill(listener.base_url)
     settings.get_by_placeholder("Enter External Document Loader API Key").fill("loader-key-7")
@@ -150,7 +151,7 @@ def test_docling_converts_the_file_with_its_api_key(
 ):
     preserve(RETRIEVAL_CONFIG)
     serve_docling(listener, {"status": "success", "document": {"md_content": EXTRACTED}})
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = pick_engine(admin_page, "docling")
     settings.get_by_placeholder("Enter Docling Server URL").fill(listener.base_url)
     settings.get_by_placeholder("Enter Docling API Key").fill("docling-key-3")
@@ -189,7 +190,7 @@ def test_datalab_marker_gets_the_file_with_the_key_and_the_switches_turned_on(
 ):
     preserve(RETRIEVAL_CONFIG)
     listener.route("POST", "/marker", json_answer({"success": True, "output": EXTRACTED}))
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = save_engine(
         admin_page,
         "datalab_marker",
@@ -241,7 +242,7 @@ def test_document_intelligence_analyzes_the_file_with_the_key_and_the_model_type
             }
         ),
     )
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = save_engine(
         admin_page,
         "document_intelligence",
@@ -288,7 +289,7 @@ def test_mistral_ocr_uploads_the_file_reads_it_and_deletes_it(
 ):
     preserve(RETRIEVAL_CONFIG)
     serve_mistral(listener)
-    save_mistral(page_for(make_user(role="admin")), listener, use_base64=False)
+    save_mistral(page_for(make_user(role="admin"), path=DOCUMENTS), listener, use_base64=False)
 
     sent = ask_about_report(page_for, make_user, upstream)
 
@@ -305,7 +306,7 @@ def test_mistral_ocr_sends_the_file_inline_with_use_base64_on(
 ):
     preserve(RETRIEVAL_CONFIG)
     serve_mistral(listener)
-    save_mistral(page_for(make_user(role="admin")), listener, use_base64=True)
+    save_mistral(page_for(make_user(role="admin"), path=DOCUMENTS), listener, use_base64=True)
 
     sent = ask_about_report(page_for, make_user, upstream)
 
@@ -323,7 +324,7 @@ def test_paddleocr_vl_parses_the_file_with_its_token(
     preserve(RETRIEVAL_CONFIG)
     result = {"layoutParsingResults": [{"markdown": {"text": EXTRACTED}}]}
     listener.route("POST", "/layout-parsing", json_answer({"result": result}))
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = save_engine(
         admin_page,
         "paddleocr_vl",
@@ -349,7 +350,7 @@ def test_mineru_parses_the_file_with_the_parameters_the_admin_typed(
     listener.route(
         "POST", "/file_parse", json_answer({"results": {"report": {"md_content": EXTRACTED}}})
     )
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=DOCUMENTS)
     settings = save_engine(admin_page, "mineru", {"http://localhost:8000": listener.base_url})
     settings.get_by_placeholder(re.compile('"enable_formula"')).fill(
         '{"enable_ocr": true, "language": "de"}'

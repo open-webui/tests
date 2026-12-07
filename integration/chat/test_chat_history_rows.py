@@ -23,6 +23,7 @@ every set while the order-and-time test still passes.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from typing import Iterator
@@ -525,8 +526,28 @@ def _old_chats(release: ReleaseData) -> dict[str, dict]:
     return chats
 
 
+def _reopened_histories(release: Upgraded, owners: set[tuple[str, str]]) -> dict[str, dict]:
+    """Every chat as its owner opens it; chats of accounts gone since come from the admin export."""
+    who_by_id = {account["id"]: who for who, account in release.manifest["accounts"].items()}
+    histories = {}
+    with contextlib.ExitStack() as stack:
+        clients: dict[str, httpx.Client] = {}
+        for chat_id, owner_id in owners:
+            if owner_id in who_by_id:
+                who = who_by_id[owner_id]
+                if who not in clients:
+                    clients[who] = stack.enter_context(release.client(who))
+                histories[chat_id] = _history(clients[who], chat_id)
+    if len(histories) < len(owners):
+        exported = release.get("admin", "/api/v1/chats/all/db")
+        assert exported.status_code == 200, f"the admin export failed: {exported.text}"
+        for chat in exported.json():
+            histories.setdefault(chat["id"], chat["chat"]["history"])
+    return histories
+
+
 @pytest.fixture(scope="module", params=data_set_params())
-def upgraded(request, tmp_path_factory) -> Iterator[tuple[Upgraded, dict]]:
+def upgraded(request, tmp_path_factory) -> Iterator[tuple[Upgraded, dict, dict[str, dict]]]:
     before: dict[str, dict] = {}
     name = request.param
     with upgraded_release(
@@ -534,7 +555,10 @@ def upgraded(request, tmp_path_factory) -> Iterator[tuple[Upgraded, dict]]:
         tmp_path_factory.mktemp(name),
         prepare=lambda release: before.update(_old_chats(release)),
     ) as release:
-        yield release, before
+        # snapshot every chat before any test appends a turn to the live chat
+        owners = {(chat_id, old["user_id"]) for chat_id, old in before.items()}
+        histories = _reopened_histories(release, owners)
+        yield release, before, histories
 
 
 def _publish_the_scripted_model(release: Upgraded) -> None:
@@ -552,8 +576,9 @@ KEPT = ("role", "content", "parentId", "childrenIds", "timestamp", "model", "mod
 
 
 @pytest.mark.slow
+@pytest.mark.backend_invariant
 def test_chats_stored_by_an_earlier_release_keep_every_message_order_and_time(upgraded):
-    release, before = upgraded
+    release, before, _ = upgraded
     alice = release.manifest["accounts"]["alice"]["id"]
     owned = {chat_id: old for chat_id, old in before.items() if old["user_id"] == alice}
     assert len(owned) >= 3, f"the data set holds too few of alice's chats: {len(owned)}"
@@ -602,40 +627,10 @@ def test_chats_stored_by_an_earlier_release_keep_every_message_order_and_time(up
     assert times == sorted(times), f"the messages' times run backwards after the upgrade: {times}"
 
 
-def _reopened_histories(release: Upgraded, owners: set[str]) -> dict[str, dict]:
-    """Every chat as its owner opens it; chats of accounts gone since come from the admin export."""
-    who_by_id = {account["id"]: who for who, account in release.manifest["accounts"].items()}
-    histories = {}
-    for chat_id, owner_id in owners:
-        if owner_id in who_by_id:
-            with release.client(who_by_id[owner_id]) as client:
-                histories[chat_id] = _history(client, chat_id)
-    if len(histories) < len(owners):
-        exported = release.get("admin", "/api/v1/chats/all/db")
-        assert exported.status_code == 200, f"the admin export failed: {exported.text}"
-        for chat in exported.json():
-            histories.setdefault(chat["id"], chat["chat"]["history"])
-    return histories
-
-
-@pytest.fixture(params=data_set_params())
-def untouched_upgrade(request, tmp_path_factory) -> Iterator[tuple[Upgraded, dict]]:
-    """An upgrade of its own, as other tests here add turns to the shared one."""
-    before: dict[str, dict] = {}
-    name = request.param
-    with upgraded_release(
-        name,
-        tmp_path_factory.mktemp(name),
-        prepare=lambda release: before.update(_old_chats(release)),
-    ) as release:
-        yield release, before
-
-
 @pytest.mark.slow
-def test_every_field_an_earlier_release_stored_on_a_message_is_kept(untouched_upgrade):
-    release, before = untouched_upgrade
-    owners = {(chat_id, old["user_id"]) for chat_id, old in before.items()}
-    histories = _reopened_histories(release, owners)
+@pytest.mark.backend_invariant
+def test_every_field_an_earlier_release_stored_on_a_message_is_kept(upgraded):
+    _, before, histories = upgraded
     fields_seen = set()
     for chat_id, old in before.items():
         assert chat_id in histories, f"chat {chat_id} is gone after the upgrade"

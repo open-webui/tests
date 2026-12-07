@@ -278,7 +278,7 @@ def _handler(upstream: MockUpstream):
             # picked on arrival, so a late answer cannot take the next test's reply
             reply = upstream.next_reply(body or {})
             behaviour = dict(upstream.behaviour)
-            time.sleep(slow_machine.scaled(REPLY_START_DELAY))
+            time.sleep(slow_machine.cpu_scaled(REPLY_START_DELAY))
             if reply is not None:
                 if callable(reply.content):
                     reply = replace(reply, content=reply.content(body or {}))

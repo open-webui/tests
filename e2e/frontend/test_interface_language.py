@@ -46,7 +46,8 @@ ARABIC_USERS_TAB: UsersTabLabels = ("المستخدمين", "الاعدادات"
 
 
 def pick_language(page: Page, code: str) -> None:
-    page.goto("/?settings=general")
+    if not page.url.endswith("/?settings=general"):
+        page.goto("/?settings=general")
     settings = page.get_by_role("dialog")
     # found by what it offers, since its own label changes with the language
     picker = settings.locator("select").filter(has=page.locator("option[value='en-US']"))
@@ -100,7 +101,7 @@ def german_users_tab(page: Page) -> Locator:
 
 def test_the_workspace_and_user_management_follow_the_pick_without_a_reload(page_for, make_user):
     """Settings closed before the sidebar click stays closed: open-webui/open-webui#35563."""
-    page = page_for(make_user(role="admin"))
+    page = page_for(make_user(role="admin"), path="/?settings=general")
     pick_language(page, "de-DE")
     close_settings(page)
 

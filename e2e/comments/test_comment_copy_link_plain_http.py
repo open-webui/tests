@@ -59,9 +59,9 @@ def _link(page: Page, owner: Actor, prompt_id: str, comment_id: str) -> str:
     return f"http://{host}:{port}/workspace/prompts/{prompt_id}?comment={comment_id}"
 
 
-def test_copy_link_copies_the_comment_link_over_plain_http(lan_page_for, commented_prompt):
+def test_copy_link_copies_the_comment_link_over_plain_http(page_for, commented_prompt):
     owner, prompt_id, comment_id = commented_prompt
-    page = lan_page_for(owner)
+    page = page_for(owner)
     reader = loopback_clipboard(page, owner)
 
     _copy_comment_link(page, prompt_id)

@@ -31,6 +31,7 @@ more).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import uuid
@@ -39,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
+import httpx
 import pytest
 import sqlalchemy
 
@@ -50,7 +52,13 @@ from harness.prepared_data import ReleaseData, RunningBackend, manual_alembic, s
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 from harness.upstream import MOCK_MODEL_ID
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 BEFORE = "5e7a2c9d4b13-1"
 DATA_SETS = [param for param in data_set_params() if param.id.startswith("v0.13.4-")]
@@ -253,8 +261,8 @@ def _differences(saved: dict, opened: dict) -> list[str]:
     return found
 
 
-def _open(upgraded: Upgraded, chat_id: str, owner: str, saved: dict) -> dict | str:
-    response = upgraded.get(owner, f"/api/v1/chats/{chat_id}")
+def _open(client: httpx.Client, chat_id: str, saved: dict) -> dict | str:
+    response = client.get(f"/api/v1/chats/{chat_id}")
     if response.status_code != 200:
         return f"HTTP {response.status_code}: {response.text[:300]}"
     history = response.json()["chat"]["history"]
@@ -315,23 +323,36 @@ def upgrade(request, tmp_path_factory) -> Iterator[Upgrade]:
         prepare=lambda release: _prepare(release, before),
     ) as upgraded:
         restart = _measured(upgraded.backend)
-        for owner in {chat["owner"] for chat in before.chats.values()}:
+        owners = {chat["owner"] for chat in before.chats.values()}
+        for owner in owners:
             upgraded.client(owner).close()  # signs in once, before the threads share the tokens
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            opened = dict(
-                zip(
-                    before.chats,
-                    pool.map(
-                        lambda chat_id: _open(
-                            upgraded,
-                            chat_id,
-                            before.chats[chat_id]["owner"],
-                            before.chats[chat_id]["messages"],
-                        ),
-                        before.chats,
-                    ),
+        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
+        with contextlib.ExitStack() as stack:
+            clients = {
+                owner: stack.enter_context(
+                    httpx.Client(
+                        base_url=upgraded.backend.base_url,
+                        headers={"Authorization": f"Bearer {upgraded.tokens[owner]}"},
+                        timeout=120.0,
+                        limits=limits,
+                    )
                 )
-            )
+                for owner in owners
+            }
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                opened = dict(
+                    zip(
+                        before.chats,
+                        pool.map(
+                            lambda chat_id: _open(
+                                clients[before.chats[chat_id]["owner"]],
+                                chat_id,
+                                before.chats[chat_id]["messages"],
+                            ),
+                            before.chats,
+                        ),
+                    )
+                )
         ordinary_id = next(iter(before.words))
         ordinary_owner = before.chats[ordinary_id]["owner"]
         found = {

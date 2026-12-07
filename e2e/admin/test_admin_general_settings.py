@@ -55,11 +55,18 @@ QUESTION = "Is the harbour light on?"
 ANSWER = "The harbour light is on."
 
 
-def open_feature_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/features")
+FEATURES_PATH = "/admin/settings/features"
+
+
+def feature_settings(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Community Sharing")).to_be_visible()
     return settings
+
+
+def open_feature_settings(page: Page) -> Locator:
+    page.goto(FEATURES_PATH)
+    return feature_settings(page)
 
 
 def default_interface_settings(page: Page) -> Locator:
@@ -136,7 +143,7 @@ def expect_every_feature(page: Page, offered: bool) -> None:
 def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
     set_features(admin, **{setting: False for setting, _ in FEATURES.values()})
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=True)
     save(settings)
@@ -149,7 +156,7 @@ def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_us
 def test_every_feature_switched_off_is_withdrawn_from_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
     set_features(admin, **{setting: True for setting, _ in FEATURES.values()})
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=False)
     save(settings)
@@ -214,7 +221,7 @@ def test_a_response_watermark_is_appended_to_a_copied_reply(
 ):
     preserve("admin_config")
     watermark = "Checked by the harbour office."
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     settings.get_by_placeholder("Enter a watermark for the response. Leave empty for none.").fill(
         watermark
     )
@@ -240,7 +247,7 @@ def test_the_model_response_mode_decides_where_a_model_answers_in_a_channel(
     preserve("admin_config")
     with admin.client() as client:
         enable_channels(client, reply_mode=other)
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     settings.get_by_role("combobox", name="Model Response Mode").select_option(label=mode)
     save(settings)
     question = "How far is it to the island?"
@@ -269,7 +276,7 @@ def test_memory_system_context_switched_off_keeps_memories_out_of_the_chat(
     sent = next(filter(reply.answering(QUESTION), upstream.chat_requests()))
     assert memory in json.dumps(sent["messages"])
 
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     set_switch(settings, "Memory System Context", turn_on=False)
     save(settings)
     upstream.reset()
@@ -311,7 +318,7 @@ def edit_folder_with_files(page: Page, folder_name: str, *names: str) -> Locator
 
 
 def save_folder_max_file_count(admin_page: Page, count: str) -> None:
-    settings = open_feature_settings(admin_page)
+    settings = feature_settings(admin_page)
     set_switch(settings, "Folders", turn_on=True)
     settings.get_by_text("Folder Max File Count", exact=True).locator(
         "xpath=following-sibling::div//input"
@@ -337,7 +344,7 @@ def test_a_folder_max_file_count_refuses_a_folder_with_more_files(
     page_for, admin, make_user, preserve
 ):
     preserve("admin_config")
-    save_folder_max_file_count(page_for(admin), "1")
+    save_folder_max_file_count(page_for(admin, path=FEATURES_PATH), "1")
     account = make_user()
     folder_id = new_folder(account, "Harbour")
     page = page_for(account)
@@ -352,7 +359,7 @@ def test_a_folder_max_file_count_refuses_a_folder_with_more_files(
 
 def test_a_folder_within_the_max_file_count_saves_its_files(page_for, admin, make_user, preserve):
     preserve("admin_config")
-    save_folder_max_file_count(page_for(admin), "2")
+    save_folder_max_file_count(page_for(admin, path=FEATURES_PATH), "2")
     account = make_user()
     folder_id = new_folder(account, "Harbour")
     page = page_for(account)
@@ -367,7 +374,7 @@ def test_a_folder_within_the_max_file_count_saves_its_files(page_for, admin, mak
 def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, admin, preserve):
     preserve("admin_config")
     set_features(admin, VIEW_CHAT_MAX_CHARS=None)
-    settings = open_feature_settings(page_for(admin))
+    settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     limit = settings.get_by_label("Chat Read Limit")
     expect(limit).to_have_value("")
     limit.fill("4000")
@@ -375,7 +382,7 @@ def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, ad
     with admin.client() as client:
         assert client.get(ADMIN_CONFIG).json()["VIEW_CHAT_MAX_CHARS"] == 4000
 
-    reopened = open_feature_settings(page_for(admin))
+    reopened = feature_settings(page_for(admin, path=FEATURES_PATH))
     limit = reopened.get_by_label("Chat Read Limit")
     expect(limit).to_have_value("4000")
     limit.fill("")
@@ -389,8 +396,8 @@ def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, ad
 def test_tool_sandbox_toggles_on_and_off_and_persists_across_reloads(page_for, admin, preserve):
     preserve("admin_config")
     set_features(admin, ENABLE_TOOL_SANDBOX=False, TOOL_SANDBOX_ENGINE="monty")
-    admin_page = page_for(admin)
-    settings = open_feature_settings(admin_page)
+    admin_page = page_for(admin, path=FEATURES_PATH)
+    settings = feature_settings(admin_page)
     sandbox_switch = settings.get_by_role("switch", name="Tool Sandbox", exact=True)
     engine_select = settings.get_by_role("combobox", name="Sandbox Engine", exact=True)
     expect(sandbox_switch).to_have_attribute("aria-checked", "false")

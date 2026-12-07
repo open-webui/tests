@@ -28,6 +28,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.api,
     pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
     pytest.mark.skipif(
         backends.DATABASE == "postgres", reason="copies the SQLite file, none on Postgres"
     ),

@@ -178,142 +178,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]') }}
-    steps:
-      - name: Check out the test suite
-        uses: actions/checkout@v5
-        with:
-          repository: open-webui/tests
-          ref: ${{ inputs.tests-ref }}
-          path: tests
-
-      # A rerun never retries a failed test: see scripts/rerun_setup_failures.py.
-      - name: Keep a failed test result
-        if: github.run_attempt > 1 && github.triggering_actor == 'github-actions[bot]'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tests/scripts/rerun_setup_failures.py --guard
-
-      - name: Check out Open WebUI
-        uses: actions/checkout@v5
-        with:
-          repository: ${{ inputs.open-webui-repository }}
-          ref: ${{ inputs.open-webui-ref }}
-          path: open-webui
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
-      - name: Install uv
-        run: bash tests/scripts/fallback.sh retry 5 pip install uv
-
-      # The instances run offline, so the default embedding model is fetched up front.
-      - name: Cache the embedding model
-        id: embedding-model
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface/hub
-          key: embedding-model-hub-sentence-transformers-all-MiniLM-L6-v2
-
-      # The runner's mirror list can hang apt-get for over an hour; see the script.
-      - name: Pick an apt mirror
-        run: bash tests/scripts/fallback.sh apt_mirror
-
-      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
-      - name: Install dependencies
-        run: |
-          . tests/scripts/fallback.sh
-          retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
-          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
-          retry 10 uv pip install --system -e "./tests[postgres]"
-          uv venv "$RUNNER_TEMP/open-terminal"
-          retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
-          echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
-      - name: Download the embedding model
-        if: steps.embedding-model.outputs.cache-hit != 'true'
-        run: bash tests/scripts/fallback.sh retry 10 python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
-
-      - name: Name the Playwright build
-        id: playwright
-        run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the browser
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ steps.playwright.outputs.version }}
-
-      # With the browser restored from the cache, this only installs its system libraries.
-      - name: Install the browser
-        timeout-minutes: 30
-        run: bash tests/scripts/fallback.sh install_browser
-
-      - name: Check out oix
-        uses: actions/checkout@v5
-        with:
-          repository: open-webui/oix
-          ref: ${{ inputs.oix-ref }}
-          path: oix
-
-      # The Apps tests drive the reference app in harness/reference_app, built on the oix SDK in an
-      # environment of its own and checked here: it must serve its manifest with every scope.
-      - name: Build the reference app
-        run: |
-          . tests/scripts/fallback.sh
-          uv venv "$RUNNER_TEMP/oix-env"
-          retry 10 uv pip install --python "$RUNNER_TEMP/oix-env" "./oix[fastapi,redis]" uvicorn
-          echo "OIX_PYTHON=$RUNNER_TEMP/oix-env/bin/python" >> "$GITHUB_ENV"
-          openssl genpkey -algorithm ED25519 > "$RUNNER_TEMP/app-key.pem"
-          export API_KEY=$(openssl rand -hex 32)
-          APP_PRIVATE_KEY_FILE="$RUNNER_TEMP/app-key.pem" APP_PORT=8765 \
-            APP_RECORD_FILE="$RUNNER_TEMP/app-records.jsonl" \
-            "$RUNNER_TEMP/oix-env/bin/python" tests/harness/reference_app/app.py &
-          for attempt in $(seq 30); do
-            curl -sf -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8765/events > "$RUNNER_TEMP/manifest.json" && break
-            sleep 1
-          done
-          kill %1
-          python -c "import json, sys; assert len(json.load(open(sys.argv[1]))['requested_scopes']) == 4" "$RUNNER_TEMP/manifest.json"
-
-      # Log lines are cut at 10 000 characters: the runner's log masking hangs on a line of megabytes.
-      - name: Run the integration suite
-        working-directory: tests
-        env:
-          OPEN_WEBUI_SOURCE_DIR: ${{ github.workspace }}/open-webui/backend
-          OPEN_WEBUI_LOG_DIR: test-results/server-logs
-          SELECT: ${{ inputs.select }}
-        shell: bash
-        run: |
-          tests=$(bash scripts/select_tests.sh integration 10 ${{ matrix.shard }} durations/integration.json)
-          pytest $tests -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
-
-      - name: Summarise the results
-        if: always()
-        working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 10" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload report and server logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-report-${{ matrix.shard }}
-          path: tests/test-results
-          if-no-files-found: ignore
-
-  # The integration suite again with every instance on Postgres and Redis. Reports without
-  # gating a release until that mode has settled.
-  integration-postgres-redis:
-    needs: timeouts
-    if: ${{ !inputs.select || contains(inputs.select, 'integration/') }}
-    runs-on: ubuntu-24.04 # Playwright 1.60 has no browser build for Ubuntu 26.04
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).integration-postgres-redis || 60 }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
         shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]') }}
     steps:
       - name: Check out the test suite
@@ -341,12 +205,182 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Select this shard's tests
+        id: shard
+        working-directory: tests
+        env:
+          SELECT: ${{ inputs.select }}
+        shell: bash
+        run: |
+          tests=$(bash scripts/select_tests.sh integration 11 ${{ matrix.shard }} durations/integration.json)
+          echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
+
       # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
       - name: Install uv
         run: bash tests/scripts/fallback.sh retry 5 pip install uv
 
-      # The instances run offline, so the default embedding model is fetched up front.
+      # The instances run offline, so the default embedding model is fetched up front where needed.
       - name: Cache the embedding model
+        if: steps.shard.outputs.needs_embedding_model == 'true'
+        id: embedding-model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: embedding-model-hub-sentence-transformers-all-MiniLM-L6-v2
+
+      # The runner's mirror list can hang apt-get for over an hour; see the script.
+      - name: Pick an apt mirror
+        if: steps.shard.outputs.needs_browser == 'true'
+        run: bash tests/scripts/fallback.sh apt_mirror
+
+      - name: Install dependencies
+        run: |
+          . tests/scripts/fallback.sh
+          retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
+          retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
+          retry 10 uv pip install --system -e "./tests[postgres]"
+
+      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
+      - name: Install Open Terminal
+        if: steps.shard.outputs.needs_open_terminal == 'true'
+        run: |
+          . tests/scripts/fallback.sh
+          uv venv "$RUNNER_TEMP/open-terminal"
+          retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
+          echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
+
+      - name: Download the embedding model
+        if: steps.shard.outputs.needs_embedding_model == 'true' && steps.embedding-model.outputs.cache-hit != 'true'
+        run: bash tests/scripts/fallback.sh retry 10 python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
+
+      - name: Name the Playwright build
+        if: steps.shard.outputs.needs_browser == 'true'
+        id: playwright
+        run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the browser
+        if: steps.shard.outputs.needs_browser == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ steps.playwright.outputs.version }}
+
+      # With the browser restored from the cache, this only installs its system libraries.
+      - name: Install the browser
+        if: steps.shard.outputs.needs_browser == 'true'
+        timeout-minutes: 30
+        run: bash tests/scripts/fallback.sh install_browser
+
+      - name: Check out oix
+        if: steps.shard.outputs.needs_oix == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: open-webui/oix
+          ref: ${{ inputs.oix-ref }}
+          path: oix
+
+      # The Apps tests drive the reference app in harness/reference_app, built on the oix SDK in an
+      # environment of its own and checked here: it must serve its manifest with every scope.
+      - name: Build the reference app
+        if: steps.shard.outputs.needs_oix == 'true'
+        run: |
+          . tests/scripts/fallback.sh
+          uv venv "$RUNNER_TEMP/oix-env"
+          retry 10 uv pip install --python "$RUNNER_TEMP/oix-env" "./oix[fastapi,redis]" uvicorn
+          echo "OIX_PYTHON=$RUNNER_TEMP/oix-env/bin/python" >> "$GITHUB_ENV"
+          openssl genpkey -algorithm ED25519 > "$RUNNER_TEMP/app-key.pem"
+          export API_KEY=$(openssl rand -hex 32)
+          APP_PRIVATE_KEY_FILE="$RUNNER_TEMP/app-key.pem" APP_PORT=8765 \
+            APP_RECORD_FILE="$RUNNER_TEMP/app-records.jsonl" \
+            "$RUNNER_TEMP/oix-env/bin/python" tests/harness/reference_app/app.py &
+          for attempt in $(seq 30); do
+            curl -sf -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8765/events > "$RUNNER_TEMP/manifest.json" && break
+            sleep 1
+          done
+          kill %1
+          python -c "import json, sys; assert len(json.load(open(sys.argv[1]))['requested_scopes']) == 4" "$RUNNER_TEMP/manifest.json"
+
+      # Log lines are cut at 10 000 characters: the runner's log masking hangs on a line of megabytes.
+      - name: Run the integration suite
+        working-directory: tests
+        env:
+          OPEN_WEBUI_SOURCE_DIR: ${{ github.workspace }}/open-webui/backend
+          OPEN_WEBUI_LOG_DIR: test-results/server-logs
+          TESTS: ${{ steps.shard.outputs.tests }}
+        shell: bash
+        run: |
+          pytest $TESTS -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+
+      - name: Summarise the results
+        if: always()
+        working-directory: tests
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 11" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report and server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-report-${{ matrix.shard }}
+          path: tests/test-results
+          if-no-files-found: ignore
+
+  # The integration suite again with every instance on Postgres and Redis. Reports without
+  # gating a release until that mode has settled.
+  integration-postgres-redis:
+    needs: timeouts
+    if: ${{ !inputs.select || contains(inputs.select, 'integration/') }}
+    runs-on: ubuntu-24.04 # Playwright 1.60 has no browser build for Ubuntu 26.04
+    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).integration-postgres-redis || 60 }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]') }}
+    steps:
+      - name: Check out the test suite
+        uses: actions/checkout@v5
+        with:
+          repository: open-webui/tests
+          ref: ${{ inputs.tests-ref }}
+          path: tests
+
+      # A rerun never retries a failed test: see scripts/rerun_setup_failures.py.
+      - name: Keep a failed test result
+        if: github.run_attempt > 1 && github.triggering_actor == 'github-actions[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tests/scripts/rerun_setup_failures.py --guard
+
+      - name: Check out Open WebUI
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.open-webui-repository }}
+          ref: ${{ inputs.open-webui-ref }}
+          path: open-webui
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Select this shard's tests
+        id: shard
+        working-directory: tests
+        env:
+          SELECT: ${{ inputs.select }}
+        shell: bash
+        run: |
+          tests=$(bash scripts/select_tests.sh integration 10 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant)
+          echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
+
+      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
+      - name: Install uv
+        run: bash tests/scripts/fallback.sh retry 5 pip install uv
+
+      # The instances run offline, so the default embedding model is fetched up front where needed.
+      - name: Cache the embedding model
+        if: steps.shard.outputs.needs_embedding_model == 'true'
         id: embedding-model
         uses: actions/cache@v4
         with:
@@ -365,19 +399,27 @@ jobs:
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
           retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]"
+
+      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
+      - name: Install Open Terminal
+        if: steps.shard.outputs.needs_open_terminal == 'true'
+        run: |
+          . tests/scripts/fallback.sh
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
 
       - name: Download the embedding model
-        if: steps.embedding-model.outputs.cache-hit != 'true'
+        if: steps.shard.outputs.needs_embedding_model == 'true' && steps.embedding-model.outputs.cache-hit != 'true'
         run: bash tests/scripts/fallback.sh retry 10 python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
 
       - name: Name the Playwright build
+        if: steps.shard.outputs.needs_browser == 'true'
         id: playwright
         run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
 
       - name: Cache the browser
+        if: steps.shard.outputs.needs_browser == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -385,10 +427,12 @@ jobs:
 
       # With the browser restored from the cache, this only installs its system libraries.
       - name: Install the browser
+        if: steps.shard.outputs.needs_browser == 'true'
         timeout-minutes: 30
         run: bash tests/scripts/fallback.sh install_browser
 
       - name: Check out oix
+        if: steps.shard.outputs.needs_oix == 'true'
         uses: actions/checkout@v5
         with:
           repository: open-webui/oix
@@ -398,6 +442,7 @@ jobs:
       # The Apps tests drive the reference app in harness/reference_app, built on the oix SDK in an
       # environment of its own and checked here: it must serve its manifest with every scope.
       - name: Build the reference app
+        if: steps.shard.outputs.needs_oix == 'true'
         run: |
           . tests/scripts/fallback.sh
           uv venv "$RUNNER_TEMP/oix-env"
@@ -423,15 +468,19 @@ jobs:
           OWUI_TEST_DATABASE: postgres
           OWUI_TEST_REDIS: '1'
           SELECT: ${{ inputs.select }}
+          TESTS: ${{ steps.shard.outputs.tests }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 11 ${{ matrix.shard }} durations/integration-postgres-redis.json)
-          pytest $tests -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+          marker_args=()
+          if [ -z "$SELECT" ]; then
+            marker_args=(-m "not backend_invariant")
+          fi
+          pytest $TESTS "${marker_args[@]}" -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
 
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 11" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 10" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report and server logs
         if: always()
@@ -589,6 +638,17 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Select this shard's tests
+        id: shard
+        working-directory: tests
+        env:
+          SELECT: ${{ inputs.select }}
+        shell: bash
+        run: |
+          tests=$(bash scripts/select_tests.sh e2e 36 ${{ matrix.shard }} durations/e2e.json)
+          echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
+
       # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
       - name: Install uv
         run: bash tests/scripts/fallback.sh retry 5 pip install uv
@@ -605,6 +665,12 @@ jobs:
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
           retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e ./tests
+
+      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
+      - name: Install Open Terminal
+        if: steps.shard.outputs.needs_open_terminal == 'true'
+        run: |
+          . tests/scripts/fallback.sh
           uv venv "$RUNNER_TEMP/open-terminal"
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
@@ -625,6 +691,7 @@ jobs:
         run: bash tests/scripts/fallback.sh install_browser
 
       - name: Check out oix
+        if: steps.shard.outputs.needs_oix == 'true'
         uses: actions/checkout@v5
         with:
           repository: open-webui/oix
@@ -634,6 +701,7 @@ jobs:
       # The Apps tests drive the reference app in harness/reference_app, built on the oix SDK in an
       # environment of its own and checked here: it must serve its manifest with every scope.
       - name: Build the reference app
+        if: steps.shard.outputs.needs_oix == 'true'
         run: |
           . tests/scripts/fallback.sh
           uv venv "$RUNNER_TEMP/oix-env"
@@ -659,13 +727,13 @@ jobs:
           LC_ALL: en_US.UTF-8
           OPEN_WEBUI_SOURCE_DIR: ${{ github.workspace }}/open-webui/backend
           OPEN_WEBUI_LOG_DIR: test-results/server-logs
-          # Runners are slow already; twofold keeps the race checks at a third less time than fourfold.
-          OWUI_TEST_SLOW: "2"
-          SELECT: ${{ inputs.select }}
+          # Runners are slow already; disable synthetic CPU throttling and keep the twofold timeout floor.
+          OWUI_TEST_SLOW: '0'
+          OWUI_TEST_TIMEOUT_SCALE: '2'
+          TESTS: ${{ steps.shard.outputs.tests }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh e2e 36 ${{ matrix.shard }} durations/e2e.json)
-          pytest $tests -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
+          pytest $TESTS -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
 
       - name: Summarise the results
         if: always()

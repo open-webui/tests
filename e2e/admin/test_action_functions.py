@@ -40,7 +40,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.plugins import installed_function
-from utils.admin_areas import function_row, open_functions
+from utils.admin_areas import FUNCTIONS, function_row, functions
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import expect_reply, last_reply, send, start_from_link
 from utils.phone import PHONE, expect_reachable, send_by_tapping, tap_on_screen
@@ -179,7 +179,7 @@ def action_button(chat: ChatSurface, name: str) -> Locator:
 
 def function_card(page: Page, kind: str, function_id: str) -> Locator:
     """The row of `function_id` in the admin Functions tab, showing it as a `kind`."""
-    settings = open_functions(page)
+    settings = functions(page)
     settings.get_by_role("textbox", name="Search Functions").fill(function_id)
     card = function_row(settings, function_id).filter(has_text=kind)
     expect(card).to_be_visible()
@@ -304,7 +304,7 @@ def test_sub_actions_each_run_and_follow_their_priority_valve(
         action_button(chat, "Stamp arrival").click()
         expect(page.get_by_text("Stamped arrival")).to_be_visible()
 
-        admin_page = page_for(admin)
+        admin_page = page_for(admin, path=FUNCTIONS)
         function_card(admin_page, "action", stamping_id).get_by_role(
             "button", name="Valves"
         ).click()
@@ -327,7 +327,7 @@ def test_an_action_switched_off_leaves_the_reply(page_for, chat_for, admin, make
         answered_page(chat, upstream, "where do I check in?", "At the harbour desk.")
         expect(action_button(chat, action_id)).to_be_visible()
 
-        admin_page = page_for(admin)
+        admin_page = page_for(admin, path=FUNCTIONS)
         switch = function_card(admin_page, "action", action_id).get_by_role("switch")
         switch.click()
         expect(switch).not_to_be_checked()

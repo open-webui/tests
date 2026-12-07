@@ -45,8 +45,8 @@ def _skill_content(writer: Actor, skill_id: str) -> str:
     return fetched.json()["content"]
 
 
-def test_a_new_skill_can_be_written_and_saved(lan_page_for, skill_writer):
-    page = lan_page_for(skill_writer)
+def test_a_new_skill_can_be_written_and_saved(page_for, skill_writer):
+    page = page_for(skill_writer)
     page.goto("/workspace/skills/create")
     editor = page.get_by_role("main")
     editor.get_by_placeholder("Skill Name").fill(f"Harbour notes {uuid.uuid4().hex[:6]}")
@@ -61,7 +61,7 @@ def test_a_new_skill_can_be_written_and_saved(lan_page_for, skill_writer):
     assert "Answer in one sentence." in _skill_content(skill_writer, skill_id)
 
 
-def test_an_existing_skill_can_be_edited_and_saved(lan_page_for, skill_writer):
+def test_an_existing_skill_can_be_edited_and_saved(page_for, skill_writer):
     skill_id = f"skill-{uuid.uuid4().hex[:8]}"
     with skill_writer.client() as client:
         created = client.post(
@@ -69,7 +69,7 @@ def test_an_existing_skill_can_be_edited_and_saved(lan_page_for, skill_writer):
             json={"id": skill_id, "name": "Tide notes", "content": "Be brief.", "meta": {}},
         )
     assert created.status_code == 200, created.text
-    page = lan_page_for(skill_writer)
+    page = page_for(skill_writer)
     page.goto(f"/workspace/skills/edit?id={skill_id}")
     expect(code_editor(page)).to_contain_text("Be brief.")
 

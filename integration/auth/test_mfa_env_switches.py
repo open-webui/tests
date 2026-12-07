@@ -23,7 +23,13 @@ from harness.instance import ADMIN_EMAIL, ADMIN_PASSWORD
 from harness.mfa import MFA, Authenticator, anonymous
 from harness.prepared_data import boot_until_settled, serving
 
-pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.slow,
+    pytest.mark.backend_invariant,
+]
 
 MFA_ON = {"ENABLE_MFA": "true"}
 

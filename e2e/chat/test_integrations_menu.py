@@ -48,7 +48,7 @@ from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import openapi_connection, serve_openapi
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
     chat_input,
@@ -97,7 +97,7 @@ def web_search_on(admin, preserve, listener):
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     target = dialog.get_by_role("switch", name=switch, exact=True)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -117,7 +117,7 @@ def test_web_search_is_withdrawn_from_a_user_without_the_permission(
     page_for, chat_for, admin, make_user, web_search_on, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Web Search", turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), "Web Search", turn_on=False)
 
     assert not offers_web_search(chat_for(make_user()))
 

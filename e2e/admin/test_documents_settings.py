@@ -56,17 +56,24 @@ LANDMARKS = ["Hochosterwitz", "Landskron", "Griffen", "Taggenbrunn", "Glanegg", 
 QUESTION = "Which castles does the guide list?"
 
 
-@pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's own settings."""
-    return page_for(make_user(role="admin"))
+DOCUMENTS = "/admin/settings/documents"
 
 
-def open_documents(page: Page) -> Locator:
-    page.goto("/admin/settings/documents")
+def documents_settings(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("Allowed File Extensions", exact=True)).to_be_visible()
     return settings
+
+
+def open_documents(page: Page) -> Locator:
+    page.goto(DOCUMENTS)
+    return documents_settings(page)
+
+
+def open_documents_page(page_for, make_user) -> tuple[Page, Locator]:
+    """A fresh admin's page opened directly on Documents, after any test setup."""
+    page = page_for(make_user(role="admin"), path=DOCUMENTS)
+    return page, documents_settings(page)
 
 
 def field(settings: Locator, label: str) -> Locator:
@@ -81,7 +88,6 @@ def set_switch(settings: Locator, name: str, turn_on: bool) -> None:
 
 
 def choose_files(page: Page, *files: dict) -> None:
-    page.goto("/")
     menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
         menu.get_by_role("menuitem", name="Upload Files").click()
@@ -114,9 +120,9 @@ def ask_about_the_guide(page: Page, upstream) -> list[str]:
     return landmarks_sent(upstream)
 
 
-def test_a_max_upload_count_refuses_more_files_at_once(admin_page, page_for, make_user, preserve):
+def test_a_max_upload_count_refuses_more_files_at_once(page_for, make_user, preserve):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     field(settings, "Max Upload Count").fill("1")
     save(settings)
     page = page_for(make_user())
@@ -129,9 +135,9 @@ def test_a_max_upload_count_refuses_more_files_at_once(admin_page, page_for, mak
     expect(page.get_by_role("button", name="north.txt")).to_have_count(0)
 
 
-def test_a_max_upload_size_refuses_a_larger_file(admin_page, page_for, make_user, preserve):
+def test_a_max_upload_size_refuses_a_larger_file(page_for, make_user, preserve):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     field(settings, "Max Upload Size").fill("1")
     save(settings)
     page = page_for(make_user())
@@ -142,11 +148,9 @@ def test_a_max_upload_size_refuses_a_larger_file(admin_page, page_for, make_user
     expect(page.get_by_role("button", name="atlas.txt")).to_have_count(0)
 
 
-def test_allowed_file_extensions_refuse_a_file_of_another_kind(
-    admin_page, page_for, make_user, preserve
-):
+def test_allowed_file_extensions_refuse_a_file_of_another_kind(page_for, make_user, preserve):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     field(settings, "Allowed File Extensions").fill("md")
     save(settings)
     page = page_for(make_user())
@@ -167,10 +171,10 @@ def test_a_file_of_an_allowed_kind_still_uploads(page_for, make_user):
 
 @pytest.mark.usefixtures("file_context_on")
 def test_top_k_decides_how_many_pieces_of_a_file_the_model_gets(
-    admin_page, page_for, make_user, preserve, upstream
+    page_for, make_user, preserve, upstream
 ):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     set_switch(settings, "Bypass Embedding and Retrieval", turn_on=False)
     field(settings, "Chunk Size").fill("60")
     field(settings, "Chunk Overlap").fill("0")
@@ -186,10 +190,10 @@ def test_top_k_decides_how_many_pieces_of_a_file_the_model_gets(
 
 @pytest.mark.usefixtures("file_context_on")
 def test_bypass_embedding_and_retrieval_gives_the_model_the_whole_file(
-    admin_page, page_for, make_user, preserve, upstream
+    page_for, make_user, preserve, upstream
 ):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     field(settings, "Chunk Size").fill("60")
     field(settings, "Chunk Overlap").fill("0")
     field(settings, "Top K").fill("2")
@@ -202,10 +206,10 @@ def test_bypass_embedding_and_retrieval_gives_the_model_the_whole_file(
 
 
 def test_the_full_text_threshold_and_always_use_full_text_are_kept_after_a_reload(
-    admin, admin_page, preserve
+    admin, page_for, make_user, preserve
 ):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    admin_page, settings = open_documents_page(page_for, make_user)
     set_switch(settings, "Bypass Embedding and Retrieval", turn_on=False)
     set_switch(settings, "Always Use Full Text", turn_on=False)
     expect(field(settings, "Full Text Threshold (Characters)")).to_be_enabled()
@@ -234,10 +238,10 @@ def test_the_full_text_threshold_and_always_use_full_text_are_kept_after_a_reloa
     ("over", "expected"), [(0, LANDMARKS), (1, 2)], ids=["at the threshold", "one character over"]
 )
 def test_a_file_up_to_the_full_text_threshold_reaches_the_model_whole(
-    admin_page, page_for, make_user, preserve, upstream, over, expected
+    page_for, make_user, preserve, upstream, over, expected
 ):
     preserve(RETRIEVAL_CONFIG)
-    settings = open_documents(admin_page)
+    _, settings = open_documents_page(page_for, make_user)
     set_switch(settings, "Bypass Embedding and Retrieval", turn_on=False)
     set_switch(settings, "Always Use Full Text", turn_on=False)
     field(settings, "Chunk Size").fill("60")
@@ -268,7 +272,7 @@ def _wait_until_reindex_idle(client, timeout: float = 30.0) -> None:
 
 
 def test_reindexing_vectors_from_documents_settings_rebuilds_knowledge_and_keeps_it_searchable(
-    admin, admin_page, preserve, listener
+    admin, page_for, make_user, preserve, listener
 ):
     preserve(EMBEDDING_CONFIG)
     tag = uuid.uuid4().hex[:8]
@@ -311,7 +315,7 @@ def test_reindexing_vectors_from_documents_settings_rebuilds_knowledge_and_keeps
                 file_id = add_text_file(client, knowledge_id, f"beacons-{tag}.txt", doc_text)
                 calls_before = len(listener.requests_to("/embeddings"))
 
-                settings = open_documents(admin_page)
+                admin_page, settings = open_documents_page(page_for, make_user)
                 reindex_button = settings.get_by_role("button", name="Reindex Vectors", exact=True)
                 expect(reindex_button).to_be_visible()
                 expect(reindex_button).to_have_text("Reindex")
@@ -392,7 +396,7 @@ def _reset_reranking_config(admin) -> None:
 
 
 def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
-    admin, admin_page, preserve, listener
+    admin, page_for, make_user, preserve, listener
 ):
     preserve(RETRIEVAL_CONFIG)
     _reset_reranking_config(admin)
@@ -415,7 +419,7 @@ def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
 
     listener.route("POST", "/decisions", serve_decisions)
 
-    settings = open_documents(admin_page)
+    admin_page, settings = open_documents_page(page_for, make_user)
     retrieval = _retrieval_section(settings)
     set_switch(retrieval, "Hybrid Search", turn_on=True)
     engine = retrieval.get_by_label("Reranking Engine", exact=True)
@@ -506,12 +510,12 @@ def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
 
 
 def test_invalid_decisions_api_reranker_settings_are_refused_with_a_message(
-    admin, admin_page, preserve
+    admin, page_for, make_user, preserve
 ):
     preserve(RETRIEVAL_CONFIG)
     _reset_reranking_config(admin)
 
-    settings = open_documents(admin_page)
+    admin_page, settings = open_documents_page(page_for, make_user)
     retrieval = _retrieval_section(settings)
     set_switch(retrieval, "Hybrid Search", turn_on=True)
     retrieval.get_by_label("Reranking Engine", exact=True).select_option(label="Decisions API")

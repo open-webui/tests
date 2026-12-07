@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import signal
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Generator, Iterator
+from typing import Callable, Generator
+from urllib.parse import urlsplit
 
 import greenlet
 import psutil
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page, Playwright
+from playwright.sync_api import Browser, BrowserContext, CDPSession, Page
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -47,6 +50,13 @@ LOAD_TRIES = 3
 LOAD_CHECK_MS = 1000
 MICROPHONE_BROWSERS = {"speaking_browser", "capturing_browser"}
 TEARDOWN_LIMIT_S = 120
+STORAGE_TYPES_TO_CLEAR = "cookies,local_storage,indexeddb,websql,service_workers,cache_storage"
+MAX_POOLED_CONTEXTS_PER_ORIGIN = 4
+DOCKER_TERMINAL_ENVS = ("TERMINALS_SERVICE_IMAGE", "OPEN_TERMINAL_FULL_IMAGE")
+DOCKER_TERMINAL_FIXTURES = {"terminals_service", "full_open_terminal"}
+
+_dismissed_modals: set[tuple[str, str]] = set()
+_docker_terminals_active = False
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -106,6 +116,22 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.secure_context)
 
 
+def _uses_docker_terminals(item: pytest.Item) -> bool:
+    if not any(os.getenv(name) for name in DOCKER_TERMINAL_ENVS):
+        return False
+    return bool(
+        item.get_closest_marker("terminal")
+        or item.get_closest_marker("full_terminal")
+        or DOCKER_TERMINAL_FIXTURES & set(getattr(item, "fixturenames", ()))
+    )
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    global _docker_terminals_active
+    if not _docker_terminals_active and _uses_docker_terminals(item):
+        _docker_terminals_active = True
+
+
 def _test_failed(item: pytest.Item) -> bool:
     reports = (getattr(item, f"report_{when}", None) for when in ("setup", "call"))
     return any(report is not None and report.failed for report in reports)
@@ -133,11 +159,17 @@ def config(e2e_instance: LaunchedInstance) -> AppConfig:
 
 def _dismiss_first_run_modals(actor: Actor) -> None:
     # the changelog modal covers an admin's first page load
+    if actor.role != "admin":
+        return
+    key = (actor.base_url, actor.id)
+    if key in _dismissed_modals:
+        return
     with actor.client() as client:
         dismissed = client.post(
             "/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}}
         )
     dismissed.raise_for_status()
+    _dismissed_modals.add(key)
 
 
 @pytest.fixture(scope="session")
@@ -152,6 +184,34 @@ def admin_token(admin: Actor) -> str:
     return admin.token
 
 
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _artifact_prefix(item: pytest.Item, label: str) -> Path:
+    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^\w.-]+", "_", item.nodeid)
+    return ARTIFACTS_DIR / f"{name}-{label}"
+
+
+def _save_failure_screenshots(
+    context: BrowserContext, prefix: Path, skip: Page | None = None
+) -> None:
+    pages = [page for page in context.pages if page is not skip and not page.is_closed()]
+    for index, page in enumerate(pages):
+        path = f"{prefix}.png" if len(pages) == 1 else f"{prefix}-{index}.png"
+        with contextlib.suppress(PlaywrightError):
+            page.screenshot(path=path, timeout=5_000)
+
+
+def _listener_snapshot(context: BrowserContext) -> dict[str, int] | None:
+    events = getattr(getattr(context, "_impl_obj", None), "_events", None)
+    if not isinstance(events, dict):
+        return None
+    return {name: len(handlers) for name, handlers in events.items()}
+
+
 def _new_context(
     browser: Browser, config: AppConfig, base_url: str, **context_options
 ) -> BrowserContext:
@@ -159,30 +219,159 @@ def _new_context(
     context = browser.new_context(base_url=base_url, **options)
     context.set_default_timeout(config.default_timeout)
     context.set_default_navigation_timeout(config.navigation_timeout)
-    context.tracing.start(screenshots=True, snapshots=True)
+    context.tracing.start(screenshots=False, snapshots=True)
     return context
 
 
 def _close_context(context: BrowserContext, item: pytest.Item, label: str) -> None:
     try:
         if _test_failed(item):
-            ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
-            name = re.sub(r"[^\w.-]+", "_", item.nodeid)
-            context.tracing.stop(path=str(ARTIFACTS_DIR / f"{name}-{label}.zip"))
+            prefix = _artifact_prefix(item, label)
+            try:
+                context.tracing.stop(path=f"{prefix}.zip")
+            finally:
+                _save_failure_screenshots(context, prefix)
         else:
             context.tracing.stop()
     finally:
         context.close()
 
 
+@dataclass
+class _PooledContext:
+    context: BrowserContext
+    anchor: Page
+    cdp: CDPSession
+    raw_base_url: str
+    pool_key: str
+    baseline_listeners: dict[str, int] | None
+
+
+class _ContextPool:
+    """Reuses default-option browser contexts across tests to keep Chromium's HTTP and V8 caches."""
+
+    def __init__(self, browser: Browser, config: AppConfig) -> None:
+        self._browser = browser
+        self._config = config
+        self._idle: dict[str, list[_PooledContext]] = {}
+
+    def acquire(self, base_url: str) -> _PooledContext:
+        effective_url = (
+            base_url if plain_http.is_secure_context_test() else plain_http.lan_url(base_url)
+        )
+        bucket = self._idle.get(effective_url)
+        while bucket:
+            entry = bucket.pop()
+            try:
+                entry.context.tracing.start_chunk()
+                return entry
+            except PlaywrightError:
+                self._discard(entry)
+        return self._create(base_url, effective_url)
+
+    def _create(self, raw_base_url: str, effective_url: str) -> _PooledContext:
+        context = _new_context(self._browser, self._config, raw_base_url)
+        # keeping an about:blank anchor open preserves Chromium's HTTP and V8 caches between tests
+        anchor = context.new_page()
+        cdp = context.new_cdp_session(anchor)
+        context.tracing.stop_chunk()
+        baseline_listeners = _listener_snapshot(context)
+        context.tracing.start_chunk()
+        return _PooledContext(
+            context=context,
+            anchor=anchor,
+            cdp=cdp,
+            raw_base_url=raw_base_url,
+            pool_key=effective_url,
+            baseline_listeners=baseline_listeners,
+        )
+
+    def release(self, entry: _PooledContext, item: pytest.Item, label: str) -> None:
+        healthy = True
+        if _test_failed(item):
+            prefix = _artifact_prefix(item, label)
+            try:
+                entry.context.tracing.stop_chunk(path=f"{prefix}.zip")
+            except PlaywrightError:
+                healthy = False
+            _save_failure_screenshots(entry.context, prefix, skip=entry.anchor)
+        else:
+            try:
+                entry.context.tracing.stop_chunk()
+            except PlaywrightError:
+                healthy = False
+        if healthy and self._reset(entry):
+            bucket = self._idle.setdefault(entry.pool_key, [])
+            if len(bucket) < MAX_POOLED_CONTEXTS_PER_ORIGIN:
+                bucket.append(entry)
+                return
+        self._discard(entry)
+
+    def _reset(self, entry: _PooledContext) -> bool:
+        context = entry.context
+        if entry.anchor.is_closed():
+            return False
+        if (
+            entry.baseline_listeners is not None
+            and _listener_snapshot(context) != entry.baseline_listeners
+        ):
+            return False
+        try:
+            origins = {
+                _origin(entry.raw_base_url),
+                _origin(plain_http.lan_url(entry.raw_base_url)),
+            }
+            for page in list(context.pages):
+                if page is entry.anchor:
+                    continue
+                if page.url.startswith(("http://", "https://")):
+                    origins.add(_origin(page.url))
+                if not page.is_closed():
+                    page.close()
+            context.clear_cookies()
+            context.clear_permissions()
+            context.unroute_all(behavior="ignoreErrors")
+            context.set_offline(False)
+            context.set_extra_http_headers({})
+            context.set_default_timeout(self._config.default_timeout)
+            context.set_default_navigation_timeout(self._config.navigation_timeout)
+            for origin in origins:
+                entry.cdp.send(
+                    "Storage.clearDataForOrigin",
+                    {"origin": origin, "storageTypes": STORAGE_TYPES_TO_CLEAR},
+                )
+            return True
+        except PlaywrightError:
+            return False
+
+    def _discard(self, entry: _PooledContext) -> None:
+        with contextlib.suppress(PlaywrightError):
+            entry.context.tracing.stop()
+        with contextlib.suppress(PlaywrightError):
+            entry.context.close()
+
+    def close_all(self) -> None:
+        for bucket in self._idle.values():
+            for entry in bucket:
+                self._discard(entry)
+        self._idle.clear()
+
+
+@pytest.fixture(scope="session")
+def _context_pool(browser: Browser, config: AppConfig) -> Generator[_ContextPool, None, None]:
+    pool = _ContextPool(browser, config)
+    yield pool
+    pool.close_all()
+
+
 @pytest.fixture
 def context(
-    browser: Browser, config: AppConfig, request: pytest.FixtureRequest
+    _context_pool: _ContextPool, config: AppConfig, request: pytest.FixtureRequest
 ) -> Generator[BrowserContext, None, None]:
     """The signed-out browser behind `page`, traced like the signed-in ones."""
-    browser_context = _new_context(browser, config, config.base_url)
-    yield browser_context
-    _close_context(browser_context, request.node, "signed-out")
+    entry = _context_pool.acquire(config.base_url)
+    yield entry.context
+    _context_pool.release(entry, request.node, "signed-out")
 
 
 # The splash stays until the app has its config and account; the signed-in layout then shows a
@@ -196,9 +385,15 @@ APP_LOADED = """() => !document.getElementById('splash-screen')
         || !!document.querySelector('[id^="model-selector-"][id$="-button"]'))"""
 
 
-def _loaded(page: Page, path: str, load_timeout_ms: float) -> bool:
+def _loaded(
+    page: Page, path: str, load_timeout_ms: float, *, retry_on_network_change: bool = False
+) -> bool:
     """Load `path` and wait for the app; False when the browser dropped part of the load because
     this machine's network addresses changed under it (net::ERR_NETWORK_CHANGED)."""
+    if not retry_on_network_change:
+        page.goto(path)
+        page.wait_for_function(APP_LOADED, timeout=load_timeout_ms)
+        return True
     dropped: list[str] = []
 
     def note_dropped(request) -> None:
@@ -232,6 +427,7 @@ def _signed_in_page(
     hold_events: bool = True,
     path: str = "/",
     init_script: str | None = None,
+    retry_on_network_change: bool | None = None,
 ) -> Page:
     """A page on `path` whose localStorage carries the session token, handed over once loaded.
 
@@ -246,13 +442,17 @@ def _signed_in_page(
     )
     if init_script:
         page.add_init_script(init_script)
-    for _ in range(LOAD_TRIES):
-        # a container that comes or goes (a terminal's machine) changes this machine's addresses
-        wait_until_addresses_settle()
-        if _loaded(page, path, load_timeout_ms):
-            break
+    retry = _docker_terminals_active if retry_on_network_change is None else retry_on_network_change
+    if retry:
+        for _ in range(LOAD_TRIES):
+            # a container that comes or goes (a terminal's machine) changes this machine's addresses
+            wait_until_addresses_settle()
+            if _loaded(page, path, load_timeout_ms, retry_on_network_change=True):
+                break
+        else:
+            pytest.fail(f"{LOAD_TRIES} loads of {path} in a row were cut short by a network change")
     else:
-        pytest.fail(f"{LOAD_TRIES} loads of {path} in a row were cut short by a network change")
+        _loaded(page, path, load_timeout_ms, retry_on_network_change=False)
     secure = page.evaluate("isSecureContext")
     assert secure is plain_http.is_secure_context_test(), f"the page opened at {page.url}"
     return page
@@ -260,7 +460,10 @@ def _signed_in_page(
 
 @pytest.fixture
 def page_for(
-    browser: Browser, config: AppConfig, request: pytest.FixtureRequest
+    browser: Browser,
+    _context_pool: _ContextPool,
+    config: AppConfig,
+    request: pytest.FixtureRequest,
 ) -> Generator[Callable[[Actor], Page], None, None]:
     """`page_for(actor)` opens a signed-in page on the actor's instance, in a browser of its own.
 
@@ -270,15 +473,20 @@ def page_for(
     Further keywords go to the browser context, such as `timezone_id` for a browser in another zone
     or `utils.phone.PHONE` for a phone's screen.
     """
-    opened: list[BrowserContext] = []
+    opened: list[BrowserContext | _PooledContext] = []
     hold_events = request.node.get_closest_marker("real_socket_timing") is None
 
     def open_page(
         actor: Actor, path: str = "/", init_script: str | None = None, **context_options
     ) -> Page:
         _dismiss_first_run_modals(actor)
-        browser_context = _new_context(browser, config, actor.base_url, **context_options)
-        opened.append(browser_context)
+        if context_options:
+            browser_context = _new_context(browser, config, actor.base_url, **context_options)
+            opened.append(browser_context)
+        else:
+            entry = _context_pool.acquire(actor.base_url)
+            opened.append(entry)
+            browser_context = entry.context
         return _signed_in_page(
             browser_context,
             actor.token,
@@ -290,8 +498,12 @@ def page_for(
 
     yield open_page
     with contextlib.ExitStack() as closing:
-        for index, browser_context in enumerate(opened):
-            closing.callback(_close_context, browser_context, request.node, f"browser-{index}")
+        for index, handle in enumerate(opened):
+            label = f"browser-{index}"
+            if isinstance(handle, _PooledContext):
+                closing.callback(_context_pool.release, handle, request.node, label)
+            else:
+                closing.callback(_close_context, handle, request.node, label)
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -311,41 +523,17 @@ def chat_for(
     """`chat_for(actor)` opens a new chat of `actor` and `chat_for(actor, chat_id=...)` a saved
     one, in the place this run of the test is for; see `utils/chat_surface.py`."""
     if chat_place != MAIN_CHAT:
-        preserve("permissions")
         with admin.client() as client:
             permissions = client.get("/api/v1/users/default/permissions").json()
-            permissions["chat"].update(side_chat=True)
-            saved = client.post("/api/v1/users/default/permissions", json=permissions)
-        assert saved.status_code == 200, saved.text
+            if not permissions.get("chat", {}).get("side_chat"):
+                preserve("permissions")
+                permissions["chat"].update(side_chat=True)
+                saved = client.post("/api/v1/users/default/permissions", json=permissions)
+                assert saved.status_code == 200, saved.text
     held: list[threading.Event] = []
     yield ChatOpener(chat_place, page_for, upstream, admin, held)
     for release in held:
         release.set()
-
-
-@pytest.fixture
-def lan_page_for(playwright_instance: Playwright, config) -> Iterator[Callable[[Actor], Page]]:
-    """`lan_page_for(actor)` opens a signed-in page on the instance through `LAN_HOST`, over plain
-    HTTP, where the page is not a secure context and the browser offers no `crypto.randomUUID`."""
-    browser = playwright_instance.chromium.launch(headless=config.headless)
-
-    def open_page(actor: Actor) -> Page:
-        _dismiss_first_run_modals(actor)
-        context = browser.new_context(
-            base_url=plain_http.lan_url(actor.base_url), viewport={"width": 1920, "height": 1080}
-        )
-        context.set_default_timeout(config.default_timeout)
-        page = context.new_page()
-        page.add_init_script(
-            f"try {{ localStorage.setItem('token', {json.dumps(actor.token)}); }} catch (e) {{}}"
-        )
-        page.goto("/")
-        page.wait_for_function(APP_LOADED, timeout=config.navigation_timeout)
-        assert page.evaluate("isSecureContext") is False
-        return page
-
-    yield open_page
-    browser.close()
 
 
 @pytest.fixture

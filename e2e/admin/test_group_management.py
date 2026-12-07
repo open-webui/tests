@@ -39,12 +39,6 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 
 @pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
-
-
-@pytest.fixture
 def member(make_user) -> Actor:
     return make_user()
 
@@ -79,17 +73,18 @@ def _group_row(page: Page, name: str, members: int) -> Locator:
     return row
 
 
-def _open_group(page: Page, name: str, members: int) -> Locator:
-    admin_areas.open_groups(page)
+def _open_group(page: Page, name: str, members: int, *, reload: bool = False) -> Locator:
+    if reload:
+        admin_areas.open_groups(page)
     _group_row(page, name, members).click()
     editing = page.get_by_role("dialog", name="Edit User Group")
     expect(editing).to_be_visible()
     return editing
 
 
-def _edit_member(page: Page, member: Actor) -> Locator:
+def _edit_member(page: Page, member: Actor, *, reload: bool = False) -> Locator:
     """The member's Edit User dialog, once it has loaded the member's groups."""
-    users = admin_areas.open_users(page)
+    users = admin_areas.open_users(page) if reload else admin_areas.users(page)
     users.get_by_role("textbox", name="Search").fill(member.email)
     row = admin_areas.user_row(users, member.email)
     with page.expect_response(lambda response: response.url.endswith(f"/{member.id}/groups")):
@@ -97,8 +92,9 @@ def _edit_member(page: Page, member: Actor) -> Locator:
     return page.get_by_role("dialog", name="Edit User")
 
 
-def _expect_models_workspace(page: Page, opens: bool) -> None:
-    page.goto("/workspace/models")
+def _expect_models_workspace(page: Page, opens: bool, *, navigate: bool = False) -> None:
+    if navigate:
+        page.goto("/workspace/models")
     if opens:
         models_tab = page.get_by_role("link", name=re.compile("^Models"))
         expect(models_tab).to_have_attribute("aria-current", "page")
@@ -108,7 +104,8 @@ def _expect_models_workspace(page: Page, opens: bool) -> None:
         expect(page.get_by_role("link", name=re.compile("^Models"))).to_have_count(0)
 
 
-def test_unticking_a_member_takes_them_out_of_the_group(admin_page, member, group_name):
+def test_unticking_a_member_takes_them_out_of_the_group(make_user, page_for, member, group_name):
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
     editing = _open_group(admin_page, group_name, members=1)
     editing.get_by_role("tab", name="Users", exact=True).click()
     editing.get_by_role("textbox", name="Search").fill(member.name)
@@ -124,12 +121,12 @@ def test_unticking_a_member_takes_them_out_of_the_group(admin_page, member, grou
 
 
 def test_a_permission_switched_on_for_the_group_reaches_its_members(
-    admin_page, page_for, make_user, member, group_name
+    page_for, make_user, member, group_name
 ):
-    member_page = page_for(member)
-    outsider_page = page_for(make_user())
+    member_page = page_for(member, path="/workspace/models")
     _expect_models_workspace(member_page, opens=False)
 
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
     editing = _open_group(admin_page, group_name, members=1)
     editing.get_by_role("tab", name="Permissions", exact=True).click()
     models_access = editing.get_by_role("switch", name="Models Access")
@@ -139,14 +136,18 @@ def test_a_permission_switched_on_for_the_group_reaches_its_members(
     expect(admin_page.get_by_text("Group updated successfully")).to_be_visible()
     expect(_group_row(admin_page, group_name, members=1)).to_contain_text("Custom permissions")
 
-    _expect_models_workspace(member_page, opens=True)
+    _expect_models_workspace(member_page, opens=True, navigate=True)
+    outsider_page = page_for(make_user(), path="/workspace/models")
     _expect_models_workspace(outsider_page, opens=False)
 
 
-def test_a_deleted_group_leaves_the_list_and_the_members_groups(admin_page, member, group_name):
+def test_a_deleted_group_leaves_the_list_and_the_members_groups(
+    make_user, page_for, member, group_name
+):
+    admin_page = page_for(make_user(role="admin"), path=admin_areas.USERS)
     expect(_edit_member(admin_page, member).get_by_role("link", name=group_name)).to_be_visible()
 
-    editing = _open_group(admin_page, group_name, members=1)
+    editing = _open_group(admin_page, group_name, members=1, reload=True)
     editing.get_by_role("button", name="Delete group", exact=True).click()
     admin_page.get_by_role("button", name="Confirm").click()
     expect(admin_page.get_by_text("Group deleted successfully")).to_be_visible()
@@ -154,5 +155,7 @@ def test_a_deleted_group_leaves_the_list_and_the_members_groups(admin_page, memb
 
     admin_page.reload()
     expect(_search_groups(admin_page, group_name).get_by_text("No groups found")).to_be_visible()
-    member_groups = _edit_member(admin_page, member).get_by_role("link", name=group_name)
+    member_groups = _edit_member(admin_page, member, reload=True).get_by_role(
+        "link", name=group_name
+    )
     expect(member_groups).to_have_count(0)

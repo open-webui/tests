@@ -89,6 +89,7 @@ ARGON2_OFF_UTC = {"PASSWORD_HASH_ALGORITHM": "argon2", "TZ": "Asia/Kathmandu"}
 # past bcrypt's 72 bytes, so only a hash of the whole password tells the last byte apart
 LONG_PASSWORD = "argon2-" + "x" * 72 + "!"
 FOUR_WEEKS = 4 * 7 * 24 * 3600
+BCRYPT = {"PASSWORD_HASH_ALGORITHM": "bcrypt"}
 ARGON2 = {"PASSWORD_HASH_ALGORITHM": "argon2"}
 FORWARDING_SECRET = "forwarding-secret-0123456789abcdef"
 FORWARDING_AS_JWT = {
@@ -101,6 +102,11 @@ DAMAGED_ARGON2_HASHES = {
     "unknown-variant": "$argon2x$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2g",
     "undecodable": "$argon2id$v=19$m=65536,t=3,p=4$not-a-salt$not-a-hash",
 }
+
+
+@pytest.fixture(scope="module")
+def bcrypt_instance(instance_with):
+    return instance_with(BCRYPT)
 
 
 @pytest.fixture
@@ -157,11 +163,11 @@ def _save_admin_config(instance: LaunchedInstance, **changes) -> None:
     assert saved.status_code == 200, saved.text
 
 
-def test_bcrypt_checks_the_password_at_sign_in(instance, make_user):
-    account = make_user(password="bcrypt-password-1")
+def test_bcrypt_checks_the_password_at_sign_in(bcrypt_instance):
+    account = create_user(bcrypt_instance, password="bcrypt-password-1")
 
-    assert _sign_in(instance, account.email, "bcrypt-password-1").status_code == 200
-    assert _sign_in(instance, account.email, "bcrypt-password-2").status_code == 400
+    assert _sign_in(bcrypt_instance, account.email, "bcrypt-password-1").status_code == 200
+    assert _sign_in(bcrypt_instance, account.email, "bcrypt-password-2").status_code == 400
 
 
 def _stored_hashes(instance: LaunchedInstance, *emails: str) -> list[str]:
@@ -177,21 +183,21 @@ def _stored_hashes(instance: LaunchedInstance, *emails: str) -> list[str]:
     return hashes
 
 
-def test_bcrypt_stores_every_password_salted_at_cost_12(instance, make_user):
-    first = make_user(password="the-same-password")
-    second = make_user(password="the-same-password")
+def test_bcrypt_stores_every_password_salted_at_cost_12(bcrypt_instance):
+    first = create_user(bcrypt_instance, password="the-same-password")
+    second = create_user(bcrypt_instance, password="the-same-password")
 
-    hashes = _stored_hashes(instance, first.email, second.email)
+    hashes = _stored_hashes(bcrypt_instance, first.email, second.email)
 
     assert len(hashes) == 2, hashes
     assert all(stored.startswith("$2b$12$") and len(stored) == 60 for stored in hashes), hashes
     assert hashes[0] != hashes[1], "two accounts with one password share a hash"
 
 
-def test_a_password_past_72_bytes_is_refused_and_a_sign_in_compares_72(instance, make_user):
+def test_a_password_past_72_bytes_is_refused_and_a_sign_in_compares_72(bcrypt_instance):
     longest = "b" * 71 + "!"
-    account = make_user(password=longest)
-    with instance.client() as client:
+    account = create_user(bcrypt_instance, password=longest)
+    with bcrypt_instance.client() as client:
         too_long = client.post(
             "/api/v1/auths/add",
             json={
@@ -203,8 +209,8 @@ def test_a_password_past_72_bytes_is_refused_and_a_sign_in_compares_72(instance,
         )
 
     assert too_long.status_code == 400, too_long.text
-    assert _sign_in(instance, account.email, longest + " and more").status_code == 200
-    assert _sign_in(instance, account.email, "b" * 71 + "?").status_code == 400
+    assert _sign_in(bcrypt_instance, account.email, longest + " and more").status_code == 200
+    assert _sign_in(bcrypt_instance, account.email, "b" * 71 + "?").status_code == 400
 
 
 def test_a_changed_password_replaces_the_old_one(instance, make_user):

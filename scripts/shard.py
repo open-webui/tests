@@ -1,20 +1,27 @@
-"""Print the pytest arguments of one CI shard of a suite.
+"""Print the pytest arguments of one CI shard of a suite, or the setup needs of selected tests.
 
-python scripts/shard.py integration 10 1 durations/integration.json
+python scripts/shard.py integration 11 1 durations/integration.json
+python scripts/shard.py integration 10 1 durations/integration-postgres-redis.json \
+    --exclude-marker backend_invariant
+python scripts/shard.py --needs integration/apps/test_app_embeds.py ...
 
-Whole modules are dealt to the shards, so a module's instance boots once per run. A module with no
-timings yet is dealt first, one per shard, each counted at the average module time; the rest follow
-from the slowest down, each to the shard with the least time so far. Contiguous chunks of the test
-order put a whole folder of new slow tests, all counted at the average test time, into one shard.
+Whole modules are dealt to the shards, so a module's instance boots once per run. Modules that
+share a package-scoped instance or a heavy optional setup (integration/apps/, integration/resolver/,
+e2e/apps/, Playwright integration modules, Open Terminal integration modules) are dealt together as
+one atomic group so each setup runs on a single shard. A standalone module with no timings yet is
+dealt first, one per shard, each counted at the average module time; the rest follow from the
+slowest down, each to the shard with the least time so far.
 
-A module that would take more than half a shard is cut into parts of at most that size, which go to
-the shards like modules: a single module as long as a shard otherwise sets the length of the whole
-run. Each part is the module's path plus `--chunk <module>:<part>/<parts>`, and harness/sharding.py
-keeps that part of the module's collected tests, cut along the same timings.
+A standalone module that would take more than half a shard is cut into parts of at most that size,
+which go to the shards like modules: a single module as long as a shard otherwise sets the length
+of the whole run. Each part is the module's path plus `--chunk=<module>:<part>/<parts>`, and
+harness/sharding.py keeps that part of the module's collected tests, cut along the same timings.
 """
 
 from __future__ import annotations
 
+import argparse
+import ast
 import heapq
 import json
 import math
@@ -25,11 +32,142 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # a part is one module, or one of the parts of a module cut up: (module, part, parts, seconds)
 Part = tuple[str, int, int, float]
+# a unit dealt atomically to one shard: (parts, total_seconds, sort_key)
+Unit = tuple[list[Part], float, str]
+
+OPEN_TERMINAL_NAMES = frozenset(
+    {
+        "open_terminal",
+        "agent_terminal",
+        "native_agent_terminal",
+        "grok_and_added_agent_terminal",
+        "serving_open_terminal",
+        "serving_agent_terminal",
+        "open_terminal_binary",
+    }
+)
+PLAYWRIGHT_NAMES = frozenset(
+    {
+        "serving_playwright",
+        "chromium_installed",
+        "sync_playwright",
+        "async_playwright",
+    }
+)
+# only module calling /api/v1/memories/add on prepared_data.serving without a mock embedder
+EMBEDDING_MODEL_MODULES = frozenset({"integration/migrations/test_lifecycle.py"})
+
+_AST_CACHE: dict[Path, ast.Module] = {}
 
 
-def module_times(suite: str, durations: dict[str, float]) -> dict[str, float | None]:
-    paths = (ROOT / suite).rglob("test_*.py")
-    modules = sorted(path.relative_to(ROOT).as_posix() for path in paths)
+def _parse_module(path: Path) -> ast.Module:
+    tree = _AST_CACHE.get(path)
+    if tree is None:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        _AST_CACHE[path] = tree
+    return tree
+
+
+def _has_module_marker(path: Path, marker: str) -> bool:
+    """True when top-level `pytestmark` attaches `marker` to the whole module."""
+    tree = _parse_module(path)
+    for stmt in tree.body:
+        value = None
+        if isinstance(stmt, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in stmt.targets):
+                value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id == "pytestmark":
+                value = stmt.value
+        elif isinstance(stmt, ast.AugAssign):
+            if isinstance(stmt.target, ast.Name) and stmt.target.id == "pytestmark":
+                value = stmt.value
+        if value is None:
+            continue
+        for node in ast.walk(value):
+            if isinstance(node, ast.Attribute) and node.attr == marker:
+                owner = node.value
+                if isinstance(owner, ast.Attribute) and owner.attr == "mark":
+                    return True
+                if isinstance(owner, ast.Name) and owner.id == "mark":
+                    return True
+    return False
+
+
+def _uses_playwright(path: Path) -> bool:
+    tree = _parse_module(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "harness.playwright_server" or node.module.startswith("playwright"):
+                return True
+        elif isinstance(node, ast.Import):
+            if any(alias.name.startswith("playwright") for alias in node.names):
+                return True
+        elif isinstance(node, ast.Name) and node.id in PLAYWRIGHT_NAMES:
+            return True
+    return False
+
+
+def _uses_open_terminal(path: Path) -> bool:
+    tree = _parse_module(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.arg in OPEN_TERMINAL_NAMES:
+            return True
+        if isinstance(node, ast.Name) and node.id in OPEN_TERMINAL_NAMES:
+            return True
+        if isinstance(node, ast.alias) and node.name in OPEN_TERMINAL_NAMES:
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "getfixturevalue"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value in OPEN_TERMINAL_NAMES
+        ):
+            return True
+    return False
+
+
+def _uses_oix(module: str, path: Path) -> bool:
+    if module.startswith(("integration/apps/", "e2e/apps/")):
+        return True
+    tree = _parse_module(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "harness.apps":
+            return True
+        if isinstance(node, ast.Name) and node.id == "serving_reference_app":
+            return True
+    return False
+
+
+def _group_key(module: str) -> str | None:
+    if module.startswith("integration/apps/"):
+        return "integration/apps"
+    if module.startswith("integration/resolver/"):
+        return "integration/resolver"
+    if module.startswith("e2e/apps/"):
+        return "e2e/apps"
+    if module.startswith("integration/"):
+        path = ROOT / module
+        if _uses_playwright(path):
+            return "integration/playwright"
+        if _uses_open_terminal(path):
+            return "integration/open-terminal"
+    return None
+
+
+def module_times(
+    suite: str,
+    durations: dict[str, float],
+    exclude_markers: tuple[str, ...] = (),
+) -> dict[str, float | None]:
+    paths = sorted((ROOT / suite).rglob("test_*.py"))
+    modules = [
+        path.relative_to(ROOT).as_posix()
+        for path in paths
+        if not any(_has_module_marker(path, marker) for marker in exclude_markers)
+    ]
     times: dict[str, float | None] = dict.fromkeys(modules)
     for test, seconds in durations.items():
         module = test.split("::")[0]
@@ -38,32 +176,47 @@ def module_times(suite: str, durations: dict[str, float]) -> dict[str, float | N
     return times
 
 
-def parts(times: dict[str, float | None], splits: int) -> tuple[list[Part], list[Part]]:
-    """The untimed modules, and the timed ones cut into parts of at most half a shard."""
+def units(times: dict[str, float | None], splits: int) -> tuple[list[Unit], list[Unit]]:
+    """Standalone untimed modules, and timed units (atomic groups plus split standalone modules)."""
     known = [seconds for seconds in times.values() if seconds is not None]
     average = sum(known) / len(known) if known else 1.0
-    largest = (
-        sum(average if seconds is None else seconds for seconds in times.values()) / splits / 2
-    )
-    new = [(module, 1, 1, average) for module, seconds in times.items() if seconds is None]
-    timed = []
+    total = sum(average if seconds is None else seconds for seconds in times.values())
+    largest = total / splits / 2 if total > 0 else 1.0
+
+    grouped: dict[str, list[tuple[str, float]]] = {}
+    new: list[Unit] = []
+    timed: list[Unit] = []
+
     for module, seconds in times.items():
-        if seconds is None:
-            continue
-        count = max(1, math.ceil(seconds / largest))
-        timed += [(module, part, count, seconds / count) for part in range(1, count + 1)]
+        key = _group_key(module)
+        if key is not None:
+            grouped.setdefault(key, []).append((module, average if seconds is None else seconds))
+        elif seconds is None:
+            new.append(([(module, 1, 1, average)], average, module))
+        else:
+            count = max(1, math.ceil(seconds / largest))
+            for part in range(1, count + 1):
+                part_seconds = seconds / count
+                timed.append(
+                    ([(module, part, count, part_seconds)], part_seconds, f"{module}:{part}")
+                )
+
+    for key, members in sorted(grouped.items()):
+        weight = sum(seconds for _, seconds in members)
+        timed.append(([(module, 1, 1, seconds) for module, seconds in members], weight, key))
+
     return new, timed
 
 
 def shards(times: dict[str, float | None], splits: int) -> list[list[Part]]:
-    new, timed = parts(times, splits)
-    timed.sort(key=lambda part: (-part[3], part[0], part[1]))
+    new, timed = units(times, splits)
+    timed.sort(key=lambda unit: (-unit[1], unit[2]))
     groups: list[list[Part]] = [[] for _ in range(splits)]
     heap = [(0.0, group) for group in range(splits)]
-    for part in new + timed:
+    for unit_parts, weight, _ in new + timed:
         total, group = heapq.heappop(heap)
-        groups[group].append(part)
-        heapq.heappush(heap, (total + part[3], group))
+        groups[group].extend(unit_parts)
+        heapq.heappush(heap, (total + weight, group))
     return [sorted(group) for group in groups]
 
 
@@ -78,10 +231,59 @@ def arguments(group: list[Part], durations: str) -> list[str]:
     return modules + (chunks + [f"--chunk-durations={durations}"] if chunks else [])
 
 
+def _expand_selected(items: list[str]) -> list[tuple[str, Path]]:
+    found: dict[str, Path] = {}
+    for item in items:
+        if item.startswith("-"):
+            continue
+        target = ROOT / item.split("::", 1)[0]
+        if target.is_dir():
+            for path in sorted(target.rglob("test_*.py")):
+                found[path.relative_to(ROOT).as_posix()] = path
+        elif target.is_file() and target.suffix == ".py":
+            found[target.relative_to(ROOT).as_posix()] = target
+    return sorted(found.items())
+
+
+def needs(items: list[str]) -> dict[str, bool]:
+    """Which optional CI setup steps the selected test paths require."""
+    modules = _expand_selected(items)
+    return {
+        "needs_browser": any(
+            module.startswith("e2e/") or _uses_playwright(path) for module, path in modules
+        ),
+        "needs_oix": any(_uses_oix(module, path) for module, path in modules),
+        "needs_open_terminal": any(_uses_open_terminal(path) for _, path in modules),
+        "needs_embedding_model": any(module in EMBEDDING_MODEL_MODULES for module, _ in modules),
+    }
+
+
 def main() -> None:
-    suite, splits, group, durations = sys.argv[1:]
-    times = module_times(suite, json.loads((ROOT / durations).read_text()))
-    print(" ".join(arguments(shards(times, int(splits))[int(group) - 1], durations)))
+    if len(sys.argv) > 1 and sys.argv[1] == "--needs":
+        for key, value in needs(sys.argv[2:]).items():
+            print(f"{key}={'true' if value else 'false'}")
+        return
+
+    parser = argparse.ArgumentParser(description="Compute CI test shard arguments or setup needs.")
+    parser.add_argument(
+        "--exclude-marker",
+        action="append",
+        default=[],
+        metavar="MARKER",
+        help="exclude modules whose module-level pytestmark includes MARKER",
+    )
+    parser.add_argument("suite")
+    parser.add_argument("splits", type=int)
+    parser.add_argument("group", type=int)
+    parser.add_argument("durations")
+    parsed = parser.parse_args()
+
+    times = module_times(
+        parsed.suite,
+        json.loads((ROOT / parsed.durations).read_text()),
+        exclude_markers=tuple(parsed.exclude_marker),
+    )
+    print(" ".join(arguments(shards(times, parsed.splits)[parsed.group - 1], parsed.durations)))
 
 
 if __name__ == "__main__":

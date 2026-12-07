@@ -38,7 +38,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Response, expect
 
 from harness import upstream as reply
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 from utils.cached_chat import attach, this_turns_tool_results
 from utils.chat_controls import control_button, open_chat_controls
 from utils.chat_surface import ChatSurface
@@ -180,12 +180,13 @@ def test_a_file_removed_under_files_stays_removed_after_a_reload(chat_with_a_fil
 # --------------------------------------------------------------------------- permissions
 
 
-def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    dialog = open_default_permissions(page)
-    target = dialog.get_by_role("switch", name=switch, exact=True)
-    if (target.get_attribute("aria-checked") == "true") != turn_on:
-        target.click()
-    expect(target).to_have_attribute("aria-checked", "true" if turn_on else "false")
+def save_default_permissions(page: Page, switches, turn_on: bool) -> None:
+    dialog = default_permissions(page)
+    for switch in switches:
+        target = dialog.get_by_role("switch", name=switch, exact=True)
+        if (target.get_attribute("aria-checked") == "true") != turn_on:
+            target.click()
+        expect(target).to_have_attribute("aria-checked", "true" if turn_on else "false")
     dialog.get_by_role("button", name="Save").click()
     expect(page.get_by_text("Default permissions updated successfully")).to_be_visible()
 
@@ -201,9 +202,7 @@ def test_every_section_is_withdrawn_once_its_switch_is_off(
     page_for, chat_for, admin, make_user, preserve
 ):
     preserve("permissions")
-    admin_page = page_for(admin)
-    for switch in SWITCHES.values():
-        save_default_permission(admin_page, switch, turn_on=False)
+    save_default_permissions(page_for(admin, path=GROUPS), SWITCHES.values(), turn_on=False)
 
     panel = open_chat_controls(chat_for(make_user()))
 
@@ -215,9 +214,7 @@ def test_an_admin_keeps_every_section_when_they_are_switched_off(
     page_for, chat_for, admin, preserve
 ):
     preserve("permissions")
-    admin_page = page_for(admin)
-    for switch in SWITCHES.values():
-        save_default_permission(admin_page, switch, turn_on=False)
+    save_default_permissions(page_for(admin, path=GROUPS), SWITCHES.values(), turn_on=False)
 
     panel = open_chat_controls(chat_for(admin))
 

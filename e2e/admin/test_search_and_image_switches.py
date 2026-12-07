@@ -19,7 +19,7 @@ from playwright.sync_api import Page, expect
 
 from harness.image_engines import IMAGES_CONFIG, save_image_settings, serve_gemini
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
-from utils.admin_areas import admin_tab, open_default_permissions
+from utils.admin_areas import GROUPS, admin_tab, default_permissions
 from utils.admin_settings import save
 from utils.chat_ui import integration_switch
 
@@ -62,7 +62,7 @@ def save_tab_switch(page_for, admin, entry: str, turn_on: bool) -> None:
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     target = dialog.get_by_role("switch", name=switch, exact=True)
     if (target.get_attribute("aria-checked") == "true") != turn_on:
         target.click()
@@ -99,7 +99,7 @@ def test_the_default_permission_withdraws_the_feature_from_users(
     entry, page_for, admin, make_user, engines
 ):
     switch_on_instance(admin, entry)
-    save_default_permission(page_for(admin), TABS[entry][2], turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), TABS[entry][2], turn_on=False)
 
     page = page_for(make_user())
 
@@ -110,7 +110,7 @@ def test_an_admin_keeps_web_search_without_the_default_permission(
     page_for, admin, make_user, engines
 ):
     switch_on_instance(admin, "Web Search")
-    save_default_permission(page_for(admin), "Web Search", turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), "Web Search", turn_on=False)
 
     page = page_for(make_user(role="admin"))
 

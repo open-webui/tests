@@ -102,8 +102,9 @@ def _add_access(page: Page, dialog: Locator, name: str) -> None:
     expect(dialog.get_by_text(name)).to_be_visible()
 
 
-def _dollar_menu(page: Page, typed: str) -> Locator:
-    page.goto("/")
+def _dollar_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
+    if reload:
+        page.goto("/")
     expect(chat_input(page)).to_be_visible()
     chat_input(page).click()
     # the composer keeps a draft across reloads
@@ -114,11 +115,11 @@ def _dollar_menu(page: Page, typed: str) -> Locator:
     return page.get_by_role("button")
 
 
-def _mention_and_ask(page: Page, upstream, skill: dict) -> str:
+def _mention_and_ask(page: Page, upstream, skill: dict, *, reload: bool = True) -> str:
     """Mention the skill from the `$` menu, ask, and return the skill the model was given."""
     question = f"which knot? {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("A bowline.", match=reply.answering(question)))
-    _dollar_menu(page, _suffix(skill)).filter(has_text=skill["name"]).click()
+    _dollar_menu(page, _suffix(skill), reload=reload).filter(has_text=skill["name"]).click()
     page.keyboard.type(question)
     page.keyboard.press("Enter")
     expect_reply(page, "A bowline.")
@@ -137,8 +138,10 @@ def test_a_skill_shared_with_a_group_reaches_its_member_and_not_an_outsider(
     _add_access(page, dialog, group_name)
 
     member_page = page_for(member)
-    assert "Tie a bowline for a fixed loop." in _mention_and_ask(member_page, upstream, skill)
-    outsider_menu = _dollar_menu(page_for(outsider), _suffix(skill))
+    assert "Tie a bowline for a fixed loop." in _mention_and_ask(
+        member_page, upstream, skill, reload=False
+    )
+    outsider_menu = _dollar_menu(page_for(outsider), _suffix(skill), reload=False)
     expect(outsider_menu.filter(has_text=skill["name"])).to_have_count(0)
 
 
@@ -151,7 +154,9 @@ def test_taking_the_group_off_the_access_list_withdraws_the_skill(
     page, dialog = _access_dialog(page_for, owner, skill)
     _add_access(page, dialog, group_name)
     member_page = page_for(member)
-    expect(_dollar_menu(member_page, _suffix(skill)).filter(has_text=skill["name"])).to_be_visible()
+    expect(
+        _dollar_menu(member_page, _suffix(skill), reload=False).filter(has_text=skill["name"])
+    ).to_be_visible()
 
     remove_access(dialog, group_name)
     expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()

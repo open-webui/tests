@@ -69,8 +69,7 @@ def _direct_message_entry(page: Page, other_name: str) -> Locator:
     return sidebar.get_by_role("link", name=other_name)
 
 
-def _open_profile_card(page: Page, channel_id: str, author, text: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_profile_card(page: Page, author, text: str) -> None:
     message = page.locator("[id^='message-']").filter(has_text=text).first
     # the author's picture has no alt text, so it has no role to find it by
     message.locator(f"img[src$='/users/{author.id}/profile/image']").click()
@@ -99,9 +98,9 @@ def test_another_person_sees_the_status_on_the_profile_card(people, page_for):
     channel_id = group_channel(person, viewer)
     post_message(person, channel_id, "anchoring at the bay")
     _set_status(page_for(person), STATUS)
-    viewer_page = page_for(viewer)
+    viewer_page = page_for(viewer, path=f"/channels/{channel_id}")
 
-    _open_profile_card(viewer_page, channel_id, person, "anchoring at the bay")
+    _open_profile_card(viewer_page, person, "anchoring at the bay")
 
     expect(viewer_page.get_by_text(STATUS)).to_be_visible()
     expect(viewer_page.get_by_role("img", name="rocket")).to_be_visible()

@@ -39,16 +39,55 @@ def _wanted(specs: list[str]) -> dict[str, tuple[set[int], int]]:
     return wanted
 
 
+SHARED_SCOPES = frozenset({"module", "package", "session"})
+
+
+def _shared_fixture_key(test: pytest.Item) -> tuple[tuple[str, int], ...] | None:
+    """Identity of the parametrized module/package/session fixture instances a test shares."""
+    callspec = getattr(test, "callspec", None)
+    if callspec is None:
+        return None
+    arg2scope = getattr(callspec, "_arg2scope", {})
+    fixtureinfo = getattr(test, "_fixtureinfo", None)
+    name2defs = getattr(fixtureinfo, "name2fixturedefs", {}) if fixtureinfo else {}
+    shared: list[tuple[str, int]] = []
+    for name in sorted(callspec.indices):
+        scope = arg2scope.get(name)
+        scope_name = getattr(scope, "value", scope)
+        if scope_name is None and name in name2defs and name2defs[name]:
+            scope_name = name2defs[name][-1].scope
+        if scope_name in SHARED_SCOPES:
+            shared.append((name, callspec.indices[name]))
+    return tuple(shared) if shared else None
+
+
 def _part_of_each(tests: list[pytest.Item], count: int, durations: dict[str, float]) -> list[int]:
     known = [durations[test.nodeid] for test in tests if test.nodeid in durations]
     average = sum(known) / len(known) if known else 1.0
     weights = [durations.get(test.nodeid, average) for test in tests]
     total = sum(weights) or 1.0
-    parts, elapsed = [], 0.0
-    for weight in weights:
-        # a test belongs to the part its midpoint falls in
-        parts.append(min(count, int((elapsed + weight / 2) / total * count) + 1))
-        elapsed += weight
+
+    # keep tests that share a parametrized module/package/session fixture in one atomic block
+    blocks: list[list[int]] = []
+    block_by_key: dict[tuple[tuple[str, int], ...], int] = {}
+    for index, test in enumerate(tests):
+        key = _shared_fixture_key(test)
+        if key is not None and key in block_by_key:
+            blocks[block_by_key[key]].append(index)
+        else:
+            if key is not None:
+                block_by_key[key] = len(blocks)
+            blocks.append([index])
+
+    parts = [1] * len(tests)
+    elapsed = 0.0
+    for indices in blocks:
+        block_weight = sum(weights[index] for index in indices)
+        # a block belongs to the part its midpoint falls in
+        part = min(count, int((elapsed + block_weight / 2) / total * count) + 1)
+        for index in indices:
+            parts[index] = part
+        elapsed += block_weight
     return parts
 
 

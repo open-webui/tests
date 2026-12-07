@@ -40,7 +40,7 @@ import uuid
 import httpx
 import pytest
 
-from harness.access import Shareable, attempts, cast, make_group
+from harness.access import Shareable, attempts, cast_pool, make_group
 from harness.actors import Actor
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
@@ -274,14 +274,19 @@ ROUTES = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(MODEL, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, changes", ROUTES, ids=["list", "open", "delete", "set as production"]
 )
 def test_only_accounts_that_may_change_the_model_reach_its_versions(
-    admin, make_user, via, method, path, body, changes
+    role_cast, via, method, path, body, changes
 ):
-    accounts = cast(MODEL, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body=body, setup=_second_version, look=_owners_view)
 

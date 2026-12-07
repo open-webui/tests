@@ -32,7 +32,13 @@ import sqlalchemy
 from harness.prepared_data import ReleaseData, manual_alembic, release_data, serving
 from harness.upgraded_release import DATA_SETS
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 OWN_ACCOUNT = "/api/v1/users/user/status"
 ADMIN_CONFIG = "/api/v1/auths/admin/config"

@@ -16,12 +16,14 @@ start (`duplicate column name: data`) and every test errors (checked on v0.11.4-
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Iterator
 
+import httpx
 import pytest
 import sqlalchemy
 
@@ -30,7 +32,13 @@ from harness.chat import ask
 from harness.prepared_data import ReleaseData, killed_when, manual_alembic
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 BEFORE = "5e7a2c9d4b13-1"
 COPIES = 3000
@@ -173,8 +181,8 @@ class Restarted:
     opened: dict[str, dict]  # chat id -> the messages its owner sees after the restart
 
 
-def _open(upgraded: Upgraded, chat_id: str, owner: str) -> dict:
-    response = upgraded.get(owner, f"/api/v1/chats/{chat_id}")
+def _open(client: httpx.Client, chat_id: str) -> dict:
+    response = client.get(f"/api/v1/chats/{chat_id}")
     if response.status_code != 200:
         return {"status": response.status_code}
     return _shown(response.json()["chat"]["history"]["messages"])
@@ -190,18 +198,28 @@ def restarted(request, tmp_path_factory) -> Iterator[Restarted]:
         {"BYPASS_MODEL_ACCESS_CONTROL": "true"},  # the scripted model is shared with no one
         prepare=lambda release: _prepare(release, killed),
     ) as upgraded:
-        for owner in {chat["owner"] for chat in killed.before.values()}:
+        owners = {chat["owner"] for chat in killed.before.values()}
+        for owner in owners:
             upgraded.client(owner).close()  # signs in once, before the threads share the tokens
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            opened = dict(
-                zip(
-                    killed.before,
-                    pool.map(
-                        lambda chat_id: _open(upgraded, chat_id, killed.before[chat_id]["owner"]),
-                        killed.before,
-                    ),
+        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
+        with contextlib.ExitStack() as stack:
+            clients = {
+                owner: stack.enter_context(
+                    httpx.Client(
+                        base_url=upgraded.backend.base_url,
+                        headers={"Authorization": f"Bearer {upgraded.tokens[owner]}"},
+                        timeout=120.0,
+                        limits=limits,
+                    )
                 )
-            )
+                for owner in owners
+            }
+
+            def open_chat(chat_id: str) -> dict:
+                return _open(clients[killed.before[chat_id]["owner"]], chat_id)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                opened = dict(zip(killed.before, pool.map(open_chat, killed.before)))
         yield Restarted(upgraded, killed, opened)
 
 

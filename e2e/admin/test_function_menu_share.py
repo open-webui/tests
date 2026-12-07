@@ -16,7 +16,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from harness.plugins import installed_function
-from utils.admin_areas import function_row, open_functions
+from utils.admin_areas import FUNCTIONS, function_row, functions, open_functions
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -35,8 +35,9 @@ def _set_community_sharing(admin, enabled: bool) -> None:
     saved.raise_for_status()
 
 
-def _function_menu(page: Page, function_id: str):
-    row = function_row(open_functions(page), function_id)
+def _function_menu(page: Page, function_id: str, *, reload: bool):
+    settings = open_functions(page) if reload else functions(page)
+    row = function_row(settings, function_id)
     row.get_by_role("button", name="Function Menu").first.click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Edit")).to_be_visible()
@@ -44,12 +45,15 @@ def _function_menu(page: Page, function_id: str):
 
 
 def test_the_function_menu_offers_share_only_while_community_sharing_is_on(
-    admin_page, admin, preserve
+    page_for, admin, preserve
 ):
     preserve("admin_config")
     with installed_function(admin, FILTER) as function_id:
-        for enabled in (False, True):
-            _set_community_sharing(admin, enabled)
-            menu = _function_menu(admin_page, function_id)
+        _set_community_sharing(admin, False)
+        admin_page = page_for(admin, path=FUNCTIONS)
+        for index, enabled in enumerate((False, True)):
+            if index:
+                _set_community_sharing(admin, enabled)
+            menu = _function_menu(admin_page, function_id, reload=bool(index))
 
             expect(menu.get_by_role("menuitem", name="Share")).to_have_count(1 if enabled else 0)

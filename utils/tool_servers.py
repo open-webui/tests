@@ -33,19 +33,24 @@ def expect_connectors_loaded(settings: Locator) -> None:
     expect(connectors_section(settings).get_by_text("Connectors", exact=True)).to_be_visible()
 
 
-def open_admin_integrations(page: Page) -> Locator:
-    """Opens Integrations in a page already in use; a new page opens it with `page_for`."""
-    page.goto(INTEGRATIONS)
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+def admin_integrations(page: Page) -> Locator:
+    """The Integrations tab already open in `page`, once its sections have loaded."""
     settings = admin_tab(page, "Integrations")
     expect_connectors_loaded(settings)
     return settings
 
 
-def open_add_connection(page: Page, kind: str) -> Locator:
+def open_admin_integrations(page: Page) -> Locator:
+    """Opens Integrations in a page already in use; a new page opens it with `page_for`."""
+    page.goto(INTEGRATIONS)
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    return admin_integrations(page)
+
+
+def add_connection(page: Page, kind: str) -> Locator:
     """The Add Connection dialog for a `kind` ("OpenAPI" or "MCP") connector, opened from the
-    admin's settings, where Add Connection asks for the kind first."""
-    section = connectors_section(open_admin_integrations(page))
+    Integrations tab already open in `page`."""
+    section = connectors_section(admin_integrations(page))
     section.get_by_role("button", name="Add Connection").click()
     page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
     form = connection_form(page, "Add Connection")
@@ -54,6 +59,14 @@ def open_add_connection(page: Page, kind: str) -> Locator:
         type_button(form), f"Add Connection > {kind} opened another type"
     ).to_have_accessible_name(CONNECTION_TYPES[kind])
     return form
+
+
+def open_add_connection(page: Page, kind: str) -> Locator:
+    """The Add Connection dialog for a `kind` ("OpenAPI" or "MCP") connector, opened from the
+    admin's settings, where Add Connection asks for the kind first."""
+    page.goto(INTEGRATIONS)
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    return add_connection(page, kind)
 
 
 def connection_form(page: Page, heading: str) -> Locator:

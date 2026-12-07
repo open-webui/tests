@@ -91,9 +91,10 @@ def _direct_message(actor, other) -> str:
     return opened.json()["id"]
 
 
-def _open_conversation(page: Page, channel_id: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_conversation(page_for, actor, channel_id: str) -> Page:
+    page = page_for(actor, path=f"/channels/{channel_id}")
     expect(chat_input(page)).to_be_visible()
+    return page
 
 
 def _conversation_menu(page: Page, name: str = "Conversation options") -> Locator:
@@ -105,17 +106,19 @@ def _conversation_menu(page: Page, name: str = "Conversation options") -> Locato
     return menu
 
 
-def _start(page: Page, channel_id: str, menu: str = "Conversation options") -> None:
-    _open_conversation(page, channel_id)
+def _start(page_for, actor, channel_id: str, menu: str = "Conversation options") -> Page:
+    page = _open_conversation(page_for, actor, channel_id)
     _conversation_menu(page, menu).get_by_role("menuitem", name="Encrypted Chat").click()
     expect(page).to_have_url(re.compile(f"/channels/{channel_id}/encrypted$"))
     expect(page.get_by_text(ACTIVE)).to_be_visible()
+    return page
 
 
-def _join(page: Page, channel_id: str) -> None:
-    _open_conversation(page, channel_id)
+def _join(page_for, actor, channel_id: str) -> Page:
+    page = _open_conversation(page_for, actor, channel_id)
     page.get_by_role("button", name="Join encrypted chat").click()
     expect(page).to_have_url(re.compile(f"/channels/{channel_id}/encrypted$"))
+    return page
 
 
 def _messages(page: Page) -> Locator:
@@ -136,9 +139,8 @@ def _send(page: Page, text: str) -> None:
 
 def _both_in(pair, page_for) -> tuple[Page, Page]:
     host, guest, channel_id = pair
-    host_page, guest_page = page_for(host), page_for(guest)
-    _start(host_page, channel_id)
-    _join(guest_page, channel_id)
+    host_page = _start(page_for, host, channel_id)
+    guest_page = _join(page_for, guest, channel_id)
     expect(_messages(host_page).get_by_text(f"{guest.name} joined")).to_be_visible()
     expect(host_page.get_by_role("button", name="2 participants")).to_be_visible()
     expect(guest_page.get_by_role("button", name="2 participants")).to_be_visible()
@@ -188,8 +190,7 @@ def test_encrypted_chat_is_offered_once_the_admin_turns_it_on_and_grants_it(
     switch.click()
     expect(switch).to_have_attribute("aria-checked", "true")
     save(settings)
-    page = page_for(person)
-    _open_conversation(page, channel_id)
+    page = _open_conversation(page_for, person, channel_id)
     expect(_conversation_menu(page).get_by_role("menuitem", name="Encrypted Chat")).to_have_count(0)
 
     dialog = open_default_permissions(admin_page)
@@ -199,8 +200,7 @@ def test_encrypted_chat_is_offered_once_the_admin_turns_it_on_and_grants_it(
     dialog.get_by_role("button", name="Save").click()
     expect(admin_page.get_by_text("Default permissions updated successfully")).to_be_visible()
 
-    page = page_for(person)
-    _start(page, channel_id)
+    _start(page_for, person, channel_id)
 
 
 def test_two_people_exchange_encrypted_messages_that_the_conversation_does_not_keep(pair, page_for):
@@ -229,13 +229,10 @@ def test_three_people_in_a_private_group_all_read_each_other(
     host, first_guest, second_guest = make_user(), make_user(), make_user()
     make_group(admin, [host, first_guest, second_guest], PERMITTED)
     channel_id = _private_group(host, first_guest, second_guest)
-    host_page = page_for(host)
-    _start(host_page, channel_id, menu="Channel options")
-    first_page = page_for(first_guest)
-    _join(first_page, channel_id)
+    host_page = _start(page_for, host, channel_id, menu="Channel options")
+    first_page = _join(page_for, first_guest, channel_id)
     expect(first_page.get_by_role("button", name="2 participants")).to_be_visible()
-    second_page = page_for(second_guest)
-    _join(second_page, channel_id)
+    second_page = _join(page_for, second_guest, channel_id)
     pages = (host_page, first_page, second_page)
     for page in pages:
         expect(page.get_by_role("button", name="3 participants")).to_be_visible()
@@ -274,8 +271,7 @@ def test_each_persons_verification_code_reads_the_same_on_both_screens(pair, pag
 
 def test_a_message_over_16_kib_cannot_be_sent(pair, page_for):
     host, _, channel_id = pair
-    page = page_for(host)
-    _start(page, channel_id)
+    page = _start(page_for, host, channel_id)
     send_button = page.get_by_role("button", name="Send message")
 
     _write(page, "a" * LIMIT_BYTES)

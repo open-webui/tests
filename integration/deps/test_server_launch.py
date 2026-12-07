@@ -38,7 +38,13 @@ import pytest
 from harness.instance import free_port, isolated_env, resolve_backend
 from harness.oidc_provider import shared_provider, sso_env
 
-pytestmark = [pytest.mark.depcheck, pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.depcheck,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.slow,
+    pytest.mark.backend_invariant,
+]
 
 LAUNCHER = "import sys; from open_webui import app; sys.argv[0] = 'open-webui'; app()"
 ACCOUNT = {"name": "Admin", "email": "admin@example.com", "password": "adminpassword123"}
@@ -95,6 +101,7 @@ def serving(directory: Path, settings: dict[str, str], command: str = "serve") -
             "FRONTEND_BUILD_DIR": str(directory / "build"),
             "WEBUI_SECRET_KEY": "launch-secret-key",
             "OFFLINE_MODE": "true",
+            "RAG_EMBEDDING_ENGINE": "openai",
             "ENABLE_OLLAMA_API": "false",
             "ENABLE_OPENAI_API": "false",
             "PYTHONUNBUFFERED": "1",

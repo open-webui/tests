@@ -24,6 +24,7 @@ from playwright.sync_api import Page, expect
 
 from harness.upstream import MOCK_MODEL_ID
 from utils.clipboard import read_text
+from utils.model_editor import editor_path, model_editor
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -51,10 +52,7 @@ def own_model(builder) -> dict:
 
 
 def open_editor_with_preview(page: Page, model: dict):
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-    page.goto(f"/workspace/models/edit?id={model['id']}")
-    editor = page.get_by_role("main")
-    expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
+    editor = model_editor(page, model)
     beside_copy = editor.get_by_role("button", name="Copy", exact=True).locator("xpath=..")
     beside_copy.get_by_role("button", name="JSON Preview").click()
     return editor, editor.locator("textarea[readonly]")
@@ -64,8 +62,11 @@ def copied(page: Page) -> str:
     return read_text(page)
 
 
+CLIPBOARD = ["clipboard-read", "clipboard-write"]
+
+
 def test_the_copy_button_puts_the_models_json_on_the_clipboard(page_for, builder, own_model):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(own_model), permissions=CLIPBOARD)
     editor, preview = open_editor_with_preview(page, own_model)
 
     editor.get_by_role("button", name="Copy", exact=True).click()
@@ -78,7 +79,7 @@ def test_the_copy_button_puts_the_models_json_on_the_clipboard(page_for, builder
 
 
 def test_the_copy_is_the_json_the_preview_shows(page_for, builder, own_model):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(own_model), permissions=CLIPBOARD)
     editor, preview = open_editor_with_preview(page, own_model)
 
     editor.get_by_role("button", name="Copy", exact=True).click()
@@ -90,7 +91,7 @@ def test_the_copy_is_the_json_the_preview_shows(page_for, builder, own_model):
 
 
 def test_the_copy_matches_the_preview_after_the_name_is_edited(page_for, builder, own_model):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(own_model), permissions=CLIPBOARD)
     editor, preview = open_editor_with_preview(page, own_model)
     renamed = f"{own_model['name']} renamed"
     editor.get_by_placeholder("Model Name").fill(renamed)

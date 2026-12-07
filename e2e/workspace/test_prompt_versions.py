@@ -115,17 +115,21 @@ def _added(comparison: Locator) -> Locator:
     return comparison.locator(".diff-cell.addition .line-content")
 
 
+def _wait_prompt(page: Page, text: str) -> None:
+    expect(_content(page)).to_have_value(text)
+
+
 def _open(page: Page, prompt_id: str, text: str) -> None:
     page.goto(f"/workspace/prompts/{prompt_id}")
-    expect(_content(page)).to_have_value(text)
+    _wait_prompt(page, text)
 
 
 def test_an_old_version_opens_read_only_and_production_brings_back_the_current_text(
     page_for, writer
 ):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     _pick_version(page, "First draft")
     expect(_content(page)).to_have_value(THREE_LINES)
@@ -141,8 +145,8 @@ def test_an_old_version_opens_read_only_and_production_brings_back_the_current_t
 
 def test_compare_to_current_shows_the_changed_name_tags_and_text(page_for, writer):
     first, latest = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     _pick_version(page, "First draft")
     page.get_by_role("button", name="Compare to current").click()
@@ -161,8 +165,8 @@ def test_compare_to_current_shows_the_changed_name_tags_and_text(page_for, write
 
 def test_edit_as_new_version_saves_a_version_that_is_not_production(page_for, writer):
     first, latest = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     _pick_version(page, "First draft")
     page.get_by_role("button", name="Edit as new version").click()
@@ -187,8 +191,8 @@ def test_edit_as_new_version_saves_a_version_that_is_not_production(page_for, wr
 
 def test_switching_versions_with_unsaved_typing_asks_to_discard_it(page_for, writer):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
     _content(page).fill("Summarise this in one word.")
 
     _pick_version(page, "First draft")
@@ -205,8 +209,8 @@ def test_switching_versions_with_unsaved_typing_asks_to_discard_it(page_for, wri
 
 def test_ctrl_s_saves_the_prompt_text(page_for, writer):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     _content(page).fill("Summarise this in one word.")
     _content(page).press("Control+s")
@@ -218,8 +222,8 @@ def test_ctrl_s_saves_the_prompt_text(page_for, writer):
 
 def test_a_revision_applied_from_compare_revision_is_the_saved_text(page_for, writer):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
     revised = "Summarise this in one plain sentence."
 
     page.get_by_role("button", name="Compare revision").click()
@@ -238,8 +242,8 @@ def test_a_revision_applied_from_compare_revision_is_the_saved_text(page_for, wr
 
 def test_leaving_the_editor_with_unsaved_typing_asks_first(page_for, writer):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
     _content(page).fill("Summarise this in one word.")
     asked: list[str] = []
 
@@ -271,8 +275,8 @@ def test_a_reader_can_compare_versions_but_not_change_them(page_for, writer, adm
         f"/api/v1/prompts/id/{first['id']}/access/update",
         {"access_grants": [grant("user", reader.id, "read")]},
     )
-    page = page_for(reader)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(reader, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     _pick_version(page, "First draft")
     expect(_content(page)).to_have_value(THREE_LINES)
@@ -291,8 +295,8 @@ def _compare(page: Page, label: str) -> Locator:
 
 def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for, writer):
     first, _ = _edited_once(writer)
-    page = page_for(writer)
-    _open(page, first["id"], ONE_LINE)
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, ONE_LINE)
 
     comparison = _compare(page, "First draft")
     layout = comparison.get_by_label("Diff layout", exact=True)
@@ -324,8 +328,8 @@ def test_a_version_that_differs_only_in_line_endings_says_so(page_for, writer):
         f"/api/v1/prompts/id/{first['id']}/update",
         {**form, "content": "Line one\r\nLine two", "commit_message": "Windows endings"},
     )
-    page = page_for(writer)
-    _open(page, first["id"], "Line one\nLine two")
+    page = page_for(writer, path=f"/workspace/prompts/{first['id']}")
+    _wait_prompt(page, "Line one\nLine two")
 
     comparison = _compare(page, "Unix endings")
     expect(comparison).to_contain_text("Only line endings changed")

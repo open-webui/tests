@@ -18,7 +18,7 @@ import uuid
 
 import pytest
 
-from harness.access import Shareable, attempts, cast, reads
+from harness.access import Shareable, attempts, cast_pool, reads
 from harness.actors import Actor
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -98,6 +98,11 @@ MATRIX = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(PROMPT, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize(
     "method, path, body, setup, expected",
@@ -105,9 +110,9 @@ MATRIX = [
     ids=[f"{row[0]} {row[1]}" for row in MATRIX],
 )
 def test_each_account_gets_what_its_grant_allows(
-    method, path, body, setup, expected, via, admin, make_user
+    method, path, body, setup, expected, via, role_cast
 ):
-    accounts = cast(PROMPT, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, setup=setup, look=OWNERS_PROMPT)
 

@@ -22,7 +22,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.plugins import installed_function
-from utils.admin_areas import function_row, open_functions
+from utils.admin_areas import FUNCTIONS, function_row, functions, open_functions
 from utils.chat_ui import expect_reply, last_reply, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -46,7 +46,7 @@ def signing_filter(admin):
 
 
 def function_card(page: Page, function_id: str) -> Locator:
-    card = function_row(open_functions(page), function_id)
+    card = function_row(functions(page), function_id)
     expect(card).to_be_visible()
     return card
 
@@ -60,7 +60,6 @@ def open_menu(page: Page, card: Locator) -> Locator:
 
 def reply_text(page: Page, upstream, question: str) -> str:
     upstream.queue(reply.text("The ferry leaves at noon.", match=reply.answering(question)))
-    page.goto("/")
     send(page, question)
     expect_reply(page, "The ferry leaves at noon.")
     return last_reply(page).inner_text()
@@ -75,7 +74,7 @@ def test_a_global_filter_signs_a_users_reply(page_for, make_user, upstream, sign
 def test_a_filter_switched_off_in_the_list_stops_signing(
     page_for, admin, make_user, upstream, signing_filter
 ):
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=FUNCTIONS)
     switch = function_card(admin_page, signing_filter).get_by_role("switch")
     switch.click()
     expect(switch).not_to_be_checked()
@@ -88,7 +87,7 @@ def test_a_filter_switched_off_in_the_list_stops_signing(
 def test_a_filter_no_longer_global_stops_signing(
     page_for, admin, make_user, upstream, signing_filter
 ):
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=FUNCTIONS)
     menu = open_menu(admin_page, function_card(admin_page, signing_filter))
     menu.get_by_role("switch").click()
     expect(admin_page.get_by_text("Filter is now globally disabled")).to_be_visible()
@@ -101,7 +100,7 @@ def test_a_filter_no_longer_global_stops_signing(
 def test_a_deleted_function_leaves_the_list_and_stops_signing(
     page_for, admin, make_user, upstream, signing_filter
 ):
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=FUNCTIONS)
     card = function_card(admin_page, signing_filter)
     open_menu(admin_page, card).get_by_role("menuitem", name="Delete").click()
     admin_page.get_by_role("dialog", name="Delete function?").get_by_role(
@@ -117,7 +116,7 @@ def test_a_deleted_function_leaves_the_list_and_stops_signing(
 def test_an_exported_function_comes_back_through_import(page_for, admin, make_user, upstream):
     name = f"Signer {uuid.uuid4().hex[:6]}"
     with installed_function(admin, SIGNING_FILTER, is_global=True) as function_id:
-        admin_page = page_for(admin)
+        admin_page = page_for(admin, path=FUNCTIONS)
         function_card(admin_page, function_id)
         with admin_page.expect_download() as downloaded:
             admin_page.get_by_label("Open create menu").click()
@@ -146,6 +145,7 @@ def test_an_exported_function_comes_back_through_import(page_for, admin, make_us
         warning.get_by_role("button", name="Confirm").click()
 
         expect(admin_page.get_by_text("Functions imported successfully")).to_be_visible()
+        open_functions(admin_page)
         expect(function_card(admin_page, function_id)).to_be_visible()
         with admin.client() as client:
             restored = client.get(f"/api/v1/functions/id/{function_id}")

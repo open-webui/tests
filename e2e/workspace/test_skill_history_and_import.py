@@ -112,7 +112,8 @@ def _skills_page_menu(page: Page, item: str) -> None:
 
 
 def _row_menu(page: Page, name: str, item: str) -> None:
-    page.goto("/workspace/skills")
+    if not page.url.endswith("/workspace/skills"):
+        page.goto("/workspace/skills")
     page.get_by_role("textbox", name="Search Skills").fill(name)
     row = item_row(page, name)
     expect(row).to_be_visible()
@@ -252,7 +253,7 @@ def test_a_rows_export_skill_downloads_a_skill_file_that_imports_back(page_for, 
         skill_id=skill_id,
         name=f"Charts {skill_id}",
     )
-    page = page_for(owner)
+    page = page_for(owner, path="/workspace/skills")
 
     with page.expect_download() as download:
         _row_menu(page, f"Charts {skill_id}", "Export .skill")
@@ -289,7 +290,7 @@ def test_clone_opens_a_new_skill_in_the_editor(page_for, owner):
         skill_id=skill_id,
         name=f"Charts {skill_id}",
     )
-    page = page_for(owner)
+    page = page_for(owner, path="/workspace/skills")
 
     _row_menu(page, f"Charts {skill_id}", "Clone")
 

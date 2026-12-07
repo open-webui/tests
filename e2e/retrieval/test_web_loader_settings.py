@@ -143,10 +143,16 @@ def reader_admin(reader, services):
         yield admin
 
 
+WEB_SETTINGS_PATH = "/admin/settings/web"
+
+
 def web_search_tab(page: Page) -> Locator:
-    with page.expect_response(lambda response: response.url.endswith("/retrieval/config")):
-        page.goto("/admin/settings/web")
-    return page.get_by_role("dialog")
+    if not page.url.endswith(WEB_SETTINGS_PATH):
+        with page.expect_response(lambda response: response.url.endswith("/retrieval/config")):
+            page.goto(WEB_SETTINGS_PATH)
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("switch", name="Web Search", exact=True)).to_be_visible()
+    return settings
 
 
 def pick_loader(page: Page, engine: str, fields: dict[str, str]) -> None:
@@ -192,7 +198,7 @@ def test_the_loader_engine_saved_by_the_admin_reads_the_page_the_model_fetches(
     filled = {
         placeholder: value.format(base=services.base_url) for placeholder, value in fields.items()
     }
-    pick_loader(page_for(reader_admin), engine, filled)
+    pick_loader(page_for(reader_admin, path=WEB_SETTINGS_PATH), engine, filled)
     link = f"{services.base_url}/page"
     asked_before = len(services.listener.requests_to(route))
 
@@ -211,7 +217,7 @@ def test_the_playwright_loader_reads_the_page_in_its_browser(
 ):
     with serving_playwright() as browser_server:
         pick_loader(
-            page_for(reader_admin),
+            page_for(reader_admin, path=WEB_SETTINGS_PATH),
             "playwright",
             {"Enter Playwright WebSocket URL": browser_server.ws_url},
         )
@@ -225,7 +231,7 @@ def test_the_playwright_loader_reads_the_page_in_its_browser(
 
 
 def test_the_fetch_length_limit_cuts_what_the_model_reads(page_for, reader, reader_admin, services):
-    admin_page = page_for(reader_admin)
+    admin_page = page_for(reader_admin, path=WEB_SETTINGS_PATH)
     settings = web_search_tab(admin_page)
     settings.get_by_placeholder("No limit").fill("20")  # the external engine has no other
     save(settings)
@@ -252,7 +258,7 @@ def attach_webpage(page: Page, link: str) -> None:
 def test_bypass_embedding_decides_whether_an_attached_page_is_embedded(
     bypass, page_for, reader, reader_admin, services
 ):
-    admin_page = page_for(reader_admin)
+    admin_page = page_for(reader_admin, path=WEB_SETTINGS_PATH)
     settings = web_search_tab(admin_page)
     switch = settings.get_by_role("switch", name="Bypass Embedding and Retrieval")
     if (switch.get_attribute("aria-checked") == "true") != bypass:
@@ -286,7 +292,7 @@ def plain_reader(instance_with):
 
 def read_with_verification(page_for, launched, admin: Actor, link: str, verify: bool) -> str:
     """What the model reads of `link` once the admin saved Verify SSL Certificate as `verify`."""
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=WEB_SETTINGS_PATH)
     settings = web_search_tab(admin_page)
     switch = settings.get_by_role("switch", name="Verify SSL Certificate")
     if (switch.get_attribute("aria-checked") == "true") != verify:

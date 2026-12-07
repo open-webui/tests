@@ -121,7 +121,8 @@ def unique(label: str) -> str:
 
 
 def open_create_dialog(page: Page) -> Locator:
-    page.goto("/automations")
+    if not page.url.endswith("/automations"):
+        page.goto("/automations")
     dialog = create_manually(page)
     expect(dialog.get_by_role("textbox", name="Instructions")).to_be_visible()
     # a model picked before the dialog finished loading is cleared again
@@ -282,7 +283,7 @@ SCHEDULE_KINDS = {
 def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler, kind):
     fill, rule, described, (shown_kind, shown_fields) = SCHEDULE_KINDS[kind]
     title = unique(f"{kind} report")
-    page = page_for(scheduler, **IN_ZONE)
+    page = page_for(scheduler, path="/automations", **IN_ZONE)
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
 
@@ -300,7 +301,7 @@ def test_each_schedule_kind_is_saved_as_chosen_and_described(page_for, scheduler
 
 
 def test_a_daily_run_is_due_at_the_chosen_time_in_the_browsers_zone(page_for, scheduler):
-    page = page_for(scheduler, **IN_ZONE)
+    page = page_for(scheduler, path="/automations", **IN_ZONE)
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
     choose_schedule(page, dialog, "Daily")
@@ -323,7 +324,7 @@ def zone_on_another_day() -> tuple[str, dt.date]:
 @pytest.mark.regression
 def test_the_once_schedule_starts_on_the_browsers_own_day(page_for, scheduler):
     zone, local_today = zone_on_another_day()
-    page = page_for(scheduler, timezone_id=zone, locale="en-US")
+    page = page_for(scheduler, path="/automations", timezone_id=zone, locale="en-US")
     dialog = open_create_dialog(page)
 
     choose_schedule(page, dialog, "Once")
@@ -364,7 +365,7 @@ def test_an_automation_filed_in_a_folder_runs_into_it_under_its_prompt(
     prompt = f"List the ships in port, batch {uuid.uuid4().hex[:6]}."
     title = unique("Harbour log")
     upstream.queue(reply.text("Two trawlers and a ferry.", match=reply.answering(prompt)))
-    page = page_for(scheduler, **IN_ZONE)
+    page = page_for(scheduler, path="/automations", **IN_ZONE)
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
 
@@ -456,8 +457,7 @@ ENDING = {
 }
 
 
-def rename_on_its_page(page: Page, scheduler, rule: str) -> str:
-    """Save `rule` as an automation, rename it on its page and return the stored rule."""
+def _create_rota(scheduler, rule: str) -> tuple[str, str]:
     title = unique("Rota")
     with scheduler.client() as client:
         created = client.post(
@@ -469,8 +469,17 @@ def rename_on_its_page(page: Page, scheduler, rule: str) -> str:
             },
         )
     assert created.status_code == 200, created.text
-    automation_id = created.json()["id"]
-    page.goto(f"/automations/{automation_id}")
+    return created.json()["id"], title
+
+
+def rename_on_its_page(
+    page: Page, scheduler, rule: str, *, created: tuple[str, str] | None = None
+) -> str:
+    """Save `rule` as an automation, rename it on its page and return the stored rule."""
+    automation_id, title = created or _create_rota(scheduler, rule)
+    target = f"/automations/{automation_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     expect_instructions(page, "Post the rota.")
 
     name = name_box(page)
@@ -486,20 +495,28 @@ def rename_on_its_page(page: Page, scheduler, rule: str) -> str:
 
 
 def test_renaming_an_automation_keeps_its_schedule(page_for, scheduler):
-    page = page_for(scheduler, **IN_ZONE)
+    items = list(KEPT_ON_RENAME.items())
+    first_created = _create_rota(scheduler, items[0][1])
+    page = page_for(scheduler, path=f"/automations/{first_created[0]}", **IN_ZONE)
 
-    for label, rule in KEPT_ON_RENAME.items():
-        saved = rename_on_its_page(page, scheduler, rule)
+    for index, (label, rule) in enumerate(items):
+        saved = rename_on_its_page(
+            page, scheduler, rule, created=first_created if index == 0 else None
+        )
 
         assert saved == rule, f"renaming the {label} automation rewrote {rule!r} as {saved!r}"
 
 
 @pytest.mark.regression
 def test_renaming_an_automation_keeps_the_end_of_its_schedule(page_for, scheduler):
-    page = page_for(scheduler, **IN_ZONE)
+    items = list(ENDING.items())
+    first_created = _create_rota(scheduler, items[0][1])
+    page = page_for(scheduler, path=f"/automations/{first_created[0]}", **IN_ZONE)
 
-    for label, rule in ENDING.items():
-        saved = rename_on_its_page(page, scheduler, rule)
+    for index, (label, rule) in enumerate(items):
+        saved = rename_on_its_page(
+            page, scheduler, rule, created=first_created if index == 0 else None
+        )
 
         assert saved == rule, (
             f"renaming the automation that ends {label} rewrote its schedule {rule!r} as "
@@ -510,8 +527,9 @@ def test_renaming_an_automation_keeps_the_end_of_its_schedule(page_for, schedule
 @pytest.mark.regression
 def test_renaming_an_automation_keeps_a_later_start(page_for, scheduler):
     # a start date the way the model's automation tool writes it
-    page = page_for(scheduler, **IN_ZONE)
-    saved = rename_on_its_page(page, scheduler, STARTS_LATER)
+    first_created = _create_rota(scheduler, STARTS_LATER)
+    page = page_for(scheduler, path=f"/automations/{first_created[0]}", **IN_ZONE)
+    saved = rename_on_its_page(page, scheduler, STARTS_LATER, created=first_created)
     assert saved == STARTS_LATER, (
         f"renaming the automation rewrote its schedule {STARTS_LATER!r} as {saved!r}: it no "
         "longer waits for its start date (open-webui/open-webui#34430)"

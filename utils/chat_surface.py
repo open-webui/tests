@@ -41,6 +41,15 @@ SIDE_CHAT = "side chat"
 MAIN_PANEL_ID = "chat-panel-main-chat-view"
 NEW_TAB = re.compile(r"^New Chat \d+$")
 _CHAT_ADDRESS = re.compile(r"/c/([^/?#]+)(?:[?#].*)?$")
+_KEYSTROKE_TRIGGERS = ("/", "@", "#", "$", "\n", "\r", "\t")
+
+
+def enter_chat_text(page: Page, text: str) -> None:
+    """Put `text` into the focused chat box; plain single-line text skips per-keystroke events."""
+    if any(char in text for char in _KEYSTROKE_TRIGGERS):
+        page.keyboard.type(text)
+    else:
+        page.keyboard.insert_text(text)
 
 
 @dataclass
@@ -136,7 +145,7 @@ class ChatSurface:
     def send(self, text: str) -> None:
         expect(self.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
         self.input.click()
-        self.page.keyboard.type(text)
+        enter_chat_text(self.page, text)
         self.page.keyboard.press("Enter")
 
     def expect_reply(self, text: str) -> None:
@@ -344,7 +353,7 @@ def drag_beside_the_chat(page: Page, row: Locator) -> Locator:
     page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
     page.mouse.down()
     page.mouse.move(
-        target["x"] + target["width"] * 0.9, target["y"] + target["height"] / 2, steps=20
+        target["x"] + target["width"] * 0.9, target["y"] + target["height"] / 2, steps=5
     )
     return page.get_by_role("status").filter(has_text="Open in side panel")
 
@@ -593,6 +602,7 @@ def _admin_side(opener: ChatOpener, actor, chat_id, context_options) -> ChatSurf
             json={"role": "admin", "name": actor.name, "email": actor.email},
         )
     assert promoted.status_code == 200, promoted.text
+    actor.role = "admin"
     return open_side_chat(opener.beside_a_chat(actor, context_options), place=opener.place)
 
 

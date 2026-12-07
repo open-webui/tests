@@ -42,7 +42,7 @@ from harness.python_tools import EVERYONE_READS, python_tool
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import Chat, replies
-from utils.model_editor import offered_tool_names, open_chat_on, sent_request
+from utils.model_editor import chat_on, chat_path, offered_tool_names, open_chat_on, sent_request
 from utils.model_selector import select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -160,8 +160,8 @@ def test_a_new_chat_switched_to_another_model_carries_no_tool_or_filter(
     page_for, harbour, upstream
 ):
     builder, models = harbour
-    page = page_for(builder)
-    open_chat_on(page, models.master)
+    page = page_for(builder, path=chat_path(models.master))
+    chat_on(page, models.master)
     sent_request(page, upstream, "who holds locker 7?")
 
     page.get_by_role("link", name="New Chat").first.click()
@@ -217,8 +217,8 @@ def test_the_prompt_suggestion_shows_only_on_its_models_new_chat(page_for, make_
     # a regular user has no workspace activity hiding the instance's default suggestions
     _, models = harbour
     reader = make_user()
-    page = page_for(reader)
-    open_chat_on(page, models.master)
+    page = page_for(reader, path=chat_path(models.master))
+    chat_on(page, models.master)
     expect(page.get_by_role("listitem").filter(has_text="Lockers")).to_be_visible()
 
     open_chat_on(page, models.clerk)

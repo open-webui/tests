@@ -55,7 +55,6 @@ TITLE_PROMPT = "Generate a concise title summarizing the content"
 
 
 def _new_note(page: Page) -> str:
-    page.goto("/notes")
     return create_note(page)
 
 
@@ -148,7 +147,7 @@ def _select_line(page: Page, line: str) -> None:
 
 def test_the_toolbar_marks_selected_text(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _type_lines(page, [text for _, _, text in MARKS])
 
@@ -168,7 +167,7 @@ def test_the_toolbar_marks_selected_text(page_for, make_user):
 
 def test_the_toolbar_turns_a_line_into_a_block(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _type_lines(page, BLOCK_LINES)
 
@@ -184,7 +183,7 @@ def test_the_toolbar_turns_a_line_into_a_block(page_for, make_user):
 
 
 def test_scrolling_the_note_hides_the_toolbar_until_the_selection_changes(page_for, make_user):
-    page = page_for(make_user())
+    page = page_for(make_user(), path="/notes")
     _new_note(page)
     _editor(page).click()
     for number in range(60):
@@ -221,7 +220,7 @@ def _set_formatting(page: Page, on: bool) -> None:
 
 def test_typed_markdown_becomes_formatting_while_the_switch_is_on(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _set_formatting(page, on=True)
 
@@ -237,7 +236,7 @@ def test_typed_markdown_becomes_formatting_while_the_switch_is_on(page_for, make
 
 def test_typed_markdown_stays_as_typed_while_the_switch_is_off(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _set_formatting(page, on=False)
 
@@ -256,7 +255,7 @@ def test_typed_markdown_stays_as_typed_while_the_switch_is_off(page_for, make_us
 
 def test_the_generate_button_asks_the_model_for_a_title(page_for, make_user, upstream):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _editor(page).click()
     page.keyboard.type("buy oat milk and rye bread")
@@ -283,7 +282,7 @@ def test_a_title_generated_from_the_keyboard_leaves_the_focus_in_the_title_field
 ):
     # the field was disabled while the title was generated, so the focus fell to the page
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
     _editor(page).click()
     page.keyboard.type("plan the garden beds")
@@ -304,7 +303,7 @@ def test_a_title_generated_from_the_keyboard_leaves_the_focus_in_the_title_field
 
 def test_collapsing_the_note_chat_gives_the_focus_back_to_its_expand_button(page_for, make_user):
     # open-webui/open-webui#34798: the focus falls to the page as the buttons disappear
-    page = page_for(make_user())
+    page = page_for(make_user(), path="/notes")
     _new_note(page)
     main = page.get_by_role("main")
     expand = note_chat_expand(page)
@@ -326,7 +325,7 @@ def test_collapsing_the_note_chat_gives_the_focus_back_to_its_expand_button(page
 
 def test_the_word_and_character_count_follows_the_typing(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     _new_note(page)
     main = page.get_by_role("main")
     expect(main.get_by_text("0 words")).to_be_visible()
@@ -344,7 +343,7 @@ def test_the_word_and_character_count_follows_the_typing(page_for, make_user):
 
 def test_a_note_made_today_shows_when_it_was_created(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     note_id = _new_note(page)
 
     created_at = _stored_note(author, note_id)["created_at"]
@@ -358,7 +357,7 @@ def test_a_note_made_today_shows_when_it_was_created(page_for, make_user):
 
 def test_undo_takes_back_the_typing_and_redo_brings_it_back(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     _new_note(page)
     main = page.get_by_role("main")
     # the undo and redo buttons have neither a name nor a tooltip, only their arrows

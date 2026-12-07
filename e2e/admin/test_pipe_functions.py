@@ -112,10 +112,10 @@ def test_a_pipe_is_listed_by_its_name_private_until_shared_and_answers(page_for,
     name = f"Pier office {uuid.uuid4().hex[:6]}"
     with named_function(admin, name, ECHO_PIPE) as pipe_id:
         admin_page = page_for(admin)
-        new_chat(admin_page)
+        expect(chat_input(admin_page)).to_be_visible()
         expect(model_options(admin_page, name)).to_have_count(1)
         page = page_for(make_user())
-        new_chat(page)
+        expect(chat_input(page)).to_be_visible()
         expect(model_options(page, MOCK_MODEL_ID)).to_have_count(1)  # the list has loaded
         expect(model_options(page, name), "a new pipe is private to admins").to_have_count(0)
 
@@ -132,12 +132,13 @@ def test_a_manifold_lists_each_of_its_models_and_each_answers_as_itself(page_for
         quays = {f"{pipe_id}.north": "Pier/North quay", f"{pipe_id}.south": "Pier/South quay"}
         with shared_with_everyone(admin, quays):
             page = page_for(make_user())
-            new_chat(page)
+            expect(chat_input(page)).to_be_visible()
             expect(model_options(page, "Pier/North quay")).to_have_count(1)
             expect(model_options(page, "Pier/South quay")).to_have_count(1)
 
-            for model_id, name in quays.items():
-                new_chat(page)
+            for index, (model_id, name) in enumerate(quays.items()):
+                if index:
+                    new_chat(page)
                 select_model(page, name)
                 send(page, f"who answers at {name}?")
                 expect_reply(page, f"Answered by {model_id}")
@@ -150,7 +151,7 @@ def test_a_pipe_switched_off_leaves_the_model_selector(page_for, admin, make_use
         shared_with_everyone(admin, {pipe_id: name}),
     ):
         page = page_for(make_user())
-        new_chat(page)
+        expect(chat_input(page)).to_be_visible()
         expect(model_options(page, name)).to_have_count(1)
 
         admin_page = page_for(admin, path=FUNCTIONS)
@@ -176,7 +177,7 @@ def test_a_pipes_user_valves_set_beside_the_message_input_shape_its_answer(
     with named_function(admin, name, WELCOME_PIPE) as pipe_id:
         with shared_with_everyone(admin, {pipe_id: name}):
             page = page_for(make_user())
-            new_chat(page)
+            expect(chat_input(page)).to_be_visible()
             select_model(page, name)
             send(page, "hello?")
             expect_reply(page, "Welcome aboard, traveller.")
@@ -220,7 +221,7 @@ def test_without_allow_chat_valves_a_pipe_offers_no_valves_beside_the_message_in
         with shared_with_everyone(admin, {pipe_id: name}):
             pages = {"admin": page_for(make_user(role="admin")), "user": page_for(make_user())}
             for page in pages.values():
-                new_chat(page)
+                expect(chat_input(page)).to_be_visible()
                 select_model(page, name)
                 expect(page.get_by_role("button", name=f"Selected model: {name}")).to_be_visible()
 

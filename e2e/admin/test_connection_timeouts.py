@@ -87,7 +87,6 @@ def stream_with_pauses(listener: Listener, pieces: list[tuple[float, str]]) -> N
 
 
 def ask_until_cut_off(page: Page, first_text: str) -> None:
-    page.goto("/")
     expect(chat_input(page)).to_be_visible()
     select_model(page, MODEL)
     send(page, f"Tell me a story, {uuid.uuid4().hex[:6]}.")

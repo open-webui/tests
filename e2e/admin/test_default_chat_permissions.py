@@ -49,7 +49,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.backends import wait_until
 from harness.chat import ask
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions, open_default_permissions
 from utils.chat_controls import controls_entry
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
@@ -76,14 +76,15 @@ FOLLOW_UP_ANSWER = "It climbs to 2504 metres at the Edelweissspitze."
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog and save once."""
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
             target.click()
         expect(target).to_have_attribute("aria-checked", "true" if turn_on else "false")
     dialog.get_by_role("button", name="Save").click()
-    expect(page.get_by_text("Default permissions updated successfully")).to_be_visible()
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_text("Default permissions updated successfully").last).to_be_visible()
 
 
 def save_default_permission(page: Page, switch: str, turn_on: bool) -> None:
@@ -181,7 +182,7 @@ def test_every_control_is_withdrawn_once_switched_off(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permissions(page_for(admin), dict.fromkeys(CONTROLS, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(CONTROLS, False))
 
     page = open_answered_chat(page_for, make_user(), upstream)
 
@@ -192,7 +193,7 @@ def test_an_admin_keeps_every_control_when_they_are_switched_off(
     page_for, admin, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permissions(page_for(admin), dict.fromkeys(CONTROLS, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(CONTROLS, False))
 
     page = open_answered_chat(page_for, admin, upstream)
 
@@ -239,7 +240,7 @@ def test_folder_and_archive_export_follow_allow_chat_export(
     allowed, page_for, admin, make_user, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Chat Export", turn_on=allowed)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow Chat Export", turn_on=allowed)
     account = make_user()
     folder = create_folder(account)
     page = page_for(account)
@@ -258,7 +259,7 @@ def test_edit_on_the_users_own_message_follows_allow_chat_edit(
     allowed, page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Chat Edit", turn_on=allowed)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow Chat Edit", turn_on=allowed)
     page = open_answered_chat(page_for, make_user(), upstream)
 
     edit = message_button("user", "Edit")(page)
@@ -266,7 +267,7 @@ def test_edit_on_the_users_own_message_follows_allow_chat_edit(
 
 
 def test_allow_side_chat_is_off_by_default(page_for, admin):
-    dialog = open_default_permissions(page_for(admin))
+    dialog = default_permissions(page_for(admin, path=GROUPS))
 
     switch = dialog.get_by_role("switch", name="Allow Side Chat", exact=True)
     expect(switch).to_have_attribute("aria-checked", "false")
@@ -293,7 +294,7 @@ def test_side_opens_a_side_chat_with_allow_side_chat_or_as_admin(
     allowed, role, page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Side Chat", turn_on=allowed)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow Side Chat", turn_on=allowed)
     question = SIDE_QUESTION.format(tag=uuid.uuid4().hex[:8])
     page = open_answered_chat(page_for, make_user(role=role), upstream)
     upstream.queue(reply.text(SIDE_ANSWER, match=reply.answering(question)))
@@ -308,7 +309,7 @@ def test_side_opens_a_side_chat_with_allow_side_chat_or_as_admin(
 
 def test_side_does_nothing_without_allow_side_chat(page_for, admin, make_user, upstream, preserve):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow Side Chat", turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow Side Chat", turn_on=False)
     question = SIDE_QUESTION.format(tag=uuid.uuid4().hex[:8])
     page = open_answered_chat(page_for, make_user(), upstream)
     upstream.queue(reply.text(SIDE_ANSWER, match=reply.answering(question)))
@@ -334,7 +335,7 @@ def test_allow_side_chat_stays_on_offer_with_temporary_chat_off(page_for, admin,
     open-webui/open-webui#33918
     """
     preserve("permissions")
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=GROUPS)
     save_default_permission(admin_page, "Allow Temporary Chat", turn_on=False)
     dialog = open_default_permissions(admin_page)
     expect(dialog.get_by_role("switch", name="Allow Temporary Chat", exact=True)).to_have_attribute(
@@ -384,7 +385,7 @@ def test_a_hidden_enforce_temporary_chat_does_not_stop_the_side_chat(
     open-webui/open-webui#33928
     """
     preserve("permissions")
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=GROUPS)
     save_default_permission(admin_page, "Allow Side Chat", turn_on=True)
     save_default_permission(admin_page, "Enforce Temporary Chat", turn_on=True)
     save_default_permission(admin_page, "Allow Temporary Chat", turn_on=False)
@@ -401,7 +402,7 @@ def test_with_file_upload_off_upload_files_opens_no_file_picker(
     page_for, admin, make_user, upstream, preserve
 ):
     preserve("permissions")
-    save_default_permission(page_for(admin), "Allow File Upload", turn_on=False)
+    save_default_permission(page_for(admin, path=GROUPS), "Allow File Upload", turn_on=False)
     page = open_answered_chat(page_for, make_user(), upstream)
     choosers = []
     page.on("filechooser", lambda chooser: choosers.append(chooser))

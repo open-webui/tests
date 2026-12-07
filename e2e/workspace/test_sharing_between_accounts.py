@@ -41,6 +41,7 @@ import json
 import re
 import uuid
 from typing import Callable, Iterator
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -150,7 +151,6 @@ def _access_saved(response) -> bool:
 
 
 def _publish_model(page: Page, item: dict) -> None:
-    page.goto(f"/workspace/models/edit?id={item['id']}")
     editor = page.get_by_role("main")
     expect(editor.get_by_placeholder("Model Name")).to_have_value(item["name"])
     # a saved model's Access dialog saves each change itself, leaving Save & Update disabled
@@ -159,19 +159,17 @@ def _publish_model(page: Page, item: dict) -> None:
     assert saved.value.ok
 
 
-def _publish_on_page(path: str) -> Callable[[Page, dict], None]:
-    def publish(page: Page, item: dict) -> None:
-        page.goto(path.format(**item))
-        dialog = _access_dialog(page)
-        choose_visibility(dialog, "Public")
-        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
-        expect(dialog.get_by_text("Accessible to all users")).to_be_visible()
-
-    return publish
+def _publish_on_page(page: Page, _item: dict) -> None:
+    dialog = _access_dialog(page)
+    choose_visibility(dialog, "Public")
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
+    expect(dialog.get_by_text("Accessible to all users")).to_be_visible()
 
 
 def _new_chat(page: Page) -> None:
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     expect(chat_input(page)).to_be_visible()
 
 
@@ -202,12 +200,19 @@ def _knowledge_offered(page: Page, item: dict) -> Locator:
     return _typed_menu(page, f"#{item['name'].split()[0]}").get_by_role("button", name=item["name"])
 
 
-# kind: (create a private one, publish it in the browser, where a user finds it)
-PUBLIC_KINDS = {
-    "model": (lambda owner: _model(owner, []), _publish_model, _model_offered),
-    "prompt": (_prompt, _publish_on_page("/workspace/prompts/{id}"), _prompt_offered),
-    "tool": (_tool, _publish_on_page("/workspace/tools/edit?id={id}"), _tool_offered),
-    "knowledge": (_knowledge, _publish_on_page("/workspace/knowledge/{id}"), _knowledge_offered),
+# kind: (create private item, editor path, publish in browser, where a user finds it)
+PUBLIC_KINDS: dict[
+    str, tuple[Callable, str, Callable[[Page, dict], None], Callable[[Page, dict], Locator]]
+] = {
+    "model": (
+        lambda owner: _model(owner, []),
+        "/workspace/models/edit?id={id}",
+        _publish_model,
+        _model_offered,
+    ),
+    "prompt": (_prompt, "/workspace/prompts/{id}", _publish_on_page, _prompt_offered),
+    "tool": (_tool, "/workspace/tools/edit?id={id}", _publish_on_page, _tool_offered),
+    "knowledge": (_knowledge, "/workspace/knowledge/{id}", _publish_on_page, _knowledge_offered),
 }
 
 
@@ -215,9 +220,9 @@ PUBLIC_KINDS = {
 def test_an_item_made_public_in_its_access_dialog_reaches_any_user(
     kind, owner, make_user, page_for
 ):
-    create, publish, offered = PUBLIC_KINDS[kind]
+    create, path, publish, offered = PUBLIC_KINDS[kind]
     item = create(owner)
-    publish(page_for(owner), item)
+    publish(page_for(owner, path=path.format(**item)), item)
 
     expect(offered(page_for(make_user()), item)).to_be_visible()
 
@@ -321,7 +326,6 @@ def _group_permissions(page: Page, group_name: str) -> Locator:
 
 
 def _open_base(page: Page, base: dict) -> None:
-    page.goto(f"/workspace/knowledge/{base['id']}")
     expect(page.get_by_role("main").get_by_label("Knowledge Name")).to_have_value(base["name"])
 
 
@@ -357,12 +361,16 @@ def test_a_groups_knowledge_sharing_switch_offers_its_members_add_access_and_pub
     editing.get_by_role("button", name="Save").click()
     expect(admin_page.get_by_text("Group updated successfully")).to_be_visible()
 
-    member_dialog = _base_access(page_for(member), _knowledge(member))
+    member_base = _knowledge(member)
+    member_dialog = _base_access(
+        page_for(member, path=f"/workspace/knowledge/{member_base['id']}"), member_base
+    )
     expect(member_dialog.get_by_role("button", name="Add Access")).to_be_visible()
     expect(visibility_choices(member_dialog)).to_have_text(["Private", "Public"])
 
-    outsider_page = page_for(outsider)
-    _open_base(outsider_page, _knowledge(outsider))
+    outsider_base = _knowledge(outsider)
+    outsider_page = page_for(outsider, path=f"/workspace/knowledge/{outsider_base['id']}")
+    _open_base(outsider_page, outsider_base)
     access = outsider_page.get_by_role("main").get_by_role("button", name="Access", exact=True)
     expect(access).to_have_count(0)
 
@@ -381,7 +389,7 @@ def test_an_owner_without_public_sharing_can_make_a_public_base_private_but_not_
             )
         )
 
-    page = page_for(base_owner)
+    page = page_for(base_owner, path=f"/workspace/knowledge/{base['id']}")
     dialog = _base_access(page, base)
     expect_visibility(dialog, "Public")
     choices = visibility_choices(dialog)

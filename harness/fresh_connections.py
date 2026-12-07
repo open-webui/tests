@@ -17,6 +17,8 @@ import httpx
 from playwright._impl._fetch import APIRequestContext
 
 KEEPALIVE_EXPIRY = 2.0
+# built once so every httpx client does not reload the CA bundle
+_DEFAULT_SSL_CONTEXT = httpx.create_ssl_context()
 
 
 def _expire_idle_early(init):
@@ -26,13 +28,20 @@ def _expire_idle_early(init):
             limits = httpx.Limits(
                 max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_EXPIRY
             )
+        if (
+            kwargs.get("verify", True) is True
+            and not kwargs.get("cert")
+            and not kwargs.get("http2")
+            and kwargs.get("trust_env", True)
+        ):
+            kwargs["verify"] = _DEFAULT_SSL_CONTEXT
         return init(self, *args, limits=limits, **kwargs)
 
     return wrapped
 
 
 def install() -> None:
-    """Send `Connection: close` with every Playwright API request and expire idle httpx connections early."""
+    """Send `Connection: close` with Playwright API calls and tune httpx defaults."""
     httpx.Client.__init__ = _expire_idle_early(httpx.Client.__init__)
     httpx.AsyncClient.__init__ = _expire_idle_early(httpx.AsyncClient.__init__)
     inner_fetch = APIRequestContext._inner_fetch

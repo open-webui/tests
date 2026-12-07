@@ -35,6 +35,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.api,
     pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
 ]
 
 PASSWORD = "first-admin-password-123"

@@ -66,12 +66,16 @@ CHAT_COMPLETIONS = "OpenAI-Compatible (Chat Completions)"
 UNREACHABLE_OLLAMA = "http://127.0.0.1:9"
 
 
-def open_chat(page: Page) -> None:
-    page.goto("/")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+def _expect_chat_ready(page: Page) -> None:
     expect(chat_input(page)).to_be_visible()
     # the instance's own model shows the list has loaded
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
+
+
+def open_chat(page: Page) -> None:
+    page.goto("/")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    _expect_chat_ready(page)
 
 
 def saved_openai_connection(admin, url: str) -> tuple[str, dict] | None:
@@ -158,7 +162,7 @@ def test_switching_a_connection_off_in_its_row_removes_its_models(
     page_for, make_user, listener, attached
 ):
     page = page_for(make_user(role="admin"))
-    open_chat(page)
+    _expect_chat_ready(page)
     expect(model_options(page, attached)).to_have_count(1)
 
     settings = open_admin_connections(page)

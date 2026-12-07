@@ -84,13 +84,17 @@ def chosen_api_type(form: Locator) -> Locator:
     return form.get_by_role("combobox", name="API Type").locator("option:checked")
 
 
-def ask(page: Page, model_name: str, answer: str) -> None:
-    page.goto("/")
-    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+def ask_here(page: Page, model_name: str, answer: str) -> None:
     expect(chat_input(page)).to_be_visible()
     select_model(page, model_name)
     send(page, f"Who answers, {uuid.uuid4().hex[:6]}?")
     expect_reply(page, answer)
+
+
+def ask(page: Page, model_name: str, answer: str) -> None:
+    page.goto("/")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
+    ask_here(page, model_name, answer)
 
 
 def saved_openai_urls(admin) -> list[str]:
@@ -132,7 +136,7 @@ def test_an_anthropic_connection_lists_every_page_by_name_and_answers_a_users_ch
 
     publish(admin, "claude-harbor-1", "claude-lighthouse-1")
     user_page = page_for(make_user())
-    ask(user_page, "Claude Harbor", "Claude from the harbor")
+    ask_here(user_page, "Claude Harbor", "Claude from the harbor")
     expect(model_options(user_page, "Claude Lighthouse")).to_have_count(1)
 
     [chat] = listener.requests_to(f"{ANTHROPIC_PATH}/chat/completions")
@@ -179,7 +183,7 @@ def test_an_azure_connection_needs_a_deployment_and_answers_through_it(
     expect(form).to_be_hidden()
 
     publish(admin, deployment)
-    ask(page_for(make_user()), deployment, "Azure answers from the harbor")
+    ask_here(page_for(make_user()), deployment, "Azure answers from the harbor")
     [chat] = listener.requests_to(f"/openai/deployments/{deployment}/chat/completions")
     assert chat.headers.get("api-key") == AZURE_KEY
     assert f"api-version={AZURE_VERSION}" in chat.path
@@ -199,7 +203,7 @@ def test_an_ollama_model_under_its_prefix_answers_a_users_chat(
         connect_ollama(client, listener, prefix_id=prefix)
     publish(admin, f"{prefix}.llama3:latest")
 
-    ask(page_for(make_user()), f"{prefix}.llama3:latest", "the llama answers")
+    ask_here(page_for(make_user()), f"{prefix}.llama3:latest", "the llama answers")
 
     [chat] = server.sent("/api/chat")
     assert chat["model"] == "llama3:latest"
@@ -235,7 +239,7 @@ def test_the_api_type_decides_whether_a_users_chat_goes_to_responses_or_chat_com
     publish(admin, f"{prefix}.keeper")
     page = page_for(make_user())
 
-    ask(page, f"{prefix}.keeper", "answered through Responses")
+    ask_here(page, f"{prefix}.keeper", "answered through Responses")
     [sent] = listener.requests_to("/v1/responses")
     assert sent.json()["model"] == "keeper"
     assert listener.requests_to("/v1/chat/completions") == []

@@ -37,7 +37,7 @@ from typing import Callable
 import httpx
 import pytest
 
-from harness.access import ROLES, Cast, Shareable, cast, create_shared, grant, make_group
+from harness.access import ROLES, Cast, Shareable, cast, cast_pool, create_shared, grant, make_group
 from harness.actors import Actor, admin_of, create_user
 from harness.skill_files import read
 
@@ -227,12 +227,17 @@ def _check_row(accounts: Cast, actors: dict[str, Actor], method, path, body, all
     return answered
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(SKILL, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize("method, path, body, allowed, refused", MATRIX, ids=ROW_IDS)
 def test_each_account_gets_what_its_grant_allows(
-    method, path, body, allowed, refused, via, admin, make_user
+    method, path, body, allowed, refused, via, role_cast
 ):
-    accounts = cast(SKILL, admin, make_user, via=via)
+    accounts = role_cast(via)
     actors = {role: accounts.actor(role) for role in ROLES}
 
     answered = _check_row(accounts, actors, method, path, body, allowed, refused)
@@ -242,8 +247,8 @@ def test_each_account_gets_what_its_grant_allows(
     )
 
 
-def test_a_reader_sees_the_right_text_in_each_version(admin, make_user):
-    accounts = cast(SKILL, admin, make_user)
+def test_a_reader_sees_the_right_text_in_each_version(role_cast):
+    accounts = role_cast()
     fields = _fresh(accounts)
     base = f"{SKILLS}/id/{fields['id']}"
 
@@ -274,8 +279,8 @@ def test_a_reader_sees_the_right_text_in_each_version(admin, make_user):
     }
 
 
-def test_a_writers_switch_to_an_old_version_brings_its_files_back(admin, make_user):
-    accounts = cast(SKILL, admin, make_user)
+def test_a_writers_switch_to_an_old_version_brings_its_files_back(role_cast):
+    accounts = role_cast()
     fields = _fresh(accounts)
     base = f"{SKILLS}/id/{fields['id']}"
 
@@ -293,8 +298,8 @@ def test_a_writers_switch_to_an_old_version_brings_its_files_back(admin, make_us
     assert len(skill["access_grants"]) == 3, "a version switch changed who the skill is shared with"
 
 
-def test_a_public_skill_is_readable_by_anyone_and_writable_by_nobody(admin, make_user):
-    accounts = cast(SKILL, admin, make_user)
+def test_a_public_skill_is_readable_by_anyone_and_writable_by_nobody(role_cast, make_user):
+    accounts = role_cast()
     public = [grant("user", "*", "read")]
     passer_by = make_user()
 
@@ -396,8 +401,8 @@ def test_a_pending_account_is_refused_even_with_a_grant(admin, make_user):
     assert not any("checklist" in answer.text for answer in answers.values())
 
 
-def test_a_version_of_another_skill_opens_nothing(admin, make_user):
-    accounts = cast(SKILL, admin, make_user)
+def test_a_version_of_another_skill_opens_nothing(role_cast):
+    accounts = role_cast()
     readable = _fresh(accounts)
     with accounts.owner.client() as client:
         created = client.post(SKILL.create_path, json=_skill())

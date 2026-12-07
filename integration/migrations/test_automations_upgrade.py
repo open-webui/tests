@@ -16,11 +16,11 @@ trigger, an edit keeps the URL, and the Calendar lists the scheduled ones and no
 Since dev 55521ccd2 (migration `7a0951ce0fe5`) an automation can expire: the upgraded ones never
 expire, and the owner can give one an expiry.
 
-Discriminates: passes on dev eba8cf55a. In a backend copy of affe67b7d whose migration `68fed817af47` skips
-the webhook, every webhook test fails (the trigger is gone and the old URL answers 404); with the
-schedule dropped the trigger and Calendar tests fail; with the target dropped the ongoing-chat
-test fails (the run starts a new chat). On dev affe67b7d, before `7a0951ce0fe5`, the expiry
-checks fail (no expiry is read or stored).
+Discriminates: passes on dev eba8cf55a. In a backend copy of affe67b7d whose migration
+`68fed817af47` skips the webhook, every webhook test fails (the trigger is gone and the old URL
+answers 404); with the schedule dropped the trigger and Calendar tests fail; with the target dropped
+the ongoing-chat test fails (the run starts a new chat). On dev affe67b7d, before `7a0951ce0fe5`,
+the expiry checks fail (no expiry is read or stored).
 """
 
 from __future__ import annotations
@@ -36,7 +36,13 @@ from harness import upstream as reply
 from harness.calendar_api import DAY_NS, MINUTE_NS, events_between
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 SCHEDULED_TASKS = "__scheduled_tasks__"
 RUN_WAIT = 30.0

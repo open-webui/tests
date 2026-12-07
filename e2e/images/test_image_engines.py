@@ -79,6 +79,7 @@ from utils.chat_ui import (
     turn_on_integration,
 )
 from utils.image_settings import (
+    IMAGE_SETTINGS_PATH,
     PARAMS_PLACEHOLDER,
     add_connection,
     add_model_id,
@@ -87,6 +88,9 @@ from utils.image_settings import (
     save_connection,
     show_advanced,
     verify_connection,
+)
+from utils.image_settings import (
+    image_settings as image_settings_tab,
 )
 from utils.model_editor import open_editor
 from utils.model_editor import save as save_model
@@ -136,8 +140,7 @@ def switch_on(settings: Locator, name: str) -> None:
 
 
 def open_image_chat(page: Page) -> None:
-    """A new chat with Image turned on under Integrations."""
-    page.goto("/")
+    """Turn on Image under Integrations on the open new-chat page."""
     expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     turn_on_integration(page, "Image")
 
@@ -229,8 +232,8 @@ def test_automatic1111_set_up_in_the_tab_draws_on_its_checkpoint_size_and_steps(
         "/sdapi/v1/sd-models",
         json_answer([{"title": name, "model_name": name} for name in ("sketch", CHECKPOINT)]),
     )
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
+    settings = image_settings_tab(admin_page)
     switch_on(settings, "Image Generation")
     dialog = add_connection(admin_page, settings, "AUTOMATIC1111")
     dialog.get_by_label("URL", exact=True).fill(listener.base_url)
@@ -265,8 +268,8 @@ def test_automatic1111_set_up_in_the_tab_draws_on_its_checkpoint_size_and_steps(
 def test_a_comfyui_workflow_and_its_node_mapping_from_the_tab_shape_the_queued_graph(
     page_for, make_user, images_restored, comfyui, upstream
 ):
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
+    settings = image_settings_tab(admin_page)
     switch_on(settings, "Image Generation")
     dialog = add_connection(admin_page, settings, "ComfyUI")
     dialog.get_by_label("URL", exact=True).fill(comfyui.base_url)
@@ -325,8 +328,8 @@ def test_the_gemini_endpoint_method_picked_in_the_tab_is_the_one_called(
     page_for, make_user, images_restored, listener, upstream
 ):
     serve_gemini(listener)
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
+    settings = image_settings_tab(admin_page)
     switch_on(settings, "Image Generation")
     dialog = add_connection(admin_page, settings, "Gemini")
     dialog.get_by_label("URL", exact=True).fill(listener.base_url)
@@ -353,8 +356,8 @@ def test_the_openai_size_version_and_extra_parameters_reach_the_engine(
 ):
     with admin.client() as client:
         save_image_settings(client, **serve_openai_images(listener))
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
+    settings = image_settings_tab(admin_page)
     dialog = configure_connection(admin_page, settings, "openai")
     dialog.get_by_role("button", name="Remove dall-e-2 from list.").click()
     add_model_id(dialog, "gpt-image-1")
@@ -387,8 +390,8 @@ def test_an_attached_picture_is_edited_by_the_openai_edit_engine_set_up_in_the_t
     )
     with admin.client() as client:
         save_image_settings(client, **serve_automatic1111(listener))
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
+    settings = image_settings_tab(admin_page)
     switch_on(settings, "Image Edit")
     dialog = add_connection(admin_page, settings, "OpenAI compatible")
     generate = dialog.get_by_role("button", name="Generate", exact=True)
@@ -511,10 +514,10 @@ def test_the_default_image_models_are_chosen_in_the_tab_and_in_the_model_editor(
         assert created.status_code == 200, created.text
         offered = client.get("/api/v1/images/models").json()
     refs = {(model["connection_id"], model["model"]): model["id"] for model in offered}
-    admin_page = page_for(make_user(role="admin"))
+    admin_page = page_for(make_user(role="admin"), path=IMAGE_SETTINGS_PATH)
 
     try:
-        settings = open_image_settings(admin_page)
+        settings = image_settings_tab(admin_page)
         generation = settings.get_by_label("Default Generation Model", exact=True)
         edit = settings.get_by_label("Default Edit Model", exact=True)
         expect(generation.locator("option")).to_have_text(

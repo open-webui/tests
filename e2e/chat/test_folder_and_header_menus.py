@@ -146,8 +146,7 @@ def _stored_chat_ids(account, folder_id: str) -> set[str]:
     return {chat["id"] for chat in listed.json()}
 
 
-def _open_header_menu(page: Page, chat_id: str) -> Locator:
-    page.goto(f"/c/{chat_id}")
+def _open_header_menu(page: Page) -> Locator:
     page.get_by_label("Chat actions").click()
     return page.get_by_role("menu")
 
@@ -212,9 +211,9 @@ def test_header_menu_move_files_the_open_chat_into_the_chosen_folder(make_user, 
     title = f"Anchorage {uuid.uuid4().hex[:6]}"
     folder_id = _create_folder(account, FOLDER_NAME)
     chat_id = _create_chat(account, title)
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{chat_id}")
 
-    menu = _open_header_menu(page, chat_id)
+    menu = _open_header_menu(page)
     menu.get_by_role("menuitem", name="Move").hover()
     page.get_by_role("menu").get_by_role("menuitem", name=FOLDER_NAME).click()
 
@@ -234,9 +233,9 @@ def test_header_menu_delete_removes_the_open_chat_for_good(make_user, page_for):
     kept = f"Lighthouse {uuid.uuid4().hex[:6]}"
     chat_id = _create_chat(account, title)
     _create_chat(account, kept)
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{chat_id}")
 
-    menu = _open_header_menu(page, chat_id)
+    menu = _open_header_menu(page)
     menu.get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete chat?").get_by_role("button", name="Confirm").click()
 

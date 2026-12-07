@@ -47,13 +47,19 @@ def directory(admin, preserve):
         yield served
 
 
-def open_authentication(page: Page) -> Locator:
+AUTHENTICATION = "/admin/settings/authentication"
+
+
+def open_authentication(page_for, admin) -> tuple[Page, Locator]:
+    page = page_for(admin, path=AUTHENTICATION)
     # the LDAP switch takes its stored state last, after the rest of the form shows
-    with page.expect_response(lambda response: response.url.endswith("/auths/admin/config/ldap")):
-        page.goto("/admin/settings/authentication")
+    page.wait_for_function(
+        "() => performance.getEntriesByType('resource').some("
+        "entry => entry.name.endsWith('/auths/admin/config/ldap') && entry.responseEnd > 0)"
+    )
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="LDAP", exact=True)).to_be_visible()
-    return settings
+    return page, settings
 
 
 def set_switch(settings: Locator, name: str, turn_on: bool) -> None:
@@ -63,8 +69,8 @@ def set_switch(settings: Locator, name: str, turn_on: bool) -> None:
     expect(switch).to_have_attribute("aria-checked", "true" if turn_on else "false")
 
 
-def connect_directory(page: Page, directory, group_mapping: bool = False) -> None:
-    settings = open_authentication(page)
+def connect_directory(page_for, admin, directory, group_mapping: bool = False) -> None:
+    page, settings = open_authentication(page_for, admin)
     set_switch(settings, "LDAP", turn_on=True)
     settings.get_by_placeholder("Enter server label").fill("Harbour directory")
     settings.get_by_placeholder("Enter server host").fill(directory.host)
@@ -96,7 +102,7 @@ def new_uid() -> str:
 
 
 def test_a_directory_person_signs_in_once_the_admin_connects_ldap(page_for, admin, page, directory):
-    connect_directory(page_for(admin), directory)
+    connect_directory(page_for, admin, directory)
     uid = new_uid()
     directory.add_person(uid, PASSWORD, cn="Ada Keeper")
 
@@ -121,7 +127,7 @@ def test_a_wrong_directory_password_is_refused(admin, page, directory):
 
 
 def test_group_mapping_puts_the_person_in_their_directory_group(page_for, admin, page, directory):
-    connect_directory(page_for(admin), directory, group_mapping=True)
+    connect_directory(page_for, admin, directory, group_mapping=True)
     uid, group = new_uid(), f"Harbour crew {uuid.uuid4().hex[:6]}"
     directory.add_person(uid, PASSWORD, groups=(group,))
 
@@ -143,8 +149,7 @@ def test_group_mapping_puts_the_person_in_their_directory_group(page_for, admin,
 def test_with_ldap_switched_off_the_auth_page_asks_for_an_email(page_for, admin, page, directory):
     with admin.client() as client:
         save_ldap_settings(client, directory)
-    admin_page = page_for(admin)
-    settings = open_authentication(admin_page)
+    _, settings = open_authentication(page_for, admin)
     expect(settings.get_by_placeholder("Enter server host")).to_have_value(directory.host)
     set_switch(settings, "LDAP", turn_on=False)
     save(settings)

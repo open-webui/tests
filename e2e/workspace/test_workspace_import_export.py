@@ -60,8 +60,10 @@ def _remove(account: Actor, path: str, **options) -> None:
     assert removed.status_code == 200, removed.text
 
 
-def _choose_action(page: Page, section: str, action: str) -> None:
-    page.goto(f"/workspace/{section}")
+def _choose_action(page: Page, section: str, action: str, *, reload: bool = False) -> None:
+    target = f"/workspace/{section}"
+    if reload or not page.url.endswith(target):
+        page.goto(target)
     page.get_by_label("Open create menu").click()
     page.get_by_role("menuitem", name=action).click()
 
@@ -75,7 +77,7 @@ def _export(page: Page, section: str) -> list[dict]:
 
 def _import(page: Page, section: str, content: str) -> None:
     with page.expect_file_chooser() as chooser:
-        _choose_action(page, section, "Import JSON")
+        _choose_action(page, section, "Import JSON", reload=True)
     chooser.value.set_files(
         files=[{"name": "import.json", "mimeType": "application/json", "buffer": content.encode()}]
     )
@@ -98,7 +100,7 @@ def test_an_exported_model_is_restored_by_importing_the_file(page_for, keeper):
     model_id = name.lower().replace(" ", "-")
     form = {"id": model_id, "base_model_id": MOCK_MODEL_ID, "name": name, "meta": {}, "params": {}}
     _create(keeper, "/api/v1/models/create", form)
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/models")
 
     saved = [entry for entry in _export(page, "models") if entry["id"] == model_id]
     assert len(saved) == 1, "the exported file does not hold the model"
@@ -119,7 +121,7 @@ def test_an_exported_prompt_is_restored_by_importing_the_file(page_for, keeper):
         "/api/v1/prompts/create",
         {"command": command, "name": name, "content": f"Say hello, take {suffix}."},
     )
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/prompts")
 
     saved = [entry for entry in _export(page, "prompts") if entry["command"] == command]
     assert len(saved) == 1, "the exported file does not hold the prompt"
@@ -138,7 +140,7 @@ def test_an_exported_tool_is_restored_by_importing_the_file(page_for, keeper):
     name, tool_id = f"Exported tool {suffix}", f"exported_tool_{suffix}"
     form = {"id": tool_id, "name": name, "content": TOOL_SOURCE, "meta": {"description": "pings"}}
     _create(keeper, "/api/v1/tools/create", form)
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/tools")
 
     saved = [entry for entry in _export(page, "tools") if entry["id"] == tool_id]
     assert len(saved) == 1, "the exported file does not hold the tool"
@@ -158,7 +160,7 @@ def test_an_exported_skill_is_restored_by_importing_the_file(page_for, keeper):
     name, skill_id = f"Exported skill {suffix}", f"exported-skill-{suffix}"
     form = {"id": skill_id, "name": name, "content": "Be brief.", "meta": {}, "is_active": True}
     _create(keeper, "/api/v1/skills/create", form)
-    page = page_for(keeper)
+    page = page_for(keeper, path="/workspace/skills")
 
     saved = [entry for entry in _export(page, "skills") if entry["id"] == skill_id]
     assert len(saved) == 1, "the exported file does not hold the skill"

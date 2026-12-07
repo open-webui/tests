@@ -74,7 +74,6 @@ from utils.automations_page import (
     instructions,
     name_box,
     new_automation_button,
-    open_automation,
     property_row,
     run_now,
     save_changes,
@@ -511,8 +510,8 @@ def test_runs_continue_one_chat_until_new_chats_are_switched_back_on(
     upstream.queue(
         *(reply.text(f"Report {n}.", match=reply.answering(prompt)) for n in range(1, 4))
     )
-    page = page_for(scheduler)
-    open_automation(page, automation)
+    page = page_for(scheduler, path=f"/automations/{automation['id']}")
+    expect_instructions(page, prompt)
     expect(destination_value(page)).to_have_text("New chat")
 
     # from the keyboard: open the menu, switch new chats off, close it and save
@@ -570,8 +569,8 @@ def test_model_destination_and_action_edits_on_the_page_survive_a_reload(
     with scheduler.client() as client:
         folder_id = create_folder(client, folder)
     with preset_with_capabilities(scheduler, {}) as other_model:
-        page = page_for(scheduler)
-        open_automation(page, automation)
+        page = page_for(scheduler, path=f"/automations/{automation['id']}")
+        expect_instructions(page, prompt)
         save = automation_page(page).get_by_role("button", name="Save", exact=True)
         expect(save).to_have_count(0)
 

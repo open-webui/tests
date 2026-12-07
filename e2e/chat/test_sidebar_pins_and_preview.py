@@ -141,7 +141,6 @@ def _is_pinned(actor: Actor, note_id: str) -> bool:
 
 
 def _pin_from_notes_page(page: Page, title: str) -> None:
-    page.goto("/notes")
     menu = open_row_menu(page, note_row(page, title))
     menu.get_by_role("menuitem", name="Pin to Sidebar").click()
 
@@ -155,7 +154,7 @@ def _notes_section(sidebar: Locator) -> Locator:
 
 def test_a_note_pinned_from_the_notes_page_shows_in_the_sidebar_and_opens(page_for, noted):
     author, note_id, title = noted
-    page = page_for(author)
+    page = page_for(author, path="/notes")
     _pin_from_notes_page(page, title)
     assert _is_pinned(author, note_id)
 

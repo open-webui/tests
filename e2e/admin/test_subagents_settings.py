@@ -122,14 +122,19 @@ def _offered(request: dict) -> dict[str, dict]:
     return {tool["function"]["name"]: tool["function"] for tool in request.get("tools") or []}
 
 
-def _ask_in_new_chat(page: Page, question: str, upstream, *, model: str = MOCK_MODEL_ID) -> dict:
-    """The request the provider got for `question`, asked in a chat of its own."""
+def _ask_here(page: Page, question: str, upstream) -> dict:
+    """The request the provider got for `question`, asked in the chat already open."""
     upstream.queue(reply.text("Noted.", match=reply.answering(question)))
-    page.goto(f"/?models={model}")
     expect(chat_input(page)).to_be_visible()
     send(page, question)
     expect_reply(page, "Noted.")
     return next(filter(reply.answering(question), upstream.chat_requests()))
+
+
+def _ask_in_new_chat(page: Page, question: str, upstream, *, model: str = MOCK_MODEL_ID) -> dict:
+    """The request the provider got for `question`, asked in a chat of its own."""
+    page.goto(f"/?models={model}")
+    return _ask_here(page, question, upstream)
 
 
 def test_every_subagent_setting_saves_and_survives_a_reload(page_for, make_user, admin, preserve):
@@ -250,8 +255,8 @@ def test_the_model_is_offered_delegation_only_while_sub_agents_are_on(
 ):
     preserve(SUBAGENTS)
     _start_with(admin, ENABLE_SUBAGENTS=True)
-    admin_page = page_for(make_user(role="admin"))
-    on = _ask_in_new_chat(admin_page, "is delegation on?", upstream)
+    admin_page = page_for(make_user(role="admin"), path=f"/?models={MOCK_MODEL_ID}")
+    on = _ask_here(admin_page, "is delegation on?", upstream)
 
     settings = _open_tab(admin_page)
     _fields(settings)["ENABLE_SUBAGENTS"].click()

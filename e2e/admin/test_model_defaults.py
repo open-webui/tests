@@ -78,8 +78,10 @@ def defaults_restored(admin, preserve):
     restored.raise_for_status()
 
 
-def open_model_defaults(page: Page) -> Locator:
-    page.goto("/admin/settings/models")
+ADMIN_MODELS = "/admin/settings/models"
+
+
+def model_defaults(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     settings.get_by_role("button", name="Model Defaults").click()
     expect(settings.get_by_role("button", name="Model Capabilities")).to_be_visible()
@@ -104,8 +106,8 @@ def test_a_default_prompt_suggestion_shows_on_a_new_chat_and_sends(
 ):
     title = f"Tide times {uuid.uuid4().hex[:6]}"
     content = f"When is high tide in the harbour today? {uuid.uuid4().hex[:6]}"
-    admin_page = page_for(admin)
-    settings = open_model_defaults(admin_page)
+    admin_page = page_for(admin, path=ADMIN_MODELS)
+    settings = model_defaults(admin_page)
     open_section(settings, "Prompt Suggestions")
     settings.get_by_role("button", name="Add prompt suggestion").click()
     settings.get_by_role("textbox", name="Prompt", exact=True).last.fill(content)
@@ -124,8 +126,8 @@ def test_a_default_parameter_reaches_the_provider(
     page_for, admin, make_user, upstream, defaults_restored
 ):
     question = "How warm is the lake today?"
-    admin_page = page_for(admin)
-    settings = open_model_defaults(admin_page)
+    admin_page = page_for(admin, path=ADMIN_MODELS)
+    settings = model_defaults(admin_page)
     open_section(settings, "Model Parameters")
     set_number(settings, "Temperature", "0.3")
     save(admin_page, settings)
@@ -155,8 +157,8 @@ def test_a_default_capability_switched_off_refuses_an_image(
     )
     expect(thumbnail).to_be_visible()
 
-    admin_page = page_for(admin)
-    settings = open_model_defaults(admin_page)
+    admin_page = page_for(admin, path=ADMIN_MODELS)
+    settings = model_defaults(admin_page)
     open_section(settings, "Model Capabilities")
     vision = section(settings, "Features").get_by_role("switch", name="Vision")
     expect(vision).to_have_attribute("aria-checked", "true")
@@ -232,13 +234,13 @@ def test_a_default_tool_picked_in_model_defaults_is_on_in_a_users_new_chat(
 ):
     name = f"Tide desk {uuid.uuid4().hex[:6]}"
     with workspace_tool(admin, name, [EVERYONE_READS]):
-        admin_page = page_for(admin)
-        settings = open_model_defaults(admin_page)
+        admin_page = page_for(admin, path=ADMIN_MODELS)
+        settings = model_defaults(admin_page)
         pick(settings, "Tools", name)
         save(admin_page, settings)
 
         admin_page.reload()
-        settings = open_model_defaults(admin_page)
+        settings = model_defaults(admin_page)
         expect(selector_row(settings, "Tools")).to_contain_text(name)
 
         page = page_for(make_user())
@@ -364,13 +366,13 @@ def set_default_terminal(admin, terminal_id: str | None) -> None:
 def test_a_default_terminal_picked_in_model_defaults_stays_picked_after_a_reload(
     page_for, admin, defaults_restored, terminal
 ):
-    page = page_for(admin)
-    settings = open_model_defaults(page)
+    page = page_for(admin, path=ADMIN_MODELS)
+    settings = model_defaults(page)
     choose_model_default_terminal(settings, TERMINAL_NAME)
     save(page, settings)
 
     page.reload()
-    settings = open_model_defaults(page)
+    settings = model_defaults(page)
     expect_model_default_terminal(settings, TERMINAL_NAME)
     with admin.client() as client:
         stored = client.get(MODELS_CONFIG[0]).json().get("DEFAULT_MODEL_METADATA") or {}

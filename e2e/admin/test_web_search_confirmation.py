@@ -44,15 +44,17 @@ def search_engine(admin, preserve, listener):
         save_web_settings(client, **serve_search_results(listener, []))
 
 
-def open_web_search_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/web")
+WEB_SEARCH = "/admin/settings/web"
+
+
+def web_search_settings(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Web Search Confirmation")).to_be_visible()
     return settings
 
 
 def save_confirmation(admin_page: Page, turn_on: bool) -> None:
-    settings = open_web_search_settings(admin_page)
+    settings = web_search_settings(admin_page)
     switch = settings.get_by_role("switch", name="Web Search Confirmation")
     if (switch.get_attribute("aria-checked") == "true") != turn_on:
         switch.click()
@@ -98,7 +100,7 @@ def test_cancelling_the_confirmation_leaves_web_search_off(
     page_for, chat_for, admin, make_user, upstream, search_engine
 ):
     """In a side chat: open-webui/open-webui#34021."""
-    save_confirmation(page_for(admin), turn_on=True)
+    save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=True)
     chat = chat_for(make_user())
 
     turn_web_search_on(chat)
@@ -112,7 +114,7 @@ def test_continuing_the_confirmation_turns_web_search_on(
     page_for, chat_for, admin, make_user, upstream, search_engine
 ):
     """In a side chat: open-webui/open-webui#34021."""
-    save_confirmation(page_for(admin), turn_on=True)
+    save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=True)
     chat = chat_for(make_user())
 
     turn_web_search_on(chat)
@@ -124,7 +126,7 @@ def test_continuing_the_confirmation_turns_web_search_on(
 def test_with_the_confirmation_off_web_search_turns_on_unasked(
     page_for, chat_for, admin, make_user, upstream, search_engine
 ):
-    save_confirmation(page_for(admin), turn_on=False)
+    save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=False)
     chat = chat_for(make_user())
 
     turn_web_search_on(chat)

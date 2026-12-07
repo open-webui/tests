@@ -57,9 +57,15 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 
 @pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
+def open_groups_page(make_user, page_for) -> Callable[[], Page]:
+    """`open_groups_page()` opens a fresh admin directly on Groups, after the test creates them."""
+
+    def open_page() -> Page:
+        page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
+        admin_areas.groups(page)
+        return page
+
+    return open_page
 
 
 @pytest.fixture
@@ -111,10 +117,6 @@ def _row(page: Page, name: str) -> Locator:
     return page.get_by_label("Group hierarchy").get_by_role("row", name=name, exact=True)
 
 
-def _open_groups(page: Page) -> None:
-    admin_areas.open_groups(page)
-
-
 def _search(page: Page, text: str) -> None:
     admin_areas.groups(page).get_by_role("textbox", name="Search Groups").fill(text)
 
@@ -145,8 +147,10 @@ def _stored_parent(admin: Actor, group: dict) -> str | None:
     return stored.json().get("parent_group_id")
 
 
-def test_a_subgroup_appears_under_its_parent_and_the_arrow_folds_it(admin_page, lineage, suffix):
-    _open_groups(admin_page)
+def test_a_subgroup_appears_under_its_parent_and_the_arrow_folds_it(
+    open_groups_page, lineage, suffix
+):
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
     expect(_group_rows(admin_page)).to_have_text(
         [
@@ -172,10 +176,10 @@ def test_a_subgroup_appears_under_its_parent_and_the_arrow_folds_it(admin_page, 
 
 
 def test_searching_by_path_or_by_child_keeps_the_parents_of_a_match(
-    admin_page, make_group, lineage, suffix
+    open_groups_page, make_group, lineage, suffix
 ):
     make_group(f"Other {suffix}")
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     branch = [
         re.compile(rf"^\s*Top {suffix}"),
         re.compile(rf"^\s*Middle {suffix}"),
@@ -190,10 +194,10 @@ def test_searching_by_path_or_by_child_keeps_the_parents_of_a_match(
     expect(_row(admin_page, f"Other {suffix}")).to_have_count(0)
 
 
-def test_the_parent_dropdown_sets_and_clears_a_parent(admin, admin_page, make_group, suffix):
+def test_the_parent_dropdown_sets_and_clears_a_parent(admin, open_groups_page, make_group, suffix):
     parent = make_group(f"Parent {suffix}")
     child = make_group(f"Child {suffix}")
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     editing = _edit(admin_page, f"Child {suffix}")
@@ -217,10 +221,10 @@ def test_the_parent_dropdown_sets_and_clears_a_parent(admin, admin_page, make_gr
 
 
 def test_the_parent_dropdown_offers_no_group_from_the_groups_own_branch(
-    admin_page, make_group, lineage, suffix
+    open_groups_page, make_group, lineage, suffix
 ):
     make_group(f"Other {suffix}")
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     editing = _edit(admin_page, f"Middle {suffix}")
@@ -232,10 +236,10 @@ def test_the_parent_dropdown_offers_no_group_from_the_groups_own_branch(
 
 
 def test_a_group_created_with_a_parent_lands_under_it(
-    admin, admin_page, make_group, group_ids, suffix
+    admin, open_groups_page, make_group, group_ids, suffix
 ):
     parent = make_group(f"Parent {suffix}")
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     admin_areas.groups(admin_page).get_by_role("button", name="New Group").click()
     creating = admin_page.get_by_role("dialog", name="Add User Group")
     creating.get_by_placeholder("Group Name").fill(f"Born {suffix}")
@@ -273,10 +277,12 @@ def _drag_to_top_level(page: Page, name: str) -> None:
     page.mouse.up()
 
 
-def test_dragging_a_group_onto_another_makes_it_a_subgroup(admin, admin_page, make_group, suffix):
+def test_dragging_a_group_onto_another_makes_it_a_subgroup(
+    admin, open_groups_page, make_group, suffix
+):
     parent = make_group(f"Parent {suffix}")
     child = make_group(f"Child {suffix}")
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     _name_button(admin_page, f"Child {suffix}").drag_to(_row(admin_page, f"Parent {suffix}"))
@@ -289,9 +295,9 @@ def test_dragging_a_group_onto_another_makes_it_a_subgroup(admin, admin_page, ma
 
 
 def test_dragging_a_subgroup_onto_move_to_top_level_takes_it_out(
-    admin, admin_page, lineage, suffix
+    admin, open_groups_page, lineage, suffix
 ):
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     _drag_to_top_level(admin_page, f"Middle {suffix}")
@@ -316,7 +322,7 @@ def _add_member(admin: Actor, group: dict, member: Actor) -> None:
 
 
 def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subgroup(
-    admin, admin_page, make_user, lineage, suffix
+    admin, open_groups_page, make_user, lineage, suffix
 ):
     direct = make_user(name=f"Direct {suffix}")
     from_middle = make_user(name=f"FromMiddle {suffix}")
@@ -324,7 +330,7 @@ def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subg
     _add_member(admin, lineage["top"], direct)
     _add_member(admin, lineage["middle"], from_middle)
     _add_member(admin, lineage["leaf"], from_leaf)
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     editing = _edit(admin_page, f"Top {suffix}")
@@ -351,12 +357,12 @@ def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subg
 
 
 def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_enabled(
-    admin_page, make_group, suffix
+    open_groups_page, make_group, suffix
 ):
     top = make_group(f"Top {suffix}", permissions={"workspace": {"models": True}})
     middle = make_group(f"Middle {suffix}", parent=top)
     make_group(f"Leaf {suffix}", parent=middle)
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
     note = "Parent permissions are inherited."
     kept = "This is a default user permission and will remain enabled."
@@ -390,8 +396,10 @@ def _confirm_deleting(page: Page, name: str) -> Locator:
     return page.get_by_role("dialog", name="Delete group")
 
 
-def test_deleting_a_middle_group_moves_its_subgroups_up_a_level(admin, admin_page, lineage, suffix):
-    _open_groups(admin_page)
+def test_deleting_a_middle_group_moves_its_subgroups_up_a_level(
+    admin, open_groups_page, lineage, suffix
+):
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     confirming = _confirm_deleting(admin_page, f"Middle {suffix}")
@@ -406,9 +414,9 @@ def test_deleting_a_middle_group_moves_its_subgroups_up_a_level(admin, admin_pag
 
 
 def test_deleting_a_top_level_group_makes_its_subgroups_top_level(
-    admin, admin_page, lineage, suffix
+    admin, open_groups_page, lineage, suffix
 ):
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     confirming = _confirm_deleting(admin_page, f"Top {suffix}")
@@ -545,13 +553,13 @@ def test_a_new_chat_skips_group_defaults_the_member_cannot_use(
 
 
 def test_the_default_models_field_shows_where_the_defaults_come_from_and_sets_its_own(
-    admin, admin_page, make_group, make_preset, suffix
+    admin, open_groups_page, make_group, make_preset, suffix
 ):
     inherited = make_preset("Inherited", [EVERYONE_READS])
     own = make_preset("Own", [EVERYONE_READS])
     top = make_group(f"Top {suffix}", data={"config": {"default_models": [inherited["id"]]}})
     middle = make_group(f"Middle {suffix}", parent=top)
-    _open_groups(admin_page)
+    admin_page = open_groups_page()
     _search(admin_page, suffix)
 
     editing = _edit(admin_page, f"Middle {suffix}")

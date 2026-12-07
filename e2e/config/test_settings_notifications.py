@@ -54,6 +54,7 @@ import re
 import threading
 import time
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -78,6 +79,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 
 ANSWER = "The tide turns at noon."
 DENIED = "Response notifications cannot be activated as the website permissions have been denied."
+NOTIFICATIONS_PATH = "/?settings=notifications"
 
 # keeps what the page shows, so a test can read the notifications that reached the browser;
 # the headless shell reports `permission` as denied even after a grant, so it reports the grant
@@ -104,13 +106,12 @@ def load(page: Page, path: str) -> None:
     page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
 
 
-def recording_page(page_for, account, allow: bool) -> Page:
-    page = page_for(account)
-    if allow:
-        page.context.grant_permissions(["notifications"])
-    page.add_init_script(f"const ALLOWED = {str(allow).lower()};" + RECORD_NOTIFICATIONS)
-    load(page, "/")
-    return page
+def recording_page(
+    page_for, account, allow: bool, *, path: str = "/", extra_script: str = ""
+) -> Page:
+    script = f"const ALLOWED = {str(allow).lower()};" + RECORD_NOTIFICATIONS + extra_script
+    options = {"permissions": ["notifications"]} if allow else {}
+    return page_for(account, path=path, init_script=script, **options)
 
 
 def click_the_browser_notification(page: Page) -> None:
@@ -127,7 +128,8 @@ def switch_browser_notifications_on(page: Page) -> None:
 
 
 def notifications_switch(page: Page) -> Locator:
-    load(page, "/?settings=notifications")
+    if not page.url.endswith(NOTIFICATIONS_PATH):
+        load(page, NOTIFICATIONS_PATH)
     switch = page.get_by_role("switch", name="Browser Notifications")
     expect(switch).to_be_visible()
     return switch
@@ -136,7 +138,9 @@ def notifications_switch(page: Page) -> Locator:
 def finish_a_reply_elsewhere(page: Page, upstream, question: str) -> list[dict]:
     left_the_chat = threading.Event()
     upstream.queue(reply.text(ANSWER, hold=left_the_chat, match=reply.answering(question)))
-    load(page, "/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        load(page, "/")
     send(page, question)
     expect(page).to_have_url(re.compile(r"/c/"))
     expect(conversation(page)).to_contain_text(question)
@@ -150,7 +154,7 @@ def finish_a_reply_elsewhere(page: Page, upstream, question: str) -> list[dict]:
 def test_a_reply_finished_in_another_chat_shows_a_browser_notification_that_opens_it(
     page_for, make_user, upstream
 ):
-    page = recording_page(page_for, make_user(), allow=True)
+    page = recording_page(page_for, make_user(), allow=True, path=NOTIFICATIONS_PATH)
     switch_browser_notifications_on(page)
 
     shown = finish_a_reply_elsewhere(page, upstream, "When does the tide turn?")
@@ -163,7 +167,7 @@ def test_a_reply_finished_in_another_chat_shows_a_browser_notification_that_open
 
     expect(notifications_switch(page)).to_have_attribute("aria-checked", "true")
 
-    other = recording_page(page_for, make_user(), allow=True)
+    other = recording_page(page_for, make_user(), allow=True, path=NOTIFICATIONS_PATH)
     expect(notifications_switch(other)).to_have_attribute("aria-checked", "false")
     assert finish_a_reply_elsewhere(other, upstream, "When does the tide turn today?") == []
 
@@ -233,9 +237,7 @@ def test_the_desktop_app_shows_no_toast_for_a_reply_read_in_view(page_for, make_
     (open-webui/open-webui#35622); passes on the fix branch fix/desktop-toast-visible-chat and
     fails on dev f1bcf9369.
     """
-    page = recording_page(page_for, make_user(), allow=False)
-    page.add_init_script(DESKTOP_APP)
-    load(page, "/")
+    page = recording_page(page_for, make_user(), allow=False, extra_script=DESKTOP_APP)
 
     in_view = f"When does the ferry leave? ({uuid.uuid4().hex[:6]})"
     upstream.queue(reply.text("At nine.", match=reply.answering(in_view)))
@@ -284,7 +286,7 @@ BELL = [1046.5, 2093, 2900]
 
 def test_a_denied_permission_keeps_browser_notifications_off(page_for, make_user):
     account = make_user()
-    page = recording_page(page_for, account, allow=False)
+    page = recording_page(page_for, account, allow=False, path=NOTIFICATIONS_PATH)
     switch = notifications_switch(page)
 
     switch.click()
@@ -326,11 +328,8 @@ def tones_played(page: Page) -> list[float]:
     return page.evaluate("window.playedTones")
 
 
-def sound_page(page_for, account) -> Page:
-    page = recording_page(page_for, account, allow=False)
-    page.add_init_script(RECORD_SOUNDS)
-    load(page, "/")
-    return page
+def sound_page(page_for, account, *, path: str = "/") -> Page:
+    return recording_page(page_for, account, allow=False, path=path, extra_script=RECORD_SOUNDS)
 
 
 def test_the_toast_plays_the_notification_sound_until_it_is_switched_off(
@@ -359,8 +358,7 @@ def test_the_toast_plays_the_notification_sound_until_it_is_switched_off(
 
 def test_the_chosen_sound_style_is_previewed_kept_and_played(page_for, make_user, upstream):
     account = make_user()
-    page = sound_page(page_for, account)
-    load(page, "/?settings=notifications")
+    page = sound_page(page_for, account, path=NOTIFICATIONS_PATH)
     style = page.get_by_label("Notification sound style")
     expect(style).to_have_value("chime")
 
@@ -387,7 +385,7 @@ def test_a_channel_message_shows_a_browser_notification_that_opens_the_channel(
     enable_channels(admin)
     reader, writer = make_user(), make_user()
     channel_id = group_channel(writer, reader)
-    page = recording_page(page_for, reader, allow=True)
+    page = recording_page(page_for, reader, allow=True, path=NOTIFICATIONS_PATH)
     switch_browser_notifications_on(page)
     expect(chat_input(page)).to_be_visible()
 
@@ -408,7 +406,7 @@ def test_a_calendar_reminder_shows_a_browser_notification_that_opens_the_calenda
     page_for, make_user
 ):
     account = make_user()
-    page = recording_page(page_for, account, allow=True)
+    page = recording_page(page_for, account, allow=True, path=NOTIFICATIONS_PATH)
     switch_browser_notifications_on(page)
     expect(chat_input(page)).to_be_visible()
 
@@ -462,12 +460,14 @@ def test_a_browser_that_refuses_notifications_still_shows_the_toast(
     enable_channels(admin)
     reader, writer = make_user(), make_user()
     channel_id = group_channel(writer, reader)
-    page = page_for(reader)
-    page.context.grant_permissions(["notifications"])
-    page.add_init_script(NOTIFICATION_THROWS)
+    page = page_for(
+        reader,
+        path=NOTIFICATIONS_PATH,
+        init_script=NOTIFICATION_THROWS,
+        permissions=["notifications"],
+    )
     switch_browser_notifications_on(page)
 
-    load(page, "/")
     left_the_chat = threading.Event()
     question = f"When does the tide turn on Android? ({uuid.uuid4().hex[:6]})"
     upstream.queue(reply.text(ANSWER, hold=left_the_chat, match=reply.answering(question)))
@@ -496,7 +496,7 @@ def test_the_browser_notification_of_a_thread_reply_opens_the_thread_as_the_toas
     enable_channels(admin)
     reader, writer = make_user(), make_user()
     channel_id = group_channel(writer, reader)
-    page = recording_page(page_for, reader, allow=True)
+    page = recording_page(page_for, reader, allow=True, path=NOTIFICATIONS_PATH)
     switch_browser_notifications_on(page)
     expect(chat_input(page)).to_be_visible()
 

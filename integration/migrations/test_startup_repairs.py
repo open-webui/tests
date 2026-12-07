@@ -208,6 +208,7 @@ def repaired_links(request, idp, tmp_path_factory) -> Iterator[Repaired]:
 
 
 @pytest.mark.slow
+@pytest.mark.backend_invariant
 @pytest.mark.parametrize("linked", [DOUBLE_ENCODED, AS_OBJECT], ids=["double-encoded", "object"])
 def test_an_sso_link_from_before_the_repair_signs_its_owner_in(repaired_links, idp, linked):
     account = repaired_links.account(linked["who"])
@@ -223,6 +224,7 @@ def test_an_sso_link_from_before_the_repair_signs_its_owner_in(repaired_links, i
 
 
 @pytest.mark.slow
+@pytest.mark.backend_invariant
 def test_the_admin_sees_each_link_as_an_object_and_no_link_stays_none(repaired_links):
     backend = repaired_links.backend
     token = repaired_links.admin_token()

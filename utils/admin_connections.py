@@ -7,6 +7,8 @@ from playwright.sync_api import Locator, Page, expect
 from conftest import AppConfig
 from e2e.conftest import APP_LOADED
 
+CONNECTIONS = "/admin/settings/connections"
+
 
 def is_openai_save(response) -> bool:
     return "/openai/config/update" in response.url
@@ -18,7 +20,7 @@ def is_ollama_save(response) -> bool:
 
 def open_admin_connections(page: Page) -> Locator:
     """Opens the Connections page in a page already in use; a new page opens it with `page_for`."""
-    page.goto("/admin/settings/connections")
+    page.goto(CONNECTIONS)
     page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     return admin_connections(page)
 

@@ -66,7 +66,11 @@ from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings
 from utils.cached_chat import attach
 from utils.chat_ui import conversation, expect_reply, last_reply, open_integrations_menu, send
 from utils.model_editor import (
+    chat_on,
+    chat_path,
     default_feature,
+    editor_path,
+    model_editor,
     offered_tool_names,
     open_chat_on,
     open_editor,
@@ -130,7 +134,11 @@ def preset(builder) -> dict:
 
 
 def switch_capability(page: Page, model: dict, label: str, checked: bool) -> None:
-    editor = open_editor(page, model)
+    editor = (
+        model_editor(page, model)
+        if page.url.endswith(editor_path(model))
+        else open_editor(page, model)
+    )
     set_checkbox(editor, "Features", label, checked)
     save(editor)
 
@@ -141,16 +149,16 @@ def image_preview(page: Page) -> Locator:
 
 
 def test_unticking_vision_refuses_a_picture_attached_in_the_chat(page_for, builder, preset):
-    page = page_for(builder)
-    open_chat_on(page, preset)
+    page = page_for(builder, path=chat_path(preset))
+    chat_on(page, preset)
     attach(page, "harbour.png", PICTURE, "image/png")
     expect(image_preview(page)).to_be_visible()
 
     switch_capability(page, preset, "Vision", False)
 
     # a page of its own: a new chat in this tab brings back the first picture as an unsent draft
-    fresh = page_for(builder)
-    open_chat_on(fresh, preset)
+    fresh = page_for(builder, path=chat_path(preset))
+    chat_on(fresh, preset)
     attach(fresh, "harbour.png", PICTURE, "image/png")
     expect(fresh.get_by_text("Selected model(s) do not support image inputs")).to_be_visible()
     expect(image_preview(fresh)).to_have_count(0)
@@ -169,7 +177,7 @@ def ask_about_attached_notes(page: Page, upstream, question: str) -> dict:
 def test_unticking_file_context_keeps_the_file_text_out_and_offers_the_file_tools(
     page_for, builder, preset, upstream
 ):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     # since bd6fc15be File Context (Preload files since 131783e54) starts off in native mode
     switch_capability(page, preset, "Preload files", True)
     open_chat_on(page, preset)
@@ -200,9 +208,9 @@ def test_preload_files_shows_off_in_native_mode_and_saving_keeps_it_unset(page_f
             },
         )
     assert created.status_code == 200, created.text
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(model))
 
-    editor = open_editor(page, model)
+    editor = model_editor(page, model)
     capabilities = section(editor, "Features")
     preload = capabilities.get_by_role("switch", name="Preload files", exact=True)
     expect(preload).to_have_attribute("aria-checked", "false")
@@ -227,7 +235,7 @@ def cited_answer(page: Page, upstream, question: str) -> Locator:
 
 
 def test_unticking_citations_shows_no_sources_with_the_reply(page_for, builder, preset, upstream):
-    page = page_for(builder)
+    page = page_for(builder, path=editor_path(preset))
     # the attached file's text is the source cited; Preload files starts off since bd6fc15be
     switch_capability(page, preset, "Preload files", True)
     open_chat_on(page, preset)
@@ -246,8 +254,8 @@ def test_unticking_citations_shows_no_sources_with_the_reply(page_for, builder, 
 
 
 def test_ticking_usage_asks_the_provider_for_token_counts(page_for, builder, preset, upstream):
-    page = page_for(builder)
-    open_chat_on(page, preset)
+    page = page_for(builder, path=chat_path(preset))
+    chat_on(page, preset)
     assert "stream_options" not in sent_request(page, upstream, "how full is the ferry?")
 
     switch_capability(page, preset, "Usage", True)
@@ -267,8 +275,8 @@ def image_generation_on(admin, preserve, listener) -> None:
 def test_unticking_image_generation_takes_the_image_switch_out(
     page_for, builder, preset, image_generation_on
 ):
-    page = page_for(builder)
-    open_chat_on(page, preset)
+    page = page_for(builder, path=chat_path(preset))
+    chat_on(page, preset)
     expect(
         open_integrations_menu(page).get_by_role("menuitemcheckbox", name="Image")
     ).to_be_visible()
@@ -287,8 +295,8 @@ def test_unticking_memory_keeps_a_stored_memory_out_of_the_chat(
     with builder.client() as client:
         added = client.post("/api/v1/memories/add", json={"content": memory})
     assert added.status_code == 200, added.text
-    page = page_for(builder)
-    open_chat_on(page, preset)
+    page = page_for(builder, path=chat_path(preset))
+    chat_on(page, preset)
     remembered = sent_request(page, upstream, "where is my boat?")
     assert memory in str(remembered["messages"])
     assert MEMORY_TOOLS <= offered_tool_names(remembered)
@@ -330,8 +338,8 @@ def terminal_menu(page: Page, label: str) -> Locator:
 def test_unticking_terminal_drops_the_picked_terminal_from_a_new_chat(
     page_for, builder, preset, upstream, terminal
 ):
-    page = page_for(builder)
-    open_chat_on(page, preset)
+    page = page_for(builder, path=chat_path(preset))
+    chat_on(page, preset)
     terminal_menu(page, "Machine").click()
     page.get_by_role("menu").get_by_role("menuitemradio", name=TERMINAL_NAME).click()
     # since def1d048b a pick opens no file browser; the menu takes the terminal's name
@@ -365,8 +373,8 @@ def default_feature_capabilities_on(admin, preserve):
 def test_an_unticked_capability_is_not_offered_as_a_default_feature(
     page_for, builder, preset, default_feature_capabilities_on
 ):
-    page = page_for(builder)
-    editor = open_editor(page, preset)
+    page = page_for(builder, path=editor_path(preset))
+    editor = model_editor(page, preset)
     expect(default_feature(editor, "Web Search")).to_be_visible()
     expect(default_feature(editor, "Image Generation")).to_be_visible()
 

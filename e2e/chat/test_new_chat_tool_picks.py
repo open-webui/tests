@@ -68,7 +68,6 @@ def offered_tools(request: dict) -> set[str]:
 
 def start_chat_with_tool(page: Page, upstream, tool: str) -> str:
     """A new chat whose first message went out with `tool` picked; returns the chat's id."""
-    page.goto("/")
     pick_tool(page, tool)
     first = ask(page, upstream, f"first question {uuid.uuid4().hex[:6]}")
     assert "count_puffins" in offered_tools(first)

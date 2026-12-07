@@ -74,8 +74,7 @@ def _last_active_at(viewer, person) -> int:
     raise AssertionError("the person's last activity was never recorded")
 
 
-def _author_picture(page: Page, channel_id: str, author, text: str) -> Locator:
-    page.goto(f"/channels/{channel_id}")
+def _author_picture(page: Page, author, text: str) -> Locator:
     message = page.locator("[id^='message-']").filter(has_text=text).first
     # the author's picture has no alt text, so it has no role to find it by
     return message.locator(f"img[src$='/users/{author.id}/profile/image']")
@@ -89,8 +88,8 @@ def _clock_text(zone: str, moment: dt.datetime) -> str:
 def test_the_card_shows_the_local_time_in_the_persons_timezone(people, page_for):
     person, viewer, channel_id = people
     post_message(person, channel_id, "anchoring at the bay")
-    page = page_for(viewer, timezone_id=VIEWER_ZONE)
-    picture = _author_picture(page, channel_id, person, "anchoring at the bay")
+    page = page_for(viewer, path=f"/channels/{channel_id}", timezone_id=VIEWER_ZONE)
+    picture = _author_picture(page, person, "anchoring at the bay")
 
     before = dt.datetime.now(dt.timezone.utc)
     picture.hover()
@@ -107,8 +106,8 @@ def test_the_card_shows_the_local_time_in_the_persons_timezone(people, page_for)
 def test_the_card_shows_when_the_person_was_last_seen_in_the_viewers_zone(people, page_for):
     person, viewer, channel_id = people
     post_message(person, channel_id, "anchoring at the bay")
-    page = page_for(viewer, timezone_id=VIEWER_ZONE)
-    picture = _author_picture(page, channel_id, person, "anchoring at the bay")
+    page = page_for(viewer, path=f"/channels/{channel_id}", timezone_id=VIEWER_ZONE)
+    picture = _author_picture(page, person, "anchoring at the bay")
 
     picture.hover()
 
@@ -132,8 +131,8 @@ def test_the_card_shows_when_the_person_was_last_seen_in_the_viewers_zone(people
 def test_clicking_a_persons_picture_opens_their_full_profile(people, page_for):
     person, viewer, channel_id = people
     post_message(person, channel_id, "anchoring at the bay")
-    page = page_for(viewer, timezone_id=VIEWER_ZONE)
-    picture = _author_picture(page, channel_id, person, "anchoring at the bay")
+    page = page_for(viewer, path=f"/channels/{channel_id}", timezone_id=VIEWER_ZONE)
+    picture = _author_picture(page, person, "anchoring at the bay")
 
     before = dt.datetime.now(dt.timezone.utc)
     picture.click()
@@ -163,8 +162,8 @@ def test_hovering_a_mention_of_a_person_shows_their_card(people, page_for):
 def test_a_reopened_card_shows_the_status_the_person_has_by_then(people, page_for):
     person, viewer, channel_id = people
     post_message(person, channel_id, "anchoring at the bay")
-    page = page_for(viewer)
-    picture = _author_picture(page, channel_id, person, "anchoring at the bay")
+    page = page_for(viewer, path=f"/channels/{channel_id}")
+    picture = _author_picture(page, person, "anchoring at the bay")
     picture.hover()
     expect(page.get_by_text(OLD_STATUS)).to_be_visible()
     page.mouse.move(0, 0)

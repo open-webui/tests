@@ -30,7 +30,13 @@ import sqlalchemy
 from harness.prepared_data import ReleaseData, manual_alembic, run_sql
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 REVISION = "5e7a2c9d4b13"
 BEFORE = f"{REVISION}-1"

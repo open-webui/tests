@@ -92,7 +92,9 @@ def _version_picker(page: Page):
 
 
 def _open_editor(page: Page, tool_id: str) -> None:
-    page.goto(f"/workspace/tools/edit?id={tool_id}")
+    target = f"/workspace/tools/edit?id={tool_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     expect(page.get_by_role("main").locator(".cm-content")).to_contain_text("class Tools")
     expect(_version_picker(page)).to_have_accessible_name("Production Select version")
 
@@ -126,7 +128,7 @@ def _save_a_new_version(page: Page, tool_id: str) -> None:
 
 def test_a_saved_edit_is_listed_by_its_message_and_is_production(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _save_a_new_version(page, tool["id"])
 
     _version_menu(page)
@@ -143,7 +145,7 @@ def test_a_saved_edit_is_listed_by_its_message_and_is_production(page_for, tools
 
 def test_the_older_version_shows_its_code_read_only_and_compares_to_production(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _save_a_new_version(page, tool["id"])
 
     _version_menu(page)
@@ -161,7 +163,7 @@ def test_the_older_version_shows_its_code_read_only_and_compares_to_production(p
 
 def test_set_as_production_puts_the_older_code_back_in_the_editor_and_the_tool(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _save_a_new_version(page, tool["id"])
 
     _version_menu(page)
@@ -180,7 +182,7 @@ def test_set_as_production_puts_the_older_code_back_in_the_editor_and_the_tool(p
 
 def test_set_as_production_asks_before_discarding_unsaved_edits(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _save_a_new_version(page, tool["id"])
     _replace_code(page, NEW_SOURCE.replace("ping back", "unsaved words"))
 
@@ -197,7 +199,7 @@ def test_set_as_production_asks_before_discarding_unsaved_edits(page_for, toolsm
 
 def test_an_older_version_can_be_deleted_but_the_production_one_cannot(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _save_a_new_version(page, tool["id"])
 
     _version_menu(page)
@@ -218,7 +220,7 @@ def test_an_older_version_can_be_deleted_but_the_production_one_cannot(page_for,
 
 def test_save_waits_for_a_change_and_a_blank_description_is_refused(page_for, toolsmith):
     tool = _new_tool(toolsmith)
-    page = page_for(toolsmith)
+    page = page_for(toolsmith, path=f"/workspace/tools/edit?id={tool['id']}")
     _open_editor(page, tool["id"])
     save = page.get_by_role("main").get_by_role("button", name="Save", exact=True)
     expect(save).to_be_disabled()

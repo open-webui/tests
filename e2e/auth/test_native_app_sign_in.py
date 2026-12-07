@@ -174,9 +174,7 @@ def test_a_used_or_unknown_login_request_is_refused(page_for, make_user, e2e_ins
 
 
 def test_a_malformed_login_link_is_refused(page_for, make_user, e2e_instance):
-    page = page_for(signed_in(e2e_instance, make_user()))
-
-    page.goto("/auth/sessions/not-a-login-request")
+    page = page_for(signed_in(e2e_instance, make_user()), path="/auth/sessions/not-a-login-request")
 
     expect_refusal(page, "Invalid login request.")
 

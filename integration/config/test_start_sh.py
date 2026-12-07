@@ -38,7 +38,12 @@ import pytest
 
 from harness.instance import free_port, isolated_env, resolve_backend
 
-pytestmark = [pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.slow,
+    pytest.mark.backend_invariant,
+]
 
 ACCOUNT = {"name": "Admin", "email": "admin@example.com", "password": "adminpassword123"}
 KEY_FILE = ".webui_secret_key"
@@ -137,6 +142,7 @@ def container(tmp_path: Path) -> Container:
             "STATIC_DIR": str(tmp_path / "static"),
             "FRONTEND_BUILD_DIR": str(tmp_path / "build"),
             "OFFLINE_MODE": "true",
+            "RAG_EMBEDDING_ENGINE": "openai",
             "ENABLE_OLLAMA_API": "false",
             "ENABLE_OPENAI_API": "false",
             "PYTHONUNBUFFERED": "1",

@@ -50,8 +50,7 @@ def stored_tree(owner: Actor, note_id: str) -> list[tuple[str, str | None]]:
     return [(page["title"], titles.get(page.get("parent_id"))) for page in pages]
 
 
-def open_note(page: Page, note_id: str, query: str = "") -> None:
-    page.goto(f"/notes/{note_id}{query}")
+def wait_for_note(page: Page) -> None:
     expect(page.get_by_role("main").get_by_label("Write something...")).to_be_visible()
 
 
@@ -68,8 +67,8 @@ def change_page(page: Page, menu_item: str, confirm: str | None = None) -> None:
 def test_pages_added_named_ordered_and_nested_in_the_panel_survive_a_reload(page_for, make_user):
     owner = make_user()
     note_id = create_note(owner, "Trip")
-    page = page_for(owner)
-    open_note(page, note_id)
+    page = page_for(owner, path=f"/notes/{note_id}")
+    wait_for_note(page)
 
     add_page(page, "Route")
     add_page(page, "Budget")
@@ -95,8 +94,8 @@ def test_a_page_moved_under_another_takes_its_place_there_after_a_reload(page_fo
     note_id = create_note(owner, "Trip")
     create_page(owner, note_id, "Route", "Take the coast road.")
     create_page(owner, note_id, "Budget", "Two hundred euros.")
-    page = page_for(owner)
-    open_note(page, note_id)
+    page = page_for(owner, path=f"/notes/{note_id}")
+    wait_for_note(page)
     open_pages(page)
 
     page_menu(page, "Budget").get_by_role("menuitem", name="Move page…").click()
@@ -131,8 +130,8 @@ def test_a_deleted_page_is_gone_after_a_reload(page_for, make_user):
     note_id = create_note(owner, "Trip")
     create_page(owner, note_id, "Route", "Take the coast road.")
     create_page(owner, note_id, "Budget", "Two hundred euros.")
-    page = page_for(owner)
-    open_note(page, note_id)
+    page = page_for(owner, path=f"/notes/{note_id}")
+    wait_for_note(page)
     open_pages(page)
 
     page_menu(page, "Route")

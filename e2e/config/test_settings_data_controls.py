@@ -107,12 +107,12 @@ def test_unsharing_a_chat_in_shared_chats_closes_its_link(page_for, make_user):
     expect(conversation(reader_page).get_by_text(title)).to_have_count(0)
 
 
-def test_copy_share_link_copies_the_link_over_plain_http(lan_page_for, make_user):
+def test_copy_share_link_copies_the_link_over_plain_http(page_for, make_user):
     account = make_user()
     title = f"Ferry times {uuid.uuid4().hex[:6]}"
     with account.client() as client:
         share_id = share(client, new_chat(client, title))
-    page = lan_page_for(account)
+    page = page_for(account)
     reader = loopback_clipboard(page, account)
     shared = open_shared_chats(page)
     row = shared.locator("div").filter(has=page.get_by_role("link", name=title)).last

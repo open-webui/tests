@@ -303,10 +303,10 @@ def test_tabs_added_from_the_new_tab_menu_can_be_dragged_into_a_new_order(termin
     )
 
 
-def test_the_new_tab_menu_opens_tabs_over_plain_http(lan_page_for, terminal_account):
+def test_the_new_tab_menu_opens_tabs_over_plain_http(page_for, terminal_account):
     """#33845: over plain HTTP by address the browser has no crypto.randomUUID, so no tab opened."""
     person, terminal = terminal_account
-    page = lan_page_for(person)
+    page = page_for(person)
     choose_terminal(page, terminal)
     strip = _tab_strip(page)
 

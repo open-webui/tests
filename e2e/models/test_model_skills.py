@@ -135,7 +135,9 @@ def lazy_skills(admin, preserve) -> None:
 
 
 def open_editor(page: Page, model: dict) -> Locator:
-    page.goto(f"/workspace/models/edit?id={model['id']}")
+    target = f"/workspace/models/edit?id={model['id']}"
+    if not page.url.endswith(target):
+        page.goto(target)
     editor = page.get_by_role("main")
     expect(editor.get_by_placeholder("Model Name")).to_have_value(model["name"])
     return editor
@@ -160,7 +162,9 @@ def detach_in_editor(page: Page, model: dict, skill: dict) -> None:
 
 
 def open_chat_on(page: Page, model_id: str, name: str) -> None:
-    page.goto(f"/?model={model_id}")
+    target = f"/?model={model_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     expect(page.get_by_role("button", name=f"Selected model: {name}")).to_be_visible()
     expect(chat_input(page)).to_be_visible()
 
@@ -193,7 +197,7 @@ def test_a_skill_attached_in_the_editor_reaches_a_chat_on_that_model(
 ):
     instructions = unique("Tie off the bow line first.")
     model, skill = make_model(capabilities=NO_BUILTIN_TOOLS), make_skill(instructions)
-    page = page_for(builder)
+    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(page, model, skill)
 
     open_chat_on(page, model["id"], model["name"])
@@ -212,7 +216,7 @@ def test_a_skill_detached_in_the_editor_stops_reaching_the_chat(
 ):
     instructions = unique("Coil the stern line twice.")
     model, skill = make_model(capabilities=NO_BUILTIN_TOOLS), make_skill(instructions)
-    page = page_for(builder)
+    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(page, model, skill)
     open_chat_on(page, model["id"], model["name"])
     assert instructions in system_prompt_of(page, upstream, "how do I moor?")
@@ -230,7 +234,7 @@ def test_a_switched_off_attached_skill_is_not_applied(
     on_text, off_text = unique("Fenders go out first."), unique("Radio the harbour office.")
     model = make_model(capabilities=NO_BUILTIN_TOOLS)
     kept, switched_off = make_skill(on_text), make_skill(off_text)
-    page = page_for(builder)
+    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(page, model, kept)
     attach_in_editor(page, model, switched_off)
     with builder.client() as client:
@@ -250,11 +254,11 @@ def test_a_skill_the_chatting_account_may_not_read_is_not_applied(
     private_text, shared_text = unique("Private harbour code."), unique("Shared berth rules.")
     model = make_model(capabilities=NO_BUILTIN_TOOLS)
     private, shared = make_skill(private_text), make_skill(shared_text, [EVERYONE_READS])
-    admin_page = page_for(builder)
+    admin_page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(admin_page, model, private)
     attach_in_editor(admin_page, model, shared)
 
-    page = page_for(make_user())
+    page = page_for(make_user(), path=f"/?model={model['id']}")
     open_chat_on(page, model["id"], model["name"])
     prompt = system_prompt_of(page, upstream, "how do I moor?")
 
@@ -269,7 +273,7 @@ def test_native_function_calling_lists_the_skill_and_the_viewer_loads_it(
     instructions = unique("Raise the green flag at dusk.")
     model = make_model(params={"function_calling": "native"})
     skill = make_skill(instructions)
-    page = page_for(builder)
+    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(page, model, skill)
     open_chat_on(page, model["id"], model["name"])
     question = "what does the dock expect?"
@@ -303,7 +307,7 @@ def test_unticking_skills_in_the_editor_withdraws_the_list_and_the_viewer(
     instructions = unique("Check the tide table.")
     model = make_model(params={"function_calling": "native"})
     skill = make_skill(instructions)
-    page = page_for(builder)
+    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
     attach_in_editor(page, model, skill)
     open_chat_on(page, model["id"], model["name"])
     ticked = reply_request(page, upstream, "when do we sail?")
@@ -326,7 +330,7 @@ def test_unticking_skills_in_the_editor_withdraws_the_list_and_the_viewer(
 
 def test_the_skills_list_shows_each_skills_description(page_for, builder, make_model, make_skill):
     model, skill = make_model(), make_skill(unique("Coil the ropes."))
-    editor = open_editor(page_for(builder), model)
+    editor = open_editor(page_for(builder, path=f"/workspace/models/edit?id={model['id']}"), model)
 
     selector_row(editor, "Skills").click()
     editor.page.get_by_placeholder("Search skills").fill(skill["name"])

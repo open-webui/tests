@@ -75,8 +75,9 @@ def fake_terminal():
         yield server
 
 
-def _terminal_section(page: Page) -> Locator:
-    page.goto("/admin/settings/integrations")
+def _terminal_section(page: Page, *, reload: bool = True) -> Locator:
+    if reload:
+        page.goto("/admin/settings/integrations")
     section = shown_admin_terminal_section(page)
     expect(section.get_by_text("Open Terminal", exact=True)).to_be_visible()
     return section
@@ -91,8 +92,10 @@ def test_a_connected_terminal_opens_a_shell_from_the_chat(
     page_for, make_user, preserve, fake_terminal
 ):
     preserve(TERMINAL_SERVERS_CONFIG)
-    page = page_for(make_user(role="admin"), init_script=READABLE_SHELL)
-    section = _terminal_section(page)
+    page = page_for(
+        make_user(role="admin"), path="/admin/settings/integrations", init_script=READABLE_SHELL
+    )
+    section = _terminal_section(page, reload=False)
     expect(section.get_by_text("No machines configured")).to_be_visible()
     adding = add_terminal(section)
     fill_terminal(adding, NAME, fake_terminal.base_url, key="lab-shell-key")

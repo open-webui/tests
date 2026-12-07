@@ -174,8 +174,9 @@ def test_an_admin_sets_up_the_openai_engine_and_it_draws(
     with admin.client() as client:
         save_image_settings(client, **image_settings(generation=False, edit=False))
     serve_openai_images(listener)
-    admin_page = page_for(make_user(role="admin"))
-    settings = open_image_settings(admin_page)
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/images")
+    settings = admin_page.get_by_role("dialog")
+    expect(settings.get_by_role("switch", name="Image Generation")).to_be_visible()
     settings.get_by_role("switch", name="Image Generation").click()
     dialog = add_connection(admin_page, settings, "OpenAI compatible")
     dialog.get_by_label("Name", exact=True).fill("Stand-in OpenAI")

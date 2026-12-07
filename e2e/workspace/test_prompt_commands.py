@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -65,7 +66,9 @@ def author(make_user):
 
 
 def _home(page: Page) -> Page:
-    page.goto("/")
+    parsed = urlparse(page.url)
+    if parsed.path != "/" or parsed.query:
+        page.goto("/")
     return page
 
 
@@ -79,7 +82,6 @@ def _slash_menu(chat: Chat, typed: str) -> Locator:
 
 def _create_dialog(page: Page, name: str, command: str | None, content: str) -> Locator:
     """Fills the Create Prompt dialog (the command only when given) without saving it."""
-    page.goto("/workspace/prompts/create")
     dialog = page.get_by_role("dialog").filter(has_text="Create Prompt")
     dialog.get_by_role("textbox", name="Prompt Name").fill(name)
     if command is not None:
@@ -92,7 +94,7 @@ def test_creating_a_prompt_with_a_command_the_same_account_holds_is_refused(page
     account, add = author
     command = f"dup-{uuid.uuid4().hex[:8]}"
     add(command, "The first text.")
-    page = page_for(account)
+    page = page_for(account, path="/workspace/prompts/create")
 
     dialog = _create_dialog(page, f"Second {command}", command, "The second text.")
     dialog.get_by_role("button", name="Save & Create").click()
@@ -113,7 +115,7 @@ def test_creating_a_prompt_with_a_command_another_accounts_private_prompt_holds_
     make_group(admin, [other], {"workspace": {"prompts": True}})
     command = f"mine-{uuid.uuid4().hex[:8]}"
     add(command, "Only for the owner.")
-    page = page_for(other)
+    page = page_for(other, path="/workspace/prompts/create")
 
     dialog = _create_dialog(page, f"Taking {command}", command, "Taking it over.")
     dialog.get_by_role("button", name="Save & Create").click()
@@ -152,7 +154,7 @@ def test_renaming_a_command_to_a_taken_one_in_the_editor_is_refused(page_for, au
 def test_the_command_follows_the_name_as_a_slug_and_is_offered_under_that_name(page_for, author):
     account, _ = author
     suffix = uuid.uuid4().hex[:6]
-    page = page_for(account)
+    page = page_for(account, path="/workspace/prompts/create")
 
     dialog = _create_dialog(page, f"Café   Menu! {suffix}", None, "Today's specials.")
     expect(dialog.get_by_role("textbox", name="Command")).to_have_value(f"cafe-menu-{suffix}")
@@ -167,7 +169,7 @@ def test_the_command_follows_the_name_as_a_slug_and_is_offered_under_that_name(p
 def test_a_typed_command_keeps_its_letters_case_and_underscores(page_for, author):
     account, _ = author
     command = f"Daily_Brief-{uuid.uuid4().hex[:6]}"
-    page = page_for(account)
+    page = page_for(account, path="/workspace/prompts/create")
 
     dialog = _create_dialog(page, f"Brief {command}", command, "Brief the team.")
     dialog.get_by_role("button", name="Save & Create").click()
@@ -188,7 +190,7 @@ def test_a_typed_command_keeps_its_letters_case_and_underscores(page_for, author
 def test_a_typed_command_with_a_leading_slash_or_odd_characters_is_refused(page_for, author, typed):
     account, _ = author
     name = f"Odd {uuid.uuid4().hex[:8]}"
-    page = page_for(account)
+    page = page_for(account, path="/workspace/prompts/create")
 
     dialog = _create_dialog(page, name, typed, "Never saved.")
     dialog.get_by_role("button", name="Save & Create").click()

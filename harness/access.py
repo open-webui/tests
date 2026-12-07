@@ -17,7 +17,8 @@ from typing import Callable
 
 import httpx
 
-from harness.actors import Actor
+from harness.actors import Actor, create_user
+from harness.instance import LaunchedInstance
 
 ROLES = ("owner", "stranger", "reader", "writer", "admin")
 
@@ -108,6 +109,18 @@ def cast(kind: Shareable, admin: Actor, make_user: Callable[..., Actor], via: st
         grant(*writer_principal, "write"),
     ]
     return Cast(kind, owner, stranger, reader, writer, admin, grants)
+
+
+def cast_pool(kind: Shareable, instance: LaunchedInstance, admin: Actor) -> Callable[[str], Cast]:
+    """Cached casts by share channel (`user`, `group`) on `instance`, for module-scoped reuse."""
+    built: dict[str, Cast] = {}
+
+    def get(via: str = "user") -> Cast:
+        if via not in built:
+            built[via] = cast(kind, admin, lambda: create_user(instance), via=via)
+        return built[via]
+
+    return get
 
 
 def create_shared(cast: Cast) -> str:

@@ -54,12 +54,16 @@ def _direct_message_id(actor, other) -> str:
     return opened.json()["id"]
 
 
-def _start_from_profile_card(page: Page, channel_id: str, author, text: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _message_from_profile_card(page: Page, author, text: str) -> None:
     message = page.locator("[id^='message-']").filter(has_text=text).first
     # the author's picture has no alt text, so it has no role to find it by
     message.locator(f"img[src$='/users/{author.id}/profile/image']").click()
     page.get_by_role("button", name="Message", exact=True).click()
+
+
+def _start_from_profile_card(page: Page, channel_id: str, author, text: str) -> None:
+    page.goto(f"/channels/{channel_id}")
+    _message_from_profile_card(page, author, text)
 
 
 def _channels_section(page: Page) -> Locator:
@@ -99,15 +103,15 @@ def _message(page: Page, text: str) -> Locator:
 def test_a_direct_message_started_from_a_profile_card_reaches_the_other_person(people, page_for):
     starter, other, channel_id = people
     post_message(other, channel_id, "who has the tide table?")
-    starter_page, other_page = page_for(starter), page_for(other)
+    starter_page = page_for(starter, path=f"/channels/{channel_id}")
 
-    _start_from_profile_card(starter_page, channel_id, other, "who has the tide table?")
+    _message_from_profile_card(starter_page, other, "who has the tide table?")
 
     expect(starter_page).to_have_url(re.compile(r"/channels/(?!" + channel_id + ")"))
     send(starter_page, "I have it, low tide is at six")
     expect(_message(starter_page, "I have it, low tide is at six")).to_be_visible()
     direct_message_id = _direct_message_id(starter, other)
-    other_page.goto(f"/channels/{direct_message_id}")
+    other_page = page_for(other, path=f"/channels/{direct_message_id}")
     expect(_message(other_page, "I have it, low tide is at six")).to_be_visible()
     send(other_page, "then we sail at five")
     expect(_message(starter_page, "then we sail at five")).to_be_visible()

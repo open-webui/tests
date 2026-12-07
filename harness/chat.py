@@ -92,7 +92,7 @@ def wait_for_reply(client: httpx.Client, turn: ChatTurn, timeout: float = 60.0) 
         message = stored.json()["chat"]["history"]["messages"].get(turn.assistant_message_id, {})
         if message.get("done"):
             return message
-        time.sleep(0.1)
+        time.sleep(0.03)
     raise AssertionError(f"the reply never finished; last stored state: {message}")
 
 

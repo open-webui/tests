@@ -70,7 +70,9 @@ PNG = base64.b64decode(
 
 
 def _open_skill(page: Page, skill_id: str) -> None:
-    page.goto(f"/workspace/skills/edit?id={skill_id}")
+    target = f"/workspace/skills/edit?id={skill_id}"
+    if not page.url.endswith(target):
+        page.goto(target)
     expect(code_editor(page)).to_be_visible()
 
 
@@ -117,7 +119,7 @@ def test_a_new_skill_is_saved_with_a_second_file_made_in_the_editor(page_for, ow
 
 def test_an_edit_a_rename_and_a_delete_are_saved_as_one_version(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_skill(page, skill["id"])
 
     open_row(page, "references")
@@ -145,7 +147,7 @@ def test_an_edit_a_rename_and_a_delete_are_saved_as_one_version(page_for, owner)
 
 def test_an_uploaded_picture_is_saved_with_its_bytes_and_shown(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_skill(page, skill["id"])
 
     page.get_by_role("main").get_by_label("Actions", exact=True).click()
@@ -163,7 +165,7 @@ def test_an_uploaded_picture_is_saved_with_its_bytes_and_shown(page_for, owner):
 def test_files_and_a_folder_dropped_on_the_editor_are_saved_like_uploads(page_for, owner, tmp_path):
     skill = _tide_skill(owner)
     instructions = read(owner, skill["id"], "SKILL.md")
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_skill(page, skill["id"])
     picture = tmp_path / "flag.png"
     picture.write_bytes(PNG)
@@ -201,7 +203,7 @@ def test_files_and_a_folder_dropped_on_the_editor_are_saved_like_uploads(page_fo
 
 def test_a_link_in_the_preview_opens_the_linked_file(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_skill(page, skill["id"])
 
     page.get_by_role("main").get_by_role("button", name="Preview").click()
@@ -213,7 +215,7 @@ def test_a_link_in_the_preview_opens_the_linked_file(page_for, owner):
 
 def test_a_save_after_another_tab_saved_keeps_the_draft_and_offers_the_latest(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_skill(page, skill["id"])
     # another tab saves first
     other = save(
@@ -249,7 +251,7 @@ def _open_tables(page: Page, skill: dict) -> None:
 
 def test_a_revision_applied_from_compare_revision_is_saved_in_the_file(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     _open_tables(page, skill)
 
     page.get_by_role("main").get_by_role("button", name="Compare revision").click()
@@ -269,8 +271,11 @@ def test_a_revision_applied_from_compare_revision_is_saved_in_the_file(page_for,
 
 def test_copy_puts_the_open_file_on_the_clipboard(page_for, owner):
     skill = _tide_skill(owner)
-    page = page_for(owner)
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page = page_for(
+        owner,
+        path=f"/workspace/skills/edit?id={skill['id']}",
+        permissions=["clipboard-read", "clipboard-write"],
+    )
     _open_tables(page, skill)
     replace_text(page, "High water at three.\n")
 
@@ -290,7 +295,7 @@ def test_escape_and_a_click_on_empty_space_clear_the_selected_files(page_for, ow
     skill_id = new_id("ropes")
     files = {"SKILL.md": skill_md(skill_id, "Coil it."), "hemp.md": "", "nylon.md": "Nylon rope.\n"}
     create(owner, files, skill_id=skill_id)
-    page = page_for(owner)
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill_id}")
     _open_skill(page, skill_id)
     checked = page.get_by_role("main").get_by_role("checkbox", checked=True)
 

@@ -22,7 +22,7 @@ import uuid
 import httpx
 import pytest
 
-from harness.access import ROLES, Shareable, attempts, cast, grant
+from harness.access import ROLES, Shareable, attempts, cast_pool, grant
 from harness.actors import Actor
 from harness.calendar_api import (
     DAY_NS,
@@ -110,12 +110,17 @@ MATRIX_IDS = [
 ]
 
 
+@pytest.fixture(scope="module")
+def role_cast(instance, admin):
+    return cast_pool(CALENDAR, instance, admin)
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 @pytest.mark.parametrize("method, path, body, setup, allowed", MATRIX, ids=MATRIX_IDS)
 def test_each_account_gets_what_its_grant_allows(
-    method, path, body, setup, allowed, via, admin, make_user
+    method, path, body, setup, allowed, via, role_cast
 ):
-    accounts = cast(CALENDAR, admin, make_user, via=via)
+    accounts = role_cast(via)
 
     answered = attempts(accounts, method, path, body, setup=setup, look=_owner_view)
 
@@ -127,8 +132,8 @@ def test_each_account_gets_what_its_grant_allows(
             assert attempt.after == attempt.before, f"a refused {role} changed the calendar"
 
 
-def test_a_reader_sees_the_events_and_a_stranger_does_not(admin, make_user):
-    accounts = cast(CALENDAR, admin, make_user)
+def test_a_reader_sees_the_events_and_a_stranger_does_not(role_cast):
+    accounts = role_cast()
     with accounts.owner.client() as client:
         calendar_id = client.post(CALENDAR.create_path, json=CALENDAR.create_body()).json()["id"]
         client.post(

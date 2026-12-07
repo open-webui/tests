@@ -57,8 +57,7 @@ def _confirm_dialog(page: Page) -> Locator:
     return page.get_by_role("dialog").filter(has_text="Create a new note")
 
 
-def _open_new_note(page: Page, query: str = "") -> str:
-    page.goto(f"/notes/new{query}")
+def _open_new_note(page: Page) -> str:
     _confirm_dialog(page).get_by_role("button", name="Confirm").click()
     expect(page).to_have_url(NOTE_URL)
     return page.url.rsplit("/", 1)[1]
@@ -82,8 +81,8 @@ def test_new_note_address_lands_in_an_editor_for_a_note_titled_with_today(page_f
 
 def test_new_note_is_listed_on_the_notes_page(page_for, make_user):
     author = make_user()
-    page = page_for(author)
-    _open_new_note(page, f"?title={TITLE}")
+    page = page_for(author, path=f"/notes/new?title={TITLE}")
+    _open_new_note(page)
 
     page.goto("/notes")
     card = note_row(page, TITLE)
@@ -92,8 +91,10 @@ def test_new_note_is_listed_on_the_notes_page(page_for, make_user):
 
 def test_new_note_address_prefills_the_title_and_the_content(page_for, make_user):
     author = make_user()
-    page = page_for(author)
-    note_id = _open_new_note(page, f"?title={TITLE}&content={PREFILLED_TEXT.replace(' ', '%20')}")
+    page = page_for(
+        author, path=f"/notes/new?title={TITLE}&content={PREFILLED_TEXT.replace(' ', '%20')}"
+    )
+    note_id = _open_new_note(page)
 
     editor_page = page.get_by_role("main")
     expect(editor_page.get_by_role("textbox", name="Title")).to_have_value(TITLE)
@@ -106,7 +107,7 @@ def test_new_note_address_prefills_the_title_and_the_content(page_for, make_user
 
 def test_text_typed_into_a_new_note_survives_a_reload(page_for, make_user):
     author = make_user()
-    page = page_for(author)
+    page = page_for(author, path="/notes/new")
     note_id = _open_new_note(page)
 
     editor_page = page.get_by_role("main")

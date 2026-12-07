@@ -53,7 +53,7 @@ from harness.access import make_group
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from utils.access_control import visibility_choices
-from utils.admin_areas import open_default_permissions
+from utils.admin_areas import GROUPS, default_permissions
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -83,14 +83,15 @@ SECTION_IO = {
 
 def save_default_permissions(page: Page, switches: dict[str, bool]) -> None:
     """Set each switch in the Default permissions dialog, in order, and save."""
-    dialog = open_default_permissions(page)
+    dialog = default_permissions(page)
     for switch, turn_on in switches.items():
         target = dialog.get_by_role("switch", name=switch, exact=True)
         if (target.get_attribute("aria-checked") == "true") != turn_on:
             target.click()
         expect(target).to_have_attribute("aria-checked", "true" if turn_on else "false")
     dialog.get_by_role("button", name="Save").click()
-    expect(page.get_by_text("Default permissions updated successfully")).to_be_visible()
+    expect(dialog).to_be_hidden()
+    expect(page.get_by_text("Default permissions updated successfully").last).to_be_visible()
 
 
 def open_section(page: Page, section: str) -> None:
@@ -100,7 +101,7 @@ def open_section(page: Page, section: str) -> None:
 @pytest.fixture
 def switch_defaults(page_for, admin, preserve) -> Callable[[dict[str, bool]], None]:
     preserve("permissions")
-    admin_page = page_for(admin)
+    admin_page = page_for(admin, path=GROUPS)
 
     def switch(switches: dict[str, bool]) -> None:
         save_default_permissions(admin_page, switches)
@@ -119,10 +120,12 @@ def notes_on(admin, preserve):
 
 def test_every_section_switched_on_offers_its_create_button(switch_defaults, page_for, make_user):
     switch_defaults({switch: True for switch in SECTION_ACCESS.values()})
-    page = page_for(make_user())
+    sections = list(SECTION_ACCESS)
+    page = page_for(make_user(), path=f"/workspace/{sections[0]}")
 
-    for section in SECTION_ACCESS:
-        open_section(page, section)
+    for index, section in enumerate(sections):
+        if index:
+            open_section(page, section)
 
         expect(page.get_by_role("button", name="Create", exact=True), section).to_be_visible()
         if section in SECTION_IO:
@@ -140,18 +143,23 @@ def test_every_section_switched_back_off_is_closed_and_has_no_create_button(
 ):
     switch_defaults({switch: True for switch in SECTION_ACCESS.values()})
     switch_defaults({switch: False for switch in SECTION_ACCESS.values()})
-    page = page_for(make_user())
+    sections = list(SECTION_ACCESS)
+    page = page_for(make_user(), path=f"/workspace/{sections[0]}")
 
-    for section in SECTION_ACCESS:
-        open_section(page, section)
+    for index, section in enumerate(sections):
+        if index:
+            open_section(page, section)
 
         denied = page.get_by_role("tabpanel").get_by_text(NO_PERMISSION, exact=True)
         expect(denied, section).to_be_visible()
         expect(page.get_by_role("button", name="Create", exact=True), section).to_have_count(0)
 
 
-def create_menu_entries(page: Page, section: str) -> tuple[Locator, Locator]:
-    open_section(page, section)
+def create_menu_entries(
+    page: Page, section: str, *, navigate: bool = True
+) -> tuple[Locator, Locator]:
+    if navigate:
+        open_section(page, section)
     page.get_by_label("Open create menu").click()
     menu = page.get_by_role("menu")
     # skills import JSON, ZIP or Markdown files, so their entry is just Import
@@ -170,10 +178,11 @@ def test_every_import_and_export_switched_on_adds_its_menu_entries(
     switch_defaults, page_for, make_user
 ):
     switch_defaults({**{switch: True for switch in SECTION_ACCESS.values()}, **all_io(True)})
-    page = page_for(make_user())
+    sections = list(SECTION_IO)
+    page = page_for(make_user(), path=f"/workspace/{sections[0]}")
 
-    for section in SECTION_IO:
-        importing, exporting = create_menu_entries(page, section)
+    for index, section in enumerate(sections):
+        importing, exporting = create_menu_entries(page, section, navigate=bool(index))
 
         expect(importing, f"{section} import").to_be_visible()
         expect(exporting, f"{section} export").to_be_visible()
@@ -181,9 +190,9 @@ def test_every_import_and_export_switched_on_adds_its_menu_entries(
 
 def test_the_skills_import_alone_adds_a_plain_import_entry(switch_defaults, page_for, make_user):
     switch_defaults({SECTION_ACCESS["skills"]: True, SECTION_IO["skills"][0]: True})
-    page = page_for(make_user())
+    page = page_for(make_user(), path="/workspace/skills")
 
-    importing, exporting = create_menu_entries(page, "skills")
+    importing, exporting = create_menu_entries(page, "skills", navigate=False)
 
     expect(importing).to_be_visible()
     expect(exporting).to_have_count(0)
@@ -194,10 +203,12 @@ def test_every_import_and_export_switched_back_off_leaves_the_menu(
 ):
     switch_defaults({**{switch: True for switch in SECTION_ACCESS.values()}, **all_io(True)})
     switch_defaults(all_io(False))
-    page = page_for(make_user())
+    sections = list(SECTION_IO)
+    page = page_for(make_user(), path=f"/workspace/{sections[0]}")
 
-    for section in SECTION_IO:
-        open_section(page, section)
+    for index, section in enumerate(sections):
+        if index:
+            open_section(page, section)
 
         expect(page.get_by_role("button", name="Create", exact=True), section).to_be_visible()
         expect(page.get_by_label("Open create menu"), section).to_have_count(0)
@@ -258,20 +269,31 @@ SHARED_KINDS = {
 }
 
 
-def open_item_page(page: Page, owner: Actor, kind: str) -> None:
-    """Open a fresh item `owner` owns and wait for the header that holds its Access button."""
-    page.goto(SHARED_KINDS[kind][0](owner))
+def expect_item_page(page: Page, kind: str) -> None:
+    """Wait for the header that holds the Access button on an item page already open."""
     if kind == "notes":
         expect(page.get_by_role("main").get_by_text("Berth 4.")).to_be_visible()
     else:
         expect(page.get_by_role("button", name="Back", exact=True)).to_be_visible()
 
 
-def open_access_dialog(page: Page, owner: Actor, kind: str) -> Locator:
-    """The Access dialog of a fresh item `owner` owns, opened from the item's own page."""
-    open_item_page(page, owner, kind)
+def open_item_page(page: Page, owner: Actor, kind: str) -> None:
+    """Open a fresh item `owner` owns and wait for the header that holds its Access button."""
+    page.goto(SHARED_KINDS[kind][0](owner))
+    expect_item_page(page, kind)
+
+
+def access_dialog(page: Page, kind: str) -> Locator:
+    """The Access dialog of the item page already open in `page`."""
+    expect_item_page(page, kind)
     page.get_by_role("button", name="Access", exact=True).click()
     return page.get_by_role("dialog").filter(has_text="Access Control")
+
+
+def open_access_dialog(page: Page, owner: Actor, kind: str) -> Locator:
+    """The Access dialog of a fresh item `owner` owns, opened from the item's own page."""
+    page.goto(SHARED_KINDS[kind][0](owner))
+    return access_dialog(page, kind)
 
 
 def sharing_switches(kind: str, *names: int) -> dict[str, bool]:
@@ -299,10 +321,11 @@ def every_kind(*names: int) -> dict[str, bool]:
 
 def test_sharing_switched_on_offers_add_access_but_not_public(owner_after, page_for):
     owner = owner_after(every_kind(0))
-    page = page_for(owner)
+    kinds = list(SHARED_KINDS)
+    page = page_for(owner, path=SHARED_KINDS[kinds[0]][0](owner))
 
-    for kind in SHARED_KINDS:
-        dialog = open_access_dialog(page, owner, kind)
+    for index, kind in enumerate(kinds):
+        dialog = open_access_dialog(page, owner, kind) if index else access_dialog(page, kind)
 
         expect(dialog.get_by_role("button", name="Add Access"), kind).to_be_visible()
         expect(visibility_choices(dialog), kind).to_have_text(["Private"])
@@ -310,10 +333,11 @@ def test_sharing_switched_on_offers_add_access_but_not_public(owner_after, page_
 
 def test_public_sharing_switched_on_offers_public(owner_after, page_for):
     owner = owner_after(every_kind(0, 1))
-    page = page_for(owner)
+    kinds = list(SHARED_KINDS)
+    page = page_for(owner, path=SHARED_KINDS[kinds[0]][0](owner))
 
-    for kind in SHARED_KINDS:
-        dialog = open_access_dialog(page, owner, kind)
+    for index, kind in enumerate(kinds):
+        dialog = open_access_dialog(page, owner, kind) if index else access_dialog(page, kind)
 
         expect(dialog.get_by_role("button", name="Add Access"), kind).to_be_visible()
         expect(visibility_choices(dialog), kind).to_have_text(["Private", "Public"])
@@ -324,10 +348,11 @@ def test_public_sharing_switched_back_off_withdraws_public_only(
 ):
     owner = owner_after(every_kind(0, 1))
     switch_defaults({SHARED_KINDS[kind][3]: False for kind in SHARED_KINDS})
-    page = page_for(owner)
+    kinds = list(SHARED_KINDS)
+    page = page_for(owner, path=SHARED_KINDS[kinds[0]][0](owner))
 
-    for kind in SHARED_KINDS:
-        dialog = open_access_dialog(page, owner, kind)
+    for index, kind in enumerate(kinds):
+        dialog = open_access_dialog(page, owner, kind) if index else access_dialog(page, kind)
 
         expect(dialog.get_by_role("button", name="Add Access"), kind).to_be_visible()
         expect(visibility_choices(dialog), kind).to_have_text(["Private"])
@@ -338,10 +363,14 @@ def test_sharing_switched_back_off_withdraws_the_access_button(
 ):
     owner = owner_after(every_kind(0, 1))
     switch_defaults({SHARED_KINDS[kind][2]: False for kind in SHARED_KINDS})
-    page = page_for(owner)
+    kinds = list(SHARED_KINDS)
+    page = page_for(owner, path=SHARED_KINDS[kinds[0]][0](owner))
 
-    for kind in SHARED_KINDS:
-        open_item_page(page, owner, kind)
+    for index, kind in enumerate(kinds):
+        if index:
+            open_item_page(page, owner, kind)
+        else:
+            expect_item_page(page, kind)
 
         expect(page.get_by_role("button", name="Access", exact=True), kind).to_have_count(0)
 
@@ -365,7 +394,8 @@ def picker_for(owner_after, page_for, admin, make_user):
             # the picker lists the groups its user belongs to
             members = {"user_ids": [member.id, owner.id]}
             client.post(f"/api/v1/groups/id/{group_id}/users/add", json=members).raise_for_status()
-        dialog = open_access_dialog(page_for(owner), owner, "prompts")
+        prompt_path = SHARED_KINDS["prompts"][0](owner)
+        dialog = access_dialog(page_for(owner, path=prompt_path), "prompts")
         dialog.get_by_role("button", name="Add Access").click()
         picker = dialog.page.get_by_role("dialog").filter(has_text="Add Access").last
         token = group_name.split()[-1]

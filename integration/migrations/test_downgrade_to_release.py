@@ -39,7 +39,13 @@ from harness.subagents import delegated, report_of
 from harness.tool_calls import without_hidden_calls
 from harness.upstream import MOCK_MODEL_ID
 
-pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [
+    pytest.mark.journey,
+    pytest.mark.slow,
+    pytest.mark.api,
+    pytest.mark.requires_source,
+    pytest.mark.backend_invariant,
+]
 
 RELEASE = "v0.13.4"
 RELEASE_REVISION = "9f6c2a8d1b43"  # the last migration v0.13.4 ships

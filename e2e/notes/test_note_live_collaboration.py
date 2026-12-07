@@ -76,8 +76,7 @@ def _note_editor(page: Page) -> Locator:
     return page.get_by_role("main").get_by_label("Write something...")
 
 
-def _open_note(page: Page, note_id: str, editable: bool = True) -> Locator:
-    page.goto(f"/notes/{note_id}")
+def _open_note(page: Page, editable: bool = True) -> Locator:
     editor = _note_editor(page)
     expect(editor).to_have_attribute("contenteditable", "true" if editable else "false")
     return editor
@@ -120,9 +119,10 @@ def _type_line(page: Page, editor: Locator, text: str) -> None:
 def _two_writers(page_for, make_user) -> tuple[Actor, Actor, str, Page, Page]:
     owner, writer = make_user(), make_user()
     note_id = _create_shared_note(owner, writer, ["read", "write"])
-    owner_page, writer_page = page_for(owner), page_for(writer)
-    _open_note(owner_page, note_id)
-    _open_note(writer_page, note_id)
+    note_path = f"/notes/{note_id}"
+    owner_page, writer_page = page_for(owner, path=note_path), page_for(writer, path=note_path)
+    _open_note(owner_page)
+    _open_note(writer_page)
     return owner, writer, note_id, owner_page, writer_page
 
 
@@ -186,9 +186,10 @@ def test_typing_in_both_pages_at_once_ends_with_the_same_text(page_for, make_use
 def test_a_reader_with_the_note_open_sees_the_writing_after_a_reload(page_for, make_user):
     owner, reader = make_user(), make_user()
     note_id = _create_shared_note(owner, reader, ["read"])
-    owner_page, reader_page = page_for(owner), page_for(reader)
-    _open_note(owner_page, note_id)
-    _open_note(reader_page, note_id, editable=False)
+    note_path = f"/notes/{note_id}"
+    owner_page, reader_page = page_for(owner, path=note_path), page_for(reader, path=note_path)
+    _open_note(owner_page)
+    _open_note(reader_page, editable=False)
 
     _type_line(owner_page, _note_editor(owner_page), "written while you watch")
     _wait_until_stored(owner, note_id, ["written while you watch"])
