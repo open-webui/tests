@@ -108,7 +108,7 @@ def test_hybrid_search_reads_the_collection_back(client, on_elasticsearch, prese
     preserve(RETRIEVAL_CONFIG, on=on_elasticsearch)
     saved = client.post(
         RETRIEVAL_CONFIG[1],
-        json={"ENABLE_RAG_HYBRID_SEARCH": True, "CHUNK_SIZE": 60, "CHUNK_OVERLAP": 0},
+        json={"ENABLE_RAG_HYBRID_SEARCH": True, "CHUNK_SIZE": 50, "CHUNK_OVERLAP": 0},
     )
     assert saved.status_code == 200, saved.text
     notes = "\n\n".join([HARBOUR, LIGHTHOUSE, "The ferry leaves at noon.", "Gulls nest here."])

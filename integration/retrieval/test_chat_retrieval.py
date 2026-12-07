@@ -42,11 +42,26 @@ on dev e8c0ad85e and fails on a backend copy with 8d7b71f6c reverted.
 The knowledge base, full context and relevance threshold tests also check that the default server
 log does not name the file a search found (open-webui/open-webui#34129). They fail on dev
 262a8c6f7 and pass on the fix branch Classic298:fix/retrieved-content-in-info-logs.
+
+With `RAG_RERANKING_ENGINE` set to `decisions` (commit 451751915), hybrid search and collection
+queries send candidate passages as predicate questions to `<url>/decisions`, order and filter by
+the returned probabilities, reload config live without a restart, reject invalid URLs or empty
+models when hybrid search is on, refuse non-admin updates and never follow 302 redirects or leak
+the query, URL or API key into the server log on failure. In a backend copy of dev afdb27185,
+dropping `validate_decisions_config` from `update_rag_config` turned the config validation test
+red; reversing the returned score list in `DecisionsReranker.predict` turned the scoring and
+live-reload test red; and setting `allow_redirects=True` in `DecisionsReranker.predict` turned the
+redirect and error resilience test red. Two honest red tests pin real bugs on dev afdb27185:
+surrounding whitespace on URL or model passes `update_rag_config` validation (200) but is sent
+unstripped by `DecisionsReranker` (requesting `/v1/%20/decisions` with `" judge-1 "`), and
+`/api/v1/retrieval/query/collection` returns HTTP 400 when a reranker returns no scores because
+`merge_and_sort_query_results` sorts `None` distances.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 
 import pytest
 
@@ -60,7 +75,7 @@ from harness.keyword_embeddings import (
     serve_keyword_embeddings,
 )
 from harness.knowledge_bases import add_text_file, knowledge_base
-from harness.listener import ReceivedRequest, json_answer, listening
+from harness.listener import Answer, ReceivedRequest, json_answer, listening, text_answer
 from harness.tiktoken_encoding import require_default_encoding
 from harness.tool_calls import without_paragraph_markers
 from harness.web_retrieval import RETRIEVAL_CONFIG
@@ -392,6 +407,359 @@ def test_a_failing_external_reranker_keeps_the_question_and_its_address_out_of_t
     assert "Error in external reranking" in logged, "the reranker's failure was not logged at all"
     for secret in ("Which bird dances on the water?", failing.base_url):
         assert secret not in logged, f"the default server log holds {secret!r} (#33701)"
+
+
+def _serve_decisions(listener, path: str, scores_by_text: dict[str, float]) -> None:
+    """Answer Decisions API rerank requests on `path` using substring scores."""
+
+    def decide(request: ReceivedRequest) -> Answer:
+        questions = request.json()["questions"]
+        answers = []
+        for question in questions:
+            instructions = question["instructions"]
+            score = next(
+                (value for marker, value in scores_by_text.items() if marker in instructions),
+                0.05,
+            )
+            answers.append({"name": question["name"], "type": "predicate", "probability": score})
+        return json_answer({"answers": answers})
+
+    listener.route("POST", path, decide)
+
+
+def test_decisions_reranker_config_validation_and_access_control(ranked, settings, reader):
+    with reader.client() as user_client:
+        refused = user_client.post(
+            RETRIEVAL_CONFIG[1],
+            json={
+                "ENABLE_RAG_HYBRID_SEARCH": True,
+                "RAG_RERANKING_ENGINE": "decisions",
+                "RAG_EXTERNAL_RERANKER_URL": "http://127.0.0.1:9999/v1",
+                "RAG_RERANKING_MODEL": "judge-1",
+            },
+        )
+    assert refused.status_code in (401, 403), (
+        f"a non-admin could update Decisions reranker config: {refused.status_code} {refused.text}"
+    )
+
+    valid = {
+        "ENABLE_RAG_HYBRID_SEARCH": True,
+        "RAG_RERANKING_ENGINE": "decisions",
+        "RAG_EXTERNAL_RERANKER_URL": "http://127.0.0.1:9999/v1",
+        "RAG_RERANKING_MODEL": "judge-1",
+        "RAG_EXTERNAL_RERANKER_API_KEY": "sk-decisions-keep",
+        "RAG_EXTERNAL_RERANKER_TIMEOUT": "15",
+        "TOP_K_RERANKER": 3,
+    }
+    with admin_of(ranked).client() as client:
+        saved = client.post(RETRIEVAL_CONFIG[1], json=valid)
+        assert saved.status_code == 200, saved.text
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+        for key, value in valid.items():
+            assert stored[key] == value, f"{key}: expected {value!r}, got {stored[key]!r}"
+
+        invalid_updates = [
+            {"RAG_EXTERNAL_RERANKER_URL": ""},
+            {"RAG_EXTERNAL_RERANKER_URL": "decide.test/v1"},
+            {"RAG_EXTERNAL_RERANKER_URL": "ftp://decide.test/v1"},
+            {"RAG_EXTERNAL_RERANKER_URL": "http://user:pass@decide.test/v1"},
+            {"RAG_EXTERNAL_RERANKER_URL": "http://decide.test/v1?x=1"},
+            {"RAG_EXTERNAL_RERANKER_URL": "http://decide.test/v1#frag"},
+            {"RAG_RERANKING_MODEL": ""},
+            {"RAG_RERANKING_MODEL": "   "},
+        ]
+        for bad in invalid_updates:
+            rejected = client.post(
+                RETRIEVAL_CONFIG[1],
+                json={**bad, "TOP_K_RERANKER": 99},
+            )
+            assert rejected.status_code == 400, (
+                f"invalid Decisions config {bad} was not rejected with 400: "
+                f"{rejected.status_code} {rejected.text}"
+            )
+            after = client.get(RETRIEVAL_CONFIG[0]).json()
+            for key, value in valid.items():
+                assert after[key] == value, (
+                    f"rejected update {bad} modified saved {key}: {after[key]!r}"
+                )
+
+        # draft settings can be saved while hybrid search is off, then blocked on re-enable
+        draft = {
+            "ENABLE_RAG_HYBRID_SEARCH": False,
+            "RAG_RERANKING_ENGINE": "decisions",
+            "RAG_EXTERNAL_RERANKER_URL": "",
+            "RAG_RERANKING_MODEL": "",
+        }
+        saved_draft = client.post(RETRIEVAL_CONFIG[1], json=draft)
+        assert saved_draft.status_code == 200, saved_draft.text
+        reenable = client.post(RETRIEVAL_CONFIG[1], json={"ENABLE_RAG_HYBRID_SEARCH": True})
+        assert reenable.status_code == 400, (
+            f"enabling hybrid search with invalid Decisions config was not refused: "
+            f"{reenable.status_code} {reenable.text}"
+        )
+        assert client.get(RETRIEVAL_CONFIG[0]).json()["ENABLE_RAG_HYBRID_SEARCH"] is False
+
+
+def test_the_decisions_reranker_scores_orders_filters_and_reloads_live(ranked, settings, reader):
+    with listening() as decisions:
+        _serve_decisions(
+            decisions,
+            "/v1/decisions",
+            {"grebes": 0.95, "warblers": 0.72, "heron": 0.10},
+        )
+        _serve_decisions(
+            decisions,
+            "/v2/decisions",
+            {"Coots": 0.92, "grebes": 0.10, "heron": 0.10},
+        )
+        settings(
+            TOP_K=6,
+            TOP_K_RERANKER=2,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            HYBRID_BM25_WEIGHT=0.5,
+            RELEVANCE_THRESHOLD=0.5,
+            RAG_FULL_CONTEXT=False,
+            RAG_RERANKING_ENGINE="decisions",
+            RAG_RERANKING_MODEL="judge-1",
+            RAG_EXTERNAL_RERANKER_URL=f"{decisions.base_url}/v1/",
+            RAG_EXTERNAL_RERANKER_API_KEY="decisions-key-1",
+            RAG_EXTERNAL_RERANKER_TIMEOUT="10",
+        )
+        notes = attached_file(reader)
+        collection = f"file-{notes['id']}"
+
+        with reader.client() as client:
+            queried = client.post(
+                "/api/v1/retrieval/query/collection",
+                json={
+                    "collection_names": [collection],
+                    "query": "Where does the heron hunt?",
+                    "k": 6,
+                    "k_reranker": 2,
+                    "r": 0.5,
+                    "hybrid": True,
+                },
+            )
+            assert queried.status_code == 200, queried.text
+            found = queried.json()
+            assert found["documents"][0] == [PARAGRAPHS[3], PARAGRAPHS[4]], found
+            assert found["distances"][0] == [0.95, 0.72], found
+
+            top_one = client.post(
+                "/api/v1/retrieval/query/collection",
+                json={
+                    "collection_names": [collection],
+                    "query": "Where does the heron hunt?",
+                    "k": 6,
+                    "k_reranker": 1,
+                    "r": 0.5,
+                    "hybrid": True,
+                },
+            )
+            assert top_one.status_code == 200, top_one.text
+            assert top_one.json()["documents"][0] == [PARAGRAPHS[3]], top_one.json()
+
+        v1_requests = decisions.requests_to("/v1/decisions")
+        assert len(v1_requests) == 2, f"expected two Decisions requests: {decisions.received}"
+        assert v1_requests[0].headers.get("Authorization") == "Bearer decisions-key-1"
+        body = v1_requests[0].json()
+        assert (body["model"], body["input"]) == ("judge-1", "Where does the heron hunt?")
+        questions = body["questions"]
+        assert len(questions) == len(PARAGRAPHS), questions
+        assert [question["name"] for question in questions] == [
+            str(index) for index in range(len(PARAGRAPHS))
+        ]
+        assert all(question["type"] == "predicate" for question in questions), questions
+        sent_passages = {
+            paragraph
+            for paragraph in PARAGRAPHS
+            if any(paragraph in question["instructions"] for question in questions)
+        }
+        assert sent_passages == set(PARAGRAPHS), (
+            f"candidate passages missing from Decisions questions: {questions}"
+        )
+
+        # chat RAG uses the same Decisions scores, order and relevance threshold
+        sent_v1, _ = ask_about(ranked, reader, "Where does the heron hunt?", [notes])
+        assert paragraphs_in(sent_v1) == {PARAGRAPHS[3], PARAGRAPHS[4]}, sent_v1
+        assert sent_v1.index(PARAGRAPHS[3]) < sent_v1.index(PARAGRAPHS[4]), (
+            f"chat context was not ordered by Decisions score: {sent_v1}"
+        )
+
+        # live config reload: new URL, new model, empty API key takes effect without restart
+        v1_count = len(decisions.requests_to("/v1/decisions"))
+        settings(
+            RAG_EXTERNAL_RERANKER_URL=f"{decisions.base_url}/v2",
+            RAG_RERANKING_MODEL="judge-2",
+            RAG_EXTERNAL_RERANKER_API_KEY="",
+            TOP_K_RERANKER=1,
+            RELEVANCE_THRESHOLD=0.5,
+        )
+        with reader.client() as client:
+            reloaded = client.post(
+                "/api/v1/retrieval/query/collection",
+                json={
+                    "collection_names": [collection],
+                    "query": "Where does the heron hunt?",
+                    "k": 6,
+                    "k_reranker": 1,
+                    "r": 0.5,
+                    "hybrid": True,
+                },
+            )
+            assert reloaded.status_code == 200, reloaded.text
+            assert reloaded.json()["documents"][0] == [PARAGRAPHS[5]], reloaded.json()
+            assert reloaded.json()["distances"][0] == [0.92], reloaded.json()
+
+        assert len(decisions.requests_to("/v1/decisions")) == v1_count, (
+            "old Decisions URL was still called after live config update"
+        )
+        v2_requests = decisions.requests_to("/v2/decisions")
+        assert len(v2_requests) == 1, f"new Decisions URL was not called: {decisions.received}"
+        header_names = {name.lower() for name in v2_requests[0].headers}
+        assert "authorization" not in header_names, (
+            f"Authorization header was sent with an empty API key: {v2_requests[0].headers}"
+        )
+        assert v2_requests[0].json()["model"] == "judge-2"
+
+
+def test_decisions_reranker_surrounding_whitespace_in_url_and_model_works(ranked, settings, reader):
+    with listening() as decisions:
+        _serve_decisions(decisions, "/v1/decisions", {"grebes": 0.95, "heron": 0.10})
+        settings(
+            TOP_K=6,
+            TOP_K_RERANKER=1,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            HYBRID_BM25_WEIGHT=0.5,
+            RELEVANCE_THRESHOLD=0.5,
+            RAG_FULL_CONTEXT=False,
+            RAG_RERANKING_ENGINE="decisions",
+            RAG_RERANKING_MODEL=" judge-1 ",
+            RAG_EXTERNAL_RERANKER_URL=f" {decisions.base_url}/v1/ ",
+            RAG_EXTERNAL_RERANKER_API_KEY="decisions-key",
+        )
+        notes = attached_file(reader)
+        sent, _ = ask_about(ranked, reader, "Where does the heron hunt?", [notes])
+
+        asked = decisions.requests_to("/v1/decisions")
+        assert asked, (
+            f"Decisions URL accepted with surrounding whitespace was never reached: "
+            f"{decisions.received}"
+        )
+        assert asked[0].json()["model"] == "judge-1", asked[0].json()
+        assert paragraphs_in(sent) == {PARAGRAPHS[3]}, (
+            f"Decisions reranker pick did not reach chat context: {sent}"
+        )
+
+
+def test_decisions_reranker_errors_and_redirects_degrade_cleanly_without_leaking(
+    ranked, settings, reader
+):
+    release_stalled = threading.Event()
+    with listening() as failing, listening() as redirect_target:
+        redirect_target.route("POST", "/stolen", json_answer({"answers": []}))
+        redirect_target.route("GET", "/stolen", json_answer({"answers": []}))
+        failing.route(
+            "POST",
+            "/redirect/decisions",
+            (302, {"Location": f"{redirect_target.base_url}/stolen"}, b"redirected"),
+        )
+        failing.route("POST", "/error/decisions", json_answer({"error": "overloaded"}, status=500))
+        failing.route(
+            "POST", "/malformed/decisions", text_answer("not-json{{{", "application/json")
+        )
+        failing.route(
+            "POST",
+            "/bad-score/decisions",
+            json_answer({"answers": [{"name": "0", "type": "predicate", "probability": 1.5}]}),
+        )
+
+        def stall(_request: ReceivedRequest) -> Answer:
+            release_stalled.wait(timeout=10)
+            return json_answer({"answers": []})
+
+        failing.route("POST", "/slow/decisions", stall)
+
+        notes = attached_file(reader)
+        secret_key = "sk-decisions-secret-991"
+        question = "Which heron hunts near the reeds?"
+
+        try:
+            for subpath in ("redirect", "error", "malformed", "bad-score", "slow"):
+                settings(
+                    TOP_K=6,
+                    TOP_K_RERANKER=2,
+                    ENABLE_RAG_HYBRID_SEARCH=True,
+                    HYBRID_BM25_WEIGHT=0.5,
+                    RELEVANCE_THRESHOLD=0.0,
+                    RAG_FULL_CONTEXT=False,
+                    RAG_RERANKING_ENGINE="decisions",
+                    RAG_RERANKING_MODEL="judge-1",
+                    RAG_EXTERNAL_RERANKER_URL=f"{failing.base_url}/{subpath}",
+                    RAG_EXTERNAL_RERANKER_API_KEY=secret_key,
+                    RAG_EXTERNAL_RERANKER_TIMEOUT="1",
+                )
+                log_offset = ranked.log_size()
+                sent, _ = ask_about(ranked, reader, question, [notes])
+                logged = ranked.log_since(log_offset)
+
+                assert failing.requests_to(f"/{subpath}/decisions"), (
+                    f"Decisions endpoint /{subpath}/decisions was never called"
+                )
+                assert paragraphs_in(sent), f"chat lost retrieval context on {subpath}: {sent}"
+                assert "Error in Decisions reranking" in logged, (
+                    f"Decisions failure for {subpath} was not logged"
+                )
+                for secret in (question, failing.base_url, secret_key):
+                    assert secret not in logged, (
+                        f"server log leaked {secret!r} on Decisions {subpath} failure"
+                    )
+        finally:
+            release_stalled.set()
+
+        assert redirect_target.received == [], (
+            f"Decisions reranker followed a 302 redirect and leaked requests: "
+            f"{redirect_target.received}"
+        )
+
+
+def test_query_collection_degrades_cleanly_when_decisions_reranker_fails(ranked, settings, reader):
+    with listening() as failing:
+        failing.route("POST", "/error/decisions", json_answer({"error": "overloaded"}, status=500))
+        settings(
+            TOP_K=6,
+            TOP_K_RERANKER=2,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            HYBRID_BM25_WEIGHT=0.5,
+            RELEVANCE_THRESHOLD=0.0,
+            RAG_FULL_CONTEXT=False,
+            RAG_RERANKING_ENGINE="decisions",
+            RAG_RERANKING_MODEL="judge-1",
+            RAG_EXTERNAL_RERANKER_URL=f"{failing.base_url}/error",
+            RAG_EXTERNAL_RERANKER_API_KEY="sk-err",
+        )
+        notes = attached_file(reader)
+        with reader.client() as client:
+            queried = client.post(
+                "/api/v1/retrieval/query/collection",
+                json={
+                    "collection_names": [f"file-{notes['id']}"],
+                    "query": "Where does the heron hunt?",
+                    "k": 6,
+                    "k_reranker": 2,
+                    "r": 0.0,
+                    "hybrid": True,
+                },
+            )
+
+    assert failing.requests_to("/error/decisions"), "Decisions endpoint was never called"
+    assert queried.status_code == 200, (
+        f"/query/collection failed when Decisions reranker returned 500: "
+        f"{queried.status_code} {queried.text}"
+    )
+    assert queried.json()["documents"][0], (
+        f"/query/collection returned no fallback documents: {queried.json()}"
+    )
 
 
 # --- citations and the template -----------------------------------------------------------------

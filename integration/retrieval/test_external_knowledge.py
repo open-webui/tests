@@ -32,9 +32,14 @@ dropped. That test passes on dev f659c0d12 and fails on a backend copy with 35d9
 
 When `rerank` is on for an external connection, results are rescored by the configured reranker
 and filtered by the relevance threshold, and updating reranker settings via
-`/retrieval/config/update` takes effect on the next query without a restart. In a backend copy,
-skipping the `rerank` branch in `retrieve_external_knowledge_for_connection` or caching the first
-`ExternalReranker` in `get_app_reranking_function` turns the external reranking and live-reload
+`/retrieval/config/update` takes effect on the next query without a restart. With
+`RAG_RERANKING_ENGINE` set to `decisions` (commit 451751915), external knowledge routes through
+`DecisionsReranker`, reloads live and works in `USE_SLIM_DOCKER=true` mode where local rerankers
+are refused. In a backend copy of dev afdb27185, skipping the `rerank` branch in
+`retrieve_external_knowledge_for_connection` or caching the first `ExternalReranker` in
+`get_app_reranking_function` turns the external reranking and live-reload test red; reversing the
+returned score list in `DecisionsReranker.predict` turns the Decisions external knowledge test red;
+and dropping `'decisions'` from the `USE_SLIM` guard in `update_rag_config` turns the slim-mode
 test red.
 """
 
@@ -48,6 +53,7 @@ import uuid
 import pytest
 
 from harness import upstream as reply
+from harness.actors import admin_of
 from harness.chat import ask
 from harness.external_knowledge import (
     CONNECTIONS,
@@ -697,3 +703,221 @@ def test_external_knowledge_reranks_results_and_reloads_reranker_config_live(
             assert len(listener.requests_to("/rerank-v2")) == v2_count_before_off, (
                 "external reranker was still called after disabling hybrid search"
             )
+
+
+def _serve_decisions_reranker(listener, path: str, scores_by_text: dict[str, float]) -> None:
+    """Answer Decisions API rerank requests on `path` using substring scores."""
+
+    def decide(request: ReceivedRequest) -> Answer:
+        questions = request.json()["questions"]
+        answers = []
+        for question in questions:
+            instructions = question["instructions"]
+            score = next(
+                (value for marker, value in scores_by_text.items() if marker in instructions),
+                0.0,
+            )
+            answers.append({"name": question["name"], "type": "predicate", "probability": score})
+        return json_answer({"answers": answers})
+
+    listener.route("POST", path, decide)
+
+
+@pytest.mark.usefixtures("file_context_on")
+def test_external_knowledge_reranks_results_with_decisions_api(admin, listener, upstream, preserve):
+    points = [
+        point(31, "Old harbour rules are archived.", 0.95, source="archive.md"),
+        point(32, "Night watch starts at 21:00.", 0.85, source="watch.md"),
+        point(33, "The harbour gate code is 8824.", 0.75, source="gate-code.md"),
+    ]
+    form = serve_qdrant(listener, COLLECTION, points)
+    _serve_decisions_reranker(
+        listener, "/decisions-v1/decisions", {"8824": 0.94, "Night watch": 0.65, "archived": 0.12}
+    )
+    _serve_decisions_reranker(
+        listener, "/decisions-v2/decisions", {"archived": 0.97, "Night watch": 0.15, "8824": 0.10}
+    )
+    preserve(RETRIEVAL_CONFIG)
+
+    with admin.client() as client, external_connection(client, form) as conn_id:
+        enabled = client.patch(
+            f"{CONNECTIONS}/{conn_id}",
+            json={**form, "config": {"rerank": True}},
+        )
+        assert enabled.status_code == 200, enabled.text
+
+        _save_retrieval_config(
+            client,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            RAG_RERANKING_ENGINE="decisions",
+            RAG_RERANKING_MODEL="judge-v1",
+            RAG_EXTERNAL_RERANKER_URL=f"{listener.base_url}/decisions-v1/",
+            RAG_EXTERNAL_RERANKER_API_KEY="decisions-key-v1",
+            RAG_EXTERNAL_RERANKER_TIMEOUT="10",
+            TOP_K_RERANKER=2,
+            RELEVANCE_THRESHOLD=0.5,
+            RAG_FULL_CONTEXT=False,
+        )
+
+        reranked = client.post(
+            f"{CONNECTIONS}/{conn_id}/retrieve-test",
+            json={
+                "query": "harbour gate code",
+                "count": 3,
+                "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+            },
+        )
+        assert reranked.status_code == 200, reranked.text
+        found = reranked.json()
+        assert found["documents"] == [
+            "The harbour gate code is 8824.",
+            "Night watch starts at 21:00.",
+        ], found
+        assert found["distances"] == [0.94, 0.65], found
+
+        v1_requests = listener.requests_to("/decisions-v1/decisions")
+        assert len(v1_requests) == 1, f"expected one Decisions v1 call: {v1_requests}"
+        assert v1_requests[0].headers.get("Authorization") == "Bearer decisions-key-v1"
+        v1_body = v1_requests[0].json()
+        assert (v1_body["model"], v1_body["input"]) == ("judge-v1", "harbour gate code")
+        assert len(v1_body["questions"]) == 3
+        assert all(q["type"] == "predicate" for q in v1_body["questions"])
+
+        with external_knowledge_base(client, conn_id, COLLECTION) as kb:
+            question_v1 = f"what is the harbour gate code? {uuid.uuid4().hex[:8]}"
+            upstream.queue(reply.text("The code is 8824.", match=reply.answering(question_v1)))
+            _, answer_v1 = ask(
+                client,
+                question_v1,
+                files=[{"type": "collection", "id": kb, "name": "Team vectors"}],
+            )
+
+            assert answer_v1["content"] == "The code is 8824.", answer_v1
+            assert len(listener.requests_to("/decisions-v1/decisions")) == 2, (
+                "chat with external knowledge did not call the Decisions reranker"
+            )
+            [chat_v1] = [
+                body for body in upstream.chat_requests() if reply.answering(question_v1)(body)
+            ]
+            sent_v1 = json.dumps(chat_v1["messages"])
+            assert "The harbour gate code is 8824." in sent_v1
+            assert "Night watch starts at 21:00." in sent_v1
+            assert "Old harbour rules are archived." not in sent_v1, (
+                "chunk below relevance threshold reached the model"
+            )
+            assert sent_v1.index("The harbour gate code is 8824.") < sent_v1.index(
+                "Night watch starts at 21:00."
+            ), "chat context was not ordered by Decisions score"
+            cited_v1 = [entry for source in answer_v1["sources"] for entry in source["metadata"]]
+            assert [entry["source"] for entry in cited_v1] == ["gate-code.md", "watch.md"], cited_v1
+            assert not [entry for entry in cited_v1 if entry.get("file_id")], cited_v1
+
+            # live reload to a second Decisions endpoint with an empty API key
+            v1_count = len(listener.requests_to("/decisions-v1/decisions"))
+            _save_retrieval_config(
+                client,
+                RAG_RERANKING_MODEL="judge-v2",
+                RAG_EXTERNAL_RERANKER_URL=f"{listener.base_url}/decisions-v2",
+                RAG_EXTERNAL_RERANKER_API_KEY="",
+                TOP_K_RERANKER=1,
+                RELEVANCE_THRESHOLD=0.5,
+            )
+
+            reloaded = client.post(
+                f"{CONNECTIONS}/{conn_id}/retrieve-test",
+                json={
+                    "query": "archived harbour rules",
+                    "count": 3,
+                    "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+                },
+            )
+            assert reloaded.status_code == 200, reloaded.text
+            assert reloaded.json()["documents"] == ["Old harbour rules are archived."], (
+                reloaded.json()
+            )
+            assert reloaded.json()["distances"] == [0.97], reloaded.json()
+            assert len(listener.requests_to("/decisions-v1/decisions")) == v1_count, (
+                "old Decisions URL was still called after live config update"
+            )
+            v2_requests = listener.requests_to("/decisions-v2/decisions")
+            assert len(v2_requests) == 1, f"new Decisions URL was not called: {v2_requests}"
+            assert "authorization" not in {name.lower() for name in v2_requests[0].headers}, (
+                f"Authorization header was sent with an empty API key: {v2_requests[0].headers}"
+            )
+            assert v2_requests[0].json()["model"] == "judge-v2"
+
+            # disabling hybrid search takes effect live so Decisions API is not called
+            v2_count = len(listener.requests_to("/decisions-v2/decisions"))
+            _save_retrieval_config(client, ENABLE_RAG_HYBRID_SEARCH=False)
+            after_off = client.post(
+                f"{CONNECTIONS}/{conn_id}/retrieve-test",
+                json={
+                    "query": "harbour gate code",
+                    "count": 3,
+                    "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+                },
+            )
+            assert after_off.status_code == 200, after_off.text
+            assert len(listener.requests_to("/decisions-v2/decisions")) == v2_count, (
+                "Decisions reranker was still called after disabling hybrid search"
+            )
+
+
+@pytest.mark.slow
+def test_decisions_reranker_is_allowed_and_runs_in_slim_mode(instance_with, listener, preserve):
+    slim = instance_with({"USE_SLIM_DOCKER": "true"})
+    preserve(RETRIEVAL_CONFIG, on=slim)
+    points = [
+        point(41, "Old harbour rules are archived.", 0.95, source="archive.md"),
+        point(42, "The harbour gate code is 8824.", 0.75, source="gate-code.md"),
+    ]
+    form = serve_qdrant(listener, COLLECTION, points)
+    _serve_decisions_reranker(
+        listener, "/slim-decisions/decisions", {"8824": 0.96, "archived": 0.11}
+    )
+
+    with admin_of(slim).client() as client, external_connection(client, form) as conn_id:
+        refused_local = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={
+                "ENABLE_RAG_HYBRID_SEARCH": True,
+                "RAG_RERANKING_ENGINE": "",
+                "RAG_RERANKING_MODEL": "BAAI/bge-reranker-v2-m3",
+            },
+        )
+        assert refused_local.status_code == 400, (
+            f"slim mode accepted a local SentenceTransformers reranker: "
+            f"{refused_local.status_code} {refused_local.text}"
+        )
+
+        enabled = client.patch(
+            f"{CONNECTIONS}/{conn_id}",
+            json={**form, "config": {"rerank": True}},
+        )
+        assert enabled.status_code == 200, enabled.text
+
+        _save_retrieval_config(
+            client,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            RAG_RERANKING_ENGINE="decisions",
+            RAG_RERANKING_MODEL="judge-slim",
+            RAG_EXTERNAL_RERANKER_URL=f"{listener.base_url}/slim-decisions",
+            RAG_EXTERNAL_RERANKER_API_KEY="sk-slim",
+            TOP_K_RERANKER=1,
+            RELEVANCE_THRESHOLD=0.5,
+        )
+
+        reranked = client.post(
+            f"{CONNECTIONS}/{conn_id}/retrieve-test",
+            json={
+                "query": "harbour gate code",
+                "count": 2,
+                "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+            },
+        )
+        assert reranked.status_code == 200, reranked.text
+        found = reranked.json()
+        assert found["documents"] == ["The harbour gate code is 8824."], found
+        assert found["distances"] == [0.96], found
+        asked = listener.requests_to("/slim-decisions/decisions")
+        assert len(asked) == 1 and asked[0].json()["model"] == "judge-slim", asked
