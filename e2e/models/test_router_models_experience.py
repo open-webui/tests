@@ -18,10 +18,16 @@ pattern (saved without its trailing space) against the word "default" in the bui
 instructions, so the code model writes the title of a legal chat. It passes with the fix
 (build of 7b7806ca2), which asks the model the router picked for the latest reply.
 
-Discriminates: passes on dev d599f7a08 with build c1f3b6fd1. In a copy of that build whose reply
-header never names the answering model, the routing and edit tests turn red; in one that names
-it for a random pick too, the random test turns red. In a backend copy whose patterns never
-match, the routing and edit tests turn red.
+Since v0.14.0 (dev c4588285f) a router model's Condition Scoring can use Structured Outputs on a
+connected model in place of the Decisions API: switching the Engine hides API Base URL, API Key
+and the free-text Model field, offers only real models (never router models), refuses saving
+without a scoring model, persists the chosen model and threshold across a reload and routes chat
+messages with a strict JSON schema request without calling the Decisions API.
+
+Discriminates: passes on dev d599f7a08 with build c1f3b6fd1 (and Structured Outputs on dev
+c4588285f). In a copy of that build whose reply header never names the answering model, the
+routing and edit tests turn red; in one that names it for a random pick too, the random test turns
+red. In a backend copy whose patterns never match, the routing and edit tests turn red.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ from harness.router_journeys import (
     save_router,
 )
 from harness.router_models import ROUTER_MODELS_CONFIG
+from utils.access_control import choose_visibility
 from utils.chat_surface import open_sidebar, surface_of
 from utils.chat_ui import conversation, expect_reply, last_reply, replies, send
 from utils.model_selector import select_model
@@ -349,3 +356,188 @@ def test_a_generated_title_is_written_by_the_model_that_answered(
     assert len(decider.calls()) == 1, (
         f"expected only the reply's Decisions API call, got {len(decider.calls())}"
     )
+
+
+def _open_router_section(dialog: Locator, label: str) -> Locator:
+    """Open a closed section of the Router Model dialog and return its <details> element."""
+    section = dialog.locator("details").filter(
+        has=dialog.page.locator("summary", has_text=re.compile(rf"^{re.escape(label)}"))
+    )
+    if section.get_attribute("open") is None:
+        section.locator("summary").click()
+    expect(section).to_have_attribute("open", "")
+    return section
+
+
+def _router_models_panel(page: Page, timeout: int | None = None) -> Locator:
+    toggle = page.get_by_role("button", name="Router Models").and_(page.locator("[aria-expanded]"))
+    expect(toggle).to_be_visible(timeout=timeout)
+    if toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    return toggle.locator("xpath=../..")
+
+
+def _queue_structured_score(upstream, scorer_id: str, score: float) -> None:
+    """Queue one Structured Outputs scoring reply assigning `score` to every asked condition."""
+
+    def score_body(body: dict) -> str:
+        users = [msg for msg in body.get("messages", []) if msg.get("role") == "user"]
+        payload = json.loads(users[-1]["content"])
+        return json.dumps({question["name"]: score for question in payload["questions"]})
+
+    upstream.queue(reply.text(score_body, match=lambda body: body.get("model") == scorer_id))
+
+
+def _ask_target(page: Page, upstream, target: Target, prompt: str, answer: str) -> None:
+    upstream.queue(
+        reply.text(
+            answer,
+            match=lambda body: body.get("model") == target.id and reply.answering(prompt)(body),
+        )
+    )
+    send(page, prompt)
+    expect_reply(page, answer)
+
+
+def test_a_router_configured_with_structured_outputs_persists_and_routes_in_chat(
+    admin, make_user, page_for, preserve, upstream, targets, decider, config
+):
+    preserve(ROUTER_MODELS_CONFIG)
+    extra = make_targets(admin, upstream, "scorer")
+    scorer = extra["scorer"]
+    try:
+        other_router = save_router(admin, [default(targets["general"])])
+        tag = uuid.uuid4().hex[:6]
+        router = Target(f"structured-router-{tag}", f"Structured Router {tag}")
+
+        router_admin = make_user(role="admin")
+        page = page_for(router_admin, path="/admin/settings/models")
+        page.get_by_role("button", name="Add Router Model").click()
+        dialog = page.get_by_role("dialog", name="Add Router Model")
+        expect(dialog).to_be_visible()
+
+        dialog.get_by_placeholder("Model Name").fill(router.name)
+        expect(dialog.get_by_role("textbox", name="Model ID")).to_have_value(router.id)
+
+        conditions = _open_router_section(dialog, "Conditions")
+        conditions.get_by_role("button", name="Add condition").click()
+        conditions.get_by_role("combobox", name="Select a model").select_option(
+            label=targets["legal"].name
+        )
+        conditions.get_by_role("textbox", name="Condition").fill(LEGAL)
+
+        defaults = _open_router_section(dialog, "Default")
+        defaults.get_by_role("button", name="Add model").click()
+        defaults.get_by_role("combobox", name="Select a model").select_option(
+            label=targets["general"].name
+        )
+
+        scoring = _open_router_section(dialog, "Condition Scoring")
+        engine = scoring.get_by_role("combobox", name="Engine")
+        expect(engine).to_have_value("decisions")
+        expect(scoring.get_by_role("textbox", name="API Base URL")).to_be_visible()
+        expect(scoring.get_by_placeholder("API Key")).to_be_visible()
+        expect(scoring.get_by_role("textbox", name="Model", exact=True)).to_be_visible()
+
+        engine.select_option("structured_outputs")
+        expect(scoring.get_by_role("textbox", name="API Base URL")).to_have_count(0)
+        expect(scoring.get_by_placeholder("API Key")).to_have_count(0)
+        expect(scoring.get_by_role("textbox", name="Model", exact=True)).to_have_count(0)
+
+        scorer_select = scoring.get_by_role("combobox", name="Select a model")
+        expect(scorer_select).to_have_value("")
+        expect(scorer_select.locator("option", has_text=scorer.name)).to_have_count(1)
+        expect(scorer_select.locator("option", has_text=other_router.name)).to_have_count(0)
+
+        # Saving Structured Outputs without a scoring model is refused and says why.
+        with page.expect_response(lambda response: "/configs/router_models" in response.url):
+            dialog.get_by_role("button", name="Save", exact=True).click()
+        expect(
+            page.locator("[data-sonner-toast]").filter(has_text=re.compile("model", re.I)).first
+        ).to_be_visible()
+        expect(dialog).to_be_visible()
+        with admin.client() as client:
+            stored_ids = [
+                entry["id"] for entry in client.get(ROUTER_MODELS_CONFIG[0]).json()["ROUTER_MODELS"]
+            ]
+        assert router.id not in stored_ids, "a router with no Structured Outputs model was saved"
+
+        scorer_select.select_option(label=scorer.name)
+        scoring.get_by_role("spinbutton", name="Threshold").fill("0.7")
+
+        dialog.get_by_role("button", name="Access", exact=True).click()
+        access = page.get_by_role("dialog", name="Access Control")
+        choose_visibility(access, "Public")
+        page.keyboard.press("Escape")
+        expect(access).to_be_hidden()
+
+        with page.expect_response(lambda response: "/configs/router_models" in response.url):
+            dialog.get_by_role("button", name="Save", exact=True).click()
+        expect(dialog).to_be_hidden()
+
+        # Reloading Admin Settings > Models keeps the Structured Outputs configuration.
+        page.reload()
+        listed = _router_models_panel(page, timeout=config.navigation_timeout).get_by_role(
+            "button", name=re.compile(re.escape(router.name))
+        )
+        expect(listed).to_contain_text(router.id)
+        listed.click()
+
+        edit = page.get_by_role("dialog", name="Edit Router Model")
+        expect(edit).to_be_visible()
+        scoring_summary = edit.locator("summary").filter(has_text="Condition Scoring")
+        expect(scoring_summary).to_contain_text(scorer.name)
+        edit_scoring = _open_router_section(edit, "Condition Scoring")
+        expect(edit_scoring.get_by_role("combobox", name="Engine")).to_have_value(
+            "structured_outputs"
+        )
+        expect(edit_scoring.get_by_role("combobox", name="Select a model")).to_have_value(scorer.id)
+        expect(edit_scoring.get_by_role("spinbutton", name="Threshold")).to_have_value("0.7")
+        expect(edit_scoring.get_by_role("textbox", name="API Base URL")).to_have_count(0)
+        expect(edit_scoring.get_by_placeholder("API Key")).to_have_count(0)
+
+        chat = page_for(make_user())
+        select_model(chat, router.name)
+
+        _queue_structured_score(upstream, scorer.id, 0.85)
+        _ask_target(
+            chat,
+            upstream,
+            targets["legal"],
+            f"can my landlord keep my deposit {tag}",
+            "structured legal answer",
+        )
+        expect(reply_headers(chat)).to_have_text([named(router, targets["legal"])])
+
+        # 0.6 is below the saved 0.7 threshold, so the default model answers.
+        _queue_structured_score(upstream, scorer.id, 0.6)
+        _ask_target(
+            chat,
+            upstream,
+            targets["general"],
+            f"thanks, anything else {tag}",
+            "structured general answer",
+        )
+        expected_headers = [named(router, targets["legal"]), named(router, targets["general"])]
+        expect(reply_headers(chat)).to_have_text(expected_headers)
+
+        chat.reload()
+        expect(reply_headers(chat)).to_have_text(
+            expected_headers, timeout=config.navigation_timeout
+        )
+
+        scorer_calls = [body for body in upstream.chat_requests() if body.get("model") == scorer.id]
+        assert len(scorer_calls) == 2, (
+            f"expected 2 Structured Outputs scoring calls, got {len(scorer_calls)}"
+        )
+        for call in scorer_calls:
+            fmt = call.get("response_format") or {}
+            assert fmt.get("type") == "json_schema" and fmt.get("json_schema", {}).get("strict"), (
+                f"expected strict json_schema scoring call, got {fmt}"
+            )
+        assert decider.calls() == [], (
+            "Structured Outputs called the Decisions API instead of the configured model"
+        )
+    finally:
+        remove_targets(admin, upstream, extra)

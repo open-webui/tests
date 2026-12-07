@@ -17,7 +17,13 @@ commands, and the one in front gets its output. Where the list's stream never de
 the dock asks over HTTP every second instead, and says when earlier output was left out. A
 stream the terminal closes with a 4xxx code is not opened again.
 
-Discriminates: green on the dev c15f28649 build; in frontend copies of it, three builds:
+Since v0.14.0 (dev c4588285f) the Machine menu's More options also opens a Sessions modal listing
+all shells and commands running on that machine across chats, showing each session's chat title
+or Temporary chat, opening a saved chat when clicked, refreshing on demand, stopping individual
+sessions or all of them via Stop all after confirmation and showing an alert when the listing fails.
+
+Discriminates: green on the dev c15f28649 build (and the Sessions modal on dev c4588285f); in
+frontend copies of it, three builds:
 
 - A: a dismissed command that comes back with the next list fails the live test; no fallback
   to asking fails the every second test; a stream closed with 4003 that is opened again fails
@@ -39,12 +45,13 @@ import json
 import re
 import time
 import uuid
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
+from harness.chat import ask as api_ask
 from harness.listener import json_answer
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
@@ -57,6 +64,7 @@ from harness.terminal_server import (
 from utils.cached_chat import ask, calling, choose_terminal, open_files_tab, pick_terminal
 from utils.chat_ui import expect_reply, send
 from utils.shell_tab import READABLE_SHELL, expect_on_screen, screen_of
+from utils.user_terminals import open_terminal_menu
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -410,3 +418,188 @@ def test_the_commands_the_model_runs_are_listed_with_their_output_and_state_unti
     assert set(_commands(person, connection, chat_id)) == {waiting, finished}, (
         "dismissing a command from the dock removed it from the terminal"
     )
+
+
+def _open_machine_sessions_modal(page: Page, machine_name: str) -> Locator:
+    menu = open_terminal_menu(page)
+    row = menu.get_by_role("menuitemradio", name=machine_name, exact=True)
+    expect(row).to_be_visible()
+    row.hover()
+    more = menu.get_by_role("menuitem", name=f"More options for {machine_name}")
+    more.click()
+    expect(more).to_have_attribute("aria-expanded", "true")
+    options = page.get_by_role("menu").filter(has_not=more)
+    options.get_by_role("menuitem", name="Sessions", exact=True).click()
+    dialog = page.get_by_role("dialog", name=f"Sessions on {machine_name}", exact=True)
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def _create_titled_chat(person, upstream, title: str, prompt: str, answer: str) -> str:
+    upstream.queue(reply.text(answer, match=reply.answering(prompt)))
+    with person.client() as client:
+        turn, _ = api_ask(client, prompt)
+        renamed = client.post(f"/api/v1/chats/{turn.chat_id}", json={"chat": {"title": title}})
+        assert renamed.status_code == 200, renamed.text
+    return turn.chat_id
+
+
+def test_the_machine_sessions_modal_lists_opens_and_stops_sessions_across_chats(
+    terminal, admin, make_user, page_for, upstream
+):
+    person = make_user()
+    machine_name = _connect(admin, terminal, person)
+    tag = uuid.uuid4().hex[:6]
+    chat_a_title = f"Harbour Chart {tag}"
+    chat_b_title = f"Tide Forecast {tag}"
+    chat_a_answer = f"Harbour chart ready {tag}."
+    chat_b_answer = f"Tide forecast ready {tag}."
+    chat_a_id = _create_titled_chat(
+        person, upstream, chat_a_title, f"prepare harbour chart {tag}", chat_a_answer
+    )
+    chat_b_id = _create_titled_chat(
+        person, upstream, chat_b_title, f"prepare tide forecast {tag}", chat_b_answer
+    )
+
+    started = "2026-01-15T10:00:00Z"
+    active = [
+        {
+            "kind": "shell",
+            "id": "sh-1",
+            "chat_id": chat_a_id,
+            "command": "vim",
+            "pid": 101,
+            "created_at": started,
+        },
+        {
+            "kind": "command",
+            "id": "cmd-1",
+            "chat_id": chat_b_id,
+            "command": "python train.py",
+            "pid": 202,
+            "created_at": started,
+        },
+        {
+            "kind": "command",
+            "id": "cmd-2",
+            "chat_id": f"temporary:sess-{tag}:tmp",
+            "command": "npm run dev",
+            "pid": 303,
+            "created_at": started,
+        },
+    ]
+    deleted: list[tuple[str, str]] = []
+    fail_list = [False]
+
+    def list_sessions(_request):
+        if fail_list[0]:
+            return json_answer({"detail": "sessions backend offline"}, 500)
+        return json_answer(list(active))
+
+    def stop_session(kind: str, session_id: str):
+        def handler(_request):
+            deleted.append((kind, session_id))
+            active[:] = [
+                item
+                for item in active
+                if not (item["kind"] == kind and item["id"] == unquote(session_id))
+            ]
+            return json_answer({"status": "stopped"})
+
+        return handler
+
+    terminal.route("GET", "/sessions", list_sessions)
+    for kind, sid in [
+        ("shell", "sh-1"),
+        ("shell", "sh-2"),
+        ("command", "cmd-1"),
+        ("command", "cmd-2"),
+    ]:
+        terminal.route("DELETE", f"/sessions/{kind}/{sid}", stop_session(kind, sid))
+
+    page = page_for(person, path=f"/c/{chat_b_id}")
+    expect(page.get_by_text(chat_b_answer)).to_be_visible()
+
+    dialog = _open_machine_sessions_modal(page, machine_name)
+    expect(dialog.get_by_text("1 shell · 2 commands")).to_be_visible()
+    vim_row = dialog.get_by_role("button", name=re.compile(rf"vim.*{re.escape(chat_a_title)}"))
+    train_row = dialog.get_by_role(
+        "button", name=re.compile(rf"python train\.py.*{re.escape(chat_b_title)}")
+    )
+    temp_row = dialog.get_by_role("button", name=re.compile(r"npm run dev.*Temporary chat"))
+    expect(vim_row).to_be_enabled()
+    expect(train_row).to_be_enabled()
+    expect(temp_row).to_be_disabled()
+
+    # Clicking a session belonging to another saved chat closes the modal and opens that chat.
+    vim_row.click()
+    expect(dialog).to_have_count(0)
+    expect(page).to_have_url(re.compile(rf"/c/{re.escape(chat_a_id)}$"))
+    expect(page.get_by_text(chat_a_answer)).to_be_visible()
+
+    dialog = _open_machine_sessions_modal(page, machine_name)
+    expect(dialog.get_by_text("1 shell · 2 commands")).to_be_visible()
+
+    # Refresh picks up a newly started shell (with no foreground command, labelled Shell).
+    active.append(
+        {
+            "kind": "shell",
+            "id": "sh-2",
+            "chat_id": chat_a_id,
+            "command": None,
+            "pid": 404,
+            "created_at": started,
+        }
+    )
+    dialog.get_by_role("button", name="Refresh", exact=True).click()
+    expect(dialog.get_by_text("2 shells · 2 commands")).to_be_visible()
+    expect(
+        dialog.get_by_role("button", name=re.compile(rf"Shell.*{re.escape(chat_a_title)}"))
+    ).to_be_visible()
+
+    # Stopping a single shell asks to confirm, calls DELETE on the terminal and removes the row.
+    dialog.get_by_role("button", name=re.compile(rf"vim.*{re.escape(chat_a_title)}")).hover()
+    dialog.get_by_role("button", name="Stop vim", exact=True).click()
+    confirm_shell = page.get_by_role("dialog", name="Stop this shell?", exact=True)
+    expect(confirm_shell).to_be_visible()
+    confirm_shell.get_by_role("button", name="Stop", exact=True).click()
+    expect(confirm_shell).to_have_count(0)
+    expect(dialog.get_by_text("1 shell · 2 commands")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Stop vim", exact=True)).to_have_count(0)
+    assert ("shell", "sh-1") in deleted, f"terminal did not receive DELETE for sh-1: {deleted}"
+
+    # Stopping a single command asks to confirm, calls DELETE on the terminal and updates counts.
+    dialog.get_by_role(
+        "button", name=re.compile(rf"python train\.py.*{re.escape(chat_b_title)}")
+    ).hover()
+    dialog.get_by_role("button", name="Stop python train.py", exact=True).click()
+    confirm_cmd = page.get_by_role("dialog", name="Stop this command?", exact=True)
+    expect(confirm_cmd).to_be_visible()
+    confirm_cmd.get_by_role("button", name="Stop", exact=True).click()
+    expect(confirm_cmd).to_have_count(0)
+    expect(dialog.get_by_text("1 shell · 1 command")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Stop python train.py", exact=True)).to_have_count(0)
+    assert ("command", "cmd-1") in deleted, f"terminal did not receive DELETE for cmd-1: {deleted}"
+
+    # Stop all clears every remaining session on the terminal and shows Nothing running.
+    dialog.get_by_role("button", name="Stop all", exact=True).click()
+    confirm_all = page.get_by_role("dialog", name="Stop all 2?", exact=True)
+    expect(confirm_all).to_be_visible()
+    confirm_all.get_by_role("button", name="Stop all", exact=True).click()
+    expect(confirm_all).to_have_count(0)
+    expect(dialog.get_by_text("Nothing running", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="Stop all", exact=True)).to_have_count(0)
+    assert active == [], f"Stop all left sessions running on the terminal: {active}"
+    assert set(deleted) == {
+        ("shell", "sh-1"),
+        ("shell", "sh-2"),
+        ("command", "cmd-1"),
+        ("command", "cmd-2"),
+    }, f"unexpected DELETE calls on terminal: {deleted}"
+
+    # A failing sessions listing shows the error alert.
+    fail_list[0] = True
+    dialog.get_by_role("button", name="Refresh", exact=True).click()
+    alert = dialog.get_by_role("alert")
+    expect(alert).to_contain_text("Sessions unavailable")
+    expect(alert).to_contain_text("sessions backend offline")

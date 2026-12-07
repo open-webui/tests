@@ -132,6 +132,14 @@ toolbar diff test.
 moved tab loses the keyboard focus, so the next Alt+Shift+Arrow does nothing.
 Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
 tests follow it and pass on the dev 5d2539555 build.
+
+Since v0.14.0 (dev c4588285f) the Git panel can open in its own standalone tab via Open in tab,
+New tab > Git or Ctrl+Shift+G, named after the repository root, always expanded without collapse
+or resize controls, without duplicating an existing tab, supporting diffs, file opening, staging,
+committing and History.
+`test_a_standalone_git_tab_whose_folder_is_no_longer_a_repository_says_so` is red on dev c4588285f:
+GitBar normalizes `is_repo: false` to `status = null`, making `{:else if standalone && status}`
+unreachable so the standalone tab renders completely blank instead of "Not a Git repository".
 """
 
 from __future__ import annotations
@@ -143,6 +151,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -1817,3 +1826,241 @@ def test_an_open_changed_file_shows_its_diff_from_the_toolbar_and_an_unchanged_o
     files.get_by_text("chart.bin", exact=True).click()
     show.click()
     expect(changes).to_have_text("Binary file changed")
+
+
+def _query(path: str) -> dict[str, str]:
+    return {key: values[0] for key, values in parse_qs(urlparse(path).query).items()}
+
+
+def _scripted_git_repo(scripted_terminal, person: Actor) -> tuple[dict, list[list[str]], list[str]]:
+    """Connect a scripted terminal with a stateful Git repository at `/home/user/logbook`."""
+    repo_root = f"{SCRIPTED_HOME}/logbook"
+    terminal = scripted_terminal("Harbour", person, features={"git": True})
+    state: dict = {
+        "is_repo": True,
+        "files": [
+            {
+                "path": "tides.txt",
+                "status": "modified",
+                "staged": False,
+                "unstaged": True,
+                "additions": 1,
+                "deletions": 1,
+            },
+            {
+                "path": "signals.txt",
+                "status": "untracked",
+                "staged": False,
+                "unstaged": True,
+                "additions": 1,
+                "deletions": 0,
+            },
+        ],
+        "commits": [
+            {
+                "hash": "1" * 40,
+                "short_hash": "1111111",
+                "author": "Ada Harbour",
+                "date": "2026-01-10T09:00:00Z",
+                "message": "Start the tide log",
+            }
+        ],
+    }
+    diffs = {
+        "tides.txt": (
+            "diff --git a/tides.txt b/tides.txt\n"
+            "--- a/tides.txt\n"
+            "+++ b/tides.txt\n"
+            "@@ -1,2 +1,2 @@\n"
+            "-high water at six\n"
+            "+high water at seven\n"
+            " low water at noon\n"
+        ),
+        "signals.txt": (
+            "diff --git a/signals.txt b/signals.txt\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/signals.txt\n"
+            "@@ -0,0 +1 @@\n"
+            "+green flare at dusk\n"
+        ),
+    }
+    staged_calls: list[list[str]] = []
+    commit_messages: list[str] = []
+
+    def git_status(_request):
+        if not state["is_repo"]:
+            return json_answer(NOT_A_REPOSITORY)
+        return json_answer(
+            {
+                "is_repo": True,
+                "root": repo_root,
+                "branch": "main",
+                "head": state["commits"][0]["hash"],
+                "upstream": "origin/main",
+                "ahead": max(0, len(state["commits"]) - 1),
+                "behind": 0,
+                "files": [dict(entry) for entry in state["files"]],
+                "remote_url": "",
+            }
+        )
+
+    def git_diff(request):
+        file_path = _query(request.path).get("file", "")
+        return json_answer({"diff": diffs.get(file_path, "")})
+
+    def git_stage(request):
+        paths = json.loads(request.body).get("files", [])
+        staged_calls.append(paths)
+        for entry in state["files"]:
+            if entry["path"] in paths:
+                entry["staged"] = True
+                entry["unstaged"] = False
+        return json_answer({})
+
+    def git_commit(request):
+        message = json.loads(request.body).get("message", "")
+        commit_messages.append(message)
+        state["files"] = [entry for entry in state["files"] if not entry["staged"]]
+        state["commits"].insert(
+            0,
+            {
+                "hash": "2" * 40,
+                "short_hash": "2222222",
+                "author": "Ada Harbour",
+                "date": "2026-01-15T12:00:00Z",
+                "message": message,
+            },
+        )
+        return json_answer({})
+
+    def git_show(request):
+        ref = _query(request.path).get("ref", "")
+        diff_text = diffs["tides.txt"] if ref == "2" * 40 else "@@ -0,0 +1 @@\n+high water at six\n"
+        return json_answer({"diff": diff_text})
+
+    terminal.route("GET", "/git/status", git_status)
+    terminal.route("GET", "/git/diff", git_diff)
+    terminal.route("POST", "/git/stage", git_stage)
+    terminal.route("POST", "/git/commit", git_commit)
+    terminal.route("GET", "/git/log", lambda _request: json_answer(list(state["commits"])))
+    terminal.route("GET", "/git/show", git_show)
+    terminal.route(
+        "GET",
+        "/files/read",
+        json_answer(
+            {
+                "path": f"{repo_root}/tides.txt",
+                "content": "high water at seven\nlow water at noon\n",
+                "total_lines": 2,
+            }
+        ),
+    )
+    return state, staged_calls, commit_messages
+
+
+def test_the_standalone_git_tab_opens_from_the_panel_menu_and_shortcut_and_commits_changes(
+    page_for, make_user, scripted_terminal
+):
+    person = make_user()
+    _, staged_calls, commit_messages = _scripted_git_repo(scripted_terminal, person)
+    page = page_for(person)
+    pick_terminal(page, "Harbour")
+    embedded_git = page.get_by_role("region", name="Git")
+    expect(embedded_git.get_by_role("button", name="Switch branch")).to_have_text("main")
+
+    # Opening from the embedded Git panel opens a dedicated expanded tab named after the repo root.
+    embedded_git.get_by_role("button", name="Open in tab", exact=True).click()
+    _expect_panes(page, [[CHAT, FILES, "logbook"]])
+    _selected(page, "logbook")
+
+    git_tab = page.get_by_role("tabpanel", name="logbook", exact=True)
+    git = git_tab.get_by_role("region", name="Git")
+    expect(git.get_by_role("button", name="Switch branch")).to_have_text("main")
+    expect(git.get_by_role("button", name="Git changes")).to_contain_text("2 changed")
+    # Standalone mode is always expanded with no collapse, pop-out or panel height resize controls.
+    expect(git.get_by_role("button", name="Collapse Git panel")).to_have_count(0)
+    expect(git.get_by_role("button", name="Expand Git panel")).to_have_count(0)
+    expect(git.get_by_role("button", name="Open in tab")).to_have_count(0)
+    expect(git.get_by_role("separator", name="Resize Git panel")).to_have_count(0)
+
+    # Re-opening Git from the New tab menu focuses the existing tab without duplicating it.
+    home_files_tab(page).click()
+    _add_tab(page, re.compile(r"^Git\b"))
+    _expect_panes(page, [[CHAT, FILES, "logbook"]])
+    _selected(page, "logbook")
+
+    # Inspect both modified and untracked diffs in the standalone Git tab.
+    git.get_by_role("button", name="View changes tides.txt").first.click()
+    expect(git.get_by_text("high water at six")).to_be_visible()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+    git.get_by_role("button", name="View changes signals.txt").first.click()
+    expect(git.get_by_text("green flare at dusk")).to_be_visible()
+
+    # Opening a changed file from the Git tab opens its file tab, and returning keeps the Git tab.
+    git.get_by_role("button", name="Open file tides.txt").click()
+    _selected(page, "tides.txt")
+    expect(page.get_by_role("tabpanel", name="tides.txt")).to_contain_text("high water at seven")
+    _tab_strip(page).get_by_role("tab", name="logbook", exact=True).click()
+    _selected(page, "logbook")
+
+    # Stage one file, commit it and inspect the commit in History inside the standalone Git tab.
+    every_file = git.get_by_role("checkbox", name="Stage all")
+    git.get_by_role("checkbox", name="Stage tides.txt").click()
+    expect(git.get_by_role("checkbox", name="Unstage tides.txt")).to_have_attribute(
+        "aria-checked", "true"
+    )
+    expect(every_file).to_have_attribute("aria-checked", "mixed")
+    expect(every_file).to_have_attribute("aria-busy", "false")
+    assert staged_calls == [["tides.txt"]], f"unexpected stage calls: {staged_calls}"
+
+    git.get_by_label("Commit summary").fill("Log the seven o'clock tide")
+    git.get_by_role("button", name="Commit 1 file to main").click()
+    expect(git.get_by_role("button", name="Git changes")).to_contain_text("1 changed")
+    expect(git.get_by_role("checkbox", name="Stage signals.txt")).to_be_visible()
+    expect(git.get_by_role("checkbox", name="Stage tides.txt")).to_have_count(0)
+    assert commit_messages == ["Log the seven o'clock tide"], (
+        f"unexpected commit messages: {commit_messages}"
+    )
+
+    git.get_by_role("button", name="History").click()
+    expect(git.get_by_text("Log the seven o'clock tide")).to_be_visible()
+    git.get_by_text("Log the seven o'clock tide").click()
+    expect(git.get_by_text("2222222 · Log the seven o'clock tide")).to_be_visible()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+
+    # Close the standalone Git tab and reopen it via New tab > Git and via Ctrl+Shift+G.
+    page.keyboard.press("Control+W")
+    _expect_panes(page, [[CHAT, FILES, "tides.txt"]])
+    _add_tab(page, re.compile(r"^Git\b"))
+    _expect_panes(page, [[CHAT, FILES, "tides.txt", "logbook"]])
+    _selected(page, "logbook")
+    expect(git.get_by_role("checkbox", name="Stage signals.txt")).to_be_visible()
+
+    page.keyboard.press("Control+W")
+    _expect_panes(page, [[CHAT, FILES, "tides.txt"]])
+    page.keyboard.press("Control+Shift+G")
+    _expect_panes(page, [[CHAT, FILES, "tides.txt", "logbook"]])
+    _selected(page, "logbook")
+
+
+def test_a_standalone_git_tab_whose_folder_is_no_longer_a_repository_says_so(
+    page_for, make_user, scripted_terminal
+):
+    """Red on dev c4588285f: GitBar turns is_repo=false into status=null, leaving the tab blank."""
+    person = make_user()
+    state, _, _ = _scripted_git_repo(scripted_terminal, person)
+    page = page_for(person)
+    pick_terminal(page, "Harbour")
+    embedded_git = page.get_by_role("region", name="Git")
+    expect(embedded_git.get_by_role("button", name="Switch branch")).to_have_text("main")
+
+    embedded_git.get_by_role("button", name="Open in tab", exact=True).click()
+    _selected(page, "logbook")
+    git_tab = page.get_by_role("tabpanel", name="logbook", exact=True)
+    expect(git_tab.get_by_role("button", name="Switch branch")).to_have_text("main")
+
+    state["is_repo"] = False
+    home_files_tab(page).click()
+    _tab_strip(page).get_by_role("tab", name="logbook", exact=True).click()
+    expect(git_tab.get_by_text("Not a Git repository", exact=True)).to_be_visible()
