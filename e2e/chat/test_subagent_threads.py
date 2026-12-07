@@ -25,6 +25,8 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
+from harness.actors import Actor
+from harness.backends import wait_until
 from utils.chat_surface import main_chat, side_chat_titled
 from utils.chat_ui import REPLY_TIMEOUT_MS, Chat, conversation, expect_reply, send
 
@@ -96,6 +98,29 @@ def result_row(lead: Chat, ending: str, title: str) -> Locator:
     return conversation(lead).get_by_role("button", name=name)
 
 
+def _stored_view_panels(actor: Actor, chat_id: str) -> dict:
+    with actor.client() as client:
+        response = client.get(f"/api/v1/chats/{chat_id}/view")
+    assert response.status_code == 200, response.text
+    state = response.json().get("state") or {}
+    return state.get("panels") or {}
+
+
+def wait_stored_main_chat_active(actor: Actor, chat_id: str, thread_title: str) -> None:
+    # the chat view debounces saving the active tab, so a reload before that reopens the thread
+    def settled() -> bool:
+        panels = _stored_view_panels(actor, chat_id)
+        tabs = panels.get("tabs") or []
+        return panels.get("activeId") == "main-chat" and any(
+            tab.get("label") == thread_title for tab in tabs
+        )
+
+    assert wait_until(settled, timeout=10), (
+        f"the chat view never saved main-chat as active beside {thread_title!r}: "
+        f"{_stored_view_panels(actor, chat_id)}"
+    )
+
+
 def test_the_threads_list_follows_a_subagent_to_done_and_opens_its_thread(
     subagents_on, page_for, make_user, upstream
 ):
@@ -108,7 +133,8 @@ def test_the_threads_list_follows_a_subagent_to_done_and_opens_its_thread(
         reply.text("It is being checked.", match=reply.answering(prompt)),
         reply.text("The ledger is fine.", match=report_of(task)),
     )
-    page = page_for(make_user())
+    person = make_user()
+    page = page_for(person)
     lead = main_chat(page)
     send(page, prompt)
     expect_reply(lead, "It is being checked.")
@@ -146,6 +172,7 @@ def test_the_threads_list_follows_a_subagent_to_done_and_opens_its_thread(
     expect(conversation(lead)).to_contain_text(answer)
     expect(conversation(lead).get_by_role("button", name="Open thread")).to_be_visible()
 
+    wait_stored_main_chat_active(person, lead.chat_id, title)
     page.reload()
 
     expect_reply(lead, "The ledger is fine.")
