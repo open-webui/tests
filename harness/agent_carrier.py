@@ -188,9 +188,12 @@ class AgentRun:
         if request_id is None or method is None:
             return
         if method == "initialize":
+            capabilities = {"loadSession": True, "promptCapabilities": {"image": True}}
+            if self.agents.mcp_http:
+                capabilities["mcpCapabilities"] = {"http": True}
             result = {
                 "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}},
+                "agentCapabilities": capabilities,
                 "authMethods": [],
             }
         elif method in ("session/new", "session/load"):
@@ -218,6 +221,7 @@ class ScriptedAgents:
     turn: Callable[[AgentRun, dict], None] = heard
     swallow: Callable[[dict], bool] | None = None
     refuse_start: tuple[int, dict] | None = None
+    mcp_http: bool = False
     starts: list[AgentRun] = field(default_factory=list)
     moved: dict[str | None, str] = field(default_factory=dict)
 
