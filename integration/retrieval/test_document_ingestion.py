@@ -12,6 +12,10 @@
   and the knowledge base search tool embedded without `RAG_EMBEDDING_CONTENT_PREFIX` or
   `RAG_EMBEDDING_QUERY_PREFIX`, so E5 and BGE style models matched worse (`c4f5ac6`, PR #26958,
   issue #26353). The scripted provider records every text sent to `/embeddings`.
+* Synchronous uploads (`POST /api/v1/files/?process=true&process_in_background=false`) returned
+  the pre-processing file record with `data.status == "pending"` and without the extracted
+  content, content hash, collection name or failure reason, even though processing had already
+  finished.
 
 Twin of unit/retrieval/test_document_ingestion.py.
 
@@ -23,12 +27,16 @@ Discriminates: passes on dev bbfa876af; fails with each fix reverted (the splitt
 `disallowed_special`, PaddleOCR-VL taking every file type, the knowledge link written first with its
 failure swallowed, media extraction gated on `external`, the prefixes dropped): the upload fails or
 reaches the wrong service, the duplicate file is linked, and the embedded texts carry no prefix.
+The synchronous upload response cases fail on dev 9b97a5ae8 (the upload response stays `pending`
+without extracted content, hash, collection name or error) and pass once the handler reloads the
+processed file record before responding.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import time
 import uuid
 
 import httpx
@@ -55,16 +63,34 @@ PIXEL_PNG = base64.b64decode(
 PIXEL_GIF = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
 
 
-def _upload(client: httpx.Client, name: str, content: bytes, content_type: str, **metadata) -> dict:
-    """Upload a file, process it before answering, and return it as stored."""
+def _post_file(
+    client: httpx.Client,
+    name: str,
+    content: bytes,
+    content_type: str,
+    *,
+    process: bool = True,
+    process_in_background: bool = False,
+    **metadata,
+) -> dict:
+    """Upload a file and return the upload response body itself."""
     uploaded = client.post(
         "/api/v1/files/",
-        params={"process": "true", "process_in_background": "false"},
+        params={
+            "process": str(process).lower(),
+            "process_in_background": str(process_in_background).lower(),
+        },
         files={"file": (name, content, content_type)},
         data={"metadata": json.dumps(metadata)} if metadata else None,
     )
     assert uploaded.status_code == 200, uploaded.text
-    stored = client.get(f"/api/v1/files/{uploaded.json()['id']}")
+    return uploaded.json()
+
+
+def _upload(client: httpx.Client, name: str, content: bytes, content_type: str, **metadata) -> dict:
+    """Upload a file, process it before answering, and return it as stored."""
+    uploaded = _post_file(client, name, content, content_type, **metadata)
+    stored = client.get(f"/api/v1/files/{uploaded['id']}")
     assert stored.status_code == 200, stored.text
     return stored.json()
 
@@ -367,3 +393,176 @@ def test_a_memory_query_is_still_embedded_as_a_query(prefixed):
     assert queried.status_code == 200, queried.text
 
     _assert_all_prefixed(launched.upstream, "query: ")
+
+
+# ---------------------------------------------------------------- synchronous upload responses
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value.lower())
+    )
+
+
+def _get_file(client: httpx.Client, file_id: str) -> dict:
+    stored = client.get(f"/api/v1/files/{file_id}")
+    assert stored.status_code == 200, stored.text
+    return stored.json()
+
+
+def _query_collection(client: httpx.Client, collection_name: str, query_text: str) -> list[str]:
+    queried = client.post(
+        "/api/v1/retrieval/query/doc",
+        json={"collection_name": collection_name, "query": query_text},
+    )
+    assert queried.status_code == 200, f"{collection_name}: {queried.text}"
+    return queried.json()["documents"][0]
+
+
+def test_a_synchronous_upload_returns_the_processed_file(make_user):
+    text = f"synchronous upload note {uuid.uuid4().hex}"
+    with make_user().client() as client:
+        body = _post_file(client, "sync-note.txt", text.encode(), "text/plain")
+        stored = _get_file(client, body["id"])
+        collection_name = (body.get("meta") or {}).get("collection_name")
+        docs = _query_collection(client, collection_name, text) if collection_name else []
+
+    data = body.get("data") or {}
+    assert data.get("status") == "completed", (
+        f"synchronous upload response did not report completed status: {data}"
+    )
+    assert data.get("error") is None, f"synchronous upload returned an error: {data}"
+    assert text in (data.get("content") or ""), (
+        f"synchronous upload response omitted extracted content: {data}"
+    )
+    assert _is_sha256_hex(body.get("hash")), (
+        f"synchronous upload response omitted SHA-256 content hash: {body.get('hash')!r}"
+    )
+    assert body["hash"] == stored["hash"], (
+        f"synchronous upload hash {body['hash']!r} differed from stored {stored['hash']!r}"
+    )
+    assert isinstance(collection_name, str) and collection_name, (
+        f"synchronous upload response omitted meta.collection_name: {body.get('meta')}"
+    )
+    assert collection_name == (stored.get("meta") or {}).get("collection_name"), (
+        f"synchronous upload collection_name {collection_name!r} differed from stored "
+        f"{(stored.get('meta') or {}).get('collection_name')!r}"
+    )
+    assert body["data"] == stored["data"], (
+        f"synchronous upload data differed from stored record: {body['data']} != {stored['data']}"
+    )
+    assert body["meta"] == stored["meta"], (
+        f"synchronous upload meta differed from stored record: {body['meta']} != {stored['meta']}"
+    )
+    assert any(text in doc for doc in docs), (
+        f"synchronous upload collection {collection_name!r} was not immediately searchable: {docs}"
+    )
+
+
+def test_a_synchronous_knowledge_upload_returns_completed_and_is_searchable(knowledge_base):
+    client, knowledge_id = knowledge_base
+    text = f"harbour ledger entry {uuid.uuid4().hex}"
+    body = _post_file(
+        client,
+        "ledger.txt",
+        text.encode(),
+        "text/plain",
+        knowledge_id=knowledge_id,
+    )
+    stored = _get_file(client, body["id"])
+    linked = _knowledge_file_ids(client, knowledge_id)
+    docs = _query_collection(client, knowledge_id, text)
+
+    data = body.get("data") or {}
+    collection_name = (body.get("meta") or {}).get("collection_name")
+    assert data.get("status") == "completed", (
+        f"synchronous knowledge upload response did not report completed status: {data}"
+    )
+    assert data.get("error") is None, f"synchronous knowledge upload returned an error: {data}"
+    assert text in (data.get("content") or ""), (
+        f"synchronous knowledge upload response omitted extracted content: {data}"
+    )
+    assert _is_sha256_hex(body.get("hash")), (
+        f"synchronous knowledge upload omitted SHA-256 content hash: {body.get('hash')!r}"
+    )
+    assert body["hash"] == stored["hash"]
+    assert isinstance(collection_name, str) and collection_name, (
+        f"synchronous knowledge upload omitted meta.collection_name: {body.get('meta')}"
+    )
+    assert collection_name == (stored.get("meta") or {}).get("collection_name")
+    assert body["data"] == stored["data"]
+    assert body["meta"] == stored["meta"]
+    assert body["id"] in linked, (
+        f"synchronous knowledge upload {body['id']!r} was not linked immediately: {linked}"
+    )
+    assert any(text in doc for doc in docs), (
+        f"synchronous knowledge upload was not immediately searchable in {knowledge_id!r}: {docs}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "content_type"),
+    [
+        ("pixel.png", PIXEL_PNG, "image/png"),
+        ("blank.txt", b"   \n", "text/plain"),
+    ],
+    ids=["unsupported-image", "blank-text"],
+)
+def test_a_failed_synchronous_upload_returns_the_failure_and_error(
+    make_user, name, content, content_type
+):
+    with make_user().client() as client:
+        body = _post_file(client, name, content, content_type)
+        stored = _get_file(client, body["id"])
+        status_resp = client.get(f"/api/v1/files/{body['id']}/process/status")
+    assert status_resp.status_code == 200, status_resp.text
+
+    data = body.get("data") or {}
+    assert data.get("status") == "failed", (
+        f"failed synchronous upload for {name} did not report failed status: {data}"
+    )
+    error = data.get("error")
+    assert isinstance(error, str) and error.strip(), (
+        f"failed synchronous upload for {name} omitted the error reason: {data}"
+    )
+    assert body["data"] == stored["data"], (
+        f"failed synchronous upload data differed from stored: {body['data']} != {stored['data']}"
+    )
+    assert status_resp.json() == {"status": "failed", "error": error}, (
+        f"status endpoint disagreed with synchronous upload response: {status_resp.json()}"
+    )
+
+
+def test_a_background_upload_completes_when_polled(make_user):
+    text = f"background upload note {uuid.uuid4().hex}"
+    with make_user().client() as client:
+        body = _post_file(
+            client,
+            "bg-note.txt",
+            text.encode(),
+            "text/plain",
+            process=True,
+            process_in_background=True,
+        )
+        file_id = body["id"]
+        deadline = time.monotonic() + 30
+        status = None
+        while time.monotonic() < deadline:
+            resp = client.get(f"/api/v1/files/{file_id}/process/status")
+            assert resp.status_code == 200, resp.text
+            status = resp.json()
+            if status.get("status") not in {"pending", "processing"}:
+                break
+            time.sleep(0.1)
+        stored = _get_file(client, file_id)
+
+    assert status == {"status": "completed", "error": None}, (
+        f"background upload did not reach completed status within 30s: {status}"
+    )
+    stored_data = stored.get("data") or {}
+    assert stored_data.get("status") == "completed", stored_data
+    assert text in (stored_data.get("content") or ""), stored_data
+    assert _is_sha256_hex(stored.get("hash")), stored.get("hash")
+    assert (stored.get("meta") or {}).get("collection_name"), stored.get("meta")
