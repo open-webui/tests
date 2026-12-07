@@ -42,7 +42,9 @@ def parts(times: dict[str, float | None], splits: int) -> tuple[list[Part], list
     """The untimed modules, and the timed ones cut into parts of at most half a shard."""
     known = [seconds for seconds in times.values() if seconds is not None]
     average = sum(known) / len(known) if known else 1.0
-    largest = sum(seconds or average for seconds in times.values()) / splits / 2
+    largest = (
+        sum(average if seconds is None else seconds for seconds in times.values()) / splits / 2
+    )
     new = [(module, 1, 1, average) for module, seconds in times.items() if seconds is None]
     timed = []
     for module, seconds in times.items():

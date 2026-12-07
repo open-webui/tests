@@ -462,11 +462,13 @@ def test_session_trace_narrows_by_view_and_charts_usage(admin, traced_session):
 # ---------------------------------------------------------------- access
 
 
+MISSING_ID = "00000000-0000-4000-8000-000000000000"
+
 SESSION_ROUTES = [
     "sessions",
-    f"sessions/{uuid.uuid4()}",
-    f"sessions/{uuid.uuid4()}/messages/{uuid.uuid4()}/events",
-    f"sessions/{uuid.uuid4()}/trace",
+    f"sessions/{MISSING_ID}",
+    f"sessions/{MISSING_ID}/messages/{MISSING_ID}/events",
+    f"sessions/{MISSING_ID}/trace",
 ]
 
 
