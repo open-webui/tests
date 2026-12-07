@@ -34,7 +34,14 @@ each turned the who-may-switch test red. Each left the other switch tests green.
 as async def tests fail on 6a9c33768's parent (the save is refused) and pass on dev 22fbeabe5. In
 backend copies of 22fbeabe5: the save routes storing the submitted source turned all six red;
 writing self-called entry points as async def turned both refusal tests and the refused update
-test red; writing every method as async def turned the filter and tool tests red as well.
+test red; writing every method as async def turned the filter and tool tests red as well. Since
+0.14.0, a stored tool or function that fails to load on a later request auto-disables itself and
+returns a sanitized HTTP 400 without leaking raw exception text (2a01914ff, 9f42251b3), and
+`POST /api/v1/functions/sync` accepts entries without `created_at`/`updated_at` while keeping
+existing creation timestamps (836a434dc, #35244). In backend copies of dev c4588285f: re-raising
+raw load errors without setting `is_active: False` or sanitizing to HTTP 400 turned the restart
+auto-disable test red; reverting `SyncFunctionsForm` to require timestamps turned the function
+sync test red.
 """
 
 from __future__ import annotations
@@ -44,11 +51,13 @@ import textwrap
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
 from harness import upstream as reply
 from harness.access import Shareable, attempts, cast, grant
+from harness.actors import admin_of
 from harness.chat import ask, send_message, wait_for_reply
 from harness.listener import json_answer
 from harness.plugins import installed_function
@@ -841,3 +850,222 @@ def test_only_accounts_that_may_edit_a_tool_can_switch_it(admin, make_user):
     }, f"switching a tool on and off, as (before, after) per account: {states}"
     refused = {role: answered[role].status for role in ("stranger", "reader")}
     assert all(status in (401, 403) for status in refused.values()), f"refusals: {refused}"
+
+
+@pytest.mark.slow
+def test_plugins_that_fail_to_load_after_restart_auto_disable_with_sanitized_400(
+    instance_with, tmp_path: Path
+):
+    """Since 0.14.0 (2a01914ff, 9f42251b3), a stored tool or function that fails to load on a
+    later request is switched off (`is_active: False`) and returns a sanitized HTTP 400 without
+    leaking the raw exception text from the plugin's code, while logging the full error."""
+    launched = instance_with({})
+    launched_admin = admin_of(launched)
+    tool_gate = tmp_path / "tool_gate.txt"
+    func_gate = tmp_path / "func_gate.txt"
+    tool_gate.write_text("ready")
+    func_gate.write_text("ready")
+
+    gated_tool = source(
+        f"""
+        import os
+        from pydantic import BaseModel
+
+        class Tools:
+            class Valves(BaseModel):
+                token: str = "default"
+
+            def __init__(self):
+                if not os.path.exists({str(tool_gate)!r}):
+                    raise RuntimeError("PRIVATE-TOOL-SECRET-4242")
+                self.valves = self.Valves()
+
+            async def ping(self) -> str:
+                \"\"\"Answer pong.\"\"\"
+                return "pong"
+        """
+    )
+    gated_pipe = source(
+        f"""
+        import os
+        from pydantic import BaseModel
+
+        class Pipe:
+            class Valves(BaseModel):
+                label: str = "ready"
+
+            def __init__(self):
+                if not os.path.exists({str(func_gate)!r}):
+                    raise RuntimeError("PRIVATE-FUNC-SECRET-9999")
+                self.valves = self.Valves()
+
+            async def pipe(self, body):
+                return f"answered by {{self.valves.label}}"
+        """
+    )
+
+    with (
+        python_tool(launched_admin, gated_tool, name="Gated tool") as tool_id,
+        installed_function(launched_admin, gated_pipe) as pipe_id,
+    ):
+        tool_gate.unlink()
+        func_gate.unlink()
+        launched.restart()
+
+        offset = launched.log_size()
+        with launched_admin.client() as client:
+            tool_resp = client.get(f"/api/v1/tools/id/{tool_id}/valves/spec")
+            tool_stored = client.get(f"/api/v1/tools/id/{tool_id}")
+            func_resp = client.get(f"/api/v1/functions/id/{pipe_id}/valves/spec")
+            func_stored = client.get(f"/api/v1/functions/id/{pipe_id}")
+
+        assert tool_stored.status_code == 200, tool_stored.text
+        assert func_stored.status_code == 200, func_stored.text
+
+        assert tool_resp.status_code == 400, (
+            f"broken tool returned {tool_resp.status_code}: {tool_resp.text}"
+        )
+        assert tool_resp.json().get("detail") == f"Tool failed to load: {tool_id}", (
+            f"broken tool detail was {tool_resp.text}"
+        )
+        assert "PRIVATE-TOOL-SECRET-4242" not in tool_resp.text, (
+            f"raw tool exception leaked in HTTP 400: {tool_resp.text}"
+        )
+        assert tool_stored.json()["is_active"] is False, (
+            f"broken tool was not auto-disabled: {tool_stored.json()}"
+        )
+
+        assert func_resp.status_code == 400, (
+            f"broken function returned {func_resp.status_code}: {func_resp.text}"
+        )
+        assert func_resp.json().get("detail") == f"Function failed to load: {pipe_id}", (
+            f"broken function detail was {func_resp.text}"
+        )
+        assert "PRIVATE-FUNC-SECRET-9999" not in func_resp.text, (
+            f"raw function exception leaked in HTTP 400: {func_resp.text}"
+        )
+        assert func_stored.json()["is_active"] is False, (
+            f"broken function was not auto-disabled: {func_stored.json()}"
+        )
+
+        logs = launched.log_since(offset)
+        assert "PRIVATE-TOOL-SECRET-4242" in logs, "tool load exception was not logged"
+        assert "PRIVATE-FUNC-SECRET-9999" in logs, "function load exception was not logged"
+
+        # Once the cause is fixed and the plugins are switched back on, both load cleanly again.
+        tool_gate.write_text("ready")
+        func_gate.write_text("ready")
+        with launched_admin.client() as client:
+            assert client.post(f"/api/v1/tools/id/{tool_id}/toggle").status_code == 200
+            assert client.post(f"/api/v1/functions/id/{pipe_id}/toggle").status_code == 200
+            assert client.get(f"/api/v1/tools/id/{tool_id}/valves/spec").status_code == 200
+            assert client.get(f"/api/v1/functions/id/{pipe_id}/valves/spec").status_code == 200
+        assert _pipe_reply(launched_admin, pipe_id) == "answered by ready"
+
+
+@pytest.mark.slow
+def test_function_sync_accepts_payloads_without_timestamps_and_preserves_created_at(instance_with):
+    """Since 0.14.0 (836a434dc, #35244), `POST /api/v1/functions/sync` accepts entries without
+    `created_at` or `updated_at`, dating new functions and keeping an existing function's original
+    `created_at`, while continuing to accept exported payloads that include both."""
+    launched = instance_with({})
+    launched_admin = admin_of(launched)
+    fresh_id = f"sync_fresh_{uuid.uuid4().hex[:8]}"
+    existing_id = f"sync_kept_{uuid.uuid4().hex[:8]}"
+    original_created_at = 1_700_000_000
+
+    try:
+        before_first = int(time.time())
+        with launched_admin.client() as client:
+            first_sync = client.post(
+                "/api/v1/functions/sync",
+                json={
+                    "functions": [
+                        {
+                            "id": fresh_id,
+                            "name": "Fresh synced pipe",
+                            "type": "pipe",
+                            "content": LABELLING_PIPE,
+                            "meta": {"description": "synced without timestamps"},
+                            "valves": {"label": "synced one"},
+                            "is_active": True,
+                            "is_global": False,
+                        },
+                        {
+                            "id": existing_id,
+                            "name": "Existing synced pipe",
+                            "type": "pipe",
+                            "content": versioned_pipe("one"),
+                            "meta": {"description": "seeded with older created_at"},
+                            "is_active": True,
+                            "is_global": False,
+                            "created_at": original_created_at,
+                            "updated_at": original_created_at,
+                        },
+                    ]
+                },
+            )
+        after_first = int(time.time())
+        assert first_sync.status_code == 200, f"sync without timestamps failed: {first_sync.text}"
+        by_id = {entry["id"]: entry for entry in first_sync.json()}
+        assert before_first <= by_id[fresh_id]["created_at"] <= after_first, (
+            f"new synced function got unexpected created_at: {by_id[fresh_id]}"
+        )
+        assert before_first <= by_id[fresh_id]["updated_at"] <= after_first, (
+            f"new synced function got unexpected updated_at: {by_id[fresh_id]}"
+        )
+        assert by_id[existing_id]["created_at"] == original_created_at
+        assert _pipe_reply(launched_admin, fresh_id) == "answered by synced one"
+
+        # Updating both without timestamps preserves each function's original created_at.
+        before_second = int(time.time())
+        with launched_admin.client() as client:
+            second_sync = client.post(
+                "/api/v1/functions/sync",
+                json={
+                    "functions": [
+                        {
+                            "id": fresh_id,
+                            "name": "Fresh synced pipe",
+                            "type": "pipe",
+                            "content": LABELLING_PIPE,
+                            "meta": {"description": "updated without timestamps"},
+                            "valves": {"label": "synced two"},
+                            "is_active": True,
+                            "is_global": False,
+                        },
+                        {
+                            "id": existing_id,
+                            "name": "Existing synced pipe",
+                            "type": "pipe",
+                            "content": versioned_pipe("two"),
+                            "meta": {"description": "updated without timestamps"},
+                            "is_active": True,
+                            "is_global": False,
+                        },
+                    ]
+                },
+            )
+        assert second_sync.status_code == 200, f"second sync failed: {second_sync.text}"
+        updated_by_id = {entry["id"]: entry for entry in second_sync.json()}
+        assert updated_by_id[fresh_id]["created_at"] == by_id[fresh_id]["created_at"], (
+            f"fresh function lost its created_at: {updated_by_id[fresh_id]}"
+        )
+        assert updated_by_id[existing_id]["created_at"] == original_created_at, (
+            f"existing function lost its original created_at: {updated_by_id[existing_id]}"
+        )
+        assert updated_by_id[existing_id]["updated_at"] >= before_second
+        assert _pipe_reply(launched_admin, fresh_id) == "answered by synced two"
+        assert _pipe_reply(launched_admin, existing_id) == "answered by version two"
+
+        # Exported payloads with explicit timestamps continue to sync cleanly.
+        with launched_admin.client() as client:
+            exported = client.get("/api/v1/functions/export", params={"include_valves": "true"})
+            assert exported.status_code == 200, exported.text
+            re_synced = client.post("/api/v1/functions/sync", json={"functions": exported.json()})
+        assert re_synced.status_code == 200, f"re-syncing exported payload failed: {re_synced.text}"
+        re_by_id = {entry["id"]: entry for entry in re_synced.json()}
+        assert re_by_id[existing_id]["created_at"] == original_created_at
+    finally:
+        with launched_admin.client() as client:
+            client.post("/api/v1/functions/sync", json={"functions": []})

@@ -1,0 +1,758 @@
+"""Journey: personal folder-scoped memories and Folder only isolation.
+
+Open WebUI 0.14.0 adds personal project memories scoped to a folder. A memory created with a
+`folder_id` (through the API or by the model's memory tools inside a folder chat) belongs to that
+user and that folder alone. In a shared folder each person keeps their own personal folder memories
+and can neither see nor change anyone else's, and a stranger without folder access cannot attach a
+memory to the folder.
+
+In default mode a chat inside a folder recalls both the user's account memories (`[User Memory]`)
+and that folder's memories (`[Folder Memory]`) while leaving out every other folder's memories. A
+chat outside any folder never recalls folder-scoped memories. When a folder is set to Folder only
+(`data.memory == "folder"`), chats in that folder recall and query only that folder's memories and
+keep `search_chats` and `view_chat` within that folder, while chats outside that folder cannot
+search or view past chats inside it. Deleting a folder removes its and its subfolders' memories for
+every user who had memories there while leaving account memories and other folders untouched.
+
+Discriminates: on dev c4588285f seven tests pass and
+`test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder` fails because
+`get_chat_search_condition` filters `Folder.user_id == user.id`, letting a collaborator's chat in a
+shared Folder only folder leak into global `search_chats` and `view_chat` (removing that owner
+filter in a backend copy turns all eight green). In a backend copy, passing `folder_id=None` in
+`tools/builtin.py:add_memory` turned the lifecycle test red; skipping `check_folder_read_access` in
+`routers/memories.py:add_memory` turned the shared-folder privacy test red; dropping the folder
+condition in `Memories.get_chat_memories` turned the default-folder, outside-folders and Folder only
+memory tests red; ignoring `folder_only` in `Memories.get_chat_memories` turned only the Folder only
+memory test red while default-folder and outside-folders stayed green; returning `None` from
+`get_chat_search_condition` turned the past-chat isolation tests red; and skipping
+`Memories.delete_memories_by_folder_ids` in `routers/folders.py:delete_folder_by_id` turned the
+folder-deletion cleanup test red.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+
+from harness import upstream as reply
+from harness.actors import Actor
+from harness.chat import ask
+from harness.tool_calls import run_tool
+
+pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
+
+
+def _create_folder(
+    actor: Actor,
+    name: str | None = None,
+    *,
+    parent_id: str | None = None,
+    data: dict | None = None,
+) -> str:
+    payload: dict = {"name": name or f"folder-{uuid.uuid4().hex[:8]}"}
+    if parent_id is not None:
+        payload["parent_id"] = parent_id
+    if data is not None:
+        payload["data"] = data
+    with actor.client() as client:
+        created = client.post("/api/v1/folders/", json=payload)
+    assert created.status_code == 200, f"creating folder failed: {created.text}"
+    return created.json()["id"]
+
+
+def _set_folder_memory_mode(actor: Actor, folder_id: str, mode: str | None) -> None:
+    with actor.client() as client:
+        updated = client.post(
+            f"/api/v1/folders/{folder_id}/update",
+            json={"data": {"memory": mode}},
+        )
+    assert updated.status_code == 200, f"updating folder memory mode failed: {updated.text}"
+
+
+def _share_folder(owner: Actor, folder_id: str, member: Actor, *, write: bool = True) -> None:
+    grants = [{"principal_type": "user", "principal_id": member.id, "permission": "read"}]
+    if write:
+        grants.append({"principal_type": "user", "principal_id": member.id, "permission": "write"})
+    with owner.client() as client:
+        shared = client.post(
+            f"/api/v1/folders/{folder_id}/access/update",
+            json={"access_grants": grants},
+        )
+    assert shared.status_code == 200, f"sharing folder failed: {shared.text}"
+
+
+def _add_memory(
+    actor: Actor,
+    content: str,
+    *,
+    memory_type: str = "user",
+    path: str | None = None,
+    folder_id: str | None = None,
+) -> dict:
+    payload: dict = {"content": content, "type": memory_type}
+    if path is not None:
+        payload["path"] = path
+    if folder_id is not None:
+        payload["folder_id"] = folder_id
+    with actor.client() as client:
+        added = client.post("/api/v1/memories/add", json=payload)
+    assert added.status_code == 200, f"adding memory failed: {added.text}"
+    return added.json()
+
+
+def _list_memories(actor: Actor) -> list[dict]:
+    with actor.client() as client:
+        listed = client.get("/api/v1/memories/")
+    assert listed.status_code == 200, f"listing memories failed: {listed.text}"
+    return listed.json()
+
+
+def _chat_request_for(
+    actor: Actor,
+    upstream,
+    prompt: str,
+    *,
+    folder_id: str | None = None,
+    features: dict | None = None,
+) -> tuple[str, dict]:
+    """Send one chat turn and return `(chat_id, first provider request body)`."""
+    tagged = f"{prompt} ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(tagged)
+    upstream.queue(reply.text("noted", match=answering))
+    extra: dict = {}
+    if folder_id is not None:
+        extra["folder_id"] = folder_id
+    if features is not None:
+        extra["features"] = features
+    with actor.client() as client:
+        turn, _ = ask(client, tagged, **extra)
+    requests = [body for body in upstream.chat_requests() if answering(body)]
+    assert requests, f"provider never saw {tagged!r}"
+    return turn.chat_id, requests[0]
+
+
+def _recalled_context(provider_body: dict) -> str:
+    """The recalled memory text handed to the model (preloaded recall tool or prompt)."""
+    recalled = "\n".join(reply.context_results(provider_body, "recall_memories"))
+    if recalled:
+        return recalled
+    return "\n".join(str(msg.get("content") or "") for msg in provider_body.get("messages") or [])
+
+
+def _call_tool_in_chat(
+    actor: Actor,
+    upstream,
+    tool_name: str,
+    arguments: dict,
+    *,
+    folder_id: str | None = None,
+    features: dict | None = None,
+):
+    extra: dict = {}
+    if folder_id is not None:
+        extra["folder_id"] = folder_id
+    if features is not None:
+        extra["features"] = features
+    with actor.client() as client:
+        raw = run_tool(client, upstream, tool_name, arguments, **extra)
+    return json.loads(raw)
+
+
+def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_user, upstream):
+    account = make_user()
+    folder_id = _create_folder(account, "alpha-project")
+
+    global_mem = _add_memory(account, "prefers concise answers")
+    folder_mem = _add_memory(
+        account,
+        "uses postgres 16 for alpha",
+        path="project/database",
+        folder_id=folder_id,
+    )
+    assert global_mem["folder_id"] is None
+    assert folder_mem["folder_id"] == folder_id
+
+    stored = {mem["id"]: mem for mem in _list_memories(account)}
+    assert stored[global_mem["id"]]["folder_id"] is None
+    assert stored[folder_mem["id"]]["folder_id"] == folder_id
+    assert stored[folder_mem["id"]]["path"] == "project/database"
+
+    with account.client() as client:
+        updated = client.post(
+            f"/api/v1/memories/{folder_mem['id']}/update",
+            json={"content": "uses postgres 17 for alpha"},
+        )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["content"] == "uses postgres 17 for alpha"
+    assert updated.json()["folder_id"] == folder_id
+
+    # Model writes inside a folder chat must scope new memories to that folder.
+    _call_tool_in_chat(
+        account,
+        upstream,
+        "add_memory",
+        {"content": "alpha runs pytest with uv", "type": "user", "path": "project/tests"},
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    _call_tool_in_chat(
+        account,
+        upstream,
+        "update_memory",
+        {
+            "operations": [
+                {
+                    "action": "add",
+                    "content": "alpha deploys on fridays",
+                    "type": "context",
+                    "path": "project/deploy",
+                }
+            ]
+        },
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    _call_tool_in_chat(
+        account,
+        upstream,
+        "add_memory",
+        {"content": "global note from outside folder", "type": "user"},
+        features={"memory": True},
+    )
+
+    by_content = {mem["content"]: mem for mem in _list_memories(account)}
+    assert by_content["alpha runs pytest with uv"]["folder_id"] == folder_id, (
+        "add_memory inside a folder chat did not scope the memory to the folder"
+    )
+    assert by_content["alpha deploys on fridays"]["folder_id"] == folder_id, (
+        "update_memory inside a folder chat did not scope the memory to the folder"
+    )
+    assert by_content["global note from outside folder"]["folder_id"] is None, (
+        "add_memory outside a folder unexpectedly attached a folder_id"
+    )
+
+    with account.client() as client:
+        deleted = client.delete(f"/api/v1/memories/{folder_mem['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() is True
+    assert folder_mem["id"] not in {mem["id"] for mem in _list_memories(account)}
+
+    _, provider_body = _chat_request_for(
+        account,
+        upstream,
+        "what database does alpha use?",
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    recalled = _recalled_context(provider_body)
+    assert "uses postgres 17 for alpha" not in recalled, (
+        f"deleted folder memory was still recalled: {recalled}"
+    )
+    assert "alpha runs pytest with uv" in recalled
+
+
+def test_shared_folder_memories_stay_private_to_each_person(make_user, upstream):
+    owner, collaborator, stranger = make_user(), make_user(), make_user()
+    folder_id = _create_folder(owner, "shared-project")
+    _share_folder(owner, folder_id, collaborator, write=True)
+
+    with stranger.client() as client:
+        refused_stranger = client.post(
+            "/api/v1/memories/add",
+            json={"content": "stranger injection", "type": "user", "folder_id": folder_id},
+        )
+        refused_missing = client.post(
+            "/api/v1/memories/add",
+            json={"content": "ghost folder", "type": "user", "folder_id": str(uuid.uuid4())},
+        )
+    assert refused_stranger.status_code == 403, (
+        f"stranger without folder access could add a folder memory: {refused_stranger.status_code}"
+    )
+    assert refused_missing.status_code == 404, (
+        f"unknown folder_id did not answer 404: {refused_missing.status_code}"
+    )
+    assert _list_memories(stranger) == []
+
+    owner_secret = "owner private convention for shared project"
+    collab_secret = "collaborator private convention for shared project"
+    owner_mem = _add_memory(owner, owner_secret, folder_id=folder_id)
+    collab_mem = _add_memory(collaborator, collab_secret, folder_id=folder_id)
+
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_secret]
+    assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_secret]
+
+    # Neither collaborator nor folder owner may alter or delete the other person's folder memory.
+    for actor, target_id in ((collaborator, owner_mem["id"]), (owner, collab_mem["id"])):
+        with actor.client() as client:
+            edit = client.post(f"/api/v1/memories/{target_id}/update", json={"content": "tampered"})
+            remove = client.delete(f"/api/v1/memories/{target_id}")
+        assert edit.status_code == 404, f"foreign memory update was not refused: {edit.text}"
+        assert remove.status_code == 200 and remove.json() is False, (
+            f"foreign memory delete was not refused: {remove.text}"
+        )
+
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_secret]
+    assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_secret]
+
+    # Recall and memory tools in the shared folder stay strictly personal to the chatting user.
+    _, collab_body = _chat_request_for(
+        collaborator,
+        upstream,
+        "what are our project conventions?",
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    collab_recall = _recalled_context(collab_body)
+    assert "[Folder Memory]" in collab_recall and collab_secret in collab_recall, (
+        f"collaborator's own folder memory was not recalled: {collab_recall}"
+    )
+    assert owner_secret not in str(collab_body), (
+        "owner's personal folder memory leaked into collaborator's chat"
+    )
+
+    collab_listed = _call_tool_in_chat(
+        collaborator,
+        upstream,
+        "list_memories",
+        {},
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    assert [entry["content"] for entry in collab_listed] == [collab_secret], (
+        f"collaborator's list_memories saw wrong entries: {collab_listed}"
+    )
+
+    _, owner_body = _chat_request_for(
+        owner,
+        upstream,
+        "what are my project conventions?",
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    owner_recall = _recalled_context(owner_body)
+    assert "[Folder Memory]" in owner_recall and owner_secret in owner_recall, (
+        f"owner's own folder memory was not recalled: {owner_recall}"
+    )
+    assert collab_secret not in str(owner_body), (
+        "collaborator's personal folder memory leaked into owner's chat"
+    )
+
+
+def test_default_folder_chat_recalls_account_and_folder_memories_but_not_other_folders(
+    make_user, upstream
+):
+    account = make_user()
+    folder_a = _create_folder(account, "project-alpha")
+    folder_b = _create_folder(account, "project-beta")
+
+    global_user = "account preference uses metric units"
+    global_ctx = "account architecture note about gateways"
+    alpha_user = "alpha uses ruff for linting"
+    alpha_ctx = "alpha architecture note about billing"
+    beta_user = "beta uses black for formatting"
+    beta_ctx = "beta architecture note about shipping"
+
+    _add_memory(account, global_user, memory_type="user")
+    _add_memory(account, global_ctx, memory_type="context", path="architecture/global")
+    _add_memory(account, alpha_user, memory_type="user", folder_id=folder_a)
+    _add_memory(
+        account, alpha_ctx, memory_type="context", path="architecture/alpha", folder_id=folder_a
+    )
+    _add_memory(account, beta_user, memory_type="user", folder_id=folder_b)
+    _add_memory(
+        account, beta_ctx, memory_type="context", path="architecture/beta", folder_id=folder_b
+    )
+
+    _, provider_body = _chat_request_for(
+        account,
+        upstream,
+        "check our architecture notes and preferences",
+        folder_id=folder_a,
+        features={"memory": True},
+    )
+    recalled = _recalled_context(provider_body)
+    assert "[User Memory]" in recalled and global_user in recalled, (
+        f"default folder chat missed account memory: {recalled}"
+    )
+    assert "[Folder Memory]" in recalled and alpha_user in recalled, (
+        f"default folder chat missed Folder Memory section: {recalled}"
+    )
+    assert global_ctx in recalled and alpha_ctx in recalled, (
+        f"default folder chat missed context memories: {recalled}"
+    )
+    assert beta_user not in str(provider_body) and beta_ctx not in str(provider_body), (
+        f"folder B memory leaked into folder A chat: {recalled}"
+    )
+
+    listed = _call_tool_in_chat(
+        account,
+        upstream,
+        "list_memories",
+        {},
+        folder_id=folder_a,
+        features={"memory": True},
+    )
+    listed_contents = {entry["content"] for entry in listed}
+    assert listed_contents == {global_user, global_ctx, alpha_user, alpha_ctx}, (
+        f"list_memories in default folder A returned unexpected rows: {listed_contents}"
+    )
+
+    searched = _call_tool_in_chat(
+        account,
+        upstream,
+        "search_memories",
+        {"query": "architecture"},
+        folder_id=folder_a,
+        features={"memory": True},
+    )
+    assert {entry["content"] for entry in searched} == {global_ctx, alpha_ctx}, (
+        f"search_memories in default folder A leaked folder B: {searched}"
+    )
+
+    read_path = _call_tool_in_chat(
+        account,
+        upstream,
+        "read_memory_path",
+        {"path": "architecture"},
+        folder_id=folder_a,
+        features={"memory": True},
+    )
+    assert {entry["content"] for entry in read_path["memories"]} == {global_ctx, alpha_ctx}, (
+        f"read_memory_path in default folder A leaked folder B: {read_path}"
+    )
+
+
+def test_chat_outside_folders_never_recalls_folder_memories(make_user, upstream):
+    account = make_user()
+    folder_a = _create_folder(account, "isolated-project")
+
+    global_user = "global preference likes dark mode"
+    folder_user = "project secret token prefix is proj_x"
+    folder_ctx = "project handbook notes for deployment"
+
+    _add_memory(account, global_user, memory_type="user")
+    _add_memory(account, folder_user, memory_type="user", folder_id=folder_a)
+    _add_memory(
+        account, folder_ctx, memory_type="context", path="handbook/deploy", folder_id=folder_a
+    )
+
+    _, provider_body = _chat_request_for(
+        account,
+        upstream,
+        "check my handbook notes and preferences",
+        features={"memory": True},
+    )
+    recalled = _recalled_context(provider_body)
+    assert "[User Memory]" in recalled and global_user in recalled
+    assert "[Folder Memory]" not in recalled, (
+        f"chat outside folders got a Folder Memory section: {recalled}"
+    )
+    assert folder_user not in str(provider_body) and folder_ctx not in str(provider_body), (
+        f"folder memory leaked into a chat outside folders: {recalled}"
+    )
+
+    listed = _call_tool_in_chat(
+        account,
+        upstream,
+        "list_memories",
+        {},
+        features={"memory": True},
+    )
+    assert [entry["content"] for entry in listed] == [global_user], (
+        f"list_memories outside folders included folder memories: {listed}"
+    )
+
+
+def test_folder_only_mode_isolates_memory_recall_and_memory_tools_to_the_folder(
+    make_user, upstream
+):
+    account = make_user()
+    folder_only = _create_folder(account, "client-vault", data={"memory": "folder"})
+    other_folder = _create_folder(account, "other-client")
+
+    global_user = "account preference speaks german at home"
+    global_ctx = "account spec note about global logging"
+    vault_user = "vault project uses strict audit mode"
+    vault_ctx = "vault spec note about key rotation"
+    other_user = "other project uses relaxed mode"
+    other_ctx = "other spec note about caching"
+
+    _add_memory(account, global_user, memory_type="user")
+    _add_memory(account, global_ctx, memory_type="context", path="specs/global")
+    _add_memory(account, vault_user, memory_type="user", folder_id=folder_only)
+    _add_memory(
+        account, vault_ctx, memory_type="context", path="specs/vault", folder_id=folder_only
+    )
+    _add_memory(account, other_user, memory_type="user", folder_id=other_folder)
+    _add_memory(
+        account, other_ctx, memory_type="context", path="specs/other", folder_id=other_folder
+    )
+
+    _, provider_body = _chat_request_for(
+        account,
+        upstream,
+        "review our specs and audit rules",
+        folder_id=folder_only,
+        features={"memory": True},
+    )
+    recalled = _recalled_context(provider_body)
+    assert "[Folder Memory]" in recalled and vault_user in recalled, (
+        f"Folder only chat missed its own Folder Memory: {recalled}"
+    )
+    assert vault_ctx in recalled, f"Folder only chat missed its own context memory: {recalled}"
+    assert "[User Memory]" not in recalled, (
+        f"Folder only chat still included [User Memory]: {recalled}"
+    )
+    for forbidden in (global_user, global_ctx, other_user, other_ctx):
+        assert forbidden not in str(provider_body), (
+            f"Folder only chat leaked {forbidden!r}: {recalled}"
+        )
+
+    listed = _call_tool_in_chat(
+        account,
+        upstream,
+        "list_memories",
+        {},
+        folder_id=folder_only,
+        features={"memory": True},
+    )
+    assert {entry["content"] for entry in listed} == {vault_user, vault_ctx}, (
+        f"list_memories in Folder only chat saw outside memories: {listed}"
+    )
+
+    searched = _call_tool_in_chat(
+        account,
+        upstream,
+        "search_memories",
+        {"query": "spec"},
+        folder_id=folder_only,
+        features={"memory": True},
+    )
+    assert {entry["content"] for entry in searched} == {vault_ctx}, (
+        f"search_memories in Folder only chat leaked outside memories: {searched}"
+    )
+
+    paths = _call_tool_in_chat(
+        account,
+        upstream,
+        "list_memory_paths",
+        {},
+        folder_id=folder_only,
+        features={"memory": True},
+    )
+    assert [group["path"] for group in paths["paths"] if group["path"]] == ["specs/vault"], (
+        f"list_memory_paths in Folder only chat leaked outside paths: {paths}"
+    )
+
+    # Follow-up turn on a saved Folder only chat without `folder_id` in the payload still resolves
+    # the folder from the saved chat and keeps account memories out.
+    follow_prompt = f"check stored memories again ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(follow_prompt)
+    upstream.queue(
+        reply.tool_call("list_memories", {}, match=answering),
+        reply.text("done", match=answering),
+    )
+    with account.client() as client:
+        turn, _ = ask(
+            client,
+            f"start isolated thread ({uuid.uuid4().hex[:8]})",
+            folder_id=folder_only,
+            features={"memory": True},
+        )
+        ask(
+            client,
+            follow_prompt,
+            chat_id=turn.chat_id,
+            parent_id=turn.assistant_message_id,
+            features={"memory": True},
+        )
+    follow_requests = [body for body in upstream.chat_requests() if answering(body)]
+    assert follow_requests, "provider never saw follow-up turn"
+    follow_tool_results = [
+        entry["content"] for entry in follow_requests[-1]["messages"] if entry["role"] == "tool"
+    ]
+    assert follow_tool_results, "list_memories never ran on the follow-up turn"
+    follow_listed = json.loads(follow_tool_results[-1])
+    assert {entry["content"] for entry in follow_listed} == {vault_user, vault_ctx}, (
+        f"follow-up turn on saved Folder only chat leaked outside memories: {follow_listed}"
+    )
+
+    # Switching back to Default restores account memories alongside folder memories.
+    _set_folder_memory_mode(account, folder_only, None)
+    _, restored_body = _chat_request_for(
+        account,
+        upstream,
+        "review our specs and audit rules again",
+        folder_id=folder_only,
+        features={"memory": True},
+    )
+    restored_recall = _recalled_context(restored_body)
+    assert "[User Memory]" in restored_recall and global_user in restored_recall, (
+        f"switching folder back to Default did not restore account memories: {restored_recall}"
+    )
+    assert "[Folder Memory]" in restored_recall and vault_user in restored_recall
+
+
+def test_folder_only_mode_isolates_past_chat_search_and_view_in_both_directions(
+    make_user, upstream
+):
+    account = make_user()
+    isolated_a = _create_folder(account, "isolated-a", data={"memory": "folder"})
+    isolated_b = _create_folder(account, "isolated-b", data={"memory": "folder"})
+    default_folder = _create_folder(account, "default-work")
+
+    needle = f"cobalt-{uuid.uuid4().hex[:8]}"
+    global_chat_id, _ = _chat_request_for(account, upstream, f"global discussion on {needle}")
+    default_chat_id, _ = _chat_request_for(
+        account, upstream, f"default folder discussion on {needle}", folder_id=default_folder
+    )
+    isolated_a_chat_id, _ = _chat_request_for(
+        account, upstream, f"isolated A discussion on {needle}", folder_id=isolated_a
+    )
+    isolated_b_chat_id, _ = _chat_request_for(
+        account, upstream, f"isolated B discussion on {needle}", folder_id=isolated_b
+    )
+
+    # Inside Folder only A: only A's past chats are searchable or viewable.
+    found_in_a = _call_tool_in_chat(
+        account, upstream, "search_chats", {"query": needle}, folder_id=isolated_a
+    )
+    assert [chat["id"] for chat in found_in_a] == [isolated_a_chat_id], (
+        f"search_chats inside Folder only A saw outside chats: {found_in_a}"
+    )
+
+    viewed_own_a = _call_tool_in_chat(
+        account, upstream, "view_chat", {"chat_id": isolated_a_chat_id}, folder_id=isolated_a
+    )
+    assert viewed_own_a.get("id") == isolated_a_chat_id, (
+        f"view_chat inside Folder only A could not read its own folder's chat: {viewed_own_a}"
+    )
+    for blocked_id in (global_chat_id, default_chat_id, isolated_b_chat_id):
+        refused = _call_tool_in_chat(
+            account, upstream, "view_chat", {"chat_id": blocked_id}, folder_id=isolated_a
+        )
+        assert refused == {"error": "Chat not found or access denied"}, (
+            f"view_chat inside Folder only A read outside chat {blocked_id}: {refused}"
+        )
+
+    # Outside folders (global chat): sees global + default folder chats, never Folder only chats.
+    found_global = _call_tool_in_chat(account, upstream, "search_chats", {"query": needle})
+    assert {chat["id"] for chat in found_global} == {global_chat_id, default_chat_id}, (
+        f"global search_chats leaked a Folder only chat: {found_global}"
+    )
+    for blocked_id in (isolated_a_chat_id, isolated_b_chat_id):
+        refused = _call_tool_in_chat(account, upstream, "view_chat", {"chat_id": blocked_id})
+        assert refused == {"error": "Chat not found or access denied"}, (
+            f"global view_chat read Folder only chat {blocked_id}: {refused}"
+        )
+
+    # Inside a Default folder: sees global + default folder chats, never Folder only chats.
+    found_in_default = _call_tool_in_chat(
+        account, upstream, "search_chats", {"query": needle}, folder_id=default_folder
+    )
+    assert {chat["id"] for chat in found_in_default} == {global_chat_id, default_chat_id}, (
+        f"default folder search_chats leaked a Folder only chat: {found_in_default}"
+    )
+    refused_from_default = _call_tool_in_chat(
+        account, upstream, "view_chat", {"chat_id": isolated_a_chat_id}, folder_id=default_folder
+    )
+    assert refused_from_default == {"error": "Chat not found or access denied"}, (
+        f"default folder view_chat read Folder only chat: {refused_from_default}"
+    )
+
+
+def test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder(
+    make_user, upstream
+):
+    """open-webui/open-webui#35818 (red on dev c4588285f)."""
+    owner, collaborator = make_user(), make_user()
+    shared_isolated = _create_folder(owner, "shared-vault", data={"memory": "folder"})
+    _share_folder(owner, shared_isolated, collaborator, write=True)
+
+    needle = f"beryl-{uuid.uuid4().hex[:8]}"
+    global_chat_id, _ = _chat_request_for(collaborator, upstream, f"global note on {needle}")
+    shared_chat_id, _ = _chat_request_for(
+        collaborator,
+        upstream,
+        f"shared vault note on {needle}",
+        folder_id=shared_isolated,
+    )
+
+    # Inside the shared Folder only folder: collaborator only sees chats in that folder.
+    found_inside = _call_tool_in_chat(
+        collaborator, upstream, "search_chats", {"query": needle}, folder_id=shared_isolated
+    )
+    assert [chat["id"] for chat in found_inside] == [shared_chat_id], (
+        f"search_chats inside shared Folder only folder saw outside chats: {found_inside}"
+    )
+
+    # Outside the shared Folder only folder: collaborator's global search and view must not leak it.
+    found_outside = _call_tool_in_chat(collaborator, upstream, "search_chats", {"query": needle})
+    viewed_outside = _call_tool_in_chat(
+        collaborator, upstream, "view_chat", {"chat_id": shared_chat_id}
+    )
+    assert [chat["id"] for chat in found_outside] == [global_chat_id], (
+        f"global search_chats leaked a chat from a shared Folder only folder: {found_outside}; "
+        f"view_chat returned: {viewed_outside}"
+    )
+    assert viewed_outside == {"error": "Chat not found or access denied"}, (
+        f"global view_chat read a chat from a shared Folder only folder: {viewed_outside}"
+    )
+
+
+def test_deleting_a_folder_removes_folder_memories_while_keeping_account_memories(
+    make_user, upstream
+):
+    owner, collaborator = make_user(), make_user()
+    parent_folder = _create_folder(owner, "parent-project")
+    child_folder = _create_folder(owner, "child-project", parent_id=parent_folder)
+    other_folder = _create_folder(owner, "other-project")
+    _share_folder(owner, parent_folder, collaborator, write=True)
+
+    owner_global = "owner account memory survives folder deletion"
+    owner_parent = "parent folder memory removed on delete"
+    owner_child = "child folder memory removed on parent delete"
+    owner_other = "unrelated folder memory survives"
+    collab_global = "collaborator account memory survives"
+    collab_parent = "collaborator memory in deleted shared folder"
+
+    _add_memory(owner, owner_global)
+    _add_memory(owner, owner_parent, folder_id=parent_folder)
+    _add_memory(owner, owner_child, folder_id=child_folder)
+    _add_memory(owner, owner_other, folder_id=other_folder)
+    _add_memory(collaborator, collab_global)
+    _add_memory(collaborator, collab_parent, folder_id=parent_folder)
+
+    with owner.client() as client:
+        deleted = client.delete(f"/api/v1/folders/{parent_folder}")
+    assert deleted.status_code == 200, deleted.text
+
+    assert {mem["content"] for mem in _list_memories(owner)} == {owner_global, owner_other}, (
+        "deleting a folder did not clean up its and its subfolder's memories cleanly"
+    )
+    assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_global], (
+        "deleting a shared folder left the collaborator's folder memories behind"
+    )
+
+    _, provider_body = _chat_request_for(
+        owner,
+        upstream,
+        "what do you remember?",
+        folder_id=other_folder,
+        features={"memory": True},
+    )
+    recalled = _recalled_context(provider_body)
+    assert owner_global in recalled and owner_other in recalled
+    assert owner_parent not in str(provider_body) and owner_child not in str(provider_body)
+
+    # Deleting with delete_contents=false still cleans up folder-scoped memories.
+    with owner.client() as client:
+        deleted_keep_chats = client.delete(
+            f"/api/v1/folders/{other_folder}", params={"delete_contents": "false"}
+        )
+    assert deleted_keep_chats.status_code == 200, deleted_keep_chats.text
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_global], (
+        "deleting a folder with delete_contents=false left its folder memories behind"
+    )
