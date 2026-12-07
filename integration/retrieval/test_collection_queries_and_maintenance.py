@@ -3,23 +3,37 @@
 `/query/collection` searches several collections and merges the hits into one list of at most
 `k`; with hybrid search and enriched texts, BM25 also reads each chunk's file name, so a file
 named for a word outranks a file that only mentions it once. The admin removes one file's
-entries from a collection, empties the upload folder and resets the vector store, which also
-drops every knowledge base.
+entries from a collection, rebuilds every memory, knowledge and file vector in the background
+after changing the embedding provider (watching status and stopping or rejecting overlapping runs),
+empties the upload folder and resets the vector store, which also drops every knowledge base.
 Each maintenance route is refused to users. The resets run on an instance of this module's own.
 
 Discriminates: in a backend copy, `merge_and_sort_query_results` ignoring `k` turned the merge
 test red; `get_enriched_texts` returning the bare chunk text turned the file name test red; the
-delete route filtering on another hash turned the delete test red; and the vector store reset
-leaving knowledge bases in place turned the reset test red.
+delete route filtering on another hash turned the delete test red; skipping `knowledge_files` in
+`reindex_all_vectors` turned the background reindex rebuild test red; removing the 409 guard in
+`start_reindex` or switching `stop_reindex` to `get_verified_user` turned the running-reindex
+test red; and the vector store reset leaving knowledge bases in place turned the reset test red.
 """
 
 from __future__ import annotations
 
+import threading
+import time
+import uuid
+
 import pytest
 
 from harness.actors import admin_of, create_user
+from harness.keyword_embeddings import embedded_texts, serve_keyword_embeddings
 from harness.knowledge_bases import add_text_file, knowledge_base
+from harness.listener import Answer, ReceivedRequest, json_answer
+from harness.socket_client import connected
 from harness.web_retrieval import RETRIEVAL_CONFIG
+
+EMBEDDING_CONFIG = ("/api/v1/retrieval/embedding", "/api/v1/retrieval/embedding/update")
+REINDEX = "/api/v1/retrieval/reindex"
+REINDEX_STOP = "/api/v1/retrieval/reindex/stop"
 
 pytestmark = [
     pytest.mark.journey,
@@ -126,6 +140,232 @@ def test_an_admin_deletes_one_files_entries_from_a_collection(own, admin_client)
     assert file_ids_of(left) == {kept}, f"the dropped file's chunks are still there: {left}"
     assert unknown.status_code == 404
     assert missing.json() == {"status": False}
+
+
+def _set_openai_embedding(client, base_url: str, model: str, api_key: str = "sk-reindex") -> None:
+    updated = client.post(
+        EMBEDDING_CONFIG[1],
+        json={
+            "RAG_EMBEDDING_ENGINE": "openai",
+            "RAG_EMBEDDING_MODEL": model,
+            "openai_config": {"url": base_url, "key": api_key},
+        },
+    )
+    assert updated.status_code == 200, f"updating embedding config failed: {updated.text}"
+
+
+def _wait_until_reindex_idle(client, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        polled = client.get(REINDEX)
+        assert polled.status_code == 200, f"checking reindex status failed: {polled.text}"
+        last = polled.json()
+        if last == {"running": False}:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"reindex was still running after {timeout}s: {last}")
+
+
+def _wait_for_reindex_status(events: list[dict], target: str, timeout: float = 30.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for event in list(events):
+            if event.get("status") == target:
+                return event
+        time.sleep(0.05)
+    raise AssertionError(
+        f"no reindex:progress event with status {target!r} within {timeout}s: {events}"
+    )
+
+
+def test_reindexing_rebuilds_vectors_with_the_new_embedding_provider(
+    own, admin_client, preserve, listener
+):
+    member = create_user(own)
+    tag = uuid.uuid4().hex[:8]
+    kb_name = f"Harbour log {tag}"
+    heron_memory = f"Herons roost by the north jetty {tag}."
+    otter_memory = f"Otters burrow under the boathouse {tag}."
+    heron_text = f"Herons nest in the tall reeds {tag}."
+    otter_text = f"Otters dive beside the pier {tag}."
+    grebe_text = f"Grebes build floating nests {tag}."
+
+    with member.client() as member_client:
+        for text in (heron_memory, otter_memory):
+            added = member_client.post("/api/v1/memories/add", json={"content": text})
+            assert added.status_code == 200, f"adding memory failed: {added.text}"
+
+    unlinked_id = upload(admin_client, f"grebe-{tag}.txt", grebe_text)
+    original_embedding = admin_client.get(EMBEDDING_CONFIG[0])
+    assert original_embedding.status_code == 200, original_embedding.text
+    preserve(EMBEDDING_CONFIG, on=own)
+    # 4 dimensions (3 keywords + background) vs the mock upstream's 3, so stale vectors cannot match
+    serve_keyword_embeddings(listener, ["heron", "grebe", "otter"])
+    progress: list[dict] = []
+
+    try:
+        with knowledge_base(admin_client, kb_name) as knowledge_id:
+            heron_file = add_text_file(admin_client, knowledge_id, f"heron-{tag}.txt", heron_text)
+            otter_file = add_text_file(admin_client, knowledge_id, f"otter-{tag}.txt", otter_text)
+
+            _set_openai_embedding(admin_client, listener.base_url, "reindexed-embed-v2")
+            idle = admin_client.get(REINDEX)
+            assert idle.status_code == 200 and idle.json() == {"running": False}, idle.text
+
+            with connected(admin_of(own), in_order=True) as session:
+                session.client.on("reindex:progress", progress.append)
+                started = admin_client.post(REINDEX)
+                assert started.status_code == 200 and started.json() == {"status": True}, (
+                    started.text
+                )
+                finished = _wait_for_reindex_status(progress, "done")
+            _wait_until_reindex_idle(admin_client)
+
+            seen_stages = {
+                event.get("stage") for event in progress if event.get("status") == "running"
+            }
+            expected_stages = {
+                "memories",
+                "knowledge_metadata",
+                "knowledge_files",
+                "unlinked_files",
+            }
+            assert expected_stages <= seen_stages, (
+                f"reindex skipped expected stages: got {seen_stages}, events={progress}"
+            )
+            assert finished.get("failed") == 0, f"reindex reported failures: {finished}"
+
+            calls = listener.requests_to("/embeddings")
+            assert calls, "reindex never called the configured embedding provider"
+            models = {call.json().get("model") for call in calls}
+            assert models == {"reindexed-embed-v2"}, f"wrong embedding model used: {models}"
+            embedded = "\n".join(embedded_texts(listener))
+            for expected in (heron_memory, kb_name, heron_text, otter_text, grebe_text):
+                assert expected in embedded, f"reindex did not re-embed {expected!r}"
+
+            heron_hits = query_collections(admin_client, [knowledge_id], "heron", k=1, hybrid=False)
+            otter_hits = query_collections(admin_client, [knowledge_id], "otter", k=1, hybrid=False)
+            unlinked_hits = query_collections(
+                admin_client, [f"file-{unlinked_id}"], "grebe", k=1, hybrid=False
+            )
+            with member.client() as member_client:
+                heron_mem_hit = member_client.post(
+                    "/api/v1/memories/query", json={"content": "heron", "k": 1}
+                )
+                otter_mem_hit = member_client.post(
+                    "/api/v1/memories/query", json={"content": "otter", "k": 1}
+                )
+
+            assert file_ids_of(heron_hits) == {heron_file}, heron_hits
+            assert file_ids_of(otter_hits) == {otter_file}, otter_hits
+            assert file_ids_of(unlinked_hits) == {unlinked_id}, unlinked_hits
+            assert heron_mem_hit.status_code == 200, heron_mem_hit.text
+            assert otter_mem_hit.status_code == 200, otter_mem_hit.text
+            assert heron_mem_hit.json()["documents"] == [[heron_memory]], heron_mem_hit.json()
+            assert otter_mem_hit.json()["documents"] == [[otter_memory]], otter_mem_hit.json()
+    finally:
+        admin_client.delete(f"/api/v1/files/{unlinked_id}")
+        # rebuild shared vector collections back at the original 3-dim embedding size
+        admin_client.post(EMBEDDING_CONFIG[1], json=original_embedding.json())
+        restored = admin_client.post(REINDEX)
+        if restored.status_code == 200:
+            _wait_until_reindex_idle(admin_client)
+
+
+def test_a_running_reindex_rejects_a_second_start_and_stops_cleanly(
+    own, admin_client, preserve, listener
+):
+    regular_user = create_user(own)
+    with regular_user.client() as user_client:
+        idle_refusals = {
+            "GET": user_client.get(REINDEX).status_code,
+            "POST": user_client.post(REINDEX).status_code,
+            "STOP": user_client.post(REINDEX_STOP).status_code,
+        }
+    assert all(code in (401, 403) for code in idle_refusals.values()), (
+        f"regular user reached an idle reindex route: {idle_refusals}"
+    )
+
+    started_embed = threading.Event()
+    release_embed = threading.Event()
+
+    def held_embed(request: ReceivedRequest) -> Answer:
+        inputs = request.json()["input"]
+        texts = inputs if isinstance(inputs, list) else [inputs]
+        if not release_embed.is_set():
+            started_embed.set()
+            release_embed.wait(timeout=30)
+        vectors = [
+            {"object": "embedding", "index": index, "embedding": [0.1, 0.2, 0.3]}
+            for index in range(len(texts))
+        ]
+        return json_answer({"object": "list", "data": vectors})
+
+    listener.route("POST", "/embeddings", held_embed)
+    preserve(EMBEDDING_CONFIG, on=own)
+    progress: list[dict] = []
+
+    with knowledge_base(admin_client, f"Held reindex {uuid.uuid4().hex[:8]}") as knowledge_id:
+        add_text_file(admin_client, knowledge_id, "held.txt", "Wait until stopped.")
+        _set_openai_embedding(admin_client, listener.base_url, "held-embed-model")
+
+        try:
+            with connected(admin_of(own), in_order=True) as session:
+                session.client.on("reindex:progress", progress.append)
+                started = admin_client.post(REINDEX)
+                assert started.status_code == 200 and started.json() == {"status": True}, (
+                    started.text
+                )
+                assert started_embed.wait(timeout=15), (
+                    "the background reindex never called the embedding provider"
+                )
+
+                running = admin_client.get(REINDEX)
+                assert running.status_code == 200 and running.json() == {"running": True}, (
+                    f"expected reindex to report running while in flight: {running.text}"
+                )
+
+                with regular_user.client() as user_client:
+                    live_refusals = {
+                        "GET": user_client.get(REINDEX).status_code,
+                        "POST": user_client.post(REINDEX).status_code,
+                        "STOP": user_client.post(REINDEX_STOP).status_code,
+                    }
+                assert all(code in (401, 403) for code in live_refusals.values()), (
+                    f"regular user reached a running reindex route: {live_refusals}"
+                )
+                still_running = admin_client.get(REINDEX)
+                assert still_running.json() == {"running": True}, (
+                    f"regular user's stop call stopped the reindex: {still_running.text}"
+                )
+
+                duplicate = admin_client.post(REINDEX)
+                assert duplicate.status_code == 409, (
+                    f"duplicate reindex start was not rejected with 409: "
+                    f"{duplicate.status_code} {duplicate.text}"
+                )
+
+                stopped = admin_client.post(REINDEX_STOP)
+                assert stopped.status_code == 200 and stopped.json().get("status") is True, (
+                    f"stopping the running reindex failed: {stopped.status_code} {stopped.text}"
+                )
+                _wait_until_reindex_idle(admin_client)
+                _wait_for_reindex_status(progress, "stopped")
+        finally:
+            release_embed.set()
+
+        # once stopped, starting a new reindex works again without stale state
+        with connected(admin_of(own), in_order=True) as session:
+            follow_up_progress: list[dict] = []
+            session.client.on("reindex:progress", follow_up_progress.append)
+            restarted = admin_client.post(REINDEX)
+            assert restarted.status_code == 200 and restarted.json() == {"status": True}, (
+                f"starting a fresh reindex after stopping failed: "
+                f"{restarted.status_code} {restarted.text}"
+            )
+            _wait_for_reindex_status(follow_up_progress, "done")
+        _wait_until_reindex_idle(admin_client)
 
 
 def test_resetting_the_uploads_removes_the_stored_files(own, admin_client):

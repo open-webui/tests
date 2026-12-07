@@ -29,6 +29,13 @@ since 35d946f27 (open-webui/open-webui#33704, issue #33184) the best points of e
 the model, merged by rank; before, the first search filled the whole count and the others were
 dropped. That test passes on dev f659c0d12 and fails on a backend copy with 35d946f27 reverted
 (only the first search's points reach the model).
+
+When `rerank` is on for an external connection, results are rescored by the configured reranker
+and filtered by the relevance threshold, and updating reranker settings via
+`/retrieval/config/update` takes effect on the next query without a restart. In a backend copy,
+skipping the `rerank` branch in `retrieve_external_knowledge_for_connection` or caching the first
+`ExternalReranker` in `get_app_reranking_function` turns the external reranking and live-reload
+test red.
 """
 
 from __future__ import annotations
@@ -59,6 +66,7 @@ from harness.external_knowledge import (
     serve_qdrant,
 )
 from harness.listener import Answer, ReceivedRequest, json_answer
+from harness.web_retrieval import RETRIEVAL_CONFIG
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -485,3 +493,207 @@ def test_every_generated_query_adds_its_best_points_to_the_chat(
         f"the best point of a generated query's search never reached the model: {missing}; only "
         "the first search's points were kept (#33184)"
     )
+
+
+def _serve_reranker(listener, path: str, scores_by_text: dict[str, float]) -> None:
+    """Answer external rerank requests on `path` using substring scores in reversed index order."""
+
+    def rerank(request: ReceivedRequest) -> Answer:
+        documents = request.json()["documents"]
+        results = []
+        for index, document in enumerate(documents):
+            score = next(
+                (value for marker, value in scores_by_text.items() if marker in document),
+                0.0,
+            )
+            results.append({"index": index, "relevance_score": score})
+        return json_answer({"results": list(reversed(results))})
+
+    listener.route("POST", path, rerank)
+
+
+def _save_retrieval_config(client, **changes) -> None:
+    saved = client.post(RETRIEVAL_CONFIG[1], json=changes)
+    assert saved.status_code == 200, f"saving retrieval config failed: {saved.text}"
+
+
+@pytest.mark.usefixtures("file_context_on")
+def test_external_knowledge_reranks_results_and_reloads_reranker_config_live(
+    admin, listener, upstream, preserve
+):
+    points = [
+        point(21, "Old harbour rules are archived.", 0.95, source="archive.md"),
+        point(22, "Night watch starts at 21:00.", 0.85, source="watch.md"),
+        point(23, "The harbour gate code is 8824.", 0.75, source="gate-code.md"),
+    ]
+    form = serve_qdrant(listener, COLLECTION, points)
+    _serve_reranker(listener, "/rerank-v1", {"8824": 0.94, "Night watch": 0.65, "archived": 0.12})
+    _serve_reranker(listener, "/rerank-v2", {"archived": 0.97, "Night watch": 0.15, "8824": 0.10})
+    preserve(RETRIEVAL_CONFIG)
+
+    with admin.client() as client, external_connection(client, form) as conn_id:
+        _save_retrieval_config(
+            client,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            RAG_RERANKING_ENGINE="external",
+            RAG_RERANKING_MODEL="reranker-v1",
+            RAG_EXTERNAL_RERANKER_URL=f"{listener.base_url}/rerank-v1",
+            RAG_EXTERNAL_RERANKER_API_KEY="rerank-key-v1",
+            TOP_K_RERANKER=2,
+            RELEVANCE_THRESHOLD=0.5,
+            RAG_FULL_CONTEXT=False,
+        )
+
+        # without rerank enabled on the connection, Qdrant's original order stays untouched
+        plain = client.post(
+            f"{CONNECTIONS}/{conn_id}/retrieve-test",
+            json={
+                "query": "harbour gate code",
+                "count": 3,
+                "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+            },
+        )
+        assert plain.status_code == 200, plain.text
+        assert plain.json()["documents"] == [
+            "Old harbour rules are archived.",
+            "Night watch starts at 21:00.",
+            "The harbour gate code is 8824.",
+        ]
+        assert listener.requests_to("/rerank-v1") == [], (
+            "external reranker was called when connection reranking was off"
+        )
+
+        enabled = client.patch(
+            f"{CONNECTIONS}/{conn_id}",
+            json={**form, "config": {"rerank": True}},
+        )
+        assert enabled.status_code == 200, enabled.text
+        saved_connection = client.get(f"{CONNECTIONS}/{conn_id}")
+        assert saved_connection.status_code == 200, saved_connection.text
+        assert saved_connection.json()["config"]["rerank"] is True, saved_connection.json()
+
+        # retrieve-test reranks the external results and drops chunks below the threshold
+        reranked = client.post(
+            f"{CONNECTIONS}/{conn_id}/retrieve-test",
+            json={
+                "query": "harbour gate code",
+                "count": 3,
+                "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+            },
+        )
+        assert reranked.status_code == 200, reranked.text
+        found = reranked.json()
+        assert found["documents"] == [
+            "The harbour gate code is 8824.",
+            "Night watch starts at 21:00.",
+        ], found
+        assert found["distances"] == [0.94, 0.65], found
+
+        v1_requests = listener.requests_to("/rerank-v1")
+        assert len(v1_requests) == 1, f"expected one rerank-v1 call: {v1_requests}"
+        assert v1_requests[0].headers.get("Authorization") == "Bearer rerank-key-v1"
+        v1_body = v1_requests[0].json()
+        assert (v1_body["model"], v1_body["query"]) == ("reranker-v1", "harbour gate code")
+        assert set(v1_body["documents"]) == {
+            "Old harbour rules are archived.",
+            "Night watch starts at 21:00.",
+            "The harbour gate code is 8824.",
+        }
+
+        with external_knowledge_base(client, conn_id, COLLECTION) as kb:
+            question_v1 = f"what is the harbour gate code? {uuid.uuid4().hex[:8]}"
+            upstream.queue(reply.text("The code is 8824.", match=reply.answering(question_v1)))
+            _, answer_v1 = ask(
+                client,
+                question_v1,
+                files=[{"type": "collection", "id": kb, "name": "Team vectors"}],
+            )
+
+            assert answer_v1["content"] == "The code is 8824.", answer_v1
+            assert len(listener.requests_to("/rerank-v1")) == 2, (
+                "chat with external knowledge did not call the external reranker"
+            )
+            [chat_v1] = [
+                body for body in upstream.chat_requests() if reply.answering(question_v1)(body)
+            ]
+            sent_v1 = json.dumps(chat_v1["messages"])
+            assert "The harbour gate code is 8824." in sent_v1
+            assert "Night watch starts at 21:00." in sent_v1
+            assert "Old harbour rules are archived." not in sent_v1, (
+                "chunk below relevance threshold reached the model"
+            )
+            assert sent_v1.index("The harbour gate code is 8824.") < sent_v1.index(
+                "Night watch starts at 21:00."
+            ), "chat context was not ordered by reranker score"
+            cited_v1 = [entry for source in answer_v1["sources"] for entry in source["metadata"]]
+            assert [entry["source"] for entry in cited_v1] == ["gate-code.md", "watch.md"], cited_v1
+            assert not [entry for entry in cited_v1 if entry.get("file_id")], cited_v1
+
+            # updating reranker settings takes effect on the next query with no restart
+            v1_count_before_reload = len(listener.requests_to("/rerank-v1"))
+            _save_retrieval_config(
+                client,
+                RAG_RERANKING_MODEL="reranker-v2",
+                RAG_EXTERNAL_RERANKER_URL=f"{listener.base_url}/rerank-v2",
+                RAG_EXTERNAL_RERANKER_API_KEY="rerank-key-v2",
+                TOP_K_RERANKER=1,
+                RELEVANCE_THRESHOLD=0.5,
+            )
+
+            reloaded = client.post(
+                f"{CONNECTIONS}/{conn_id}/retrieve-test",
+                json={
+                    "query": "archived harbour rules",
+                    "count": 3,
+                    "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+                },
+            )
+            assert reloaded.status_code == 200, reloaded.text
+            assert reloaded.json()["documents"] == ["Old harbour rules are archived."], (
+                reloaded.json()
+            )
+            assert reloaded.json()["distances"] == [0.97], reloaded.json()
+            assert len(listener.requests_to("/rerank-v1")) == v1_count_before_reload, (
+                "old reranker URL was still called after live config update"
+            )
+            v2_requests = listener.requests_to("/rerank-v2")
+            assert len(v2_requests) == 1, f"new reranker URL was not called: {v2_requests}"
+            assert v2_requests[0].headers.get("Authorization") == "Bearer rerank-key-v2"
+            assert v2_requests[0].json()["model"] == "reranker-v2"
+
+            question_v2 = f"what do the archived harbour rules say? {uuid.uuid4().hex[:8]}"
+            upstream.queue(reply.text("They are archived.", match=reply.answering(question_v2)))
+            _, answer_v2 = ask(
+                client,
+                question_v2,
+                files=[{"type": "collection", "id": kb, "name": "Team vectors"}],
+            )
+
+            assert answer_v2["content"] == "They are archived.", answer_v2
+            assert len(listener.requests_to("/rerank-v1")) == v1_count_before_reload
+            assert len(listener.requests_to("/rerank-v2")) == 2
+            [chat_v2] = [
+                body for body in upstream.chat_requests() if reply.answering(question_v2)(body)
+            ]
+            sent_v2 = json.dumps(chat_v2["messages"])
+            assert "Old harbour rules are archived." in sent_v2
+            assert "The harbour gate code is 8824." not in sent_v2
+            cited_v2 = [entry for source in answer_v2["sources"] for entry in source["metadata"]]
+            assert [entry["source"] for entry in cited_v2] == ["archive.md"], cited_v2
+            assert not [entry for entry in cited_v2 if entry.get("file_id")], cited_v2
+
+            # disabling hybrid search takes effect live so the external reranker is not called
+            v2_count_before_off = len(listener.requests_to("/rerank-v2"))
+            _save_retrieval_config(client, ENABLE_RAG_HYBRID_SEARCH=False)
+            after_off = client.post(
+                f"{CONNECTIONS}/{conn_id}/retrieve-test",
+                json={
+                    "query": "harbour gate code",
+                    "count": 3,
+                    "source": {"name": COLLECTION, "config": SOURCE_CONFIG},
+                },
+            )
+            assert after_off.status_code == 200, after_off.text
+            assert len(listener.requests_to("/rerank-v2")) == v2_count_before_off, (
+                "external reranker was still called after disabling hybrid search"
+            )
