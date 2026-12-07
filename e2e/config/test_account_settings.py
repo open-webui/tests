@@ -105,6 +105,8 @@ def test_a_changed_name_shows_in_the_user_menu_and_the_admin_user_list_after_a_r
     _save(page, settings)
 
     page.reload()
+    # the settings are an address of their own and stay open through a reload
+    settings.get_by_role("button", name="Back", exact=True).click()
 
     page.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
     expect(page.get_by_role("menuitem", name=new_name)).to_be_visible()
@@ -267,7 +269,8 @@ def test_an_initials_picture_follows_a_later_change_of_name(page_for, make_user,
     assert initials_picture != default_picture
 
     page.reload()
-    settings = _account_settings(page)
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("textbox", name="Name")).not_to_have_value("")
     settings.get_by_role("textbox", name="Name").fill("Grace Hopper")
     _save(page, settings)
 

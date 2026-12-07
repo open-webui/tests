@@ -38,4 +38,7 @@ def test_a_regular_users_interface_setting_survives_a_reload(page_for, make_user
     expect(switch).to_have_attribute("aria-checked", "true")
 
     page.reload()
-    expect(_widescreen_switch(page)).to_have_attribute("aria-checked", "true")
+    # the settings are an address of their own and stay open through a reload
+    expect(page.get_by_role("switch", name="Widescreen Mode")).to_have_attribute(
+        "aria-checked", "true"
+    )
