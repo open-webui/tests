@@ -1,6 +1,6 @@
 {
     "regression": {
-        "durations": 25,
+        "durations": 193,
         "e2e": 2220,
         "e2e-build": 320,
         "frontend": 85,
