@@ -2,38 +2,46 @@
 
 A router model has patterns (regular expressions, not case-sensitive, checked first and in list
 order against the current branch of the conversation, kept as written, spaces included),
-conditions (plain-language text that one
-Decisions API call scores together, the most likely one winning if it reaches the threshold) and
-default models picked by a strategy (First: the top one; Random: any of them per message). A
-pattern match never asks the Decisions API. A Decisions API that fails, stalls or answers nonsense
-hands the message to the default models, and the user still gets an answer. The Decisions API gets
-the router's model and key and one question per condition; its input is the default prompt with the
-recent chat history, or the admin's prompt with its modifiers filled in, and never the target
-model's system prompt. Saving refuses a router that routes to a router, an invalid pattern and a
-threshold outside 0 to 1. A router without default models fails a message that matches nothing
-with an error. A router switched off or deleted refuses new messages, and a deleted one's chats
-still open. A user who may use the router but not the model a rule picks gets an error, never
-another model's answer. `ROUTER_MODELS` makes a router at boot that routes like a saved one.
+conditions (plain-language text scored together in one call by either the Decisions API or a
+connected model using Structured Outputs, the most likely one winning if it reaches the threshold)
+and default models picked by a strategy (First: the top one; Random: any of them per message). A
+pattern match never asks the Decisions API or the Structured Outputs model. A Decisions API or
+Structured Outputs scoring call that fails, stalls or answers nonsense hands the message to the
+default models, and the user still gets an answer. The Decisions API gets the router's model and
+key and one question per condition; Structured Outputs sends a strict JSON schema request to the
+configured connected model without calling the Decisions API. Both receive the default prompt with
+the recent chat history, or the admin's prompt with its modifiers filled in, and never the target
+model's or chat's system prompt; routing prompts and schemas never leak into the target model's
+messages. Saving refuses a router that routes to a router, an invalid pattern, an invalid scoring
+engine, Structured Outputs without a model and a threshold outside 0 to 1. A router without default
+models fails a message that matches nothing with an error. A router switched off or deleted refuses
+new messages, and a deleted one's chats still open. A user who may use the router but not the model
+a rule picks gets an error, never another model's answer. `ROUTER_MODELS` makes a router at boot
+that routes like a saved one.
 Behaviour from docs/features/administration/router-models.md and Admin Settings > Models.
 
 Every target is a preset of the scripted model whose system prompt marks the provider requests
-routed to it, and the Decisions API is a local listener scripted per test (`harness.router_models`).
+routed to it, the Decisions API is a local listener scripted per test (`harness.router_models`),
+and the Structured Outputs scorer is a dedicated provider model on the scripted upstream.
 
-The spaces test is red on dev d599f7a08: saving strips a pattern's trailing space, so "function "
-also matches "functionality" (issue not filed yet).
-
-Discriminates (dev d599f7a08, backend copies): patterns checked case-sensitively turns the pattern
-test red; the last matching pattern winning turns the order test red; routing on the newest
-message only turns the earlier-message test red; the least likely condition winning, and a
-threshold compared with `>`, each turn the conditions test red; the last default under First turns
-the threshold test red; Random always taking the first default turns the Random test red; a
+Discriminates (dev d599f7a08 / dev c4588285f, backend copies): patterns checked case-sensitively
+turns the pattern test red; the last matching pattern winning turns the order test red; routing on
+the newest message only turns the earlier-message test red; the least likely condition winning, and
+a threshold compared with `>`, each turn the conditions test red; the last default under First
+turns the threshold test red; Random always taking the first default turns the Random test red; a
 Decisions failure re-raised turns all nine failure cases red; the Decisions timeout raised to 60
 seconds turns the stalled test red; the default prompt sending the whole chat turns the history and
 long chat tests red; a custom prompt ignored turns the custom prompt test red; routing on the
 client's messages with system messages kept turns the system prompt test red; the three access
 checks on the picked model removed turn the access test red; a route to a router allowed turns the
 router-to-router test red; a switched-off row still listed turns the switch test red; a delete that
-saves nothing turns the delete test red; `ROUTER_MODELS` read as empty turns its test red.
+saves nothing turns the delete test red; `ROUTER_MODELS` read as empty turns its test red. On dev
+c4588285f, relaxing `engine` to `str` and skipping the empty `model_id` check turns the three
+Structured Outputs config-refusal cases red; setting `strict` to `False` turns the Structured
+Outputs schema test red; evaluating conditions before patterns turns the Structured Outputs pattern
+bypass test red; re-raising scoring errors turns all 13 Structured Outputs failure cases red;
+ignoring `engine="structured_outputs"` turns the Structured Outputs routing, pattern bypass,
+multi-turn and access tests red.
 """
 
 from __future__ import annotations
@@ -98,12 +106,55 @@ def decider(listener) -> Decider:
 
 
 @pytest.fixture
+def make_scorer(admin, upstream) -> Iterator[Callable[[], str]]:
+    """`make_scorer()`: a public provider model on `upstream` for Structured Outputs scoring."""
+    made: list[str] = []
+
+    def create() -> str:
+        scorer_id = f"scorer-{uuid.uuid4().hex[:8]}"
+        upstream.models.append(scorer_id)
+        with admin.client() as client:
+            client.get("/api/models", params={"refresh": True}).raise_for_status()
+            created = client.post(
+                "/api/v1/models/create",
+                json={
+                    "id": scorer_id,
+                    "base_model_id": None,
+                    "name": f"Scorer {scorer_id}",
+                    "meta": {},
+                    "params": {},
+                    "access_grants": [EVERYONE_READS],
+                },
+            )
+            assert created.status_code == 200, (
+                f"creating the scorer model {scorer_id} failed: {created.text}"
+            )
+            client.get("/api/models", params={"refresh": True}).raise_for_status()
+        made.append(scorer_id)
+        return scorer_id
+
+    yield create
+    with admin.client() as client:
+        for scorer_id in made:
+            client.post("/api/v1/models/model/delete", json={"id": scorer_id})
+            if scorer_id in upstream.models:
+                upstream.models.remove(scorer_id)
+        if made:
+            client.get("/api/models", params={"refresh": True})
+
+
+@pytest.fixture
 def make_router(admin, preserve) -> Callable[..., str]:
     """`make_router(routes, ...)`: a public router model saved as the panel saves it."""
     preserve(ROUTER_MODELS_CONFIG)
 
-    def create(routes: list[dict], strategy: str = "first", config: dict | None = None) -> str:
-        router_id = f"router-{uuid.uuid4().hex[:8]}"
+    def create(
+        routes: list[dict],
+        strategy: str = "first",
+        config: dict | None = None,
+        router_id: str | None = None,
+    ) -> str:
+        router_id = router_id or f"router-{uuid.uuid4().hex[:8]}"
         with admin.client() as client:
             save_router_model(
                 client,
@@ -669,26 +720,41 @@ def test_the_decisions_api_sees_neither_the_targets_nor_the_chats_system_prompt(
 
 
 def test_a_user_without_access_to_the_picked_model_gets_an_error_not_another_models_answer(
-    make_user, upstream, make_target, make_router
+    make_user, upstream, make_target, make_scorer, make_router
 ):
     secret, general = make_target("secret", private=True), make_target("general")
     targets = [secret, general]
-    router = make_router([{"model_id": secret.id, "pattern": "payroll"}, {"model_id": general.id}])
-    prompt = f"Show me the payroll numbers {uuid.uuid4().hex[:6]}"
-    queue_target_answers(upstream, prompt, targets)
+    scorer_id = make_scorer()
+    pattern_router = make_router(
+        [{"model_id": secret.id, "pattern": "payroll"}, {"model_id": general.id}]
+    )
+    structured_router = make_router(
+        [{"model_id": secret.id, "condition": LEGAL}, {"model_id": general.id}],
+        config=structured_config(scorer_id),
+    )
+    pattern_prompt = f"Show me the payroll numbers {uuid.uuid4().hex[:6]}"
+    structured_prompt = f"Review my confidential contract {uuid.uuid4().hex[:6]}"
+    queue_target_answers(upstream, pattern_prompt, targets)
+    _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.95})
+    queue_target_answers(upstream, structured_prompt, targets)
 
     with make_user().client() as client:
-        told = send_outcome(client, router, prompt)
+        for router, prompt, kind in [
+            (pattern_router, pattern_prompt, "pattern"),
+            (structured_router, structured_prompt, "Structured Outputs condition"),
+        ]:
+            told = send_outcome(client, router, prompt)
+            assert told, f"a user without access to the {kind}-picked model got no error"
+            assert secret.answer not in told and general.answer not in told, (
+                f"the user was answered on {kind} route: {told}"
+            )
 
-    assert told, "a user without access to the picked model got no error"
-    assert secret.answer not in told and general.answer not in told, (
-        f"the user was answered: {told}"
-    )
     reached = [body for body in upstream.chat_requests() if secret.was_sent(body)]
     assert not reached, "the model the user may not use was sent the message"
     assert not any(general.was_sent(body) for body in upstream.chat_requests()), (
         "the message went to the default model in place of the one the rule picked"
     )
+    assert len(_scorer_requests(upstream, scorer_id)) == 1
 
 
 def test_saving_a_router_that_routes_to_a_router_is_refused(admin, preserve, make_router):
@@ -720,24 +786,59 @@ def test_saving_a_router_that_routes_to_a_router_is_refused(admin, preserve, mak
         ({"pattern": "([unclosed"}, None, "pattern"),
         ({"condition": LEGAL}, {"threshold": 1.5}, "threshold"),
         ({"condition": LEGAL}, {"threshold": -0.1}, "threshold"),
+        (
+            {"condition": LEGAL},
+            {"engine": "invalid_engine", "model_id": MOCK_MODEL_ID},
+            "engine",
+        ),
+        (
+            {"condition": LEGAL},
+            {"engine": "structured_outputs", "model_id": ""},
+            "model",
+        ),
+        (
+            {"condition": LEGAL},
+            {"engine": "structured_outputs", "model_id": "   "},
+            "model",
+        ),
+        (
+            {"condition": LEGAL},
+            {"engine": "structured_outputs", "model_id": MOCK_MODEL_ID, "threshold": 1.5},
+            "threshold",
+        ),
+        (
+            {"condition": LEGAL},
+            {"engine": "structured_outputs", "model_id": MOCK_MODEL_ID, "threshold": -0.1},
+            "threshold",
+        ),
     ],
-    ids=["invalid regex", "threshold above one", "negative threshold"],
+    ids=[
+        "invalid regex",
+        "threshold above one",
+        "negative threshold",
+        "invalid engine",
+        "structured outputs without model",
+        "structured outputs blank model",
+        "structured outputs threshold above one",
+        "structured outputs negative threshold",
+    ],
 )
 def test_saving_a_rule_the_router_cannot_use_is_refused_with_the_reason(
     route, decisions, reason, admin, preserve
 ):
     preserve(ROUTER_MODELS_CONFIG)
-    config = (
-        {
+    if decisions and "engine" in decisions:
+        config = {"decisions": decisions}
+    elif decisions:
+        config = {
             "decisions": {
                 "api_base_url": "http://127.0.0.1:9/v1",
                 "model": DECIDER_MODEL,
                 **decisions,
             }
         }
-        if decisions
-        else {}
-    )
+    else:
+        config = {}
     router = {
         "id": f"router-{uuid.uuid4().hex[:8]}",
         "name": "Broken Router",
@@ -871,3 +972,431 @@ def test_a_router_from_router_models_routes_like_one_saved_in_the_panel(instance
         expect_answered_by(answer, code, targets, "a code block, from ROUTER_MODELS")
         _, answer = route_through(client, booted.upstream, router["id"], f"Hi {tag}", targets)
     expect_answered_by(answer, general, targets, "nothing matched, from ROUTER_MODELS")
+
+
+# ---------------------------------------------------------------- structured outputs
+
+
+def structured_config(
+    model_id: str,
+    threshold: float = 0.5,
+    prompt: str = "",
+    base_url: str | None = None,
+) -> dict:
+    """The router model's `config` using Structured Outputs on `model_id`."""
+    decisions: dict = {
+        "engine": "structured_outputs",
+        "model_id": model_id,
+        "threshold": threshold,
+        "prompt": prompt,
+    }
+    if base_url is not None:
+        decisions["api_base_url"] = base_url
+    return {"decisions": decisions}
+
+
+def _scorer_requests(upstream, scorer_id: str) -> list[dict]:
+    return [body for body in upstream.chat_requests() if body.get("model") == scorer_id]
+
+
+def _schema_property_names(request_body: dict) -> list[str]:
+    schema = request_body["response_format"]["json_schema"]["schema"]
+    return list(schema["properties"].keys())
+
+
+def _scoring_payload(request_body: dict) -> dict:
+    users = [msg for msg in request_body.get("messages", []) if msg.get("role") == "user"]
+    assert users, f"the Structured Outputs scoring request has no user message: {request_body}"
+    return json.loads(users[-1]["content"])
+
+
+def _queue_structured_scores(upstream, scorer_id: str, scores: dict[str, float]) -> None:
+    """Queue one Structured Outputs scoring reply mapping each asked condition to its score."""
+
+    def score_body(body: dict) -> str:
+        payload = _scoring_payload(body)
+        result = {}
+        for question in payload["questions"]:
+            asked = json.dumps(question)
+            result[question["name"]] = next(
+                (score for text, score in scores.items() if text in asked), 0.0
+            )
+        return json.dumps(result)
+
+    upstream.queue(reply.text(score_body, match=lambda body: body.get("model") == scorer_id))
+
+
+def _stored_router(client: httpx.Client, router_id: str) -> dict:
+    saved = client.get(ROUTER_MODELS_CONFIG[0])
+    assert saved.status_code == 200, saved.text
+    matches = [model for model in saved.json()["ROUTER_MODELS"] if model["id"] == router_id]
+    assert len(matches) == 1, f"expected router {router_id} in saved config, got {matches}"
+    return matches[0]
+
+
+def test_structured_outputs_scores_conditions_with_a_strict_schema_and_routes_to_the_winner(
+    admin, make_user, upstream, decider, make_target, make_scorer, make_router
+):
+    legal, medical, general = make_target("legal"), make_target("medical"), make_target("general")
+    targets = [legal, medical, general]
+    scorer_id = make_scorer()
+    # Keep a stale Decisions API URL in config, as happens when switching engines in the panel.
+    router = make_router(
+        [
+            {"model_id": legal.id, "condition": LEGAL},
+            {"model_id": medical.id, "condition": MEDICAL},
+            {"model_id": general.id},
+        ],
+        config=structured_config(scorer_id, threshold=0.5, base_url=decider.base_url),
+    )
+    with admin.client() as client:
+        stored_decisions = _stored_router(client, router)["config"]["decisions"]
+    assert stored_decisions["engine"] == "structured_outputs", stored_decisions
+    assert stored_decisions["model_id"] == scorer_id, stored_decisions
+    assert stored_decisions["threshold"] == 0.5, stored_decisions
+
+    tag = uuid.uuid4().hex[:6]
+    first_prompt = f"My doctor and my landlord both wrote {tag}"
+
+    with make_user().client() as client:
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.6, MEDICAL: 0.9})
+        _, answer = route_through(client, upstream, router, first_prompt, targets)
+        expect_answered_by(answer, medical, targets, "the medical condition scored highest")
+
+        assert decider.requests() == [], (
+            "Structured Outputs called the Decisions API instead of the configured model"
+        )
+        [scoring_request] = _scorer_requests(upstream, scorer_id)
+        assert scoring_request.get("stream") is False, (
+            f"the Structured Outputs scoring call streamed: {scoring_request}"
+        )
+        response_format = scoring_request.get("response_format") or {}
+        assert response_format.get("type") == "json_schema", (
+            f"the scoring request did not ask for a JSON schema: {response_format}"
+        )
+        json_schema = response_format.get("json_schema") or {}
+        assert json_schema.get("strict") is True, (
+            f"the Structured Outputs schema is not strict: {json_schema}"
+        )
+        schema = json_schema.get("schema") or {}
+        assert schema.get("type") == "object" and schema.get("additionalProperties") is False, (
+            f"unexpected Structured Outputs schema object constraints: {schema}"
+        )
+        properties = schema.get("properties") or {}
+        assert len(properties) == 2 and all(
+            spec == {"type": "number"} for spec in properties.values()
+        ), f"the schema does not declare one numeric property per condition: {properties}"
+        assert set(schema.get("required") or []) == set(properties), (
+            f"the schema does not require every condition property: {schema}"
+        )
+
+        payload = _scoring_payload(scoring_request)
+        assert first_prompt in str(payload.get("input")), (
+            f"the scoring input omitted the user's message: {payload}"
+        )
+        questions = payload.get("questions") or []
+        assert {question["name"] for question in questions} == set(properties), (
+            f"the question names do not match the schema properties: {questions} vs {properties}"
+        )
+        asked_conditions = [
+            condition
+            for question in questions
+            for condition in (LEGAL, MEDICAL)
+            if condition in json.dumps(question)
+        ]
+        assert sorted(asked_conditions) == sorted([LEGAL, MEDICAL]), (
+            f"not every condition was sent to the scoring model: {questions}"
+        )
+
+        # Boundary: equal to threshold wins.
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.5, MEDICAL: 0.2})
+        _, answer = route_through(
+            client, upstream, router, f"Is this clause enforceable? {tag}", targets
+        )
+        expect_answered_by(answer, legal, targets, "the legal condition scored exactly 0.5")
+
+        # Below threshold falls back to default.
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.49, MEDICAL: 0.2})
+        _, answer = route_through(client, upstream, router, f"Tell me a short joke {tag}", targets)
+        expect_answered_by(answer, general, targets, "no condition reached the 0.5 threshold")
+
+        # Tie above threshold picks the condition listed higher.
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.8, MEDICAL: 0.8})
+        _, answer = route_through(
+            client, upstream, router, f"Medical malpractice contract {tag}", targets
+        )
+        expect_answered_by(answer, legal, targets, "tied conditions pick the higher-listed route")
+
+    assert decider.requests() == []
+    assert len(_scorer_requests(upstream, scorer_id)) == 4, (
+        "Structured Outputs did not score once per message"
+    )
+
+
+STRUCTURED_BROKEN_ANSWERS: dict[str, Callable[[str], reply.Reply]] = {
+    "server error": lambda scorer_id: reply.error(
+        500, "overloaded", match=lambda body: body.get("model") == scorer_id
+    ),
+    "rejected key": lambda scorer_id: reply.error(
+        401, "invalid api key", match=lambda body: body.get("model") == scorer_id
+    ),
+    "not json": lambda scorer_id: reply.text(
+        "the route is legal", match=lambda body: body.get("model") == scorer_id
+    ),
+    "json array": lambda scorer_id: reply.text(
+        "[0.9, 0.1]", match=lambda body: body.get("model") == scorer_id
+    ),
+    "empty object": lambda scorer_id: reply.text(
+        "{}", match=lambda body: body.get("model") == scorer_id
+    ),
+    "unknown route": lambda scorer_id: reply.text(
+        json.dumps({"a-route-nobody-asked": 0.99}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+    "missing a route": lambda scorer_id: reply.text(
+        lambda body: json.dumps({_schema_property_names(body)[0]: 0.99}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+    "probability above one": lambda scorer_id: reply.text(
+        lambda body: json.dumps({name: 1.7 for name in _schema_property_names(body)}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+    "negative probability": lambda scorer_id: reply.text(
+        lambda body: json.dumps({name: -0.5 for name in _schema_property_names(body)}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+    "boolean probability": lambda scorer_id: reply.text(
+        lambda body: json.dumps({name: True for name in _schema_property_names(body)}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+    "non-numeric probability": lambda scorer_id: reply.text(
+        lambda body: json.dumps({name: "high" for name in _schema_property_names(body)}),
+        match=lambda body: body.get("model") == scorer_id,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "failure", [*STRUCTURED_BROKEN_ANSWERS, "unknown scoring model", "router as scoring model"]
+)
+def test_a_failing_structured_outputs_model_hands_the_message_to_the_default_model(
+    failure, make_user, upstream, decider, make_target, make_scorer, make_router
+):
+    legal, medical, general = make_target("legal"), make_target("medical"), make_target("general")
+    targets = [legal, medical, general]
+    router_id = f"router-{uuid.uuid4().hex[:8]}"
+    if failure == "unknown scoring model":
+        scorer_id = f"missing-scorer-{uuid.uuid4().hex[:8]}"
+    elif failure == "router as scoring model":
+        scorer_id = router_id
+    else:
+        scorer_id = make_scorer()
+        upstream.queue(STRUCTURED_BROKEN_ANSWERS[failure](scorer_id))
+
+    router = make_router(
+        [
+            {"model_id": legal.id, "condition": LEGAL},
+            {"model_id": medical.id, "condition": MEDICAL},
+            {"model_id": general.id},
+        ],
+        config=structured_config(scorer_id),
+        router_id=router_id,
+    )
+
+    with make_user().client() as client:
+        _, answer = route_through(
+            client, upstream, router, f"Is my contract valid? {uuid.uuid4().hex[:6]}", targets
+        )
+    expect_answered_by(answer, general, targets, f"Structured Outputs failed ({failure})")
+    assert decider.requests() == []
+    expected_calls = 0 if failure in ("unknown scoring model", "router as scoring model") else 1
+    assert len(_scorer_requests(upstream, scorer_id)) == expected_calls
+
+
+def test_a_pattern_match_bypasses_structured_outputs_scoring(
+    admin, make_user, upstream, decider, make_target, make_scorer, make_router
+):
+    code, legal, general = make_target("code"), make_target("legal"), make_target("general")
+    targets = [code, legal, general]
+    scorer_id = make_scorer()
+    router = make_router(
+        [
+            {"model_id": code.id, "pattern": CODE_PATTERN},
+            {"model_id": legal.id, "condition": LEGAL},
+            {"model_id": general.id},
+        ],
+        config=structured_config(scorer_id),
+    )
+    with admin.client() as client:
+        stored_decisions = _stored_router(client, router)["config"]["decisions"]
+    assert stored_decisions["engine"] == "structured_outputs"
+    assert stored_decisions["model_id"] == scorer_id
+
+    tag = uuid.uuid4().hex[:6]
+    with make_user().client() as client:
+        _, answer = route_through(
+            client, upstream, router, f"Why does DEF parse(text): fail on contracts? {tag}", targets
+        )
+        expect_answered_by(answer, code, targets, "a message matching the pattern")
+        assert _scorer_requests(upstream, scorer_id) == [], (
+            "a pattern match still called the Structured Outputs scoring model"
+        )
+        assert decider.requests() == []
+        assert len(upstream.chat_requests()) == 1, (
+            f"a pattern match made extra model calls: {len(upstream.chat_requests())}"
+        )
+
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.95})
+        _, answer = route_through(
+            client, upstream, router, f"Can I leave this contract early? {tag}", targets
+        )
+    expect_answered_by(answer, legal, targets, "a message only the condition matches")
+    assert len(_scorer_requests(upstream, scorer_id)) == 1
+    assert decider.requests() == []
+
+
+def test_structured_outputs_multi_turn_routes_cleanly_without_leaking_routing_prompts(
+    admin, make_user, upstream, make_target, make_scorer, make_router
+):
+    legal, medical, general = make_target("legal"), make_target("medical"), make_target("general")
+    targets = [legal, medical, general]
+    scorer_id = make_scorer()
+    routes = [
+        {"model_id": legal.id, "condition": LEGAL},
+        {"model_id": medical.id, "condition": MEDICAL},
+        {"model_id": general.id},
+    ]
+    router = make_router(routes, config=structured_config(scorer_id, threshold=0.5))
+    custom_prompt = "Route this: {{prompt}}"
+    custom_router = make_router(
+        routes, config=structured_config(scorer_id, threshold=0.5, prompt=custom_prompt)
+    )
+    with admin.client() as client:
+        assert _stored_router(client, custom_router)["config"]["decisions"]["prompt"] == (
+            custom_prompt
+        )
+
+    tag = uuid.uuid4().hex[:6]
+    chat_system = f"The user's own system prompt {tag}."
+    turn1_prompt = f"Can my landlord keep the deposit? {tag}"
+    turn2_prompt = f"My doctor also advised rest for a week {tag}"
+    turn3_prompt = f"What is a good name for a dog? {tag}"
+
+    with make_user().client() as client:
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.9, MEDICAL: 0.1})
+        first, first_answer = route_through(
+            client,
+            upstream,
+            router,
+            turn1_prompt,
+            targets,
+            history=[{"role": "system", "content": chat_system}],
+        )
+        expect_answered_by(first_answer, legal, targets, "turn 1 matched legal")
+
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.1, MEDICAL: 0.9})
+        second, second_answer = route_through(
+            client,
+            upstream,
+            router,
+            turn2_prompt,
+            targets,
+            chat_id=first.chat_id,
+            parent_id=first.assistant_message_id,
+            history=[
+                {"role": "system", "content": chat_system},
+                *history_of((turn1_prompt, first_answer)),
+            ],
+        )
+        expect_answered_by(second_answer, medical, targets, "turn 2 switched to medical")
+
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.1, MEDICAL: 0.1})
+        _, third_answer = route_through(
+            client,
+            upstream,
+            router,
+            turn3_prompt,
+            targets,
+            chat_id=second.chat_id,
+            parent_id=second.assistant_message_id,
+            history=[
+                {"role": "system", "content": chat_system},
+                *history_of((turn1_prompt, first_answer), (turn2_prompt, second_answer)),
+            ],
+        )
+        expect_answered_by(third_answer, general, targets, "turn 3 fell back to default")
+
+        scorer_reqs = _scorer_requests(upstream, scorer_id)
+        assert len(scorer_reqs) == 3, f"expected 3 scoring calls, got {len(scorer_reqs)}"
+        turn2_input = str(_scoring_payload(scorer_reqs[1])["input"])
+        turn3_input = str(_scoring_payload(scorer_reqs[2])["input"])
+        assert turn1_prompt in turn2_input and turn2_prompt in turn2_input, (
+            f"turn 2 scoring did not receive recent history: {turn2_input!r}"
+        )
+        assert turn2_prompt in turn3_input and turn3_prompt in turn3_input, (
+            f"turn 3 scoring did not receive recent history: {turn3_input!r}"
+        )
+
+        leaked_system = [
+            text
+            for text in (legal.marker, medical.marker, general.marker, chat_system)
+            if any(text in json.dumps(req.get("messages", [])) for req in scorer_reqs)
+        ]
+        assert not leaked_system, (
+            f"the Structured Outputs scorer received system prompts: {leaked_system}"
+        )
+
+        schema_keys = _schema_property_names(scorer_reqs[0])
+        target_reqs = [body for body in upstream.chat_requests() if body.get("model") != scorer_id]
+        assert len(target_reqs) == 3, f"expected 3 target model calls, got {len(target_reqs)}"
+        routing_markers = (
+            "estimate the probability",
+            "Return only JSON",
+            LEGAL,
+            MEDICAL,
+            *schema_keys,
+        )
+        for index, req in enumerate(target_reqs, start=1):
+            assert "response_format" not in req, (
+                f"turn {index} target model received the routing response_format: {req}"
+            )
+            serialized = json.dumps(req.get("messages", []))
+            leaked_routing = [marker for marker in routing_markers if marker in serialized]
+            assert not leaked_routing, (
+                f"turn {index} target model received routing prompt data: {leaked_routing}"
+            )
+
+        turn3_convo = [
+            (msg["role"], msg["content"])
+            for msg in target_reqs[2].get("messages", [])
+            if msg.get("role") in ("user", "assistant")
+        ]
+        assert turn3_convo == [
+            ("user", turn1_prompt),
+            ("assistant", first_answer["content"]),
+            ("user", turn2_prompt),
+            ("assistant", second_answer["content"]),
+            ("user", turn3_prompt),
+        ], f"turn 3 target conversation was altered: {turn3_convo}"
+
+        # Custom prompt modifiers apply to Structured Outputs input the same way.
+        custom_turn1 = f"first-custom-{tag}"
+        custom_turn2 = f"second-custom-{tag}"
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.9, MEDICAL: 0.1})
+        c1, c1_answer = route_through(client, upstream, custom_router, custom_turn1, targets)
+        _queue_structured_scores(upstream, scorer_id, {LEGAL: 0.9, MEDICAL: 0.1})
+        route_through(
+            client,
+            upstream,
+            custom_router,
+            custom_turn2,
+            targets,
+            chat_id=c1.chat_id,
+            parent_id=c1.assistant_message_id,
+            history=history_of((custom_turn1, c1_answer)),
+        )
+
+    custom_input = str(_scoring_payload(_scorer_requests(upstream, scorer_id)[-1])["input"])
+    assert custom_input.strip() == f"Route this: {custom_turn2}", (
+        f"a custom prompt without {{{{MESSAGES}}}} sent more than the new message: {custom_input!r}"
+    )
