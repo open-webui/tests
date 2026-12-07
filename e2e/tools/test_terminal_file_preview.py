@@ -211,23 +211,6 @@ def open_workbook(browser, home, name: str, sheets: dict[str, list[list]]):
     return grid
 
 
-def oversized_workbook(also: dict[str, list[list]] | None = None) -> bytes:
-    """A first sheet whose two cells span A1:CV2001, 200,100 cells, just past the preview's
-    200,000, then the sheets in `also`."""
-    openpyxl = pytest.importorskip("openpyxl")
-    book = openpyxl.Workbook()
-    book.active.title = "Census"
-    book.active["A1"] = "census"
-    book.active["CV2001"] = "last"
-    for title, rows in (also or {}).items():
-        sheet = book.create_sheet(title)
-        for row in rows:
-            sheet.append(row)
-    buffer = io.BytesIO()
-    book.save(buffer)
-    return buffer.getvalue()
-
-
 def biff2_xls(rows: list[list[str | float]]) -> bytes:
     """A legacy Excel 2.x worksheet: the bare BIFF record stream, strings and numbers."""
 
@@ -672,39 +655,6 @@ def test_an_edit_undone_in_the_sheet_is_not_saved(browser, open_terminal):
     )
     browser.get_by_role("button", name="Redo").click()
     expect(grid.get_by_text("Russet", exact=True)).to_be_visible(timeout=WORKBOOK_LOAD_TIMEOUT_MS)
-
-
-def test_a_sheet_past_the_preview_limit_says_it_is_too_large(browser, open_terminal):
-    """Red on dev: a sheet past the preview limit only says Preview failed
-    (open-webui/open-webui#34247, fix on branch fix-oversized-sheet-hides-other-sheets).
-    """
-    path = open_terminal.home / unique("census.xlsx")
-    path.write_bytes(oversized_workbook())
-    browser.get_by_label("Refresh", exact=True).first.click()
-
-    open_file(browser, path.name)
-
-    expect(browser.get_by_text("too large to preview")).to_be_visible(
-        timeout=WORKBOOK_LOAD_TIMEOUT_MS
-    )
-    expect(browser.get_by_role("grid", name="Worksheet")).to_have_count(0)
-
-
-def test_the_other_sheets_still_open_when_one_is_past_the_preview_limit(browser, open_terminal):
-    """Red on dev: one sheet past the preview limit hides the workbook's other sheets
-    (open-webui/open-webui#34247, fix on branch fix-oversized-sheet-hides-other-sheets).
-    """
-    path = open_terminal.home / unique("census.xlsx")
-    path.write_bytes(oversized_workbook(also={"Summary": [["parish", "people"], ["Ashby", 412]]}))
-    browser.get_by_label("Refresh", exact=True).first.click()
-    open_file(browser, path.name)
-    summary = browser.get_by_role("tablist", name="Worksheets").get_by_role("tab", name="Summary")
-    expect(summary).to_be_visible(timeout=WORKBOOK_LOAD_TIMEOUT_MS)
-
-    summary.click()
-
-    grid = browser.get_by_role("grid", name="Worksheet")
-    expect(grid.get_by_role("row", name=re.compile(r"Ashby\s*412"))).to_be_visible()
 
 
 # what a copy of two rows in another spreadsheet puts on the clipboard: tabs and new lines

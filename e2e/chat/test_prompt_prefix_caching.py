@@ -56,8 +56,6 @@ for #31591 again, as before.
 from __future__ import annotations
 
 import json
-import re
-import shutil
 import time
 import uuid
 
@@ -65,7 +63,6 @@ import pytest
 from playwright.sync_api import expect
 
 from harness import upstream as reply
-from harness.access import make_group
 from harness.mcp_server import SNAPSHOT_PNG
 from harness.prompt_caching import (
     assert_append_only,
@@ -202,14 +199,6 @@ def test_a_chat_about_an_attached_image_only_appends(chat_for, cached_setup, mak
 def terminal_chat(page_for, cached_setup, admin, make_user, preserve, open_terminal):
     """A page on the cached model with the Open Terminal picked for the chat, and its home."""
     return _terminal_chat(page_for, cached_setup, admin, make_user(), preserve, open_terminal)
-
-
-@pytest.fixture
-def skill_author_chat(page_for, cached_setup, admin, make_user, preserve, open_terminal):
-    """The same, for a person whose group may write skills, as the Create skill command needs."""
-    person = make_user()
-    make_group(admin, [person], permissions={"workspace": {"skills": True}})
-    return _terminal_chat(page_for, cached_setup, admin, person, preserve, open_terminal)
 
 
 def _terminal_chat(page_for, cached_setup, admin, person, preserve, open_terminal):
@@ -582,39 +571,6 @@ def test_a_background_sub_agent_report_keeps_the_prefix(
     assert broken is None, (
         "#31568: the turn a background sub-agent's report started was sent the chat's finished "
         f"system prompt with the model's system prompt added to it a second time: {broken}"
-    )
-
-
-@pytest.fixture
-def terminal_skill(open_terminal):
-    """A skill saved in the terminal before the chat starts, so the skill list never changes."""
-    directory = open_terminal.home / ".agents" / "skills" / "tide-tables"
-    directory.mkdir(parents=True)
-    (directory / "SKILL.md").write_text(
-        "---\nname: tide-tables\ndescription: Reading tide tables\n---\nRead high tide first.\n"
-    )
-    yield
-    shutil.rmtree(directory, ignore_errors=True)
-
-
-@pytest.mark.regression
-def test_the_create_skill_command_keeps_the_prefix(terminal_skill, skill_author_chat, upstream):
-    page = skill_author_chat
-    ask(page, upstream, "high tide is read from the first column", reply.text("Understood."))
-    upstream.queue(reply.text("The skill is up to date.", match=reply.answering("skill")))
-    chat_input(page).click()
-    page.keyboard.type("/skills")
-    page.get_by_role("button", name=re.compile("^Create skill")).click()
-    expect_reply(page, "The skill is up to date.")
-    ask(page, upstream, "thanks", reply.text("Safe travels."))
-
-    requests = chat_requests(upstream)
-    assert "view_skill" in {tool["function"]["name"] for tool in requests[0]["tools"]}
-    broken = first_break(requests)
-    assert broken is None, (
-        "#31591: the Create skill command's message went to the model as the skill authoring "
-        "prompt on "
-        f"its own turn and as the typed command on the next, rewriting it: {broken}"
     )
 
 

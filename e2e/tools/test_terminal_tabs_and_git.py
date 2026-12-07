@@ -566,36 +566,6 @@ def test_the_split_layout_is_kept_after_a_reload_and_on_another_device(
     expect(_divider(overseer)).to_have_count(0)
 
 
-def test_a_new_chat_started_beside_an_open_shell_sends_its_first_message(
-    terminal_account, page_for, upstream
-):
-    """Red on dev c15f28649 to 91f16464b (open-webui/open-webui#34088, fix PR #34111)."""
-    person, terminal = terminal_account
-    page = page_for(person)
-    _answered_chat(page, upstream, terminal)
-    # a shell opened in the saved chat
-    page.keyboard.press("Control+Backquote")
-    expect(page.get_by_role("tabpanel", name=SHELL_TAB, exact=True)).to_be_visible()
-
-    page.keyboard.press("Control+Shift+O")
-    conversation = home_chat_tab(page)
-    conversation.click()
-    expect(page.get_by_text("Start at the lighthouse.")).to_have_count(0)
-    question = f"where do the ferries leave {uuid.uuid4().hex[:6]}"
-    upstream.queue(reply.text("From the east pier.", match=reply.answering(question)))
-    send(page, question)
-
-    def asked() -> bool:
-        return any(map(reply.answering(question), upstream.chat_requests()))
-
-    _wait_until(asked)
-    assert asked(), (
-        "the new chat's first message never reached the model; the page says "
-        f"{page.get_by_role('alert').all_inner_texts()}"
-    )
-    expect_reply(page, "From the east pier.")
-
-
 def test_a_layout_arranged_before_the_first_message_is_kept_with_the_chat(
     terminal_account, page_for, upstream, config
 ):

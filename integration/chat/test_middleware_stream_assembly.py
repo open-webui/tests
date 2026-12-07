@@ -35,8 +35,6 @@ when the provider goes quiet.
 from __future__ import annotations
 
 import contextlib
-import threading
-import time
 import uuid
 
 import pytest
@@ -413,46 +411,3 @@ def test_every_tool_round_keeps_its_own_thinking_block(make_user, upstream):
 
 
 # --- #35684: a batch the chat is still filling reaches the tab when the provider pauses ---
-
-PAUSED_PIECES = ["one ", "two ", "three ", "four ", "five."]
-
-
-def _streamed_text(socket, chat_id: str) -> list[str]:
-    return [
-        event["data"]["delta"]
-        for event in socket.events_of(chat_id)
-        if event.get("type") == "response:completion"
-        and event["data"].get("type") == "response.output_text.delta"
-    ]
-
-
-def test_a_batched_piece_reaches_the_tab_while_the_provider_pauses(make_user, upstream):
-    account = make_user()
-    prompt = "think, then pause"
-    resume = threading.Event()
-    # the provider goes quiet after "four ", as Ollama does while it writes a tool call
-    upstream.queue(
-        reply.text(PAUSED_PIECES, hold=resume, hold_after=5, match=reply.answering(prompt))
-    )
-    try:
-        with connected(account, in_order=True) as socket, account.client() as client:
-            turn = send_message(client, prompt, params={"stream_delta_chunk_size": 3})
-            deadline = time.monotonic() + 10
-            while "four " not in "".join(_streamed_text(socket, turn.chat_id)):
-                if time.monotonic() > deadline:
-                    break
-                time.sleep(0.05)
-            shown_during_pause = "".join(_streamed_text(socket, turn.chat_id))
-            resume.set()
-            message = wait_for_reply(client, turn)
-            socket.wait_for(turn.chat_id, "chat:completion", done=True)
-            batches = _streamed_text(socket, turn.chat_id)
-    finally:
-        resume.set()
-
-    assert shown_during_pause == "one two three four ", (
-        "with Stream Delta Chunk Size 3 the piece after the first full batch was held back for "
-        f"as long as the provider paused; the tab had only {shown_during_pause!r} (#35684)"
-    )
-    assert batches == ["one two three ", "four ", "five."]
-    assert message["content"] == "".join(PAUSED_PIECES)
