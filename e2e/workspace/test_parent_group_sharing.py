@@ -105,14 +105,9 @@ def _leave_child_group(admin: Actor, family: Family) -> None:
     assert removed.status_code == 200, removed.text
 
 
-def _slash_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
-    if reload:
-        page.goto("/")
+def _slash_menu(page: Page, typed: str) -> Locator:
     expect(chat_input(page)).to_be_visible()
     chat_input(page).click()
-    # the composer keeps a draft across reloads
-    page.keyboard.press("ControlOrMeta+a")
-    page.keyboard.press("Backspace")
     page.keyboard.type(typed)
     expect(chat_input(page)).to_have_text(typed)
     return page.get_by_role("tooltip")
@@ -192,9 +187,9 @@ def _create_prompt(admin: Actor, command: str, grants: list[dict]) -> None:
         )
 
 
-def _offered_prompt(page: Page, token: str, command: str, *, reload: bool = True) -> Locator:
+def _offered_prompt(page: Page, token: str, command: str) -> Locator:
     """`command` in the `/` list for `token`, once the prompt everyone reads under it is listed."""
-    menu = _slash_menu(page, f"/{token}", reload=reload)
+    menu = _slash_menu(page, f"/{token}")
     expect(menu.get_by_role("button", name=f"open-{token}")).to_be_visible()
     return menu.get_by_role("button", name=command)
 
@@ -207,13 +202,14 @@ def test_a_prompt_shared_with_the_parent_is_offered_until_the_subgroup_is_detach
     _create_prompt(admin, f"open-{token}", [EVERYONE_READS])
 
     page = page_for(family.member)
-    expect(_offered_prompt(page, token, f"rota-{token}", reload=False)).to_be_visible()
+    expect(_offered_prompt(page, token, f"rota-{token}")).to_be_visible()
     outsider_page = page_for(family.outsider)
-    expect(_offered_prompt(outsider_page, token, f"rota-{token}", reload=False)).to_have_count(0)
+    expect(_offered_prompt(outsider_page, token, f"rota-{token}")).to_have_count(0)
 
     moved = move_group(admin, family.child, None)
     assert moved.status_code == 200, moved.text
-    expect(_offered_prompt(page, token, f"rota-{token}")).to_have_count(0)
+    # a page of its own: reloading `page` can restore its unsent slash draft mid-edit
+    expect(_offered_prompt(page_for(family.member), token, f"rota-{token}")).to_have_count(0)
 
 
 @pytest.fixture
@@ -262,10 +258,10 @@ def test_a_knowledge_base_shared_with_the_parent_in_the_access_dialog_reaches_a_
     expect(dialog.get_by_text(parent_name)).to_be_visible()
 
     member_page = page_for(family.member)
-    offered = _slash_menu(member_page, "#Lighthouse", reload=False).get_by_role("button", name=name)
+    offered = _slash_menu(member_page, "#Lighthouse").get_by_role("button", name=name)
     expect(offered).to_be_visible()
     outsider_page = page_for(family.outsider)
-    outsider_menu = _slash_menu(outsider_page, "#Lighthouse", reload=False)
+    outsider_menu = _slash_menu(outsider_page, "#Lighthouse")
     expect(outsider_menu.get_by_role("button", name=open_name)).to_be_visible()
     expect(outsider_menu.get_by_role("button", name=name)).to_have_count(0)
 
@@ -427,7 +423,7 @@ def test_moving_a_group_under_the_parent_in_the_editor_gives_its_member_the_pare
     _create_prompt(admin, f"watch-{token}", [grant("group", parent, "read")])
     _create_prompt(admin, f"open-{token}", [EVERYONE_READS])
     member_page = page_for(member)
-    expect(_offered_prompt(member_page, token, f"watch-{token}", reload=False)).to_have_count(0)
+    expect(_offered_prompt(member_page, token, f"watch-{token}")).to_have_count(0)
 
     admin_page = page_for(make_user(role="admin"), path=admin_areas.GROUPS)
     groups = admin_areas.groups(admin_page)
@@ -441,4 +437,5 @@ def test_moving_a_group_under_the_parent_in_the_editor_gives_its_member_the_pare
     expect(editing.get_by_label("Parent group")).to_have_text(parent_name)
     editing.get_by_role("button", name="Save").click()
     expect(admin_page.get_by_text("Group updated successfully")).to_be_visible()
-    expect(_offered_prompt(member_page, token, f"watch-{token}")).to_be_visible()
+    # a page of its own: reloading `member_page` can restore its unsent slash draft mid-edit
+    expect(_offered_prompt(page_for(member), token, f"watch-{token}")).to_be_visible()
