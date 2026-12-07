@@ -3,22 +3,23 @@
 The page lists what breaks the provider's cached prefix and what does not. A person drives chats on
 the page's setup in the web client and applies exactly one breaker per test: a model with File
 Context on and a text file attached, the same file switched to Using Entire Document, an AGENTS.md
-written into the Open Terminal's home between turns, a skill saved there between turns, a builtin
-tool category unticked on the model by an admin in the model editor, web search or a workspace tool
-switched on from the Integrations menu and an earlier question edited and sent again. The page also
-calls some changes harmless, and those tests stay green: a file or a whole knowledge base switched
-to Using Entire Document with File Context off, memories in the system context that do not change,
-the first file attached in a chat adding the Files tools once with every request after it appending
-again, and an AGENTS.md or a skill that was in the terminal from the first turn. Each control checks
-where the break falls. The terminal controls (an AGENTS.md or a skill there from the first turn) are
-second chats of the breaker test of the same terminal file, which starts with the file already in
-place.
+written into the Open Terminal's home between turns, a builtin tool category unticked on the model
+by an admin in the model editor, web search or a workspace tool switched on from the Integrations
+menu and an earlier question edited and sent again. The page also calls some changes harmless, and
+those tests stay green: a file or a whole knowledge base switched to Using Entire Document with File
+Context off, memories in the system context that do not change, the first file attached in a chat
+adding the Files tools once with every request after it appending again, and an AGENTS.md or a skill
+that was in the terminal from the first turn. Each control checks where the break falls. The
+terminal controls (an AGENTS.md or a skill there from the first turn) are second chats of the
+corresponding terminal file test, which starts with the file already in place.
 
-Three breakers the page still names only append since the 0.13.1 rework, so their tests check
-that instead: Citations on with a knowledge file read by a tool (8e2ba2937 puts the citation
-markers into the tool result), a memory added in Settings > Personalization while the memory
-system context is on (e6ae368f5 hands the memories over in a recall round after each question)
-and a skill mentioned with `$` in a later turn (6e8a6c446 loads it as a skill viewer call).
+Four breakers the page still names only append, so their tests check that instead: Citations on
+with a knowledge file read by a tool (8e2ba2937 puts the citation markers into the tool result), a
+memory added in Settings > Personalization while the memory system context is on (e6ae368f5 hands
+the memories over in a recall round after each question), a skill mentioned with `$` in a later
+turn (6e8a6c446 loads it as a skill viewer call) and a skill saved in Open Terminal between turns
+(2e5331d84 offers the skill-reading tools from the first turn whenever a terminal is connected and
+lists new skills in the skill list round at the tail).
 
 Two more controls show breakers the page does not name: a chat moved into a folder that has its
 own system prompt and a skill shared with the person mid-chat (every readable skill is listed for
@@ -45,7 +46,10 @@ Retargeted for 9bbb95048, which offers the skill tools from the first turn: a sk
 terminal between turns now breaks the prefix in the system message's skill list, not in the tool
 list. Retargeted again for 5032e834e, which offers the skill tools only once the chat resolves a
 skill: the skill saved between turns adds them, so the break falls in the tool list again; passes
-on dev 5032e834e.
+on dev 5032e834e. Retargeted again for 2e5331d84 (open-webui/open-webui#35833, fixing #35814),
+which offers the skill-reading tools from the first turn whenever a terminal is connected while
+listing new skills in the tail skill list round: saving a skill in the terminal between turns now
+only appends; passes on dev 3708debeb (3 of 3).
 The builtin tool test was retargeted for 8d0ff76f2, whose Builtin Tools categories are switches in a
 section that opens on a click: passes on dev 76ad6f97c (3 of 3) and fails in a build of it whose
 editor saves the model's settings as they were loaded.
@@ -419,20 +423,30 @@ def test_an_agents_file_written_between_turns_rewrites_the_prefix_unlike_one_fro
     assert_append_only(second)
 
 
-def test_a_skill_saved_between_turns_rewrites_the_prefix_but_one_there_from_the_start_does_not(
+def test_a_skill_saved_between_turns_or_there_from_the_start_only_appends(
     terminal_chat, cached_setup, skill_dir, upstream
 ):
     page, terminal = terminal_chat
     ask(page, upstream, "good morning", reply.text("Morning."))
     save_skill(skill_dir)
-    ask(page, upstream, "when is high tide?", reply.text("At noon."))
+    ask(
+        page,
+        upstream,
+        "when is high tide?",
+        calling("view_skill", {"id": f"terminal:{SKILL_NAME}"}),
+        reply.text("Read the high tide column."),
+    )
 
     requests = chat_requests(upstream)
-    # the skill tools come with the first skill the chat resolves
-    assert "view_skill" not in offered_tools(requests[0])
+    # since 2e5331d84 a connected terminal offers skill-reading tools from turn 1
+    assert "view_skill" in offered_tools(requests[0])
     assert "view_skill" in offered_tools(requests[1])
-    broken = first_break(requests)
-    assert broken is not None and "in tools" in broken, broken
+    assert SKILL_NAME not in "\n".join(reply.context_results(requests[0], "list_available_skills"))
+    assert f"terminal:{SKILL_NAME}" in "\n".join(
+        reply.context_results(requests[1], "list_available_skills")
+    )
+    assert "Read the high tide column first." in tool_results(requests[-1])
+    assert_append_only(requests)
 
     # a second chat starts with the skill already there
     earlier = len(requests)
@@ -449,6 +463,9 @@ def test_a_skill_saved_between_turns_rewrites_the_prefix_but_one_there_from_the_
 
     second = chat_requests(upstream)[earlier:]
     assert "view_skill" in offered_tools(second[0])
+    assert f"terminal:{SKILL_NAME}" in "\n".join(
+        reply.context_results(second[0], "list_available_skills")
+    )
     assert "Read the high tide column first." in tool_results(second[-1])
     assert_append_only(second)
 
