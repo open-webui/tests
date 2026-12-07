@@ -801,7 +801,8 @@ def test_in_ask_mode_a_program_waits_for_approval_before_any_tool_runs(
         Reply(tool_calls=program_call(NOTICE_PROGRAM).tool_calls, match=answering),
         reply.text("Done.", match=answering),
     )
-    with make_user().client() as client:
+    account = make_user()
+    with account.client() as client:
         turn = send_message(
             client, question, tool_ids=[tide_tool], params={"tool_approval_mode": "ask"}
         )
@@ -810,6 +811,24 @@ def test_in_ask_mode_a_program_waits_for_approval_before_any_tool_runs(
     statuses = {call["name"]: call["status"] for call in shown_calls(message)}
     assert statuses.get("run_program") == "pending", f"the program did not wait: {statuses}"
     assert logged(ledger) == [], f"a tool ran before the program was allowed: {logged(ledger)}"
+
+    # open-webui#35511: once the program is approved, the tools it calls run
+    with account.client() as client:
+        resolved = client.post(
+            f"/api/v1/chats/{turn.chat_id}/messages/{turn.assistant_message_id}/resolve",
+            json={"call_id": "call_p", "action": "approve"},
+        )
+        assert resolved.status_code == 200, resolved.text
+        deadline = time.monotonic() + WAIT
+        while not message.get("done"):
+            assert time.monotonic() < deadline, f"the approved program never finished: {message}"
+            time.sleep(0.2)
+            chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+            message = chat["history"]["messages"][turn.assistant_message_id]
+
+    assert logged(ledger) == ["Pula"], (
+        f"open-webui#35511: the approved program could not run its tool: {logged(ledger)}"
+    )
 
 
 # --- interplay -----------------------------------------------------------------------------------
