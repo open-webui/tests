@@ -35,7 +35,9 @@ CHANNELS_GRANTED = {"features": {"channels": True, "automations": True}}
 
 def _set_default_features(admin: Actor, **features: bool) -> None:
     with admin.client() as client:
-        permissions = client.get(PERMISSIONS).json()
+        current = client.get(PERMISSIONS)
+        assert current.status_code == 200, current.text
+        permissions = current.json()
         permissions["features"].update(features)
         saved = client.post(PERMISSIONS, json=permissions)
     assert saved.status_code == 200, saved.text
@@ -47,9 +49,10 @@ def automations_and_channels(admin, preserve):
     preserve("admin_config", "permissions")
     enable_channels(admin)
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
+        current = client.get("/api/v1/auths/admin/config")
+        assert current.status_code == 200, current.text
         client.post(
-            "/api/v1/auths/admin/config", json={**config, "ENABLE_AUTOMATIONS": True}
+            "/api/v1/auths/admin/config", json={**current.json(), "ENABLE_AUTOMATIONS": True}
         ).raise_for_status()
     _set_default_features(admin, channels=True, automations=True)
 
@@ -122,7 +125,7 @@ def test_an_automation_posts_while_its_owner_holds_the_channels_permission(
     channel_id = _channel_written_by(admin, owner)
     prompt = _prompt()
     automation_id = _create_channel_automation(owner, channel_id, prompt)
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 
@@ -138,7 +141,7 @@ def test_an_admins_channel_automation_posts_without_the_channels_permission(
     channel_id = _channel_written_by(admin, owner)
     prompt = _prompt()
     automation_id = _create_channel_automation(owner, channel_id, prompt)
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 
@@ -154,7 +157,7 @@ def test_an_automation_stops_posting_when_the_default_channels_permission_is_tak
     prompt = _prompt()
     automation_id = _create_channel_automation(owner, channel_id, prompt)
     _set_default_features(admin, channels=False)
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 
@@ -177,7 +180,7 @@ def test_an_automation_posts_again_when_the_channels_permission_returns(
     _set_default_features(admin, channels=False)
     assert _run_now(owner, automation_id)["status"] == "error"
     _set_default_features(admin, channels=True)
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 
@@ -199,7 +202,7 @@ def test_an_automation_stops_posting_when_the_owner_leaves_the_group_that_grante
             f"/api/v1/groups/id/{group_id}/users/remove", json={"user_ids": [owner.id]}
         )
     assert left.status_code == 200, left.text
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 
@@ -219,7 +222,7 @@ def test_an_automation_posts_while_the_group_still_grants_channels(
     channel_id = _channel_written_by(admin, owner)
     prompt = _prompt()
     automation_id = _create_channel_automation(owner, channel_id, prompt)
-    upstream.queue(reply.text("here is the digest"))
+    upstream.queue(reply.text("here is the digest", match=reply.answering(prompt)))
 
     run = _run_now(owner, automation_id)
 

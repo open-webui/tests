@@ -21,6 +21,7 @@ session whose ID token is about to expire is forwarded without a refresh.
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 
@@ -66,7 +67,8 @@ class VanishingRedis(StatefulRedis):
     def vanish(self) -> None:
         self.close()
         for connection in self.connections:
-            connection.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
 
 
 @pytest.fixture
@@ -137,14 +139,18 @@ def test_the_stored_expiry_is_the_access_tokens_own(sso, idp, access_token_ttl, 
     signed_in = sign_in_with_lifetimes(
         sso, idp, access_token=access_token_ttl, id_token=id_token_ttl
     )
-
-    assert stored_expiry(sso, signed_in) == pytest.approx(time.time() + access_token_ttl, abs=30)
+    try:
+        assert stored_expiry(sso, signed_in) == pytest.approx(
+            time.time() + access_token_ttl, abs=30
+        )
+    finally:
+        signed_in.browser.close()
 
 
 def forwarded_token(browser, tool_server) -> str | None:
     """Verify a `system_oauth` tool server; returns the bearer token it was sent."""
     tool_server.route("GET", "/openapi.json", json_answer(TOOL_SPEC))
-    browser.post(
+    verified = browser.post(
         "/api/v1/configs/tool_servers/verify",
         json={
             "url": tool_server.base_url,
@@ -155,6 +161,7 @@ def forwarded_token(browser, tool_server) -> str | None:
             "config": {},
         },
     )
+    assert verified.status_code == 200, verified.text
     [fetch] = tool_server.requests_to("/openapi.json")
     authorization = fetch.headers.get("Authorization")
     return authorization.removeprefix("Bearer ") if authorization else None
@@ -176,7 +183,10 @@ def test_a_session_is_refreshed_exactly_when_a_token_it_hands_out_is_expiring(
     )
     issued_at_sign_in = idp.issued[-1]
 
-    forwarded = forwarded_token(signed_in.browser, listener)
+    try:
+        forwarded = forwarded_token(signed_in.browser, listener)
+    finally:
+        signed_in.browser.close()
 
     refreshes = [
         entry

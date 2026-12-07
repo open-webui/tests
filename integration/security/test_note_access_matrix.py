@@ -3,7 +3,7 @@
 The owner shares a note with a reader (read) and a writer (read and write), directly or through
 a group, the way the share dialog does. A stranger is refused everything; the reader may open
 and pin the note but not change its text or pages, share or delete it; the writer and the admin
-may do all of it.
+may do all of it. Every refused write leaves the owner's note as it was.
 
 Discriminates: in a backend copy, dropping the owner-or-write check from the note update
 handler turns the `/update` and `/pages/update` rows red (the stranger and the reader get 200),
@@ -18,7 +18,7 @@ import uuid
 
 import pytest
 
-from harness.access import Shareable, cast, statuses
+from harness.access import Shareable, attempts, cast, reads
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -27,6 +27,7 @@ NOTE = Shareable(
     create_body=lambda: {"title": f"shared {uuid.uuid4().hex[:8]}", "data": {"content": {}}},
     access_path="/api/v1/notes/{id}/access/update",
 )
+OWNERS_NOTE = reads("/api/v1/notes/{id}")
 
 REFUSED, ALLOWED = 403, 200
 READ = {"owner": ALLOWED, "stranger": REFUSED, "reader": ALLOWED, "writer": ALLOWED}
@@ -53,6 +54,12 @@ def test_each_account_gets_what_its_grant_allows(
 ):
     accounts = cast(NOTE, admin, make_user, via=via)
 
-    answered = statuses(accounts, method, path, body)
+    answered = attempts(accounts, method, path, body, look=OWNERS_NOTE)
 
-    assert answered == {**expected, "admin": ALLOWED}, f"{method} {path} shared via {via}"
+    assert {role: attempt.status for role, attempt in answered.items()} == {
+        **expected,
+        "admin": ALLOWED,
+    }, f"{method} {path} shared via {via}"
+    for role, attempt in answered.items():
+        if attempt.status != ALLOWED:
+            assert attempt.after == attempt.before, f"a refused {role} changed the owner's note"

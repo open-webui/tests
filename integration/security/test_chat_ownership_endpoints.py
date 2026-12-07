@@ -20,7 +20,7 @@ import uuid
 
 import pytest
 
-from harness.chat import ask
+from harness.chat import ChatTurn, ask, wait_for_reply
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -73,12 +73,16 @@ def _endpoint(name: str, action_id: str) -> str:
 
 
 def _stored_content(client, turn) -> str:
-    chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+    fetched = client.get(f"/api/v1/chats/{turn.chat_id}")
+    assert fetched.status_code == 200, fetched.text
+    chat = fetched.json()["chat"]
     return chat["history"]["messages"][turn.assistant_message_id]["content"]
 
 
 def _stored_messages(client, chat_id: str) -> dict:
-    return client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    fetched = client.get(f"/api/v1/chats/{chat_id}")
+    assert fetched.status_code == 200, fetched.text
+    return fetched.json()["chat"]["history"]["messages"]
 
 
 def _continuation(turn, content: str) -> dict:
@@ -160,10 +164,14 @@ def test_a_user_cannot_add_a_turn_to_someone_elses_chat(admin, admin_turn, make_
 def test_the_owner_can_add_a_turn_to_their_chat(make_user, upstream):
     with make_user().client() as client:
         turn, _ = ask(client, "my first question")
-        response = client.post("/api/chat/completions", json=_continuation(turn, "a follow-up"))
+        body = _continuation(turn, "a follow-up")
+        response = client.post("/api/chat/completions", json=body)
 
         assert response.status_code == 200, response.text
         assert response.json()["chat_id"] == turn.chat_id
+        # wait for the background reply so it finishes before the next test starts
+        continuation = ChatTurn(turn.chat_id, body["user_message"]["id"], body["id"])
+        assert wait_for_reply(client, continuation)["done"] is True
 
 
 @pytest.mark.parametrize("endpoint", ["completed", "action"])

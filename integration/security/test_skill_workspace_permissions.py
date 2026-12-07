@@ -73,9 +73,11 @@ def _create(owner: Actor, grants: list[dict] | None = None, text: str = SECRET) 
 
 def _owner_view(owner: Actor, skill_id: str) -> tuple:
     with owner.client() as client:
-        skill = client.get(f"{SKILLS}/id/{skill_id}").json()
-        files = client.get(f"{SKILLS}/id/{skill_id}/files").json()
-    return skill, files
+        skill = client.get(f"{SKILLS}/id/{skill_id}")
+        assert skill.status_code == 200, skill.text
+        files = client.get(f"{SKILLS}/id/{skill_id}/files")
+        assert files.status_code == 200, files.text
+    return skill.json(), files.json()
 
 
 def _package(**fields) -> bytes:
@@ -182,18 +184,22 @@ def test_a_copy_of_an_old_version_carries_the_old_files(admin, make_user):
 
     suffix = uuid.uuid4().hex[:8]
     with reader.client() as client:
-        copy = client.post(
+        copied = client.post(
             f"{SKILLS}/id/{source['id']}/clone",
             json={
                 "id": f"copy-{suffix}",
                 "name": f"Copy {suffix}",
                 "version_id": source["version_id"],
             },
-        ).json()
-        text = client.get(
+        )
+        assert copied.status_code == 200, copied.text
+        copy = copied.json()
+        downloaded = client.get(
             f"{SKILLS}/id/{copy['id']}/files/content",
             params={"version_id": copy["version_id"], "path": "references/order.md"},
-        ).text
+        )
+        assert downloaded.status_code == 200, downloaded.text
+        text = downloaded.text
 
     assert text == "old order"
 
@@ -341,28 +347,37 @@ def test_a_public_grant_needs_the_public_sharing_permission(route, admin, make_u
     for name, account in {"plain": plain, "sharer": sharer}.items():
         body = _skill()
         with account.client() as client:
-            if route == "create":
-                answer = client.post(f"{SKILLS}/create", json={**body, "access_grants": public})
-            else:
-                client.post(f"{SKILLS}/create", json=body).raise_for_status()
-                if route == "update":
-                    answer = client.post(
-                        f"{SKILLS}/id/{body['id']}/update",
-                        json={"id": body["id"], "name": body["name"], "access_grants": public},
-                    )
+            try:
+                if route == "create":
+                    answer = client.post(f"{SKILLS}/create", json={**body, "access_grants": public})
                 else:
-                    answer = client.post(
-                        f"{SKILLS}/id/{body['id']}/access/update",
-                        json={"access_grants": public},
-                    )
-            # the access route refuses a public grant the account may not make; the others
-            # keep 200, create dropping it silently and update ignoring grants altogether
-            expected_status = 403 if (route == "access" and name == "plain") else 200
-            assert answer.status_code == expected_status, answer.text
-            stored = client.get(f"{SKILLS}/id/{body['id']}").json()
-        kept[name] = [
-            (entry["principal_id"], entry["permission"]) for entry in stored["access_grants"]
-        ]
+                    client.post(f"{SKILLS}/create", json=body).raise_for_status()
+                    if route == "update":
+                        answer = client.post(
+                            f"{SKILLS}/id/{body['id']}/update",
+                            json={"id": body["id"], "name": body["name"], "access_grants": public},
+                        )
+                    else:
+                        answer = client.post(
+                            f"{SKILLS}/id/{body['id']}/access/update",
+                            json={"access_grants": public},
+                        )
+                # the access route refuses a public grant the account may not make; the others
+                # keep 200, create dropping it silently and update ignoring grants altogether
+                expected_status = 403 if (route == "access" and name == "plain") else 200
+                assert answer.status_code == expected_status, answer.text
+                fetched = client.get(f"{SKILLS}/id/{body['id']}")
+                assert fetched.status_code == 200, fetched.text
+                stored = fetched.json()
+                kept[name] = [
+                    (entry["principal_id"], entry["permission"])
+                    for entry in stored["access_grants"]
+                ]
+            finally:
+                # every account on the shared instance would see a public skill
+                if name == "sharer":
+                    deleted = client.delete(f"{SKILLS}/id/{body['id']}/delete")
+                    assert deleted.status_code == 200, deleted.text
 
     shared = [("*", "read")]
     expected = {
@@ -383,16 +398,25 @@ def test_a_copy_and_an_import_of_a_public_skill_start_private(admin, make_user):
         {"workspace": {"skills": True, "skills_import": True}, "sharing": {"public_skills": True}},
     )
     source = _create(owner, [grant("user", "*", "read")])
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        with copier.client() as client:
+            copied = client.post(
+                f"{SKILLS}/id/{source['id']}/clone",
+                json={"id": f"copy-{suffix}", "name": f"Copy {suffix}"},
+            )
+            assert copied.status_code == 200, copied.text
+            copy = copied.json()
+        package = _package(access_grants=[grant("user", "*", "read")])
+        _import(copier, package, {"action": "create"}).raise_for_status()
+        with copier.client() as client:
+            fetched = client.get(f"{SKILLS}/id/{json.loads(package)['id']}")
+            assert fetched.status_code == 200, fetched.text
+            imported = fetched.json()
 
-    suffix = uuid.uuid4().hex[:8]
-    with copier.client() as client:
-        copy = client.post(
-            f"{SKILLS}/id/{source['id']}/clone",
-            json={"id": f"copy-{suffix}", "name": f"Copy {suffix}"},
-        ).json()
-    package = _package(access_grants=[grant("user", "*", "read")])
-    _import(copier, package, {"action": "create"}).raise_for_status()
-    with copier.client() as client:
-        imported = client.get(f"{SKILLS}/id/{json.loads(package)['id']}").json()
-
-    assert copy["access_grants"] == [] and imported["access_grants"] == []
+        assert copy["access_grants"] == [] and imported["access_grants"] == []
+    finally:
+        # every account on the shared instance would see a public skill
+        with owner.client() as client:
+            deleted = client.delete(f"{SKILLS}/id/{source['id']}/delete")
+        assert deleted.status_code == 200, deleted.text

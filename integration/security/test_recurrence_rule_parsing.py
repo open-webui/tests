@@ -155,6 +155,7 @@ def test_a_recent_start_is_honoured(create):
 def test_a_rule_without_a_start_snaps_to_clock_boundaries(create):
     runs = _runs(create("RRULE:FREQ=MINUTELY;INTERVAL=5"))
 
+    assert runs, "expected preview runs for a rule without a start"
     assert all(run.minute % 5 == 0 and run.second == 0 for run in runs), runs
 
 

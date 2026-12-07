@@ -16,6 +16,8 @@ and deletes another member's message, and an author without write access edits t
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
@@ -38,8 +40,9 @@ def _read_write(*users) -> list[tuple[str, str]]:
 def channels_on(admin, preserve):
     preserve("admin_config")
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
-        enabled = {**config, "ENABLE_CHANNELS": True}
+        current = client.get("/api/v1/auths/admin/config")
+        assert current.status_code == 200, current.text
+        enabled = {**current.json(), "ENABLE_CHANNELS": True}
         client.post("/api/v1/auths/admin/config", json=enabled).raise_for_status()
 
 
@@ -54,7 +57,10 @@ def member(make_user):
 
 
 def _create_channel(client, kind: str, others) -> str:
-    form = {"name": f"{kind}-room", "type": None if kind == "standard" else kind}
+    form = {
+        "name": f"{kind}-room-{uuid.uuid4().hex[:8]}",
+        "type": None if kind == "standard" else kind,
+    }
     if kind == "standard":
         form["access_grants"] = _grants(*_read_write(*others))
     else:
@@ -116,7 +122,9 @@ def test_write_access_does_not_let_a_member_edit_anothers_message(standard_chann
         f"a member with write access rewrote another member's message, which stays attributed "
         f"to its author (#27197): HTTP {refused.status_code}"
     )
-    assert _stored(author, standard_channel, message_id).json()["content"] == ORIGINAL
+    stored = _stored(author, standard_channel, message_id)
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["content"] == ORIGINAL
 
 
 def test_write_access_does_not_let_a_member_delete_anothers_message(
@@ -158,7 +166,9 @@ def test_no_channel_kind_lets_a_member_change_anothers_message(action, channel, 
     message_id = _post(author, channel)
 
     assert action(member, channel, message_id).status_code == 403
-    assert _stored(author, channel, message_id).json()["content"] == ORIGINAL
+    stored = _stored(author, channel, message_id)
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["content"] == ORIGINAL
 
 
 @pytest.mark.parametrize("action", [_edit, _delete], ids=["edit", "delete"])

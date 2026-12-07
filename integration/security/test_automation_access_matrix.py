@@ -15,6 +15,7 @@ red (200).
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import httpx
@@ -71,7 +72,9 @@ def _automation_ids(actor: Actor) -> list[str]:
 def automations_allowed(admin, preserve):
     preserve("permissions")
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        current = client.get("/api/v1/users/default/permissions")
+        assert current.status_code == 200, current.text
+        permissions = current.json()
         permissions["features"]["automations"] = True
         granted = client.post("/api/v1/users/default/permissions", json=permissions)
     assert granted.status_code == 200, granted.text
@@ -85,6 +88,17 @@ ROUTES = [
     ("DELETE", "/api/v1/automations/{id}/delete", None),
     ("GET", "/api/v1/automations/{id}/runs", None),
 ]
+
+
+def _wait_for_run(owner: Actor, automation_id: str, before_runs: int) -> None:
+    """Wait for a started automation run to record its result so no background call leaks out."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        view = _owner_view(owner, automation_id)
+        if view is not None and view["runs"] > before_runs:
+            return
+        time.sleep(0.2)
+    raise AssertionError("the started automation run never recorded a result")
 
 
 @pytest.mark.parametrize(
@@ -107,6 +121,8 @@ def test_only_the_owner_and_the_admin_reach_an_automation(
             answered[role] = client.request(
                 method, path.format(id=automation_id), json=body
             ).status_code
+        if path.endswith("/run") and answered[role] == OK:
+            _wait_for_run(owner, automation_id, before["runs"])
         unchanged[role] = _owner_view(owner, automation_id) == before
 
     assert answered == {"owner": OK, "stranger": NOT_FOUND, "admin": OK}
@@ -131,7 +147,9 @@ def test_an_automation_cannot_be_created_in_another_users_folder(automations_all
 
 def test_an_automation_cannot_be_moved_into_another_users_folder(automations_allowed, make_user):
     account, other = make_user(), make_user()
-    automation_id = _create(account).json()["id"]
+    created = _create(account)
+    assert created.status_code == OK, created.text
+    automation_id = created.json()["id"]
     before = _owner_view(account, automation_id)
 
     with account.client() as client:
@@ -158,9 +176,10 @@ def test_an_automation_is_filed_into_the_users_own_folder(automations_allowed, m
 def channels_on(admin, preserve):
     preserve("admin_config")
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
+        current = client.get("/api/v1/auths/admin/config")
+        assert current.status_code == 200, current.text
         client.post(
-            "/api/v1/auths/admin/config", json={**config, "ENABLE_CHANNELS": True}
+            "/api/v1/auths/admin/config", json={**current.json(), "ENABLE_CHANNELS": True}
         ).raise_for_status()
 
 
@@ -189,7 +208,9 @@ def test_an_automation_cannot_post_into_a_channel_the_user_cannot_write(
 ):
     account = make_user()
     channel_id = _channel_for(admin, account, permissions)
-    automation_id = _create(account).json()["id"]
+    existing = _create(account)
+    assert existing.status_code == OK, existing.text
+    automation_id = existing.json()["id"]
     before = _owner_view(account, automation_id)
 
     with account.client() as client:

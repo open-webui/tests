@@ -26,6 +26,7 @@ import uuid
 import httpx
 import pytest
 
+from harness import upstream as reply
 from harness.chat import ask
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
@@ -190,6 +191,13 @@ def test_collaborator_cannot_seed_a_subfolder_with_a_file_the_owner_cannot_read(
 # ---------------------------------------------------------------- narrow: chatting
 
 
+def _request_for(upstream, question: str) -> dict:
+    matches = reply.answering(question)
+    requests = [request for request in upstream.chat_requests() if matches(request)]
+    assert requests, f"the question {question!r} never reached the model"
+    return requests[-1]
+
+
 def test_a_chat_in_the_folder_lists_only_knowledge_the_owner_still_reads(
     make_user, admin, knowledge_base, upstream
 ):
@@ -201,10 +209,11 @@ def test_a_chat_in_the_folder_lists_only_knowledge_the_owner_still_reads(
         assert _attach(client, folder_id, _collections(kept, revoked)).status_code == 200
     _revoke_all_grants(admin, revoked)
 
+    question = f"what do my notes say? {uuid.uuid4().hex[:8]}"
     with owner.client() as client:
-        ask(client, "what do my notes say?", folder_id=folder_id)
+        ask(client, question, folder_id=folder_id)
 
-    prompt = str(upstream.chat_requests()[-1]["messages"])
+    prompt = str(_request_for(upstream, question)["messages"])
     listed = re.findall(r'<knowledge type="collection" id="([^"]+)"', prompt)
     assert kept in listed, f"the folder's readable knowledge was not offered: {prompt}"
     assert revoked not in listed, (
@@ -225,15 +234,16 @@ def test_folder_retrieval_skips_knowledge_the_owner_can_no_longer_read(
         assert _attach(client, folder_id, _collections(kept, revoked)).status_code == 200
     _revoke_all_grants(admin, revoked)
 
+    question = f"what do my notes mention? {uuid.uuid4().hex[:8]}"
     with owner.client() as client:
         ask(
             client,
-            "what do my notes mention?",
+            question,
             folder_id=folder_id,
             params={"function_calling": "legacy"},
         )
 
-    prompt = str(upstream.chat_requests()[-1]["messages"])
+    prompt = str(_request_for(upstream, question)["messages"])
     assert "harbour lighthouse" in prompt, (
         f"the folder's readable document was not retrieved: {prompt}"
     )

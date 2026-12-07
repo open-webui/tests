@@ -36,6 +36,7 @@ import base64
 import json
 import re
 import time
+import uuid
 
 import pytest
 
@@ -119,7 +120,9 @@ def image_tool(admin):
 @pytest.fixture
 def one_megabyte_file_limit(admin):
     with admin.client() as client:
-        before = client.get("/api/v1/retrieval/config").json()["FILE_MAX_SIZE"]
+        current = client.get("/api/v1/retrieval/config")
+        assert current.status_code == 200, current.text
+        before = current.json()["FILE_MAX_SIZE"]
         limited = client.post("/api/v1/retrieval/config/update", json={"FILE_MAX_SIZE": 1})
         assert limited.status_code == 200, limited.text
         yield
@@ -131,18 +134,26 @@ def one_megabyte_file_limit(admin):
         assert restored.status_code == 200, restored.text
 
 
-def run_tool(client, upstream, tool_id: str, method: str) -> tuple[ChatTurn, dict]:
-    upstream.queue(reply.tool_call(method, {}), reply.text("done"))
-    turn, message = ask(client, f"please run {method}", tool_ids=[tool_id])
+def run_tool(client, upstream, tool_id: str, method: str) -> tuple[ChatTurn, dict, str]:
+    prompt = f"please run {method} {uuid.uuid4().hex[:8]}"
+    upstream.queue(
+        reply.tool_call(method, {}, match=reply.mentioning(prompt)),
+        reply.text("done", match=reply.mentioning(prompt)),
+    )
+    turn, message = ask(client, prompt, tool_ids=[tool_id])
     assert message["content"] == "done", message
-    return turn, message
+    return turn, message, prompt
 
 
-def request_after_the_tool(upstream) -> dict:
+def request_after_the_tool(upstream, prompt: str) -> dict:
+    matches = reply.mentioning(prompt)
     deadline = time.monotonic() + 30
-    while len(upstream.chat_requests()) < 2 and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        requests = [request for request in upstream.chat_requests() if matches(request)]
+        if len(requests) >= 2:
+            break
         time.sleep(0.1)
-    requests = upstream.chat_requests()
+    requests = [request for request in upstream.chat_requests() if matches(request)]
     assert len(requests) == 2, f"expected the tool round trip, got {len(requests)} requests"
     return requests[-1]
 
@@ -186,8 +197,8 @@ def test_an_image_inside_a_returned_object_is_attached_not_serialised(
     make_user, upstream, image_tool
 ):
     with make_user().client() as client:
-        run_tool(client, upstream, image_tool, "render_chart")
-    sent = request_after_the_tool(upstream)
+        _, _, prompt = run_tool(client, upstream, image_tool, "render_chart")
+    sent = request_after_the_tool(upstream, prompt)
 
     assert payload_of(PNG) not in tool_message(sent), "the image reached the model as text"
     assert json.loads(tool_message(sent)) == {"chart": "[image]", "summary": "chart of sales"}
@@ -198,13 +209,14 @@ def test_a_saved_chat_refers_to_the_stored_image_instead_of_carrying_it(
     make_user, upstream, image_tool
 ):
     with make_user().client() as client:
-        turn, message = run_tool(client, upstream, image_tool, "render_chart")
-        saved_chat = client.get(f"/api/v1/chats/{turn.chat_id}").text
+        turn, message, _ = run_tool(client, upstream, image_tool, "render_chart")
+        saved = client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert saved.status_code == 200, saved.text
         [image_url] = kept_image_urls(message)
         served = client.get(image_url)
 
     assert STORED_FILE_URL.match(image_url), f"the chat keeps the image inline: {image_url[:40]}"
-    assert payload_of(PNG) not in saved_chat
+    assert payload_of(PNG) not in saved.text
     assert served.status_code == 200
     assert served.content == PNG_BYTES
 
@@ -221,9 +233,9 @@ def test_every_image_in_a_tool_result_is_attached_stored_and_kept_out_of_the_tex
     make_user, upstream, image_tool, method, images
 ):
     with make_user().client() as client:
-        run_tool(client, upstream, image_tool, method)
+        _, _, prompt = run_tool(client, upstream, image_tool, method)
         files = stored_files(client)
-    sent = request_after_the_tool(upstream)
+    sent = request_after_the_tool(upstream, prompt)
 
     assert not [image for image in images if payload_of(image) in tool_message(sent)]
     assert attached_images(sent) == images
@@ -234,8 +246,8 @@ def test_a_non_image_data_uri_in_a_list_is_filed_as_data_beside_the_image(
     make_user, upstream, image_tool
 ):
     with make_user().client() as client:
-        _, message = run_tool(client, upstream, image_tool, "export_report")
-    sent = request_after_the_tool(upstream)
+        _, message, prompt = run_tool(client, upstream, image_tool, "export_report")
+    sent = request_after_the_tool(upstream, prompt)
 
     assert json.loads(tool_message(sent)) == {"results": ["[image]", "plain text"]}
     assert attached_images(sent) == [PNG]
@@ -247,9 +259,9 @@ def test_only_values_that_are_entirely_an_image_data_uri_are_taken_out(
 ):
     """A PDF data URI and an image data URI wrapped in text stay where they are, by design."""
     with make_user().client() as client:
-        run_tool(client, upstream, image_tool, "describe_documents")
+        _, _, prompt = run_tool(client, upstream, image_tool, "describe_documents")
         files = stored_files(client)
-    sent = request_after_the_tool(upstream)
+    sent = request_after_the_tool(upstream, prompt)
 
     assert json.loads(tool_message(sent)) == {
         "doc": PDF,
@@ -265,16 +277,20 @@ def test_a_temporary_chat_attaches_the_image_without_storing_a_file(
     make_user, upstream, image_tool
 ):
     person = make_user()
-    upstream.queue(reply.tool_call("render_chart", {}), reply.text("done"))
+    prompt = f"please run render_chart {uuid.uuid4().hex[:8]}"
+    upstream.queue(
+        reply.tool_call("render_chart", {}, match=reply.mentioning(prompt)),
+        reply.text("done", match=reply.mentioning(prompt)),
+    )
     with connected(person) as tab, person.client() as client:
         send_message(
             client,
-            "please run render_chart",
+            prompt,
             chat_id=tab.temporary_chat_id(),
             session_id=tab.sid,
             tool_ids=[image_tool],
         )
-        sent = request_after_the_tool(upstream)
+        sent = request_after_the_tool(upstream, prompt)
         files = stored_files(client)
 
     assert "[image]" in tool_message(sent)
@@ -284,11 +300,11 @@ def test_a_temporary_chat_attaches_the_image_without_storing_a_file(
 
 def test_an_image_the_store_cannot_handle_stays_inline(make_user, upstream, image_tool):
     with make_user().client() as client:
-        _, message = run_tool(client, upstream, image_tool, "draw_diagram")
+        _, message, prompt = run_tool(client, upstream, image_tool, "draw_diagram")
         files = stored_files(client)
 
     assert kept_image_urls(message) == [SVG]
-    assert attached_images(request_after_the_tool(upstream)) == [SVG]
+    assert attached_images(request_after_the_tool(upstream, prompt)) == [SVG]
     assert files == []
 
 
@@ -296,7 +312,7 @@ def test_an_image_refused_by_the_file_size_limit_stays_inline(
     make_user, upstream, image_tool, one_megabyte_file_limit
 ):
     with make_user().client() as client:
-        _, message = run_tool(client, upstream, image_tool, "capture_screen")
+        _, message, _ = run_tool(client, upstream, image_tool, "capture_screen")
         files = stored_files(client)
 
     [image_url] = kept_image_urls(message)
@@ -319,8 +335,8 @@ def openapi_spec(operation_id: str, path: str) -> dict:
     }
 
 
-def assert_image_attached_not_serialised(upstream, tool_type: str) -> None:
-    sent = request_after_the_tool(upstream)
+def assert_image_attached_not_serialised(upstream, prompt: str, tool_type: str) -> None:
+    sent = request_after_the_tool(upstream, prompt)
     assert payload_of(PNG) not in tool_message(sent), f"the {tool_type} image reached the model"
     assert json.loads(tool_message(sent)) == GRAPH_WITHOUT_IMAGE
     assert attached_images(sent) == [PNG]
@@ -346,15 +362,20 @@ def test_an_image_in_a_tool_servers_json_body_is_attached(
         saved = client.post(TOOL_SERVERS[1], json={"TOOL_SERVER_CONNECTIONS": [connection]})
     assert saved.status_code == 200, saved.text
 
-    upstream.queue(reply.tool_call("make_graph", {}), reply.text("done"))
+    prompt = f"draw the graph {uuid.uuid4().hex[:8]}"
+    upstream.queue(
+        reply.tool_call("make_graph", {}, match=reply.mentioning(prompt)),
+        reply.text("done", match=reply.mentioning(prompt)),
+    )
     with make_user().client() as client:
-        ask(client, "draw the graph", tool_ids=["server:graphs"])
+        ask(client, prompt, tool_ids=["server:graphs"])
 
-    assert_image_attached_not_serialised(upstream, "tool server")
+    assert_image_attached_not_serialised(upstream, prompt, "tool server")
 
 
 def test_an_image_in_a_terminals_json_body_is_attached(admin, make_user, upstream, preserve):
     preserve(TERMINAL_SERVERS_CONFIG)
+    prompt = f"plot it in the terminal {uuid.uuid4().hex[:8]}"
     with serving_terminal() as terminal:
         terminal.route("GET", "/openapi.json", json_answer(openapi_spec("run_command", "/execute")))
         terminal.route("POST", "/execute", json_answer(GRAPH))
@@ -362,15 +383,19 @@ def test_an_image_in_a_terminals_json_body_is_attached(admin, make_user, upstrea
         with admin.client() as client:
             configure_terminals(client, connection)
 
-        upstream.queue(reply.tool_call("run_command", {}), reply.text("done"))
+        upstream.queue(
+            reply.tool_call("run_command", {}, match=reply.mentioning(prompt)),
+            reply.text("done", match=reply.mentioning(prompt)),
+        )
         with make_user().client() as client:
-            ask(client, "plot it in the terminal", machine_id=connection["id"])
+            ask(client, prompt, machine_id=connection["id"])
 
-    assert_image_attached_not_serialised(upstream, "terminal")
+    assert_image_attached_not_serialised(upstream, prompt, "terminal")
 
 
 def test_an_image_in_an_mcp_tools_json_text_is_attached(admin, make_user, upstream, preserve):
     preserve(TOOL_SERVERS)
+    prompt = f"echo the graph {uuid.uuid4().hex[:8]}"
     with serving_mcp() as url:
         connection = mcp_connection(url, "graphs_mcp", [read_grant("*")])
         with admin.client() as client:
@@ -378,9 +403,12 @@ def test_an_image_in_an_mcp_tools_json_text_is_attached(admin, make_user, upstre
         assert saved.status_code == 200, saved.text
 
         upstream.queue(
-            reply.tool_call("graphs_mcp_echo", {"text": json.dumps(GRAPH)}), reply.text("done")
+            reply.tool_call(
+                "graphs_mcp_echo", {"text": json.dumps(GRAPH)}, match=reply.mentioning(prompt)
+            ),
+            reply.text("done", match=reply.mentioning(prompt)),
         )
         with make_user().client() as client:
-            ask(client, "echo the graph", tool_ids=["server:mcp:graphs_mcp"])
+            ask(client, prompt, tool_ids=["server:mcp:graphs_mcp"])
 
-    assert_image_attached_not_serialised(upstream, "MCP")
+    assert_image_attached_not_serialised(upstream, prompt, "MCP")

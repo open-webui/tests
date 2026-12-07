@@ -46,8 +46,9 @@ def _mode_id(function_calling: str | None) -> str:
 
 def _set_code_execution(admin, **changes) -> None:
     with admin.client() as client:
-        current = client.get(CODE_EXECUTION_CONFIG[0]).json()
-        client.post(CODE_EXECUTION_CONFIG[1], json={**current, **changes}).raise_for_status()
+        current = client.get(CODE_EXECUTION_CONFIG[0])
+        assert current.status_code == 200, current.text
+        client.post(CODE_EXECUTION_CONFIG[1], json={**current.json(), **changes}).raise_for_status()
 
 
 @pytest.fixture
@@ -92,19 +93,28 @@ def custom_model(admin):
             client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
-def _ask_with_code_interpreter(actor, function_calling, *, feature=True, model=MOCK_MODEL_ID):
+def _ask_with_code_interpreter(
+    actor, function_calling, prompt: str, *, feature=True, model=MOCK_MODEL_ID
+):
     params = {} if function_calling is UNSET else {"params": {"function_calling": function_calling}}
     with actor.client() as client:
-        ask(client, "run it", model=model, features={"code_interpreter": feature}, **params)
+        ask(client, prompt, model=model, features={"code_interpreter": feature}, **params)
 
 
-def _tag_format_taught(upstream) -> bool:
-    first_request = upstream.chat_requests()[0]
+def _first_request(upstream, prompt: str) -> dict:
+    matches = reply.answering(prompt)
+    requests = [request for request in upstream.chat_requests() if matches(request)]
+    assert requests, f"the prompt {prompt!r} never reached the model"
+    return requests[0]
+
+
+def _tag_format_taught(upstream, prompt: str) -> bool:
+    first_request = _first_request(upstream, prompt)
     return any(TAG_FORMAT in str(entry.get("content")) for entry in first_request["messages"])
 
 
-def _offered_tools(upstream) -> set[str]:
-    first_request = upstream.chat_requests()[0]
+def _offered_tools(upstream, prompt: str) -> set[str]:
+    first_request = _first_request(upstream, prompt)
     return {tool["function"]["name"] for tool in first_request.get("tools", [])}
 
 
@@ -115,8 +125,9 @@ def _offered_tools(upstream) -> set[str]:
 def test_a_tag_in_the_reply_does_not_run_under_native_function_calling(
     function_calling, jupyter, make_user, upstream
 ):
-    upstream.queue(reply.text(TAG_REPLY))
-    _ask_with_code_interpreter(make_user(), function_calling)
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(TAG_REPLY, match=reply.answering(prompt)))
+    _ask_with_code_interpreter(make_user(), function_calling, prompt)
 
     assert jupyter.requests_to(KERNELS) == [], (
         f"with function calling {_mode_id(function_calling)!r} a <code_interpreter> block "
@@ -132,10 +143,11 @@ def test_a_tag_in_the_reply_does_not_run_under_native_function_calling(
 def test_a_tag_runs_only_in_the_mode_that_teaches_the_tag_format(
     function_calling, jupyter, make_user, upstream
 ):
-    upstream.queue(reply.text(TAG_REPLY))
-    _ask_with_code_interpreter(make_user(), function_calling)
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(TAG_REPLY, match=reply.answering(prompt)))
+    _ask_with_code_interpreter(make_user(), function_calling, prompt)
 
-    taught = _tag_format_taught(upstream)
+    taught = _tag_format_taught(upstream, prompt)
     ran = bool(jupyter.requests_to(KERNELS))
     assert ran == taught, (
         f"with function calling {_mode_id(function_calling)!r} the tag format was taught: "
@@ -148,10 +160,11 @@ def test_a_tag_runs_only_in_the_mode_that_teaches_the_tag_format(
 
 
 def test_legacy_mode_still_teaches_and_runs_the_tag(jupyter, make_user, upstream):
-    upstream.queue(reply.text(TAG_REPLY))
-    _ask_with_code_interpreter(make_user(), "legacy")
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(TAG_REPLY, match=reply.answering(prompt)))
+    _ask_with_code_interpreter(make_user(), "legacy", prompt)
 
-    assert _tag_format_taught(upstream), "legacy mode stopped teaching the tag format"
+    assert _tag_format_taught(upstream, prompt), "legacy mode stopped teaching the tag format"
     assert jupyter.requests_to(KERNELS), "legacy mode stopped running the tag it taught"
 
 
@@ -168,7 +181,9 @@ def test_every_authorization_gate_still_stops_the_tag(
     elif gate == "user_permission":
         preserve("permissions")
         with admin.client() as client:
-            permissions = client.get("/api/v1/users/default/permissions").json()
+            current = client.get("/api/v1/users/default/permissions")
+            assert current.status_code == 200, current.text
+            permissions = current.json()
             permissions["features"]["code_interpreter"] = False
             client.post("/api/v1/users/default/permissions", json=permissions).raise_for_status()
     elif gate == "model_capability":
@@ -176,8 +191,9 @@ def test_every_authorization_gate_still_stops_the_tag(
     else:
         model = custom_model({"builtinTools": {"code_interpreter": False}})
 
-    upstream.queue(reply.text(TAG_REPLY))
-    _ask_with_code_interpreter(make_user(), "legacy", feature=feature, model=model)
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(TAG_REPLY, match=reply.answering(prompt)))
+    _ask_with_code_interpreter(make_user(), "legacy", prompt, feature=feature, model=model)
 
     assert jupyter.requests_to(KERNELS) == [], f"the tag ran with the {gate} gate closed"
 
@@ -186,12 +202,15 @@ def test_every_authorization_gate_still_stops_the_tag(
 def test_an_explicit_execute_code_call_still_runs_under_native_function_calling(
     function_calling, jupyter, make_user, upstream
 ):
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    matches = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call("execute_code", {"code": 'print("tool ran")'}), reply.text("done")
+        reply.tool_call("execute_code", {"code": 'print("tool ran")'}, match=matches),
+        reply.text("done", match=matches),
     )
-    _ask_with_code_interpreter(make_user(), function_calling)
+    _ask_with_code_interpreter(make_user(), function_calling, prompt)
 
-    assert "execute_code" in _offered_tools(upstream), (
+    assert "execute_code" in _offered_tools(upstream, prompt), (
         f"execute_code is no longer offered with function calling {_mode_id(function_calling)!r}"
     )
     assert jupyter.requests_to(KERNELS), "the model's execute_code call never ran"
@@ -201,6 +220,7 @@ def test_execute_code_is_not_offered_with_the_interpreter_switched_off(
     jupyter, admin, make_user, upstream
 ):
     _set_code_execution(admin, ENABLE_CODE_INTERPRETER=False)
-    _ask_with_code_interpreter(make_user(), "native")
+    prompt = f"run it {uuid.uuid4().hex[:8]}"
+    _ask_with_code_interpreter(make_user(), "native", prompt)
 
-    assert "execute_code" not in _offered_tools(upstream)
+    assert "execute_code" not in _offered_tools(upstream, prompt)

@@ -303,17 +303,30 @@ def test_a_public_skill_is_readable_by_anyone_and_writable_by_nobody(admin, make
         method, path, body, allowed, refused = row
         with accounts.owner.client() as client:
             created = client.post(SKILL.create_path, json=_skill())
+            assert created.status_code == 200, created.text
             skill_id = created.json()["id"]
-            client.post(SKILL.access_path.format(id=skill_id), json={"access_grants": public})
+            shared = client.post(
+                SKILL.access_path.format(id=skill_id), json={"access_grants": public}
+            )
+            assert shared.status_code == 200, shared.text
+        try:
             fields = {"id": skill_id, **_second_version(accounts.owner, skill_id)}
-            fields["name"] = client.get(f"{SKILLS}/id/{skill_id}").json()["name"]
-            before = _owner_view(client, fields)
-        answer = _send(passer_by, method, path, body, fields)
-        with accounts.owner.client() as client:
-            after = _owner_view(client, fields)
-        answered[row_id] = answer.status_code
-        if "owner" in allowed and "reader" not in allowed:
-            assert after == before, f"a passer-by's {row_id} changed a public skill"
+            with accounts.owner.client() as client:
+                fetched = client.get(f"{SKILLS}/id/{skill_id}")
+                assert fetched.status_code == 200, fetched.text
+                fields["name"] = fetched.json()["name"]
+                before = _owner_view(client, fields)
+            answer = _send(passer_by, method, path, body, fields)
+            with accounts.owner.client() as client:
+                after = _owner_view(client, fields)
+            answered[row_id] = answer.status_code
+            if "owner" in allowed and "reader" not in allowed:
+                assert after == before, f"a passer-by's {row_id} changed a public skill"
+        finally:
+            # every account on the shared instance would see a public skill
+            with accounts.owner.client() as client:
+                deleted = client.delete(f"{SKILLS}/id/{skill_id}/delete")
+            assert deleted.status_code == 200, deleted.text
 
     assert answered == {
         row_id: 200 if "reader" in row[3] else row[4] for row, row_id in zip(MATRIX, ROW_IDS)
@@ -325,7 +338,9 @@ def test_a_reader_dropped_from_the_group_loses_the_files(admin, make_user):
     make_group(admin, [owner], SKILL.owner_permissions)
     group_id = make_group(admin, [reader])
     with owner.client() as client:
-        skill_id = client.post(SKILL.create_path, json=_skill()).json()["id"]
+        created = client.post(SKILL.create_path, json=_skill())
+        assert created.status_code == 200, created.text
+        skill_id = created.json()["id"]
         shared = client.post(
             SKILL.access_path.format(id=skill_id),
             json={"access_grants": [grant("group", group_id, "read")]},
@@ -353,7 +368,9 @@ def test_a_pending_account_is_refused_even_with_a_grant(admin, make_user):
     owner, pending = make_user(), make_user(role="pending")
     make_group(admin, [owner], SKILL.owner_permissions)
     with owner.client() as client:
-        skill_id = client.post(SKILL.create_path, json=_skill()).json()["id"]
+        created = client.post(SKILL.create_path, json=_skill())
+        assert created.status_code == 200, created.text
+        skill_id = created.json()["id"]
         client.post(
             SKILL.access_path.format(id=skill_id),
             json={
@@ -364,7 +381,9 @@ def test_a_pending_account_is_refused_even_with_a_grant(admin, make_user):
             },
         ).raise_for_status()
         fields = {"id": skill_id, **_second_version(owner, skill_id)}
-        fields["name"] = client.get(f"{SKILLS}/id/{skill_id}").json()["name"]
+        fetched = client.get(f"{SKILLS}/id/{skill_id}")
+        assert fetched.status_code == 200, fetched.text
+        fields["name"] = fetched.json()["name"]
         before = _owner_view(client, fields)
 
     answers = {row_id: _send(pending, *row[:3], fields) for row, row_id in zip(MATRIX, ROW_IDS)}
@@ -381,7 +400,9 @@ def test_a_version_of_another_skill_opens_nothing(admin, make_user):
     accounts = cast(SKILL, admin, make_user)
     readable = _fresh(accounts)
     with accounts.owner.client() as client:
-        private_id = client.post(SKILL.create_path, json=_skill()).json()["id"]
+        created = client.post(SKILL.create_path, json=_skill())
+        assert created.status_code == 200, created.text
+        private_id = created.json()["id"]
         private = _second_version(accounts.owner, private_id)
     foreign = private["first"]
     base = f"{SKILLS}/id/{readable['id']}"

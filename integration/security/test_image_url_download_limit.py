@@ -23,7 +23,6 @@ from typing import Iterator
 
 import pytest
 
-from harness.instance import free_port
 from harness.listener import text_answer
 from harness.upstream import MOCK_MODEL_ID
 
@@ -81,7 +80,10 @@ def _file_max_size(instance, value: str) -> Iterator[None]:
         try:
             yield
         finally:
-            client.post("/api/v1/retrieval/config/update", json={"FILE_MAX_SIZE": LIMIT_MB})
+            restored = client.post(
+                "/api/v1/retrieval/config/update", json={"FILE_MAX_SIZE": LIMIT_MB}
+            )
+            assert restored.status_code == 200, restored.text
 
 
 @contextlib.contextmanager
@@ -110,11 +112,10 @@ def _streamed_image(total_bytes: int) -> Iterator[tuple[str, dict]]:
             finally:
                 delivery["done"].set()
 
-    port = free_port()
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield f"http://127.0.0.1:{port}/huge.png", delivery
+        yield f"http://127.0.0.1:{server.server_port}/huge.png", delivery
     finally:
         server.shutdown()
         server.server_close()

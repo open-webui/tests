@@ -19,8 +19,11 @@ Discriminates: passes on dev bbfa876af, fails with either gate removed from the 
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
+from harness import upstream as reply
 from harness.chat import ask
 from harness.image_engines import image_connection, image_settings
 from harness.listener import json_answer
@@ -43,7 +46,9 @@ GATED_TOOLS = {"search_web", "fetch_url", "generate_image"}
 
 def _allow_features(admin, allowed: bool) -> None:
     with admin.client() as client:
-        permissions = client.get(PERMISSIONS).json()
+        current = client.get(PERMISSIONS)
+        assert current.status_code == 200, current.text
+        permissions = current.json()
         permissions["features"].update(web_search=allowed, image_generation=allowed)
         client.post(PERMISSIONS, json=permissions).raise_for_status()
 
@@ -55,7 +60,9 @@ def services(admin, listener, preserve):
     listener.route("GET", "/search", json_answer(SEARCH_HITS))
     listener.route("POST", "/images/generations", json_answer({"data": [{"b64_json": PNG_BASE64}]}))
     with admin.client() as client:
-        web = client.get(RETRIEVAL_CONFIG[0]).json()["web"]
+        current_web = client.get(RETRIEVAL_CONFIG[0])
+        assert current_web.status_code == 200, current_web.text
+        web = current_web.json()["web"]
         web.update(
             ENABLE_WEB_SEARCH=True,
             WEB_SEARCH_ENGINE="searxng",
@@ -64,7 +71,9 @@ def services(admin, listener, preserve):
             BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=True,
         )
         client.post(RETRIEVAL_CONFIG[1], json={"web": web}).raise_for_status()
-        images = client.get(IMAGES_CONFIG[0]).json()
+        current_images = client.get(IMAGES_CONFIG[0])
+        assert current_images.status_code == 200, current_images.text
+        images = current_images.json()
         openai = image_connection(
             "openai", "openai", listener.base_url, "sk-images", models=("gpt-image-1",)
         )
@@ -74,15 +83,16 @@ def services(admin, listener, preserve):
     return listener
 
 
-def _chat(actor, function_calling: str) -> dict:
+def _chat(actor, function_calling: str, prompt: str | None = None) -> tuple[dict, str]:
+    prompt = prompt or f"draw a cat and look up cats {uuid.uuid4().hex[:8]}"
     with actor.client() as client:
-        _, reply = ask(
+        _, message = ask(
             client,
-            "draw a cat and look up cats",
+            prompt,
             features=BOTH_FEATURES,
             params={"function_calling": function_calling},
         )
-    return reply
+    return message, prompt
 
 
 def _calls(listener) -> dict[str, int]:
@@ -92,44 +102,47 @@ def _calls(listener) -> dict[str, int]:
     }
 
 
-def _status_actions(reply: dict) -> list[str]:
+def _status_actions(message: dict) -> list[str]:
     return [
         status.get("action") or status.get("description", "")
-        for status in reply.get("statusHistory", [])
+        for status in message.get("statusHistory", [])
     ]
 
 
-def _offered_tools(upstream) -> set[str]:
-    tools = upstream.chat_requests()[-1].get("tools") or []
+def _offered_tools(upstream, prompt: str) -> set[str]:
+    matches = reply.answering(prompt)
+    requests = [request for request in upstream.chat_requests() if matches(request)]
+    assert requests, f"the prompt {prompt!r} never reached the model"
+    tools = requests[-1].get("tools") or []
     return {tool["function"]["name"] for tool in tools}
 
 
 def test_a_denied_user_legacy_request_starts_neither_feature(services, make_user):
-    reply = _chat(make_user(), "legacy")
+    message, _ = _chat(make_user(), "legacy")
 
     assert _calls(services)["image_generation"] == 0, (
         "a user denied image generation made the server call the image engine by sending the "
         "legacy request format (#26703)"
     )
-    assert _status_actions(reply) == [], (
-        f"a denied user's legacy request ran the feature handlers: {_status_actions(reply)} "
+    assert _status_actions(message) == [], (
+        f"a denied user's legacy request ran the feature handlers: {_status_actions(message)} "
         "(#26703)"
     )
     assert _calls(services)["web_search"] == 0
 
 
 def test_the_native_format_offers_a_denied_user_no_gated_tools(services, make_user, upstream):
-    _chat(make_user(), "native")
+    _, prompt = _chat(make_user(), "native")
 
-    assert not _offered_tools(upstream) & GATED_TOOLS
+    assert not _offered_tools(upstream, prompt) & GATED_TOOLS
     assert _calls(services) == {"web_search": 0, "image_generation": 0}
 
 
 def test_an_admin_legacy_request_reaches_both_services(services, admin):
-    reply = _chat(admin, "legacy")
+    message, _ = _chat(admin, "legacy")
 
     assert _calls(services) == {"web_search": 1, "image_generation": 1}
-    assert "web_search" in _status_actions(reply)
+    assert "web_search" in _status_actions(message)
 
 
 def test_a_permitted_user_legacy_request_reaches_both_services(services, admin, make_user):
@@ -141,8 +154,8 @@ def test_a_permitted_user_legacy_request_reaches_both_services(services, admin, 
 
 
 def test_the_native_format_never_runs_the_legacy_handlers(services, admin, upstream):
-    reply = _chat(admin, "native")
+    message, prompt = _chat(admin, "native")
 
     assert _calls(services) == {"web_search": 0, "image_generation": 0}
-    assert _status_actions(reply) == []
-    assert {"search_web", "generate_image"} <= _offered_tools(upstream)
+    assert _status_actions(message) == []
+    assert {"search_web", "generate_image"} <= _offered_tools(upstream, prompt)

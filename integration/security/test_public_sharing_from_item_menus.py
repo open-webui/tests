@@ -38,6 +38,7 @@ class Kind:
     create: Callable[[httpx.Client], str]
     item_path: str
     access_path: str
+    delete_path: str
 
 
 def _create_skill(client: httpx.Client) -> str:
@@ -87,6 +88,7 @@ KINDS = {
         _create_skill,
         "/api/v1/skills/id/{id}",
         "/api/v1/skills/id/{id}/access/update",
+        "/api/v1/skills/id/{id}/delete",
     ),
     "tool": Kind(
         {"workspace": {"tools": True}},
@@ -94,6 +96,7 @@ KINDS = {
         _create_tool,
         "/api/v1/tools/id/{id}",
         "/api/v1/tools/id/{id}/access/update",
+        "/api/v1/tools/id/{id}/delete",
     ),
     "note": Kind(
         {},
@@ -101,6 +104,7 @@ KINDS = {
         _create_note,
         "/api/v1/notes/{id}",
         "/api/v1/notes/{id}/access/update",
+        "/api/v1/notes/{id}/delete",
     ),
 }
 
@@ -154,9 +158,15 @@ def test_with_the_public_permission_any_account_opens_the_item(admin, make_user,
     reader, stranger = make_user(), make_user()
 
     item_id, saved, grants = _save_public_grants(owner, kind, reader)
-    with stranger.client() as client:
-        opened_by_stranger = client.get(kind.item_path.format(id=item_id))
+    try:
+        with stranger.client() as client:
+            opened_by_stranger = client.get(kind.item_path.format(id=item_id))
 
-    assert saved.status_code == 200, saved.text
-    assert ("user", "*", "read") in grants
-    assert opened_by_stranger.status_code == 200, opened_by_stranger.text
+        assert saved.status_code == 200, saved.text
+        assert ("user", "*", "read") in grants
+        assert opened_by_stranger.status_code == 200, opened_by_stranger.text
+    finally:
+        # every account on the shared instance would see a public item
+        with owner.client() as client:
+            deleted = client.delete(kind.delete_path.format(id=item_id))
+        assert deleted.status_code == 200, deleted.text

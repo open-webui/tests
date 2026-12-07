@@ -22,6 +22,7 @@ the count when the model gives no schedule.
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 
@@ -42,15 +43,18 @@ def limits(admin, preserve):
     """Automations on for users, capped at `MAX_COUNT` and at most hourly."""
     preserve("admin_config", "permissions")
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
+        current_config = client.get("/api/v1/auths/admin/config")
+        assert current_config.status_code == 200, current_config.text
         limited = {
-            **config,
+            **current_config.json(),
             "ENABLE_AUTOMATIONS": True,
             "AUTOMATION_MAX_COUNT": MAX_COUNT,
             "AUTOMATION_MIN_INTERVAL": MIN_INTERVAL,
         }
         client.post("/api/v1/auths/admin/config", json=limited).raise_for_status()
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        current_permissions = client.get("/api/v1/users/default/permissions")
+        assert current_permissions.status_code == 200, current_permissions.text
+        permissions = current_permissions.json()
         permissions["features"]["automations"] = True
         client.post("/api/v1/users/default/permissions", json=permissions).raise_for_status()
 
@@ -74,9 +78,16 @@ def _automations(client) -> list[dict]:
 
 def _model_calls(client, upstream, tool: str, arguments: dict) -> dict:
     """The model calls `tool`; returns the result the model is handed back."""
-    upstream.queue(reply.tool_call(tool, arguments), reply.text("All set."))
-    ask(client, "please take care of my automations")
-    replayed = upstream.chat_requests()[-1]["messages"]
+    prompt = f"please take care of my automations {uuid.uuid4().hex[:8]}"
+    matches = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(tool, arguments, match=matches),
+        reply.text("All set.", match=matches),
+    )
+    ask(client, prompt)
+    requests = [request for request in upstream.chat_requests() if matches(request)]
+    assert requests, f"the prompt {prompt!r} never reached the model"
+    replayed = requests[-1]["messages"]
     results = [entry["content"] for entry in replayed if entry["role"] == "tool"]
     assert results, f"the {tool} result never reached the model: {replayed}"
     return json.loads(results[-1])
@@ -150,7 +161,9 @@ def test_the_model_cannot_reschedule_below_the_min_interval(limits, make_user, u
             f"the assistant rescheduled an automation below the {MIN_INTERVAL}s floor "
             f"(#27121): {result}"
         )
-        stored = client.get(f"/api/v1/automations/{existing['id']}").json()
+        fetched = client.get(f"/api/v1/automations/{existing['id']}")
+        assert fetched.status_code == 200, fetched.text
+        stored = fetched.json()
         assert automations.rrules_of(stored) == [HOURLY]
 
 
