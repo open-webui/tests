@@ -56,7 +56,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
-from harness.chat import NO_BACKGROUND_TASKS
+from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, wait_for_reply
 from harness.chat_history import seed_chat
 from harness.knowledge_bases import knowledge_base
 from harness.python_tools import python_tool
@@ -83,17 +83,20 @@ def api_access(admin, preserve):
     """API keys on without endpoint restrictions, and users allowed keys and knowledge bases."""
     preserve("admin_config", "permissions")
     with admin.client() as client:
-        config = client.get(ADMIN_CONFIG).json()
+        config_resp = client.get(ADMIN_CONFIG)
+        config_resp.raise_for_status()
         saved = client.post(
             ADMIN_CONFIG,
             json={
-                **config,
+                **config_resp.json(),
                 "ENABLE_API_KEYS": True,
                 "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS": False,
             },
         )
         assert saved.status_code == 200, saved.text
-        permissions = client.get(DEFAULT_PERMISSIONS).json()
+        permissions_resp = client.get(DEFAULT_PERMISSIONS)
+        permissions_resp.raise_for_status()
+        permissions = permissions_resp.json()
         permissions["features"]["api_keys"] = True
         permissions["workspace"]["knowledge"] = True
         saved = client.post(DEFAULT_PERMISSIONS, json=permissions)
@@ -140,7 +143,9 @@ def upload_and_wait(client: httpx.Client, filename: str, text: str) -> str:
     deadline = time.monotonic() + 60
     status = {}
     while time.monotonic() < deadline:
-        status = client.get(f"/api/v1/files/{file_id}/process/status").json()
+        polled = client.get(f"/api/v1/files/{file_id}/process/status")
+        polled.raise_for_status()
+        status = polled.json()
         if status.get("status") in ("completed", "failed"):
             break
         time.sleep(0.2)
@@ -243,7 +248,7 @@ def test_the_stream_is_server_sent_events_ending_in_done(instance, api_key, upst
 
     assert response.status_code == 200
     assert content_type.startswith("text/event-stream")
-    assert all(event.startswith("data: ") for event in events), events
+    assert events and all(event.startswith("data: ") for event in events), events
     assert events[-1] == "data: [DONE]"
 
 
@@ -436,13 +441,19 @@ def run_in_chat(client: httpx.Client, chat_id: str, message_id: str, prompt: str
 
 def wait_until_idle(client: httpx.Client, chat_id: str) -> None:
     deadline = time.monotonic() + 60
-    while client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]:
+    while True:
+        runs = client.get(f"/api/v1/chats/{chat_id}/runs")
+        runs.raise_for_status()
+        if not runs.json()["run_ids"]:
+            return
         assert time.monotonic() < deadline, "the chat's task never finished"
         time.sleep(0.2)
 
 
 def stored_answer(client: httpx.Client, chat_id: str, message_id: str) -> dict:
-    chat = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]
+    response = client.get(f"/api/v1/chats/{chat_id}")
+    response.raise_for_status()
+    chat = response.json()["chat"]
     return chat["history"]["messages"][message_id]
 
 
@@ -467,7 +478,7 @@ def test_a_saved_chat_runs_the_tool_loop_and_stores_the_answer(
             )
             assert accepted.status_code == 200, accepted.text
             wait_until_idle(client, chat_id)
-            answer = stored_answer(client, chat_id, message_id)
+            answer = wait_for_reply(client, ChatTurn(chat_id, "", message_id))
 
     assert accepted.json()["chat_id"] == chat_id and accepted.json()["run_ids"]
     assert answer["done"] is True
@@ -519,7 +530,9 @@ def test_a_model_the_account_may_not_use_is_refused_like_a_missing_one(
     instance, api_key, upstream, private_preset
 ):
     with instance.client(api_key) as client:
-        listed = [model["id"] for model in client.get("/api/models").json()["data"]]
+        models_resp = client.get("/api/models")
+        models_resp.raise_for_status()
+        listed = [model["id"] for model in models_resp.json()["data"]]
         refused = complete(client, "hello", model=private_preset)
 
     assert private_preset not in listed

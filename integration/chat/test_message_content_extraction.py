@@ -74,14 +74,15 @@ def output_text(*texts: str) -> list[dict]:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
-        enabled = {**current, "ENABLE_TITLE_GENERATION": True}
+        current = client.get("/api/v1/system_model/config")
+        current.raise_for_status()
+        enabled = {**current.json(), "ENABLE_TITLE_GENERATION": True}
         client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
 
-def title_prompt_for(user, upstream, messages: list[dict]) -> str:
+def title_prompt_for(account, upstream, messages: list[dict]) -> str:
     upstream.queue(reply.text('{"title": "A title"}'))
-    with user.client() as client:
+    with account.client() as client:
         # a saved connection empties the model list; the web client reloads it before any task
         listed = client.get("/api/models")
         assert listed.status_code == 200, listed.text
@@ -95,31 +96,33 @@ def title_prompt_for(user, upstream, messages: list[dict]) -> str:
     return upstream.chat_requests()[-1]["messages"][-1]["content"]
 
 
-def test_a_reply_stored_only_as_output_reaches_the_task_prompt(user, upstream, title_generation_on):
+def test_a_reply_stored_only_as_output_reaches_the_task_prompt(
+    make_user, upstream, title_generation_on
+):
     structured = {"role": "assistant", "content": None, "output": output_text("It is Paris.")}
 
-    prompt = title_prompt_for(user, upstream, [QUESTION, structured])
+    prompt = title_prompt_for(make_user(), upstream, [QUESTION, structured])
 
     assert "ASSISTANT: It is Paris." in prompt
 
 
 def test_several_output_messages_join_without_blanks_or_reasoning(
-    user, upstream, title_generation_on
+    make_user, upstream, title_generation_on
 ):
     reasoning = {"type": "reasoning", "content": [{"type": "output_text", "text": "hidden"}]}
     output = [*output_text("first", "   "), reasoning, *output_text("second")]
     structured = {"role": "assistant", "content": "", "output": output}
 
-    prompt = title_prompt_for(user, upstream, [QUESTION, structured])
+    prompt = title_prompt_for(make_user(), upstream, [QUESTION, structured])
 
     assert "ASSISTANT: first\nsecond" in prompt
     assert "hidden" not in prompt
 
 
-def test_content_still_wins_over_output(user, upstream, title_generation_on):
+def test_content_still_wins_over_output(make_user, upstream, title_generation_on):
     both = {"role": "assistant", "content": "from content", "output": output_text("from output")}
 
-    prompt = title_prompt_for(user, upstream, [QUESTION, both])
+    prompt = title_prompt_for(make_user(), upstream, [QUESTION, both])
 
     assert "ASSISTANT: from content" in prompt
     assert "from output" not in prompt
@@ -130,11 +133,11 @@ def test_content_still_wins_over_output(user, upstream, title_generation_on):
     [None, [], "not-a-list", ["bare-string", 7], [{"type": "message", "content": None}]],
 )
 def test_a_reply_with_no_text_anywhere_does_not_break_the_task(
-    user, upstream, title_generation_on, output
+    make_user, upstream, title_generation_on, output
 ):
     empty = {"role": "assistant", "content": None, "output": output}
 
-    prompt = title_prompt_for(user, upstream, [QUESTION, empty])
+    prompt = title_prompt_for(make_user(), upstream, [QUESTION, empty])
 
     assert "What is the capital of France?" in prompt
 
@@ -156,10 +159,10 @@ def tool_call_with_result(result_parts: list[dict], status: str = "completed") -
     return [call, result]
 
 
-def replay(user, upstream, output: list[dict]) -> list[dict]:
+def replay(account, upstream, output: list[dict]) -> list[dict]:
     """Seed a turn with `output`, send the next message, return what the provider got."""
     upstream.queue(reply.text("next answer"))
-    with user.client() as client:
+    with account.client() as client:
         chat_id, assistant_id = seed_chat(
             client,
             [QUESTION, {"role": "assistant", "content": "here it is", "output": output}],
@@ -174,9 +177,9 @@ CHART_RESULT = [
 ]
 
 
-def test_tool_images_follow_the_tool_message_as_a_user_message(user, upstream):
+def test_tool_images_follow_the_tool_message_as_a_user_message(make_user, upstream):
     messages = replay(
-        user, upstream, [*tool_call_with_result(CHART_RESULT), *output_text("here it is")]
+        make_user(), upstream, [*tool_call_with_result(CHART_RESULT), *output_text("here it is")]
     )
 
     roles = [message["role"] for message in messages]
@@ -187,16 +190,16 @@ def test_tool_images_follow_the_tool_message_as_a_user_message(user, upstream):
     assert messages[4]["content"] == "here it is"
 
 
-def test_imageless_tool_output_is_replayed_unchanged(user, upstream):
+def test_imageless_tool_output_is_replayed_unchanged(make_user, upstream):
     plain = [{"type": "input_text", "text": "plain"}]
-    messages = replay(user, upstream, tool_call_with_result(plain))
+    messages = replay(make_user(), upstream, tool_call_with_result(plain))
 
     assert [message["role"] for message in messages] == ["user", "assistant", "tool", "user"]
     assert messages[2]["content"] == "plain"
 
 
-def test_a_tool_call_awaiting_approval_is_not_replayed(user, upstream):
-    messages = replay(user, upstream, tool_call_with_result(CHART_RESULT, status="pending"))
+def test_a_tool_call_awaiting_approval_is_not_replayed(make_user, upstream):
+    messages = replay(make_user(), upstream, tool_call_with_result(CHART_RESULT, status="pending"))
 
     assert [message["role"] for message in messages] == ["user", "assistant", "user"]
     assert "tool_calls" not in messages[1]
@@ -208,7 +211,7 @@ def post_escaped_json(client: httpx.Client, path: str, payload: dict) -> httpx.R
     return client.post(path, content=body, headers={"Content-Type": "application/json"})
 
 
-def test_a_chat_with_lone_surrogates_saves_and_loads_without_them(user):
+def test_a_chat_with_lone_surrogates_saves_and_loads_without_them(make_user):
     message = {
         "id": "m1",
         "role": "user",
@@ -218,7 +221,7 @@ def test_a_chat_with_lone_surrogates_saves_and_loads_without_them(user):
         "meta": {f"k{LONE_SURROGATE}": [f"v{LOW_SURROGATE}", {"nested": f"n{LONE_SURROGATE}"}]},
     }
     chat = {"title": "surrogates", "history": {"currentId": "m1", "messages": {"m1": message}}}
-    with user.client() as client:
+    with make_user().client() as client:
         created = post_escaped_json(client, "/api/v1/chats/new", {"chat": chat})
         assert created.status_code == 200, created.text
         loaded = client.get(f"/api/v1/chats/{created.json()['id']}")
@@ -229,10 +232,10 @@ def test_a_chat_with_lone_surrogates_saves_and_loads_without_them(user):
     assert stored["meta"] == {"k": ["v", {"nested": "n"}]}
 
 
-def test_null_bytes_go_and_ordinary_characters_stay(user):
+def test_null_bytes_go_and_ordinary_characters_stay(make_user):
     emoji = chr(0x1F600)
     message = {"role": "user", "content": f"nul{chr(0)}byte, emoji {emoji} and café"}
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, message_id = seed_chat(client, [message])
         loaded = client.get(f"/api/v1/chats/{chat_id}")
 
@@ -362,9 +365,9 @@ def test_a_chained_responses_turn_keeps_the_tool_image_in_the_tool_result(statef
     assert not [item for item in follow_up["input"] if item.get("role") == "user"], follow_up
 
 
-def test_a_saved_chat_keeps_its_non_text_values_while_null_bytes_go(user):
+def test_a_saved_chat_keeps_its_non_text_values_while_null_bytes_go(make_user):
     meta = {"count": 42, "ratio": 1.5, "flag": True, "missing": None, "note": f"a{chr(0)}b"}
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, message_id = seed_chat(client, [{"role": "user", "content": "hi", "meta": meta}])
         loaded = client.get(f"/api/v1/chats/{chat_id}")
 

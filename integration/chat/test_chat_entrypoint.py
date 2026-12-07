@@ -76,11 +76,13 @@ def second_model(admin, upstream) -> Iterator[str]:
             json={"id": SECOND_MODEL_ID, "name": SECOND_MODEL_ID, "access_grants": [grant]},
         )
         assert published.status_code == 200, published.text
-        yield SECOND_MODEL_ID
-        client.delete(f"/api/v1/models/model/delete?id={SECOND_MODEL_ID}")
-    upstream.reset()
-    with admin.client() as client:
-        client.get("/api/models")
+        try:
+            yield SECOND_MODEL_ID
+        finally:
+            deleted = client.post("/api/v1/models/model/delete", json={"id": SECOND_MODEL_ID})
+            assert deleted.status_code == 200, deleted.text
+            upstream.reset()
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
 
 
 def test_continuing_another_users_chat_is_refused_and_changes_nothing(make_user, upstream):
@@ -88,7 +90,9 @@ def test_continuing_another_users_chat_is_refused_and_changes_nothing(make_user,
     upstream.queue(reply.text("the owner's answer"))
     with owner.client() as client:
         turn, _ = ask(client, "the owner's question")
-        before = client.get(f"/api/v1/chats/{turn.chat_id}").json()
+        before_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+        before_resp.raise_for_status()
+        before = before_resp.json()
     upstream.reset()
 
     with stranger.client() as client, pytest.raises(AssertionError, match="HTTP 404"):
@@ -99,7 +103,9 @@ def test_continuing_another_users_chat_is_refused_and_changes_nothing(make_user,
             parent_id=turn.assistant_message_id,
         )
     with owner.client() as client:
-        after = client.get(f"/api/v1/chats/{turn.chat_id}").json()
+        after_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+        after_resp.raise_for_status()
+        after = after_resp.json()
 
     assert after["chat"]["history"] == before["chat"]["history"]
     assert after["updated_at"] == before["updated_at"]
@@ -124,7 +130,9 @@ def test_one_message_to_two_models_stores_both_replies(make_user, upstream, seco
         turn = send_message(client, "compare yourselves", message_ids=message_ids)
         first = wait_for_reply(client, ChatTurn(turn.chat_id, turn.user_message_id, first_id))
         second = wait_for_reply(client, ChatTurn(turn.chat_id, turn.user_message_id, second_id))
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        stored_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+        stored_resp.raise_for_status()
+        stored = stored_resp.json()["chat"]
 
     assert (first["model"], first["content"]) == (MOCK_MODEL_ID, "first model's answer")
     assert (second["model"], second["content"]) == (second_model, "second model's answer")
@@ -174,7 +182,9 @@ def test_a_model_added_on_regenerate_is_stored_on_the_question(make_user, upstre
         assert regenerated.status_code == 200, regenerated.text
         wait_for_reply(client, ChatTurn(turn.chat_id, turn.user_message_id, first_id))
         wait_for_reply(client, ChatTurn(turn.chat_id, turn.user_message_id, second_id))
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        stored_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+        stored_resp.raise_for_status()
+        stored = stored_resp.json()["chat"]
 
     question_message = stored["history"]["messages"][turn.user_message_id]
     assert question_message["models"] == [MOCK_MODEL_ID, second_model], (

@@ -12,12 +12,13 @@ as `("assistant", "")` between the two questions).
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
 
 from harness import upstream as reply
-from harness.chat import ask, send_message
+from harness.chat import ask, send_message, wait_for_reply
 from harness.chat_history import seed_chat
 from harness.upstream import conversation
 
@@ -39,29 +40,37 @@ def wait_for_provider_request(upstream, timeout: float = 15.0) -> None:
 
 def wait_until_stopped(client, chat_id: str, timeout: float = 15.0) -> None:
     deadline = time.monotonic() + timeout
-    while client.get(f"/api/v1/chats/{chat_id}/runs").json()["run_ids"]:
+    while True:
+        runs = client.get(f"/api/v1/chats/{chat_id}/runs")
+        runs.raise_for_status()
+        if not runs.json()["run_ids"]:
+            return
         assert time.monotonic() < deadline, "the stopped reply's task never ended"
         time.sleep(0.1)
 
 
 def test_a_reply_stopped_before_any_text_is_not_replayed(make_user, upstream):
-    upstream.queue(reply.text("too late", delay=10, match=reply.answering("first question")))
-    with make_user().client() as client:
-        turn = send_message(client, "first question")
-        wait_for_provider_request(upstream)
-        stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
-        wait_until_stopped(client, turn.chat_id)
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]["history"]
-        upstream.queue(reply.text("here you go", match=reply.answering("second question")))
-        _, answered = ask(
-            client,
-            "second question",
-            chat_id=turn.chat_id,
-            parent_id=turn.assistant_message_id,
-        )
+    held = threading.Event()
+    upstream.queue(reply.text("too late", hold=held, match=reply.answering("first question")))
+    try:
+        with make_user().client() as client:
+            turn = send_message(client, "first question")
+            wait_for_provider_request(upstream)
+            stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
+            assert stopped.status_code == 200, stopped.text
+            wait_until_stopped(client, turn.chat_id)
+            stored_reply = wait_for_reply(client, turn)
+            upstream.queue(reply.text("here you go", match=reply.answering("second question")))
+            _, answered = ask(
+                client,
+                "second question",
+                chat_id=turn.chat_id,
+                parent_id=turn.assistant_message_id,
+            )
+    finally:
+        held.set()
 
-    assert stopped.status_code == 200, stopped.text
-    assert not stored["messages"][turn.assistant_message_id].get("content")
+    assert not stored_reply.get("content"), stored_reply
     assert replayed(upstream) == [("user", "first question"), ("user", "second question")]
     assert answered["content"] == "here you go"
 

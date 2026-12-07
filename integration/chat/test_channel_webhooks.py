@@ -68,10 +68,12 @@ def test_a_manager_or_an_admin_creates_lists_and_deletes_a_webhook(channel, admi
         after = client.get(f"/api/v1/channels/{channel_id}/webhooks")
 
     assert webhook["name"] == "Build bot" and webhook["token"]
+    assert listed.status_code == 200, listed.text
     assert [(entry["id"], entry["token"]) for entry in listed.json()] == [
         (webhook["id"], webhook["token"])
     ]
     assert deleted.status_code == 200 and deleted.json() is True, deleted.text
+    assert after.status_code == 200, after.text
     assert after.json() == []
 
 
@@ -89,10 +91,14 @@ def test_a_plain_member_cannot_manage_webhooks_or_see_a_token(channel):
         seen = [client.get(f"/api/v1/channels/{channel_id}"), client.get("/api/v1/channels/")]
 
     assert (created.status_code, listed.status_code, deleted.status_code) == (403, 403, 403)
+    for response in seen:
+        assert response.status_code == 200, response.text
     shown = json.dumps([response.json() for response in seen] + _messages(member, channel_id))
     assert webhook["token"] not in shown, "a plain member was shown the webhook's token"
     with manager.client() as client:
-        remaining = client.get(f"/api/v1/channels/{channel_id}/webhooks").json()
+        remaining_resp = client.get(f"/api/v1/channels/{channel_id}/webhooks")
+        remaining_resp.raise_for_status()
+        remaining = remaining_resp.json()
     assert [entry["id"] for entry in remaining] == [webhook["id"]]
 
 
@@ -123,7 +129,8 @@ def test_a_deleted_webhook_stops_accepting_posts(channel):
     channel_id, manager, member = channel
     webhook = _webhook(manager, channel_id)
     with manager.client() as client:
-        client.delete(f"/api/v1/channels/{channel_id}/webhooks/{webhook['id']}/delete")
+        deleted = client.delete(f"/api/v1/channels/{channel_id}/webhooks/{webhook['id']}/delete")
+    assert deleted.status_code == 200, deleted.text
 
     refused = _post_as_webhook(manager, webhook, "too late")
 
@@ -135,8 +142,11 @@ def test_switched_off_channels_refuse_a_webhook_post(channel, admin):
     channel_id, manager, member = channel
     webhook = _webhook(manager, channel_id)
     with admin.client() as client:
-        current = client.get(ADMIN_CONFIG).json()
-        client.post(ADMIN_CONFIG, json={**current, "ENABLE_CHANNELS": False}).raise_for_status()
+        current = client.get(ADMIN_CONFIG)
+        current.raise_for_status()
+        client.post(
+            ADMIN_CONFIG, json={**current.json(), "ENABLE_CHANNELS": False}
+        ).raise_for_status()
 
     refused = _post_as_webhook(manager, webhook, "while off")
 

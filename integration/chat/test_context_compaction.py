@@ -18,8 +18,8 @@ turns.
    global one. The same commits taught the threshold to read Ollama, llama.cpp and OpenAI usage.
    A reply stored today has its usage normalized on the way into the message table, but the
    migration that built that table copied each older reply's usage verbatim, so an upgraded
-   chat still holds the provider's own keys. That chat is made here by rewriting the usage in a
-   copy of the database and booting on it.
+   chat still holds the provider's own keys. That chat is made here by rewriting the usage in the
+   message table directly.
 6. Context usage (commit 7a9928ef1, #27362): `GET /api/v1/chats/{id}` reports the tokens the next
    turn will be judged by.
 7. One long exchange (#32781, PR #32794): a chat over the threshold with a single earlier user turn
@@ -98,11 +98,9 @@ also failed on the first version of that fix, which cleared the counts only up t
 from __future__ import annotations
 
 import json
-import sqlite3
 import time
 import uuid
-from contextlib import ExitStack, closing
-from pathlib import Path
+from contextlib import ExitStack
 
 import httpx
 import pytest
@@ -112,7 +110,6 @@ from harness import upstream as reply
 from harness.chat import ChatTurn, ask, send_message
 from harness.chat_history import seed_chat
 from harness.plugins import installed_function
-from harness.prepared_data import serving, snapshot_database
 from harness.socket_client import connected
 from harness.upstream import MOCK_MODEL_ID, conversation
 
@@ -168,11 +165,12 @@ def compaction(admin, preserve):
 
     def configure(threshold: int = 50, **settings) -> dict:
         with admin.client() as client:
-            current = client.get(CHAT_CONFIG[0]).json()
+            current_resp = client.get(CHAT_CONFIG[0])
+            current_resp.raise_for_status()
             updated = client.post(
                 CHAT_CONFIG[1],
                 json={
-                    **current,
+                    **current_resp.json(),
                     "ENABLE_CONTEXT_COMPACTION": True,
                     "CONTEXT_COMPACTION_TOKEN_THRESHOLD": threshold,
                     "CONTEXT_COMPACTION_TOKEN_CAP": threshold,
@@ -198,7 +196,9 @@ def next_turn(client: httpx.Client, chat_id: str, parent_id: str, text: str, **o
 
 
 def stored_messages(client: httpx.Client, chat_id: str) -> dict:
-    return client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    response = client.get(f"/api/v1/chats/{chat_id}")
+    response.raise_for_status()
+    return response.json()["chat"]["history"]["messages"]
 
 
 def compact_three_turns(client: httpx.Client, upstream) -> tuple[list[dict], ChatTurn]:
@@ -209,9 +209,9 @@ def compact_three_turns(client: httpx.Client, upstream) -> tuple[list[dict], Cha
     return history, next_turn(client, chat_id, last_id, "question 4")
 
 
-def test_the_kept_turns_start_at_a_user_message(user, upstream, compaction):
+def test_the_kept_turns_start_at_a_user_message(make_user, upstream, compaction):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         history, _ = compact_three_turns(client, upstream)
 
     sent = main_call(upstream)
@@ -220,9 +220,9 @@ def test_the_kept_turns_start_at_a_user_message(user, upstream, compaction):
     assert sent[1]["content"] == history[4]["content"]
 
 
-def test_the_system_prompt_stays_first_with_the_summary(user, upstream, compaction):
+def test_the_system_prompt_stays_first_with_the_summary(make_user, upstream, compaction):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         compact_three_turns(client, upstream)
 
     system = main_call(upstream)[0]
@@ -231,9 +231,9 @@ def test_the_system_prompt_stays_first_with_the_summary(user, upstream, compacti
     assert f"[CONVERSATION SUMMARY]\n{SUMMARY}" in system["content"]
 
 
-def test_the_summary_is_stored_on_the_first_kept_message(user, upstream, compaction):
+def test_the_summary_is_stored_on_the_first_kept_message(make_user, upstream, compaction):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         history, turn = compact_three_turns(client, upstream)
         stored = stored_messages(client, turn.chat_id)
 
@@ -241,9 +241,9 @@ def test_the_summary_is_stored_on_the_first_kept_message(user, upstream, compact
     assert not stored[turn.user_message_id].get("contextSummary")
 
 
-def test_the_next_turn_replays_the_summary_and_the_kept_turns(user, upstream, compaction):
+def test_the_next_turn_replays_the_summary_and_the_kept_turns(make_user, upstream, compaction):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         _, turn = compact_three_turns(client, upstream)
         compaction(threshold=1_000_000)
         upstream.queue(reply.text("answer 5"))
@@ -264,12 +264,15 @@ def test_the_next_turn_replays_the_summary_and_the_kept_turns(user, upstream, co
 def compaction_model(upstream, admin):
     """A second provider model the summary can be sent to."""
     upstream.models.append(COMPACTION_MODEL)
-    with admin.client() as client:
-        client.get("/api/models").raise_for_status()
-    yield COMPACTION_MODEL
-    upstream.models.remove(COMPACTION_MODEL)
-    with admin.client() as client:
-        client.get("/api/models").raise_for_status()
+    try:
+        with admin.client() as client:
+            client.get("/api/models").raise_for_status()
+        yield COMPACTION_MODEL
+    finally:
+        if COMPACTION_MODEL in upstream.models:
+            upstream.models.remove(COMPACTION_MODEL)
+        with admin.client() as client:
+            client.get("/api/models").raise_for_status()
 
 
 @pytest.mark.parametrize(
@@ -306,35 +309,41 @@ def short_chat_with_usage(client: httpx.Client, usage: dict) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("usage", USAGE_DIALECTS)
-def test_reported_usage_counts_toward_the_threshold(user, upstream, compaction, usage):
+def test_reported_usage_counts_toward_the_threshold(make_user, upstream, compaction, usage):
     compaction(threshold=80_000)
     upstream.queue(reply.text(SUMMARY, match=is_summary_request), reply.text("answer 3"))
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = short_chat_with_usage(client, usage)
-        context_usage = client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]
+        chat_resp = client.get(f"/api/v1/chats/{chat_id}")
+        chat_resp.raise_for_status()
+        context_usage = chat_resp.json()["context_usage"]
         next_turn(client, chat_id, last_id, "question 3")
 
     assert (context_usage["tokens"], context_usage["threshold"]) == (90_500, 80_000)
     assert len(summary_requests(upstream)) == 1, "the reported usage did not trigger compaction"
 
 
-def test_usage_under_the_threshold_does_not_compact(user, upstream, compaction):
+def test_usage_under_the_threshold_does_not_compact(make_user, upstream, compaction):
     compaction(threshold=80_000)
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = short_chat_with_usage(
             client, {"prompt_eval_count": 100, "eval_count": 10}
         )
-        context_usage = client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]
+        chat_resp = client.get(f"/api/v1/chats/{chat_id}")
+        chat_resp.raise_for_status()
+        context_usage = chat_resp.json()["context_usage"]
         next_turn(client, chat_id, last_id, "question 3")
 
     assert context_usage["tokens"] == 110
     assert summary_requests(upstream) == []
 
 
-def test_nothing_is_compacted_or_reported_while_compaction_is_off(user, upstream):
-    with user.client() as client:
+def test_nothing_is_compacted_or_reported_while_compaction_is_off(make_user, upstream):
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, turns(3))
-        context_usage = client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]
+        chat_resp = client.get(f"/api/v1/chats/{chat_id}")
+        chat_resp.raise_for_status()
+        context_usage = chat_resp.json()["context_usage"]
         next_turn(client, chat_id, last_id, "question 4")
 
     assert context_usage is None
@@ -420,7 +429,7 @@ def one_question_and_a_large_tool_result() -> list[dict]:
     ],
 )
 def test_one_long_exchange_is_summarized_before_the_follow_up(
-    user, upstream, compaction, first_exchange, replay_refused
+    make_user, upstream, compaction, first_exchange, replay_refused
 ):
     compaction()
     if replay_refused:
@@ -430,7 +439,7 @@ def test_one_long_exchange_is_summarized_before_the_follow_up(
         )
     upstream.queue(reply.text(SUMMARY, match=is_summary_request), reply.text("answer 2"))
     history = first_exchange()
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, history)
         next_turn(client, chat_id, last_id, FOLLOW_UP)
 
@@ -488,7 +497,9 @@ def one_question_and_a_saved_tool_call() -> list[dict]:
 
 
 @pytest.mark.parametrize("route", ["filter", "replay-refused"])
-def test_the_plain_summary_prompt_names_saved_tool_calls(admin, user, upstream, compaction, route):
+def test_the_plain_summary_prompt_names_saved_tool_calls(
+    admin, make_user, upstream, compaction, route
+):
     """open-webui/open-webui#34139: the plain prompt left out the calls of a saved reply."""
     compaction()
     if route == "replay-refused":
@@ -499,7 +510,7 @@ def test_the_plain_summary_prompt_names_saved_tool_calls(admin, user, upstream, 
     with ExitStack() as stack:
         if route == "filter":
             stack.enter_context(installed_function(admin, PASS_THROUGH_FILTER, is_global=True))
-        with user.client() as client:
+        with make_user().client() as client:
             chat_id, last_id = seed_chat(client, one_question_and_a_saved_tool_call())
             next_turn(client, chat_id, last_id, FOLLOW_UP)
 
@@ -522,11 +533,11 @@ def test_the_plain_summary_prompt_names_saved_tool_calls(admin, user, upstream, 
     ],
 )
 def test_a_chat_threshold_is_capped_by_the_global_one(
-    user, upstream, compaction, global_threshold, chat_threshold
+    make_user, upstream, compaction, global_threshold, chat_threshold
 ):
     compaction(threshold=global_threshold)
     upstream.queue(reply.text(SUMMARY, match=is_summary_request), reply.text("answer 4"))
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, turns(3))
         next_turn(
             client,
@@ -546,9 +557,10 @@ def default_model_params(admin, preserve):
 
     def configure(params: dict) -> None:
         with admin.client() as client:
-            current = client.get(MODELS_CONFIG[0]).json()
+            current_resp = client.get(MODELS_CONFIG[0])
+            current_resp.raise_for_status()
             updated = client.post(
-                MODELS_CONFIG[1], json={**current, "DEFAULT_MODEL_PARAMS": params}
+                MODELS_CONFIG[1], json={**current_resp.json(), "DEFAULT_MODEL_PARAMS": params}
             )
         assert updated.status_code == 200, updated.text
 
@@ -615,11 +627,11 @@ def test_a_users_model_list_carries_the_models_own_threshold(
     ],
 )
 def test_the_retention_percentage_moves_the_boundary(
-    user, upstream, compaction, retention, first_kept
+    make_user, upstream, compaction, retention, first_kept
 ):
     compaction(CONTEXT_COMPACTION_RETENTION_PERCENTAGE=retention)
     upstream.queue(reply.text(SUMMARY, match=is_summary_request), reply.text("answer 5"))
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, turns(4))
         next_turn(client, chat_id, last_id, "question 5")
 
@@ -640,7 +652,7 @@ def test_the_retention_percentage_is_clamped(compaction, requested, stored):
     ],
 )
 def test_a_summary_without_text_still_leaves_a_checkpoint(
-    user, upstream, compaction, reasoning, stored_prefix
+    make_user, upstream, compaction, reasoning, stored_prefix
 ):
     compaction()
     # every summary request gets it: the replayed chat request, then the plain prompt
@@ -649,7 +661,7 @@ def test_a_summary_without_text_still_leaves_a_checkpoint(
         reply.text("answer 4", match=is_chat_request),
     )
     history = turns(3)
-    with user.client() as client:
+    with make_user().client() as client:
         chat_id, last_id = seed_chat(client, history)
         next_turn(client, chat_id, last_id, "question 4")
         stored = stored_messages(client, chat_id)
@@ -661,14 +673,14 @@ def test_a_summary_without_text_still_leaves_a_checkpoint(
     )
 
 
-def test_prompt_tokens_are_not_summed_across_a_tool_loop(user, upstream):
+def test_prompt_tokens_are_not_summed_across_a_tool_loop(make_user, upstream):
     first = {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110, "cost": 1.5}
     second = {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220, "cost": 2.5}
     upstream.queue(
         reply.tool_call("get_current_timestamp", {}, usage=first),
         reply.text("It is late.", usage=second),
     )
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "what time is it?")
 
     usage = message["usage"]
@@ -684,9 +696,9 @@ def test_prompt_tokens_are_not_summed_across_a_tool_loop(user, upstream):
         pytest.param({"prompt_tokens": 7, "completion_tokens": 3}, id="openai"),
     ],
 )
-def test_stored_usage_is_normalized(user, upstream, provider_usage):
+def test_stored_usage_is_normalized(make_user, upstream, provider_usage):
     upstream.queue(reply.text("hi", usage=provider_usage))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "hello")
 
     usage = message["usage"]
@@ -700,39 +712,37 @@ UPGRADED_USAGE = {
 }
 
 
-def store_usage_as_an_upgrade_left_it(database: Path, chat_ids: dict[str, str]) -> None:
+def store_usage_as_an_upgrade_left_it(instance, chat_ids: dict[str, str]) -> None:
     """The message table migration copied each reply's usage verbatim, provider keys and all."""
-    with closing(sqlite3.connect(database)) as connection, connection:
-        for dialect, chat_id in chat_ids.items():
-            connection.execute(
-                "UPDATE chat_message SET usage = ? WHERE chat_id = ? AND role = 'assistant'",
-                (json.dumps(UPGRADED_USAGE[dialect]), chat_id),
-            )
+    usage_expr = "CAST(:usage AS JSON)" if backends.on_postgres(instance) else ":usage"
+    rows = [
+        {"usage": json.dumps(UPGRADED_USAGE[dialect]), "chat_id": chat_id}
+        for dialect, chat_id in chat_ids.items()
+    ]
+    backends.write_rows(
+        instance,
+        f"UPDATE chat_message SET usage = {usage_expr} "
+        "WHERE chat_id = :chat_id AND role = 'assistant'",
+        rows,
+    )
 
 
-@pytest.mark.slow
-@pytest.mark.skipif(
-    backends.DATABASE == "postgres", reason="copies the SQLite file, none on Postgres"
-)
-def test_usage_an_upgrade_stored_in_the_provider_dialect_counts(
-    instance, user, compaction, tmp_path
-):
+def test_usage_an_upgrade_stored_in_the_provider_dialect_counts(instance, make_user, compaction):
     compaction(threshold=80_000)
-    with user.client() as client:
+    owner = make_user()
+    with owner.client() as client:
         chat_ids = {
             dialect: short_chat_with_usage(client, {"input_tokens": 1})[0]
             for dialect in UPGRADED_USAGE
         }
-    store_usage_as_an_upgrade_left_it(snapshot_database(instance, tmp_path), chat_ids)
-
-    with serving(tmp_path) as upgraded, upgraded.client(user.token) as client:
+        store_usage_as_an_upgrade_left_it(instance, chat_ids)
         counted = {
-            dialect: client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]["tokens"]
-            for dialect, chat_id in chat_ids.items()
+            dialect: context_tokens(client, chat_id) for dialect, chat_id in chat_ids.items()
         }
 
     assert counted == dict.fromkeys(UPGRADED_USAGE, 90_500), (
-        "usage an upgrade left in a provider's own keys no longer counts toward compaction"
+        "usage an upgrade left in a provider's own keys no longer counts toward compaction: "
+        f"{counted}"
     )
 
 
@@ -821,7 +831,9 @@ def counted(prompt_tokens: int) -> dict:
 
 
 def context_tokens(client: httpx.Client, chat_id: str) -> int:
-    return client.get(f"/api/v1/chats/{chat_id}").json()["context_usage"]["tokens"]
+    response = client.get(f"/api/v1/chats/{chat_id}")
+    response.raise_for_status()
+    return response.json()["context_usage"]["tokens"]
 
 
 @pytest.mark.parametrize("reply_after", ["refused", "uncounted", "counted"])

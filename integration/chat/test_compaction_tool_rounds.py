@@ -122,11 +122,12 @@ def compaction(admin, preserve):
 
     def configure(enable: bool = True, threshold: int = THRESHOLD, retention: int = 10) -> None:
         with admin.client() as client:
-            current = client.get(CHAT_CONFIG[0]).json()
+            current_resp = client.get(CHAT_CONFIG[0])
+            current_resp.raise_for_status()
             updated = client.post(
                 CHAT_CONFIG[1],
                 json={
-                    **current,
+                    **current_resp.json(),
                     "ENABLE_CONTEXT_COMPACTION": enable,
                     "CONTEXT_COMPACTION_TOKEN_THRESHOLD": threshold,
                     "CONTEXT_COMPACTION_TOKEN_CAP": threshold,
@@ -226,7 +227,9 @@ def resend(
     client: httpx.Client, upstream, tool_id: str, run: ChatTurn, turn: ChatTurn, *, continuing: bool
 ) -> dict:
     """Regenerate the reply to `turn`, or continue it, as the web client sends them."""
-    stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]["history"]["messages"]
+    chat_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+    chat_resp.raise_for_status()
+    stored = chat_resp.json()["chat"]["history"]["messages"]
     question = stored[turn.user_message_id]["content"]
     marker = f"resent {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text(marker, match=answering(question)))
@@ -253,7 +256,9 @@ def resend(
     # a continued reply is already marked done, so wait for the new text
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]["history"]["messages"]
+        polled = client.get(f"/api/v1/chats/{turn.chat_id}")
+        polled.raise_for_status()
+        stored = polled.json()["chat"]["history"]["messages"]
         message = stored.get(assistant_id, {})
         if message.get("done") and marker in str(message.get("content")):
             return last_chat_request(upstream)
@@ -300,9 +305,9 @@ def unpaired(messages: list[dict]) -> list[str]:
     return problems + [f"call {call_id} without its result" for call_id in sorted(open_calls)]
 
 
-def test_a_long_tool_run_is_compacted_between_rounds(user, upstream, compaction, log_tool):
+def test_a_long_tool_run_is_compacted_between_rounds(make_user, upstream, compaction, log_tool):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         turn, message = long_tool_run(client, upstream, log_tool)
 
     rounds = provider_rounds(upstream)
@@ -332,9 +337,9 @@ def test_a_long_tool_run_is_compacted_between_rounds(user, upstream, compaction,
     assert len(calls) == 2 * ROUNDS, "the stored reply lost rounds the request left out"
 
 
-def test_each_tool_call_stays_with_its_result(user, upstream, compaction, log_tool):
+def test_each_tool_call_stays_with_its_result(make_user, upstream, compaction, log_tool):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         long_tool_run(client, upstream, log_tool)
 
     rounds = provider_rounds(upstream)
@@ -350,7 +355,7 @@ def is_replayed_summary_request(body: dict) -> bool:
 
 @pytest.mark.parametrize("replay_refused", [False, True], ids=["replayed", "plain-prompt"])
 def test_the_summary_request_names_the_tools_and_arguments(
-    user, upstream, compaction, log_tool, replay_refused
+    make_user, upstream, compaction, log_tool, replay_refused
 ):
     compaction()
     if replay_refused:
@@ -360,7 +365,7 @@ def test_the_summary_request_names_the_tools_and_arguments(
                 for _ in SUMMARIES
             )
         )
-    with user.client() as client:
+    with make_user().client() as client:
         long_tool_run(client, upstream, log_tool)
 
     answered = [
@@ -377,9 +382,9 @@ def test_the_summary_request_names_the_tools_and_arguments(
     assert page_name(9) in second
 
 
-def test_between_compactions_requests_only_append(user, upstream, compaction, log_tool):
+def test_between_compactions_requests_only_append(make_user, upstream, compaction, log_tool):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         long_tool_run(client, upstream, log_tool)
 
     rounds = provider_rounds(upstream)
@@ -402,10 +407,10 @@ def test_between_compactions_requests_only_append(user, upstream, compaction, lo
     ],
 )
 def test_without_passing_an_active_threshold_the_run_is_sent_whole(
-    user, upstream, compaction, log_tool, enable, threshold
+    make_user, upstream, compaction, log_tool, enable, threshold
 ):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         long_tool_run(client, upstream, log_tool)
         assert summary_requests(upstream), (
             "control: the same run over the threshold was not compacted"
@@ -428,10 +433,10 @@ def test_without_passing_an_active_threshold_the_run_is_sent_whole(
 
 @pytest.mark.parametrize("shape", ["usage", "trailing-usage", "llama.cpp"])
 def test_a_provider_count_over_the_threshold_compacts_short_rounds(
-    user, upstream, compaction, log_tool, shape
+    make_user, upstream, compaction, log_tool, shape
 ):
     compaction(threshold=COUNTED_THRESHOLD)
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = long_tool_run(client, upstream, log_tool, COUNTED_OVER, shape)
 
     rounds = provider_rounds(upstream)
@@ -452,10 +457,10 @@ def test_a_provider_count_over_the_threshold_compacts_short_rounds(
 
 
 def test_a_provider_count_under_the_threshold_keeps_the_run_whole(
-    user, upstream, compaction, log_tool
+    make_user, upstream, compaction, log_tool
 ):
     compaction(threshold=COUNTED_THRESHOLD)
-    with user.client() as client:
+    with make_user().client() as client:
         long_tool_run(client, upstream, log_tool, COUNTED_UNDER)
 
     assert summary_requests(upstream) == []
@@ -463,9 +468,11 @@ def test_a_provider_count_under_the_threshold_keeps_the_run_whole(
     assert called_pages(last) == [page_name(page) for page in range(1, 13)]
 
 
-def test_the_next_message_resumes_from_the_runs_last_summary(user, upstream, compaction, log_tool):
+def test_the_next_message_resumes_from_the_runs_last_summary(
+    make_user, upstream, compaction, log_tool
+):
     compaction()
-    with user.client() as client:
+    with make_user().client() as client:
         run, _ = long_tool_run(client, upstream, log_tool)
         assert len(summary_requests(upstream)) == 2, "control: the run was not compacted twice"
         upstream.reset()
@@ -473,7 +480,9 @@ def test_the_next_message_resumes_from_the_runs_last_summary(user, upstream, com
         sent = {"next message": last_chat_request(upstream)}
         sent["regenerate"] = resend(client, upstream, log_tool, run, turn, continuing=False)
         sent["continue"] = resend(client, upstream, log_tool, run, turn, continuing=True)
-        stored = client.get(f"/api/v1/chats/{run.chat_id}").json()["chat"]["history"]["messages"]
+        stored_resp = client.get(f"/api/v1/chats/{run.chat_id}")
+        stored_resp.raise_for_status()
+        stored = stored_resp.json()["chat"]["history"]["messages"]
 
     assert answer["content"] == "The night shift was quiet."
     for action, body in sent.items():
@@ -529,7 +538,7 @@ def counted_turn(
 
 @pytest.mark.parametrize("route", ["replayed", "filter", "replay-refused"])
 def test_a_summary_inside_a_reply_keeps_the_summary_the_turn_started_from(
-    admin, user, upstream, compaction, log_tool, route
+    admin, make_user, upstream, compaction, log_tool, route
 ):
     """open-webui/open-webui#34141: with the plain summary prompt, a summary made between tool
     rounds was not given the summary its turn started from, so the next turns lost it."""
@@ -550,7 +559,7 @@ def test_a_summary_inside_a_reply_keeps_the_summary_the_turn_started_from(
     with ExitStack() as stack:
         if route == "filter":
             stack.enter_context(installed_function(admin, PASS_THROUGH_FILTER, is_global=True))
-        with user.client() as client:
+        with make_user().client() as client:
             turn = None
             for number, counts in ((1, (UNDER, UNDER)), (2, (UNDER, UNDER)), (3, (UNDER, OVER))):
                 turn = counted_turn(client, upstream, log_tool, number, counts, turn)
@@ -570,7 +579,7 @@ def test_a_summary_inside_a_reply_keeps_the_summary_the_turn_started_from(
 
 
 def test_the_next_message_resumes_from_a_turn_summary_made_after_a_run_summary(
-    user, upstream, compaction, log_tool
+    make_user, upstream, compaction, log_tool
 ):
     """open-webui/open-webui#34140: a run summary whose kept rounds reach back into earlier
     replies was resumed from even after a newer turn summary was saved inside those rounds."""
@@ -578,7 +587,7 @@ def test_the_next_message_resumes_from_a_turn_summary_made_after_a_run_summary(
     upstream.queue(
         *(reply.text(summary, match=is_summary_request) for summary in (RUN_SUMMARY, TURN_SUMMARY))
     )
-    with user.client() as client:
+    with make_user().client() as client:
         turn = None
         for number in (1, 2, 3, 4):
             turn = counted_turn(client, upstream, log_tool, number, (UNDER, UNDER), turn)
@@ -633,7 +642,9 @@ def test_the_next_message_compacts_a_reply_whose_tool_result_hit_the_context_lim
         with make_user().client() as client:
             turn, failed = ask(client, prompt, tool_ids=[tool_id])
             assert failed.get("error"), f"control: the reply did not hit the limit: {failed}"
-            usage = client.get(f"/api/v1/chats/{turn.chat_id}").json()["context_usage"]
+            chat_resp = client.get(f"/api/v1/chats/{turn.chat_id}")
+            chat_resp.raise_for_status()
+            usage = chat_resp.json()["context_usage"]
             ask(
                 client,
                 follow_up_prompt,
@@ -658,7 +669,7 @@ def test_the_next_message_compacts_a_reply_whose_tool_result_hit_the_context_lim
     ["fails-mid-stream", "refused", "answers", "answers-after-an-uncounted-round"],
 )
 def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_message(
-    user, upstream, compaction, log_tool, after_compaction
+    make_user, upstream, compaction, log_tool, after_compaction
 ):
     """open-webui/open-webui#35644: when the model call right after a compaction inside a reply
     failed, mid-stream or with a 429 before streaming, the reply kept the provider's count from
@@ -682,13 +693,15 @@ def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_messa
         scripted.match = answering(prompt)
         upstream.queue(scripted)
     upstream.queue(reply.text(SUMMARIES[0], match=is_summary_request))
-    with user.client() as client:
+    with make_user().client() as client:
         run, message = ask(client, prompt, tool_ids=[log_tool], timeout=90)
         assert len(summary_requests(upstream)) == 1, "control: the run was not compacted"
         assert bool(message.get("error")) == fails, (
             f"control: the call after the compaction did not go as scripted: {message.get('error')}"
         )
-        usage = client.get(f"/api/v1/chats/{run.chat_id}").json()["context_usage"]
+        chat_resp = client.get(f"/api/v1/chats/{run.chat_id}")
+        chat_resp.raise_for_status()
+        usage = chat_resp.json()["context_usage"]
         follow_up(client, upstream, log_tool, run)
 
     assert usage["tokens"] < COUNTED_THRESHOLD, (

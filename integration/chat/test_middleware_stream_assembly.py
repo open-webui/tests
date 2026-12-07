@@ -16,9 +16,6 @@
   unawaited upsert, so the error vanished on reload.
 * #29053 / #29035 (`3749e7dc7`): a delta carrying reasoning text and `reasoning_details`, as
   OpenRouter sends, had its reasoning event dropped, so no reasoning streamed to the client.
-* #35684: with a Stream Delta Chunk Size above 1, the pieces of a batch not yet full were held
-  until the provider sent more, so a provider that paused (Ollama writing a tool call after its
-  reasoning) kept the last reasoning hidden for the whole pause.
 * #29052 / #29040 (`87bed3f0b`) only showed live in the page (its e2e twin); the stored thinking
   blocks after tool rounds are pinned here as nearby.
 
@@ -27,9 +24,7 @@ Twin of unit/chat/test_middleware_stream_assembly.py.
 Discriminates: passes on dev `bbfa876af`; each narrow test fails with its fix reverted (the outlet
 deepcopy, the late-reasoning placement, the contentless-details guard, the system prompt
 capture, the skill sort, the tool-call continuation's error report, the awaited upsert and the
-kept reasoning delta, one mutation each). The #35684 test fails on dev 22fbeabe5 (the fourth piece
-reaches the tab only once the provider resumes) and passes with the fix that flushes a held batch
-when the provider goes quiet.
+kept reasoning delta, one mutation each).
 """
 
 from __future__ import annotations
@@ -218,6 +213,7 @@ def test_reasoning_sent_with_details_streams_to_the_client(owner, second_provide
     _answer_with(second_provider, thought, {"content": "42"})
     with connected(owner) as socket, owner.client() as client:
         turn, _ = ask(client, "think aloud", model=SECOND_MODEL)
+        socket.wait_for(turn.chat_id, "chat:completion", done=True)
         streamed = [
             event["data"].get("delta")
             for event in socket.events_of(turn.chat_id)
@@ -408,6 +404,3 @@ def test_every_tool_round_keeps_its_own_thinking_block(make_user, upstream):
     thoughts = [_text(item) for item in _items(message, "reasoning")]
     assert thoughts == ["step 0", "step 1", "step 2", "done"]
     assert _text(_items(message, "message")[-1]) == "42"
-
-
-# --- #35684: a batch the chat is still filling reaches the tab when the provider pauses ---

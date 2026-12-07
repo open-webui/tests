@@ -111,9 +111,16 @@ def _output_text(output: list[dict]) -> str:
 
 
 def _content_so_far(client, turn) -> str:
-    chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()
-    message = chat["chat"]["history"]["messages"].get(turn.assistant_message_id, {})
+    response = client.get(f"/api/v1/chats/{turn.chat_id}")
+    response.raise_for_status()
+    message = response.json()["chat"]["history"]["messages"].get(turn.assistant_message_id, {})
     return message.get("content") or ""
+
+
+def _run_ids(client, chat_id: str) -> list[str]:
+    response = client.get(f"/api/v1/chats/{chat_id}/runs")
+    response.raise_for_status()
+    return response.json()["run_ids"]
 
 
 def _wait_until(condition, timeout: float) -> bool:
@@ -168,16 +175,13 @@ def test_a_stop_sent_to_the_other_codec_ends_the_reply(pair, writer, reader):
     with account.client() as client, _on(account, stopper).client() as other:
         turn = start_slow_reply(client, upstream, chunk_delay=0.3)
         _wait_until(lambda: "part-0" in _content_so_far(client, turn), timeout=10)
-        listed_by_runner = client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
-        listed_by_stopper = other.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        listed_by_runner = _run_ids(client, turn.chat_id)
+        listed_by_stopper = _run_ids(other, turn.chat_id)
         stopped = other.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, stopped.text
         content = wait_for_reply(client, turn, timeout=30)["content"]
         drained = _wait_until(
-            lambda: (
-                client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"] == []
-                and other.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"] == []
-            ),
+            lambda: _run_ids(client, turn.chat_id) == [] and _run_ids(other, turn.chat_id) == [],
             timeout=10,
         )
 
@@ -204,8 +208,11 @@ def test_reading_the_chat_on_the_other_codec_shows_the_reply_in_flight(pair, wri
         seen: dict = {}
 
         def snapshot_arrived() -> bool:
-            chat = other.get(f"/api/v1/chats/{turn.chat_id}").json()
-            message = chat["chat"]["history"]["messages"].get(turn.assistant_message_id, {})
+            response = other.get(f"/api/v1/chats/{turn.chat_id}")
+            response.raise_for_status()
+            message = response.json()["chat"]["history"]["messages"].get(
+                turn.assistant_message_id, {}
+            )
             if not message.get("done") and len(message.get("content", "")) > len(PIECES[0]):
                 seen.update(message)
                 return True
@@ -246,15 +253,18 @@ def _listed_models(instance) -> list[dict]:
 @pytest.mark.parametrize(("writer", "reader"), CROSSINGS, ids=CROSSING_IDS)
 def test_the_base_model_list_one_codec_cached_is_served_by_the_other(pair, writer, reader):
     upstream = pair["stdlib"].upstream
-    upstream.models = MODEL_IDS
-    with create_user(pair[writer], role="admin").client() as client:
-        refreshed = client.get("/api/models", params={"refresh": "true"})
-    assert refreshed.status_code == 200, refreshed.text
-    written = _listed_models(pair[writer])
-    # a rebuilt list would show this one; the cached one does not
-    upstream.models = ["mock-model"]
-
-    read = _listed_models(pair[reader])
+    previous_models = list(upstream.models)
+    try:
+        upstream.models = MODEL_IDS
+        with create_user(pair[writer], role="admin").client() as client:
+            refreshed = client.get("/api/models", params={"refresh": "true"})
+        assert refreshed.status_code == 200, refreshed.text
+        written = _listed_models(pair[writer])
+        # a rebuilt list would show this one; the cached one does not
+        upstream.models = ["mock-model"]
+        read = _listed_models(pair[reader])
+    finally:
+        upstream.models = previous_models
 
     assert [model["id"] for model in written] == sorted(MODEL_IDS)
     assert read == written, f"the {reader} instance did not serve the list the {writer} one cached"

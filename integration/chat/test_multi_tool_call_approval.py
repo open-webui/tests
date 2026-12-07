@@ -33,9 +33,10 @@ APPROVAL_WAIT = 20.0
 def tool_approval_on(admin, preserve) -> None:
     preserve(CHAT_CONFIG)
     with admin.client() as client:
-        current = client.get(CHAT_CONFIG[0]).json()
+        current = client.get(CHAT_CONFIG[0])
+        current.raise_for_status()
         client.post(
-            CHAT_CONFIG[1], json={**current, "ENABLE_TOOL_PERMISSIONS": True}
+            CHAT_CONFIG[1], json={**current.json(), "ENABLE_TOOL_PERMISSIONS": True}
         ).raise_for_status()
 
 
@@ -53,7 +54,9 @@ def _two_calls() -> reply.Reply:
 
 
 def _output(client: httpx.Client, turn: ChatTurn) -> list[dict]:
-    chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+    response = client.get(f"/api/v1/chats/{turn.chat_id}")
+    response.raise_for_status()
+    chat = response.json()["chat"]
     return chat["history"]["messages"][turn.assistant_message_id].get("output") or []
 
 
@@ -118,7 +121,11 @@ def test_rejecting_the_first_call_still_asks_about_the_second(
         for item in message.get("output") or []
         if item.get("type") == "function_call"
     }
-    assert statuses.get("call_1") == "rejected"
+    assert statuses.get("call_1") == "rejected", statuses
+    assert statuses.get("call_2") == "completed", statuses
+    assert "call_2" in _tool_results(upstream), (
+        f"the approved second call's result never reached the model: {_tool_results(upstream)}"
+    )
 
 
 def test_a_single_call_is_asked_and_runs_once_approved(tool_approval_on, make_user, upstream):

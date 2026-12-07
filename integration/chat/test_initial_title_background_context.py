@@ -56,11 +56,24 @@ def log_after_the_title_task(instance: LaunchedInstance, offset: int) -> str:
     return instance.log_since(offset)
 
 
+def wait_for_log(
+    instance: LaunchedInstance, offset: int, needle: str, timeout: float = 15.0
+) -> str:
+    deadline = time.monotonic() + timeout
+    logged = instance.log_since(offset)
+    while needle not in logged and time.monotonic() < deadline:
+        time.sleep(0.2)
+        logged = instance.log_since(offset)
+    return logged
+
+
 def chat_title(client, chat_id: str, expected: str) -> str:
     deadline = time.monotonic() + 15
     title = ""
     while time.monotonic() < deadline:
-        title = client.get(f"/api/v1/chats/{chat_id}").json()["title"]
+        response = client.get(f"/api/v1/chats/{chat_id}")
+        response.raise_for_status()
+        title = response.json()["title"]
         if title == expected:
             break
         time.sleep(0.2)
@@ -71,17 +84,20 @@ def chat_title(client, chat_id: str, expected: str) -> str:
 def title_generation_on(admin, preserve) -> None:
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
-        enabled = {**current, "ENABLE_TITLE_GENERATION": True}
+        current = client.get("/api/v1/system_model/config")
+        current.raise_for_status()
+        enabled = {**current.json(), "ENABLE_TITLE_GENERATION": True}
         client.post("/api/v1/system_model/config/update", json=enabled).raise_for_status()
 
 
-def test_a_new_chat_gets_its_title_without_an_error(instance, user, upstream, title_generation_on):
+def test_a_new_chat_gets_its_title_without_an_error(
+    instance, make_user, upstream, title_generation_on
+):
     upstream.queue(
         reply.text('{"title": "Paris trip plans"}', match=is_task), reply.text("Sure, let's plan.")
     )
     offset = instance.log_size()
-    with user.client() as client:
+    with make_user().client() as client:
         turn, message = ask(
             client, "help me plan a trip to Paris", background_tasks={"title_generation": True}
         )
@@ -145,16 +161,16 @@ def test_a_chat_without_the_memory_feature_is_not_reviewed(memory_instance):
 
 
 def test_a_failing_title_task_is_logged_with_its_traceback(
-    instance, user, upstream, title_generation_on
+    instance, make_user, upstream, title_generation_on
 ):
     # a title answer whose text is not a string makes the title task raise
     upstream.queue(
         reply.text("", reasoning=["not", "text"], match=is_task), reply.text("Sure, let's plan.")
     )
     offset = instance.log_size()
-    with user.client() as client:
+    with make_user().client() as client:
         ask(client, "help me plan a trip to Rome", background_tasks={"title_generation": True})
 
-    logged = log_after_the_title_task(instance, offset)
-    assert TITLE_ERROR in logged
-    assert "Traceback" in logged
+    logged = wait_for_log(instance, offset, TITLE_ERROR)
+    assert TITLE_ERROR in logged, f"the failing title task was never logged:\n{logged[-2000:]}"
+    assert "Traceback" in logged, f"the failing title task logged no traceback:\n{logged[-2000:]}"

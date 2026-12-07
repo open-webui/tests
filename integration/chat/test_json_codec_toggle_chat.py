@@ -326,7 +326,7 @@ def test_the_completions_route_streams_frames_that_all_parse(pair, owner):
             assert answered.status_code == 200
             raw = "".join(answered.iter_text())
         frames = [frame for frame in raw.split("\n\n") if frame]
-        assert all(frame.startswith("data: ") for frame in frames), frames
+        assert frames and all(frame.startswith("data: ") for frame in frames), frames
         payloads = [frame[len("data: ") :] for frame in frames]
         assert payloads[-1] == "[DONE]"
         chunks = [json.loads(payload) for payload in payloads[:-1]]
@@ -404,8 +404,12 @@ def test_a_saved_chat_reads_back_equal(pair, owner, writer, reader):
         written = read_chat(through_writer, chat_id)
     with on(pair, owner, reader).client() as through_reader:
         read = read_chat(through_reader, chat_id)
-        listed = through_reader.get("/api/v1/chats/", params={"page": 1}).json()
-        found = through_reader.get("/api/v1/chats/search", params={"text": "Straße"}).json()
+        listed_resp = through_reader.get("/api/v1/chats/", params={"page": 1})
+        listed_resp.raise_for_status()
+        listed = listed_resp.json()
+        found_resp = through_reader.get("/api/v1/chats/search", params={"text": "Straße"})
+        found_resp.raise_for_status()
+        found = found_resp.json()
 
     assert read["chat"]["history"] == as_read(content["history"], owner)
     assert read["chat"]["files"] == content["files"]
@@ -450,16 +454,26 @@ def test_pinned_tagged_and_archived_chats_read_back_equal(pair, owner, writer, r
             added = through_reader.post(f"/api/v1/chats/{chat_id}/tags", json={"name": tag})
             assert added.status_code == 200, added.text
     with on(pair, owner, writer).client() as through_writer:
-        tags = through_writer.get(f"/api/v1/chats/{chat_id}/tags").json()
-        all_tags = through_writer.get("/api/v1/chats/all/tags").json()
-        tagged = through_writer.post(
+        tags_resp = through_writer.get(f"/api/v1/chats/{chat_id}/tags")
+        tags_resp.raise_for_status()
+        tags = tags_resp.json()
+        all_tags_resp = through_writer.get("/api/v1/chats/all/tags")
+        all_tags_resp.raise_for_status()
+        all_tags = all_tags_resp.json()
+        tagged_resp = through_writer.post(
             "/api/v1/chats/tags", json={"name": MIXED_TEXT["chinese"]}
-        ).json()
-        pinned = through_writer.get("/api/v1/chats/pinned").json()
+        )
+        tagged_resp.raise_for_status()
+        tagged = tagged_resp.json()
+        pinned_resp = through_writer.get("/api/v1/chats/pinned")
+        pinned_resp.raise_for_status()
+        pinned = pinned_resp.json()
         tagged_read = read_chat(through_writer, chat_id)
         assert through_writer.post(f"/api/v1/chats/{chat_id}/archive").status_code == 200
     with on(pair, owner, reader).client() as through_reader:
-        archived = through_reader.get("/api/v1/chats/all/archived").json()
+        archived_resp = through_reader.get("/api/v1/chats/all/archived")
+        archived_resp.raise_for_status()
+        archived = archived_resp.json()
         archived_read = read_chat(through_reader, chat_id)
 
     assert sorted(tag["name"] for tag in tags) == sorted(TAGS)
@@ -489,7 +503,9 @@ def test_a_cloned_and_a_shared_chat_read_back_equal(pair, owner, writer, reader)
         clone = read_chat(through_reader, cloned.json()["id"])
         copy = through_reader.get(f"/api/v1/chats/share/{share_id}")
         assert copy.status_code == 200, copy.text
-        listed = through_reader.get("/api/v1/chats/shared").json()
+        listed_resp = through_reader.get("/api/v1/chats/shared")
+        listed_resp.raise_for_status()
+        listed = listed_resp.json()
 
     assert clone["title"] == MIXED_TEXT["french"]
     assert clone["chat"]["history"] == as_read(content["history"], owner)
@@ -503,7 +519,8 @@ def test_an_exported_chat_imports_back_equal(pair, owner, writer, reader):
     content = stored_chat_content()
     with on(pair, owner, writer).client() as through_writer:
         chat_id = create_chat(through_writer, content)
-        through_writer.post(f"/api/v1/chats/{chat_id}/pin")
+        pinned = through_writer.post(f"/api/v1/chats/{chat_id}/pin")
+        assert pinned.status_code == 200, pinned.text
     with on(pair, owner, reader).client() as through_reader:
         [exported] = [chat for chat in exported_chats(through_reader) if chat["id"] == chat_id]
         imported = through_reader.post(

@@ -57,7 +57,9 @@ def save_voice(actor, chat_id: str, message_id: str, body: dict):
 
 def stored_message(actor, chat_id: str, message_id: str) -> dict:
     with actor.client() as client:
-        chat = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]
+        response = client.get(f"/api/v1/chats/{chat_id}")
+        response.raise_for_status()
+        chat = response.json()["chat"]
     return chat["history"]["messages"][message_id]
 
 
@@ -74,7 +76,8 @@ def test_a_voice_record_is_stored_beside_the_messages_meta(owner, answered_chat)
 
 def test_a_later_voice_save_replaces_only_the_voice_part(owner, answered_chat):
     chat_id, answer_id = answered_chat
-    save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+    initial = save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+    assert initial.status_code == 200, initial.text
     interrupted = {**SPEECH, "speech": [{**SPEECH["speech"][0], "interrupted": True}]}
 
     saved = save_voice(owner, chat_id, answer_id, {"voice": interrupted})
@@ -88,7 +91,8 @@ def test_a_later_voice_save_replaces_only_the_voice_part(owner, answered_chat):
 
 def test_a_content_edit_keeps_the_voice_record(owner, answered_chat):
     chat_id, answer_id = answered_chat
-    save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+    initial = save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+    assert initial.status_code == 200, initial.text
 
     edited = save_voice(owner, chat_id, answer_id, {"content": "High tide is at seven."})
 
@@ -101,7 +105,8 @@ def test_a_content_edit_keeps_the_voice_record(owner, answered_chat):
 def test_the_owners_open_tabs_hear_of_the_voice_record(owner, answered_chat):
     chat_id, answer_id = answered_chat
     with connected(owner) as tab:
-        save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+        saved = save_voice(owner, chat_id, answer_id, {"voice": SPEECH})
+        assert saved.status_code == 200, saved.text
         event = tab.wait_for(chat_id, "chat:message:voice")
 
     assert event["data"] == {"chat_id": chat_id, "message_id": answer_id, "voice": SPEECH}
@@ -123,7 +128,9 @@ def test_a_voice_record_for_an_unknown_message_is_refused(owner, answered_chat):
 
     assert saved.status_code == 404
     with owner.client() as client:
-        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        chat_resp = client.get(f"/api/v1/chats/{chat_id}")
+        chat_resp.raise_for_status()
+        messages = chat_resp.json()["chat"]["history"]["messages"]
     assert "no-such-message" not in messages
 
 

@@ -59,9 +59,9 @@ def replayed(upstream) -> list[dict]:
     return reply.conversation(upstream.chat_requests()[-1])
 
 
-def test_an_empty_failed_turn_is_not_replayed(user, upstream):
+def test_an_empty_failed_turn_is_not_replayed(make_user, upstream):
     upstream.queue(reply.error(500, "quota exceeded"), reply.text("fine now"))
-    with user.client() as client:
+    with make_user().client() as client:
         failed_turn, failed = ask(client, "first question")
         ask(
             client,
@@ -77,8 +77,8 @@ def test_an_empty_failed_turn_is_not_replayed(user, upstream):
     ]
 
 
-def test_a_failed_turn_with_partial_text_is_still_replayed(user, upstream):
-    with user.client() as client:
+def test_a_failed_turn_with_partial_text_is_still_replayed(make_user, upstream):
+    with make_user().client() as client:
         chat_id, failed_id = seed_chat(
             client,
             [
@@ -93,9 +93,11 @@ def test_a_failed_turn_with_partial_text_is_still_replayed(user, upstream):
 
 
 @pytest.mark.parametrize("arguments", ["[1, 2, 3]", '"just a string"'])
-def test_non_object_arguments_come_back_as_an_error_and_the_turn_goes_on(user, upstream, arguments):
+def test_non_object_arguments_come_back_as_an_error_and_the_turn_goes_on(
+    make_user, upstream, arguments
+):
     upstream.queue(reply.tool_call("get_current_timestamp", arguments), reply.text("let me retry"))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "what time is it?")
 
     results = tool_results(message)
@@ -108,9 +110,9 @@ def test_non_object_arguments_come_back_as_an_error_and_the_turn_goes_on(user, u
 
 
 @pytest.mark.parametrize("arguments", ["{}", ""])
-def test_object_and_empty_arguments_still_run_the_tool(user, upstream, arguments):
+def test_object_and_empty_arguments_still_run_the_tool(make_user, upstream, arguments):
     upstream.queue(reply.tool_call("get_current_timestamp", arguments), reply.text("it is late"))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "what time is it?")
 
     [result] = tool_results(message)
@@ -118,10 +120,10 @@ def test_object_and_empty_arguments_still_run_the_tool(user, upstream, arguments
     assert message["content"] == "it is late"
 
 
-def test_a_tool_call_with_a_null_name_is_stored_and_replayed_as_empty(user, upstream):
+def test_a_tool_call_with_a_null_name_is_stored_and_replayed_as_empty(make_user, upstream):
     nameless = {"id": "call_1", "type": "function", "function": {"name": None, "arguments": "{}"}}
     upstream.queue(Reply(tool_calls=[nameless]), reply.text("sorry"))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "do something")
 
     calls = [
@@ -138,10 +140,10 @@ def test_a_tool_call_with_a_null_name_is_stored_and_replayed_as_empty(user, upst
     assert replayed_calls == [""]
 
 
-def test_a_call_carrying_two_argument_sets_is_stored_as_two_answered_calls(user, upstream):
+def test_a_call_carrying_two_argument_sets_is_stored_as_two_answered_calls(make_user, upstream):
     # GPT-5.4 glues two argument objects into one streamed call (issue #33778)
     upstream.queue(reply.tool_call("get_current_timestamp", "{}{}"), reply.text("both ran"))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "what time is it, twice?")
 
     output = without_hidden_calls(message["output"])
@@ -151,7 +153,8 @@ def test_a_call_carrying_two_argument_sets_is_stored_as_two_answered_calls(user,
         f"the glued call was stored as calls {calls} with results for {answered}"
     )
     assert "call_1" in calls, f"the original call id was replaced: {calls}"
-    assert all("current_timestamp" in result for result in tool_results(message)), message
+    results = tool_results(message)
+    assert len(results) == 2 and all("current_timestamp" in result for result in results), message
     assert message["content"] == "both ran"
 
 
@@ -182,35 +185,41 @@ def catch_tool(admin):
         yield tool_id
 
 
-def logged_catch(user, upstream, catch_tool: str, first_reply: Reply) -> tuple[dict, list[str]]:
+def logged_catch(account, upstream, catch_tool: str, first_reply: Reply) -> tuple[dict, list[str]]:
     """The stored reply and the tool results after the model answered first with `first_reply`."""
     prompt = f"log my catch ({uuid.uuid4().hex[:8]})"
     first_reply.match = reply.answering(prompt)
     upstream.queue(first_reply, reply.text("logged", match=reply.answering(prompt)))
-    with user.client() as client:
+    with account.client() as client:
         _, message = ask(client, prompt, tool_ids=[catch_tool])
     return message, tool_results(message)
 
 
-def test_arguments_wrapped_in_a_code_fence_run_the_tool(user, upstream, catch_tool):
+def test_arguments_wrapped_in_a_code_fence_run_the_tool(make_user, upstream, catch_tool):
     fenced = f"```json\n{json.dumps(CATCH)}\n```"
-    _, results = logged_catch(user, upstream, catch_tool, reply.tool_call("log_catch", fenced))
+    _, results = logged_catch(
+        make_user(), upstream, catch_tool, reply.tool_call("log_catch", fenced)
+    )
 
     assert [json.loads(result) for result in results] == [CATCH], f"the fenced call: {results}"
 
 
-def test_arguments_encoded_twice_run_the_tool(user, upstream, catch_tool):
+def test_arguments_encoded_twice_run_the_tool(make_user, upstream, catch_tool):
     twice = json.dumps(json.dumps(CATCH))
-    _, results = logged_catch(user, upstream, catch_tool, reply.tool_call("log_catch", twice))
+    _, results = logged_catch(
+        make_user(), upstream, catch_tool, reply.tool_call("log_catch", twice)
+    )
 
     assert [json.loads(result) for result in results] == [CATCH], f"twice encoded: {results}"
 
 
 def test_numbers_and_booleans_sent_as_text_run_as_what_the_tool_declares(
-    user, upstream, catch_tool
+    make_user, upstream, catch_tool
 ):
     as_text = {"fish": 7, "count": "2", "weight": "1.5", "released": "true"}
-    _, results = logged_catch(user, upstream, catch_tool, reply.tool_call("log_catch", as_text))
+    _, results = logged_catch(
+        make_user(), upstream, catch_tool, reply.tool_call("log_catch", as_text)
+    )
 
     assert [json.loads(result) for result in results] == [
         {"fish": "7", "count": 2, "weight": 1.5, "released": True}
@@ -226,8 +235,8 @@ def test_numbers_and_booleans_sent_as_text_run_as_what_the_tool_declares(
     ],
     ids=["tool_call", "function"],
 )
-def test_a_reply_written_as_tool_call_markup_runs_the_call(markup, user, upstream, catch_tool):
-    message, results = logged_catch(user, upstream, catch_tool, reply.text(markup))
+def test_a_reply_written_as_tool_call_markup_runs_the_call(markup, make_user, upstream, catch_tool):
+    message, results = logged_catch(make_user(), upstream, catch_tool, reply.text(markup))
 
     assert [json.loads(result) for result in results] == [CATCH], (
         f"the markup was not run as a call: {message['output']}"
@@ -249,11 +258,11 @@ def test_a_reply_written_as_tool_call_markup_runs_the_call(markup, user, upstrea
     ids=["beside_prose", "unoffered_tool"],
 )
 def test_markup_beside_prose_or_for_a_tool_not_offered_stays_text(
-    markup, user, upstream, catch_tool
+    markup, make_user, upstream, catch_tool
 ):
     prompt = f"show me the markup ({uuid.uuid4().hex[:8]})"
     upstream.queue(reply.text(markup, match=reply.answering(prompt)))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, prompt, tool_ids=[catch_tool])
 
     assert tool_results(message) == [], f"text markup was run: {message['output']}"

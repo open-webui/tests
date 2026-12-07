@@ -26,7 +26,7 @@ import uuid
 
 import pytest
 
-from harness import automations
+from harness import automations, channel_chat
 from harness import upstream as reply
 from harness.chat import ask, send_message, wait_for_reply
 from harness.upstream import MOCK_MODEL_ID
@@ -72,7 +72,9 @@ def _poll(read, timeout: float = 30.0):
 
 
 def _finished_reply(client, chat_id: str) -> str | None:
-    messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+    response = client.get(f"/api/v1/chats/{chat_id}")
+    response.raise_for_status()
+    messages = response.json()["chat"]["history"]["messages"]
     finished = [
         entry["content"]
         for entry in messages.values()
@@ -110,9 +112,17 @@ def test_an_automation_on_the_model_runs(admin, upstream, model_id):
         automation = client.post("/api/v1/automations/create", json=form)
         assert automation.status_code == 200, automation.text
         automation_id = automation.json()["id"]
-        assert client.post(f"/api/v1/automations/{automation_id}/run").status_code == 200
-        runs = _poll(lambda: client.get(f"/api/v1/automations/{automation_id}/runs").json())
-        client.delete(f"/api/v1/automations/{automation_id}/delete")
+        try:
+            assert client.post(f"/api/v1/automations/{automation_id}/run").status_code == 200
+
+            def _runs():
+                response = client.get(f"/api/v1/automations/{automation_id}/runs")
+                response.raise_for_status()
+                return response.json()
+
+            runs = _poll(_runs)
+        finally:
+            client.delete(f"/api/v1/automations/{automation_id}/delete")
 
     assert runs, "the automation never recorded a run"
     assert runs[0]["status"] == "success", (
@@ -128,23 +138,33 @@ def test_an_automation_on_the_model_runs(admin, upstream, model_id):
 
 def test_a_channel_mention_of_the_model_gets_a_reply(admin, upstream, preserve, model_id):
     preserve("admin_config")
+    upstream.queue(reply.text("pong", match=reply.answering("ping")))
     with admin.client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
-        saved = client.post("/api/v1/auths/admin/config", json={**config, "ENABLE_CHANNELS": True})
+        config_resp = client.get("/api/v1/auths/admin/config")
+        config_resp.raise_for_status()
+        saved = client.post(
+            "/api/v1/auths/admin/config", json={**config_resp.json(), "ENABLE_CHANNELS": True}
+        )
         assert saved.status_code == 200, saved.text
-        channel = client.post("/api/v1/channels/create", json={"name": "status"})
+        channel = client.post(
+            "/api/v1/channels/create", json={"name": f"status-{uuid.uuid4().hex[:8]}"}
+        )
         assert channel.status_code == 200, channel.text
         channel_id = channel.json()["id"]
-        posted = client.post(
-            f"/api/v1/channels/{channel_id}/messages/post",
-            json={"content": f"<@M:{model_id}|Report writer> ping"},
-        )
-        assert posted.status_code == 200, posted.text
-        answered = _poll(lambda: upstream.chat_requests(), timeout=20)
-        client.delete(f"/api/v1/channels/{channel_id}/delete")
+        try:
+            posted = client.post(
+                f"/api/v1/channels/{channel_id}/messages/post",
+                json={"content": f"<@M:{model_id}|Report writer> ping"},
+            )
+            assert posted.status_code == 200, posted.text
+            answer = channel_chat.model_reply(client, channel_id)
+        finally:
+            client.delete(f"/api/v1/channels/{channel_id}/delete")
 
+    answered = upstream.chat_requests()
     assert answered, "a channel mention of a null-capabilities model got no reply (#26412)"
     assert "ping" in str(answered[-1]["messages"])
+    assert answer["content"] == "pong", answer
 
 
 # nearby: the same model without memory and a model with real capabilities

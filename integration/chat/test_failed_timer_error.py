@@ -73,8 +73,11 @@ FIRE_WAIT = 30.0
 def timers_enabled(preserve, admin):
     preserve(SUBAGENTS)
     with admin.client() as client:
-        current = client.get(SUBAGENTS[0]).json()
-        client.post(SUBAGENTS[1], json={**current, "ENABLE_SUBAGENTS": True}).raise_for_status()
+        current = client.get(SUBAGENTS[0])
+        current.raise_for_status()
+        client.post(
+            SUBAGENTS[1], json={**current.json(), "ENABLE_SUBAGENTS": True}
+        ).raise_for_status()
 
 
 def _create_preset(client) -> str:
@@ -95,9 +98,13 @@ def _create_preset(client) -> str:
 
 
 def _set_timer(client, upstream, model: str, **options) -> str:
+    prompt = "tell me when the tea is ready"
     arguments = {"prompt": TIMER_PROMPT, "at": "3s"}
-    upstream.queue(reply.tool_call("timer", arguments), reply.text("Timer set."))
-    turn, message = ask(client, "tell me when the tea is ready", model=model, **options)
+    upstream.queue(
+        reply.tool_call("timer", arguments, match=reply.answering(prompt)),
+        reply.text("Timer set.", match=reply.answering(prompt)),
+    )
+    turn, message = ask(client, prompt, model=model, **options)
     assert message["content"].endswith("Timer set."), message
     return turn.chat_id
 
@@ -107,7 +114,9 @@ def _timer_reply(client, chat_id: str, prompt: str = TIMER_PROMPT) -> dict:
     deadline = time.monotonic() + FIRE_WAIT
     reply_message: dict = {}
     while time.monotonic() < deadline:
-        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        response = client.get(f"/api/v1/chats/{chat_id}")
+        response.raise_for_status()
+        messages = response.json()["chat"]["history"]["messages"]
         prompts = [
             message
             for message in messages.values()
@@ -161,7 +170,9 @@ def test_a_timer_run_has_no_client_address_for_the_ip_placeholders(
 ):
     preserve(OPENAI_CONFIG)
     with admin.client() as client:
-        config = client.get(OPENAI_CONFIG[0]).json()
+        config_resp = client.get(OPENAI_CONFIG[0])
+        config_resp.raise_for_status()
+        config = config_resp.json()
         connection = config["OPENAI_API_CONFIGS"].get("0", {})
         config["OPENAI_API_CONFIGS"] = {
             "0": {**connection, "headers": {"X-Real-IP": "{{USER_IP}}"}}
@@ -278,7 +289,9 @@ def _timer_answers(client, chat_id: str, prompts: list[str]) -> dict[str, list[s
     deadline = time.monotonic() + FIRE_WAIT
     answers: dict[str, list[str]] = {}
     while time.monotonic() < deadline:
-        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        response = client.get(f"/api/v1/chats/{chat_id}")
+        response.raise_for_status()
+        messages = response.json()["chat"]["history"]["messages"]
         answers = {
             prompt: [
                 messages.get(child_id, {}).get("content")
@@ -314,11 +327,12 @@ def test_a_timer_turn_keeps_the_chats_own_controls(
 ):
     preserve(CHAT_CONFIG)
     with admin.client() as client:
-        current = client.get(CHAT_CONFIG[0]).json()
+        current_resp = client.get(CHAT_CONFIG[0])
+        current_resp.raise_for_status()
         updated = client.post(
             CHAT_CONFIG[1],
             json={
-                **current,
+                **current_resp.json(),
                 "ENABLE_CONTEXT_COMPACTION": True,
                 "CONTEXT_COMPACTION_TOKEN_THRESHOLD": 100000,
                 "CONTEXT_COMPACTION_TOKEN_CAP": 100000,
@@ -337,7 +351,9 @@ def test_a_timer_turn_keeps_the_chats_own_controls(
     with owner.client() as client:
         chat_id = _set_timer(client, upstream, MOCK_MODEL_ID, params=CHAT_CONTROLS)
         timer_reply = _timer_reply(client, chat_id, SECOND_TIMER_PROMPT)
-        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        chat_resp = client.get(f"/api/v1/chats/{chat_id}")
+        chat_resp.raise_for_status()
+        messages = chat_resp.json()["chat"]["history"]["messages"]
     assert timer_reply["content"] == "Pour it now.", timer_reply
 
     chat_requests = [body for body in upstream.chat_requests() if _is_chat_request(body)]

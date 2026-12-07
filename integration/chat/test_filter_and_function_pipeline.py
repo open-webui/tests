@@ -107,9 +107,9 @@ USER_VALVES_FILTER = source(
 )
 
 
-def test_a_disabled_function_offers_no_user_valves(admin, user):
+def test_a_disabled_function_offers_no_user_valves(admin, make_user):
     with installed_function(admin, USER_VALVES_FILTER, active=False) as function_id:
-        with user.client() as client:
+        with make_user().client() as client:
             base = f"/api/v1/functions/id/{function_id}/valves/user"
             spec = client.get(f"{base}/spec")
             update = client.post(f"{base}/update", json={"greeting": "hello"})
@@ -118,24 +118,28 @@ def test_a_disabled_function_offers_no_user_valves(admin, user):
     assert (spec.status_code, spec.json()) == (200, None)
     assert update.status_code == 400
     assert "not active" in update.json()["detail"].lower()
+    assert stored.status_code == 200, stored.text
     assert not stored.json(), "valves were stored for a disabled function"
 
 
-def test_an_active_function_offers_and_stores_user_valves(admin, user):
+def test_an_active_function_offers_and_stores_user_valves(admin, make_user):
     with installed_function(admin, USER_VALVES_FILTER) as function_id:
-        with user.client() as client:
+        with make_user().client() as client:
             base = f"/api/v1/functions/id/{function_id}/valves/user"
             spec = client.get(f"{base}/spec")
             update = client.post(f"{base}/update", json={"greeting": "hello"})
             stored = client.get(base)
 
+    assert spec.status_code == 200, spec.text
+    assert update.status_code == 200, update.text
+    assert stored.status_code == 200, stored.text
     assert "greeting" in spec.json()["properties"]
     assert update.json() == {"greeting": "hello"}
     assert stored.json() == {"greeting": "hello"}
 
 
-def test_user_valves_of_an_unknown_function_are_not_found(user):
-    with user.client() as client:
+def test_user_valves_of_an_unknown_function_are_not_found(make_user):
+    with make_user().client() as client:
         spec = client.get("/api/v1/functions/id/no_such_function/valves/user/spec")
     assert spec.status_code == 401
 
@@ -244,9 +248,9 @@ def test_a_pipe_is_not_handed_empty_knowledge_or_skill_lists(admin):
         pytest.param(["Hello ", "World"], "Hello World", id="strings"),
     ],
 )
-def test_a_non_string_content_delta_keeps_the_whole_reply(user, upstream, pieces, stored):
+def test_a_non_string_content_delta_keeps_the_whole_reply(make_user, upstream, pieces, stored):
     upstream.queue(reply.text(pieces))
-    with user.client() as client:
+    with make_user().client() as client:
         _, message = ask(client, "say hello")
     assert message["content"] == stored
 
@@ -304,19 +308,19 @@ UPPERCASE_STREAM_FILTER = source(
 )
 
 
-def test_a_stream_filter_edits_every_chunk_of_a_direct_call(admin, user, upstream):
+def test_a_stream_filter_edits_every_chunk_of_a_direct_call(admin, make_user, upstream):
     upstream.queue(reply.text(["hello ", "there ", "friend"]))
     with installed_function(admin, UPPERCASE_STREAM_FILTER, is_global=True):
-        with user.client() as client:
+        with make_user().client() as client:
             lines = direct_stream(client)
 
     assert streamed_text(lines) == "HELLO THERE FRIEND"
     assert lines[-1] == "data: [DONE]"
 
 
-def test_a_direct_call_without_filters_passes_through(user, upstream):
+def test_a_direct_call_without_filters_passes_through(make_user, upstream):
     upstream.queue(reply.text(["hello ", "there"]))
-    with user.client() as client:
+    with make_user().client() as client:
         lines = direct_stream(client)
 
     assert streamed_text(lines) == "hello there"
@@ -379,7 +383,7 @@ UNBUILDABLE_VALVES = source(
     ],
 )
 def test_a_failing_outlet_is_logged_with_the_filter_and_traceback(
-    instance, admin, user, upstream, tmp_path, filter_source, stage, error
+    instance, admin, make_user, upstream, tmp_path, filter_source, stage, error
 ):
     valves_file = tmp_path / "valves"
     valves_file.touch()
@@ -388,7 +392,7 @@ def test_a_failing_outlet_is_logged_with_the_filter_and_traceback(
     with installed_function(admin, filter_source, is_global=True) as filter_id:
         # saving builds the Valves, so they can only break afterwards
         valves_file.unlink()
-        with user.client() as client:
+        with make_user().client() as client:
             _, message = ask(client, "hello")
         logged = wait_for_log(instance, offset, f"Error in {stage} filter {filter_id}")
 
@@ -398,11 +402,11 @@ def test_a_failing_outlet_is_logged_with_the_filter_and_traceback(
 
 
 def test_a_failing_stream_filter_is_logged_with_the_filter_and_traceback(
-    instance, admin, user, upstream
+    instance, admin, make_user, upstream
 ):
     offset = instance.log_size()
     with installed_function(admin, RAISING_STREAM, is_global=True) as filter_id:
-        with user.client() as client:
+        with make_user().client() as client:
             direct_stream(client)
         logged = wait_for_log(instance, offset, f"Error in stream filter {filter_id}")
 
@@ -427,11 +431,11 @@ BROKEN_USER_VALVES = source(
 
 
 def test_a_failing_user_valves_names_the_filter_and_the_handler_still_runs(
-    instance, admin, user, upstream
+    instance, admin, make_user, upstream
 ):
     offset = instance.log_size()
     with installed_function(admin, BROKEN_USER_VALVES, is_global=True) as filter_id:
-        with user.client() as client:
+        with make_user().client() as client:
             ask(client, "hello")
         logged = wait_for_log(instance, offset, f"Failed to get user valves for filter {filter_id}")
 
@@ -456,10 +460,10 @@ QUIET_OUTLET = source(
 )
 
 
-def test_a_failing_inlet_is_not_logged_as_an_error(instance, admin, user, upstream):
+def test_a_failing_inlet_is_not_logged_as_an_error(instance, admin, make_user, upstream):
     offset = instance.log_size()
     with installed_function(admin, RAISING_INLET, is_global=True) as filter_id:
-        with user.client() as client:
+        with make_user().client() as client:
             request = {"model": MOCK_MODEL_ID, "messages": [{"role": "user", "content": "hi"}]}
             refused = client.post("/api/chat/completions", json=request)
 
@@ -468,10 +472,10 @@ def test_a_failing_inlet_is_not_logged_as_an_error(instance, admin, user, upstre
     assert f"filter {filter_id}" not in instance.log_since(offset)
 
 
-def test_a_working_filter_logs_nothing(instance, admin, user, upstream):
+def test_a_working_filter_logs_nothing(instance, admin, make_user, upstream):
     offset = instance.log_size()
     with installed_function(admin, QUIET_OUTLET, is_global=True) as filter_id:
-        with user.client() as client:
+        with make_user().client() as client:
             _, message = ask(client, "hello")
 
     assert message["content"] == "ok"

@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from harness import upstream as reply
-from harness.chat import ChatTurn, ask, send_message
+from harness.chat import ChatTurn, ask, send_message, wait_for_reply
 from harness.chat_history import seed_chat
 from harness.upstream import conversation
 
@@ -37,8 +37,9 @@ def chat_settings(admin, preserve):
 
     def change(**changes) -> None:
         with admin.client() as client:
-            current = client.get(CHAT_CONFIG[0]).json()
-            client.post(CHAT_CONFIG[1], json={**current, **changes}).raise_for_status()
+            current_resp = client.get(CHAT_CONFIG[0])
+            current_resp.raise_for_status()
+            client.post(CHAT_CONFIG[1], json={**current_resp.json(), **changes}).raise_for_status()
 
     return change
 
@@ -58,7 +59,9 @@ def turns(count: int, filler: int = 400) -> list[dict]:
 def approve_the_pending_call(client: httpx.Client, turn: ChatTurn) -> None:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        response = client.get(f"/api/v1/chats/{turn.chat_id}")
+        response.raise_for_status()
+        chat = response.json()["chat"]
         output = chat["history"]["messages"][turn.assistant_message_id].get("output") or []
         pending = [item for item in output if item.get("status") == "pending"]
         if pending:
@@ -92,9 +95,9 @@ def test_the_follow_up_repeats_no_earlier_turn_and_the_paused_call_once(
 ):
     chat_settings(ENABLE_TOOL_PERMISSIONS=True)
     upstream.queue(
-        reply.text("Hello there."),
-        reply.tool_call("get_current_timestamp", {}),
-        reply.text("It is late."),
+        reply.text("Hello there.", match=reply.answering("hello")),
+        reply.tool_call("get_current_timestamp", {}, match=reply.answering("what time is it?")),
+        reply.text("It is late.", match=reply.answering("what time is it?")),
     )
     with make_user().client() as client:
         first, _ = ask(client, "hello")
@@ -107,7 +110,9 @@ def test_the_follow_up_repeats_no_earlier_turn_and_the_paused_call_once(
         )
         approve_the_pending_call(client, turn)
         sent = follow_up_after_approval(upstream)
+        message = wait_for_reply(client, turn)
 
+    assert message["content"].endswith("It is late."), message
     assert roles(sent) == ["user", "assistant", "user", "assistant", "tool"]
     assert [m["content"] for m in sent[:3]] == ["hello", "Hello there.", "what time is it?"]
     assert [call["id"] for call in sent[3]["tool_calls"]] == ["call_1"]
@@ -127,8 +132,8 @@ def test_the_follow_up_after_a_compaction_carries_the_summary_and_the_kept_turns
     upstream.queue(
         reply.text(SUMMARY, match=is_summary_request),
         reply.text(SUMMARY, match=is_summary_request),
-        reply.tool_call("get_current_timestamp", {}),
-        reply.text("It is late."),
+        reply.tool_call("get_current_timestamp", {}, match=reply.answering("what time is it?")),
+        reply.text("It is late.", match=reply.answering("what time is it?")),
     )
     history = turns(4)
     with make_user().client() as client:
@@ -143,7 +148,9 @@ def test_the_follow_up_after_a_compaction_carries_the_summary_and_the_kept_turns
         )
         approve_the_pending_call(client, turn)
         sent = follow_up_after_approval(upstream)
+        message = wait_for_reply(client, turn)
 
+    assert message["content"].endswith("It is late."), message
     assert roles(sent) == ["system", "user", "assistant", "user", "assistant", "tool"]
     assert f"[CONVERSATION SUMMARY]\n{SUMMARY}" in sent[0]["content"]
     assert [m["content"][:10] for m in sent[1:4]] == ["question 4", "answer 4 a", "what time "]

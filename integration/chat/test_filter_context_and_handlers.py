@@ -83,19 +83,21 @@ def stored_reply(client: httpx.Client, turn: ChatTurn, expected: str) -> str:
     """The stored reply once the outlet stage has rewritten it, or as it stands at the deadline."""
     deadline = time.monotonic() + 10
     while True:
-        chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()["chat"]
+        response = client.get(f"/api/v1/chats/{turn.chat_id}")
+        response.raise_for_status()
+        chat = response.json()["chat"]
         content = chat["history"]["messages"][turn.assistant_message_id]["content"]
         if content == expected or time.monotonic() > deadline:
             return content
         time.sleep(0.2)
 
 
-def assert_chats_still_answer(admin, user, upstream, filter_source: str) -> None:
+def assert_chats_still_answer(admin, account, upstream, filter_source: str) -> None:
     upstream.queue(reply.text("session reply"), reply.text("direct reply"))
     with (
         installed_function(admin, filter_source, is_global=True),
         installed_function(admin, OUTLET_WITNESS, is_global=True),
-        user.client() as client,
+        account.client() as client,
     ):
         turn, message = ask(client, "hello")
         assert not message.get("error"), message
@@ -109,17 +111,17 @@ def assert_chats_still_answer(admin, user, upstream, filter_source: str) -> None
     ['"not implemented"', '{"enabled": True}', "[1, 2]", "7"],
     ids=["str", "dict", "list", "int"],
 )
-def test_a_non_callable_stage_attribute_is_skipped(admin, user, upstream, stage, value):
-    assert_chats_still_answer(admin, user, upstream, filter_with(stage, value))
+def test_a_non_callable_stage_attribute_is_skipped(admin, make_user, upstream, stage, value):
+    assert_chats_still_answer(admin, make_user(), upstream, filter_with(stage, value))
 
 
 @pytest.mark.parametrize("value", ["None", '""', "0", "[]", "{}"])
-def test_a_falsy_stage_attribute_is_skipped(admin, user, upstream, value):
-    assert_chats_still_answer(admin, user, upstream, filter_with("inlet", value))
+def test_a_falsy_stage_attribute_is_skipped(admin, make_user, upstream, value):
+    assert_chats_still_answer(admin, make_user(), upstream, filter_with("inlet", value))
 
 
-def test_a_filter_without_handlers_changes_nothing(admin, user, upstream):
-    assert_chats_still_answer(admin, user, upstream, "class Filter:\n    pass\n")
+def test_a_filter_without_handlers_changes_nothing(admin, make_user, upstream):
+    assert_chats_still_answer(admin, make_user(), upstream, "class Filter:\n    pass\n")
 
 
 MARKING_FILTER = """
@@ -140,10 +142,10 @@ class Filter:
 """
 
 
-def test_callable_handlers_still_run(admin, user, upstream):
+def test_callable_handlers_still_run(admin, make_user, upstream):
     upstream.queue(reply.text("direct reply"))
     with installed_function(admin, MARKING_FILTER, is_global=True):
-        with user.client() as client:
+        with make_user().client() as client:
             streamed = direct_stream_text(client)
 
     assert upstream.chat_requests()[-1]["messages"][-1]["content"] == "hi [inlet] [request]"
@@ -186,18 +188,20 @@ def switching_filter(instance, admin, target: str) -> str:
 
 def is_active(admin, function_id: str) -> bool:
     with admin.client() as client:
-        return client.get(f"/api/v1/functions/id/{function_id}").json()["is_active"]
+        response = client.get(f"/api/v1/functions/id/{function_id}")
+        response.raise_for_status()
+        return response.json()["is_active"]
 
 
 def test_a_filter_switched_off_mid_request_still_runs_its_stream_stage(
-    instance, admin, user, upstream
+    instance, admin, make_user, upstream
 ):
     upstream.queue(reply.text("direct reply"), reply.text("next reply"))
     with installed_function(admin, LATE_STAGES_FILTER, is_global=True) as late_filter:
         with installed_function(
             admin, switching_filter(instance, admin, late_filter), is_global=True
         ):
-            with user.client() as client:
+            with make_user().client() as client:
                 streamed = direct_stream_text(client)
                 switched_off = not is_active(admin, late_filter)
                 # this request's inlet switches it back on, too late to join
@@ -211,14 +215,14 @@ def test_a_filter_switched_off_mid_request_still_runs_its_stream_stage(
 
 
 def test_a_filter_switched_off_mid_request_still_runs_its_stream_and_outlet_in_a_chat(
-    instance, admin, user, upstream
+    instance, admin, make_user, upstream
 ):
     upstream.queue(reply.text("session reply"), reply.text("next reply"))
     with installed_function(admin, LATE_STAGES_FILTER, is_global=True) as late_filter:
         with installed_function(
             admin, switching_filter(instance, admin, late_filter), is_global=True
         ):
-            with user.client() as client:
+            with make_user().client() as client:
                 turn, _ = ask(client, "hello")
                 stored = stored_reply(client, turn, "session reply [late stream] [late outlet]")
 

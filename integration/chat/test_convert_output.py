@@ -52,13 +52,13 @@ def result(call_id: str) -> dict:
     }
 
 
-def replay_stored_output(user, upstream, output: list[dict]) -> list[dict]:
+def replay_stored_output(account, upstream, output: list[dict]) -> list[dict]:
     """Seed a turn with `output`, send the next message, return what the provider got."""
     upstream.queue(reply.text("next answer"))
     visible_text = "\n".join(
         part["text"] for item in output if item["type"] == "message" for part in item["content"]
     )
-    with user.client() as client:
+    with account.client() as client:
         chat_id, assistant_id = seed_chat(
             client,
             [
@@ -108,8 +108,8 @@ STORED_OUTPUTS = [
 
 
 @pytest.mark.parametrize("output,surviving_calls", STORED_OUTPUTS)
-def test_only_paired_tool_calls_reach_the_provider(user, upstream, output, surviving_calls):
-    messages = replay_stored_output(user, upstream, output)
+def test_only_paired_tool_calls_reach_the_provider(make_user, upstream, output, surviving_calls):
+    messages = replay_stored_output(make_user(), upstream, output)
 
     assert requested_call_ids(messages) == answered_call_ids(messages) == surviving_calls
     empty_assistants = [
@@ -129,8 +129,8 @@ def test_only_paired_tool_calls_reach_the_provider(user, upstream, output, survi
         pytest.param([text("Here is what I found."), result("no_call")], id="result-without-call"),
     ],
 )
-def test_the_assistant_text_survives_a_stripped_orphan(user, upstream, output):
-    messages = replay_stored_output(user, upstream, output)
+def test_the_assistant_text_survives_a_stripped_orphan(make_user, upstream, output):
+    messages = replay_stored_output(make_user(), upstream, output)
 
     assistant_text = [message["content"] for message in messages if message["role"] == "assistant"]
     assert assistant_text == ["Here is what I found."]

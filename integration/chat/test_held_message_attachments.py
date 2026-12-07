@@ -79,7 +79,9 @@ def answer_after(client, chat_id: str, reply_id: str, timeout: float = 60.0) -> 
     deadline = time.monotonic() + timeout
     answer: dict = {}
     while time.monotonic() < deadline:
-        messages = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]["history"]["messages"]
+        response = client.get(f"/api/v1/chats/{chat_id}")
+        response.raise_for_status()
+        messages = response.json()["chat"]["history"]["messages"]
         asked = [messages[child] for child in messages[reply_id].get("childrenIds") or []]
         answers = [
             messages[child] for message in asked for child in message.get("childrenIds") or []
@@ -182,14 +184,15 @@ def held_question(
                 files=[*chat_files, *(held_files or [])],
                 queue=True,
             )
+            # bounded quiet check: the held message must not reach the provider while the first runs
             time.sleep(0.5)
             answered_too_soon = requests_for(upstream, question)
             released.set()
             wait_for_reply(client, running)
             answer = answer_after(client, running.chat_id, running.assistant_message_id)
-            stored_files = (
-                client.get(f"/api/v1/chats/{running.chat_id}").json()["chat"].get("files")
-            )
+            chat_resp = client.get(f"/api/v1/chats/{running.chat_id}")
+            chat_resp.raise_for_status()
+            stored_files = chat_resp.json()["chat"].get("files")
         assert not answered_too_soon, "the message sent while the reply ran was not held"
         yield {
             "chat_id": running.chat_id,
