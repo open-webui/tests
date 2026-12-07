@@ -473,6 +473,9 @@ class TetherDevice:
 
     def _serve_socket(self, stream: RelayStream) -> None:
         opened, _ = stream._next(10)
+        if opened["path"] == "/tunnel" and "/tunnel" not in self._socket_scripts:
+            stream.send("error", message="WebSocket upgrade rejected: 404")
+            return
         socket = DeviceSocket(
             path=opened["path"] + (f"?{opened['query']}" if opened.get("query") else ""),
             headers={name.lower(): value for name, value in opened.get("headers", {}).items()},

@@ -279,8 +279,15 @@ def serving_terminal(host: str = "127.0.0.1") -> Iterator[FakeTerminalServer]:
                 self.end_headers()
                 self.close_connection = True
                 return
-            session = TerminalSession(path=self.path, headers=headers)
+            if path == "/tunnel" and "/tunnel" not in server_state.session_scripts:
+                # Reject unscripted reverse-tunnel upgrades immediately so turns do not stall 30s.
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                self.close_connection = True
+                return
             script = _for_path(server_state.session_scripts, path)
+            session = TerminalSession(path=self.path, headers=headers)
             handshake = ServerProtocol().accept(Request(self.path, Headers(self.headers.items())))
             protocol = ServerProtocol(state=State.OPEN)
             # the script's thread and this one both write
