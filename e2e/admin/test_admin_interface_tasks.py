@@ -17,9 +17,11 @@ Features, Context Compaction switched on, with a low token threshold and a promp
 own, summarises a long chat on its next turn with that prompt, tells the person the context was
 compacted and sends the model the summary in place of the older turns; switched off, the whole
 chat is sent. Tool Permissions switched on there offers Ask for approval in the chat input menu,
-switched off takes it away. Web Search
-Query Generation and the image and tool calling prompts only act under legacy function calling,
-which this suite leaves out.
+switched off takes it away. Tool Search set to Structured Outputs requires a model before saving,
+hides the Decisions API endpoint fields and persists its selected model, threshold and prompt across
+a reload. System Model choices, parameters and Voice Mode Prompt also survive a reload cleanly.
+Web Search Query Generation and the image and tool calling prompts only act under legacy function
+calling, which this suite leaves out.
 
 Since dev 3572930d3 these settings sit in the System Model and Features tabs, no longer in
 Interface, and the user's own Interface settings are part of General.
@@ -31,7 +33,9 @@ tests were retargeted for 3572930d3 and pass on dev 149d7289d. In a
 backend copy, with the task parameters left out of task requests the parameters test fails, with
 the generated queries thrown away the switched on retrieval test fails (no queries show), with the
 retrieval switch ignored the switched off one fails (the model's queries show) and with the
-admin's compaction prompt ignored the switched on compaction test fails.
+admin's compaction prompt ignored the switched on compaction test fails. On dev c4588285f, dropping
+`SYSTEM_MODEL`, `VOICE_MODE_PROMPT_TEMPLATE` or `TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL` from the
+saved config turns the reload persistence tests red.
 """
 
 from __future__ import annotations
@@ -46,7 +50,7 @@ from harness import upstream as reply
 from harness.actors import Actor
 from harness.backends import wait_until
 from harness.chat_history import seed_chat
-from utils.admin_settings import save
+from utils.admin_settings import PENDING_CHANGES, save, submit
 from utils.cached_chat import attach
 from utils.chat_ui import chat_input, conversation, expect_reply, open_input_menu, send
 from utils.model_params import set_number
@@ -495,3 +499,107 @@ def test_switching_tool_permissions_off_takes_approval_out_of_the_chat_input_men
     save(settings)
 
     expect(tool_permissions_offered(page_for, make_user())).to_have_count(0)
+
+
+def test_system_model_settings_save_and_persist_across_reload(
+    page_for, admin, tasks_restored, scribe
+):
+    voice_prompt = "Speak clearly and answer in one sentence."
+    settings = open_task_settings(page_for, admin)
+    expect(
+        settings.get_by_role("tab", name="System Model", exact=True, selected=True)
+    ).to_be_visible()
+
+    settings.get_by_label("Local System Model", exact=True).select_option(label=scribe["name"])
+    settings.get_by_label("External System Model", exact=True).select_option(label=scribe["name"])
+    settings.get_by_role("button", name="System Model Parameters").click()
+    set_number(settings, "Temperature", "0.25")
+    set_switch(settings, "Voice Mode Prompt", turn_on=True)
+    prompt_field(settings, "Prompt Template").fill(voice_prompt)
+    save(settings)
+
+    with admin.client() as client:
+        stored = client.get("/api/v1/system_model/config").json()
+    assert stored["SYSTEM_MODEL"] == scribe["id"], stored
+    assert stored["SYSTEM_MODEL_EXTERNAL"] == scribe["id"], stored
+    assert stored["SYSTEM_MODEL_PARAMS"].get("temperature") == 0.25, stored
+    assert stored["ENABLE_VOICE_MODE_PROMPT"] is True, stored
+    assert stored["VOICE_MODE_PROMPT_TEMPLATE"] == voice_prompt, stored
+
+    settings.page.reload()
+    reloaded = settings.page.get_by_role("dialog")
+    expect(reloaded.get_by_role("switch", name="Title Generation")).to_be_visible()
+    expect(reloaded.get_by_label("Local System Model", exact=True)).to_have_value(scribe["id"])
+    expect(reloaded.get_by_label("External System Model", exact=True)).to_have_value(scribe["id"])
+    reloaded.get_by_role("button", name="System Model Parameters").click()
+    expect(
+        reloaded.get_by_text("Temperature", exact=True)
+        .locator("xpath=ancestor::div[.//input][1]")
+        .get_by_role("spinbutton")
+    ).to_have_value("0.25")
+    expect(reloaded.get_by_role("switch", name="Voice Mode Prompt")).to_be_checked()
+    expect(prompt_field(reloaded, "Prompt Template")).to_have_value(voice_prompt)
+    expect(reloaded.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
+
+
+def test_tool_search_structured_outputs_requires_a_model_then_saves_and_persists_across_reload(
+    page_for, admin, preserve, tasks_restored, scribe
+):
+    preserve("admin_config")
+    with admin.client() as client:
+        current = client.get(CHAT_CONFIG[0]).json()
+        client.post(
+            CHAT_CONFIG[1],
+            json={
+                **current,
+                "ENABLE_TOOL_PERMISSIONS": False,
+                "ENABLE_TOOL_SEARCH": False,
+                "TOOL_SEARCH_ENGINE": "bm25",
+                "TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL": "",
+            },
+        ).raise_for_status()
+
+    custom_prompt = "Rate whether each tool helps answer the user's request."
+    settings = open_feature_settings(page_for, admin)
+    set_switch(settings, "Tool Search", turn_on=True)
+    engine = settings.get_by_label("Search engine", exact=True)
+    engine.select_option(label="Structured Outputs")
+
+    expect(settings.get_by_label("API Base URL", exact=True)).to_have_count(0)
+    expect(settings.get_by_label("API Key", exact=True)).to_have_count(0)
+    model_select = settings.get_by_label("Model", exact=True)
+    expect(model_select).to_be_visible()
+    expect(model_select).to_have_value("")
+
+    submit(settings)
+    expect(
+        settings.page.get_by_text("Structured Outputs search requires a model.").first
+    ).to_be_visible()
+    with admin.client() as client:
+        refused = client.get(CHAT_CONFIG[0]).json()
+    assert refused["TOOL_SEARCH_ENGINE"] == "bm25", refused
+
+    model_select.select_option(label=scribe["name"])
+    settings.get_by_label("Relevance threshold", exact=True).fill("0.72")
+    settings.get_by_label("Prompt", exact=True).fill(custom_prompt)
+    save(settings)
+
+    with admin.client() as client:
+        stored = client.get(CHAT_CONFIG[0]).json()
+    assert stored["ENABLE_TOOL_SEARCH"] is True, stored
+    assert stored["TOOL_SEARCH_ENGINE"] == "structured_outputs", stored
+    assert stored["TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL"] == scribe["id"], stored
+    assert stored["TOOL_SEARCH_DECISIONS_THRESHOLD"] == 0.72, stored
+    assert stored["TOOL_SEARCH_DECISIONS_PROMPT"] == custom_prompt, stored
+
+    settings.page.reload()
+    reloaded = settings.page.get_by_role("dialog")
+    expect(reloaded.get_by_role("switch", name="Context Compaction")).to_be_visible()
+    expect(reloaded.get_by_role("switch", name=re.compile(r"^Tool Search(\s|$)"))).to_be_checked()
+    expect(reloaded.get_by_label("Search engine", exact=True)).to_have_value("structured_outputs")
+    expect(reloaded.get_by_label("Model", exact=True)).to_have_value(scribe["id"])
+    expect(reloaded.get_by_label("Relevance threshold", exact=True)).to_have_value("0.72")
+    expect(reloaded.get_by_label("Prompt", exact=True)).to_have_value(custom_prompt)
+    expect(reloaded.get_by_label("API Base URL", exact=True)).to_have_count(0)
+    expect(reloaded.get_by_label("API Key", exact=True)).to_have_count(0)
+    expect(reloaded.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)

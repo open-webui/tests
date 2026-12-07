@@ -7,8 +7,10 @@ tab offers a key: one created there answers `/api/models` over HTTP, and once it
 the tab the same key is refused. Copy API Key puts exactly the key shown on the clipboard, and
 Create new key in the key's menu replaces it: the new key works and the old one is refused. With
 the admin switch off, or the permission off, the tab offers no API keys section at all. A photo
-uploaded there is the profile picture everybody is served, and Remove puts the default picture back.
-A picture of the initials is redrawn when the name changes later.
+uploaded there is the profile picture everybody is served, and Remove puts the default picture
+back. A picture of the initials is redrawn when the name changes later. A profile banner uploaded
+there renders with non-zero dimensions, is served to other accounts and survives a reload until it
+is removed.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend copy, the save leaving the name out of the
 profile it sends turns the name test red, leaving the Bio out turns the Bio test red, the delete
@@ -17,7 +19,8 @@ confirmation not calling the delete route turns the key test red (the key still 
 that sends the stored profile picture in place of the chosen one turns the photo test red. On
 dev ebc6add67, a frontend copy whose Copy API Key copies the session token turns the copy test
 red, one whose Create new key only closes the menu turns the replacement test red, and one whose
-save keeps the picture when the name changes turns the initials test red.
+save keeps the picture when the name changes turns the initials test red. On dev c4588285f, a
+save that skips the profile banner upload or delete route turns the profile banner test red.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from utils.admin_areas import users as users_tab
 from utils.clipboard import read_text
 from utils.setting_rows import setting_button
 from utils.user_menu import open_settings
-from utils.user_settings import PROFILE_TAB
+from utils.user_settings import PROFILE_PATH, PROFILE_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -278,3 +281,101 @@ def test_an_initials_picture_follows_a_later_change_of_name(page_for, make_user,
     assert renamed_picture not in (default_picture, initials_picture), (
         "the initials picture kept the old name's initials"
     )
+
+
+# a valid 8x4 PNG with verified chunk CRCs, accepted by both the browser and Pillow
+BANNER_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000080000000408020000003cafe9a7"
+    "0000001449444154789c63d4c8dbc2800d306115254b02007fbc01523d5301a50000000049454e44ae426082"
+)
+
+
+def _profile_banner_response(viewer: Actor, account: Actor) -> httpx.Response:
+    with viewer.client() as client:
+        return client.get(f"/api/v1/users/{account.id}/profile/banner")
+
+
+def _expect_rendered_banner(settings: Locator) -> None:
+    banner = settings.locator("img[src*='/profile/banner']")
+    expect(banner).to_be_visible()
+    expect(banner).to_have_js_property("complete", True)
+    natural_size = banner.evaluate(
+        "img => ({ width: img.naturalWidth, height: img.naturalHeight })"
+    )
+    assert natural_size["width"] > 0 and natural_size["height"] > 0, (
+        f"profile banner image did not decode with non-zero dimensions: {natural_size}"
+    )
+    box = banner.bounding_box()
+    assert box is not None and box["width"] > 0 and box["height"] > 0, (
+        f"profile banner rendered with zero bounding box: {box}"
+    )
+
+
+def test_an_uploaded_profile_banner_renders_survives_reload_and_can_be_removed(
+    page_for, make_user, admin
+):
+    account = make_user()
+    assert _profile_banner_response(admin, account).status_code == 404
+    page = page_for(account, path=PROFILE_PATH)
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("textbox", name="Name")).not_to_have_value("")
+    banner_controls = settings.get_by_title(
+        "PNG, JPEG, WebP, or GIF. Up to 5 MiB and 25 megapixels."
+    )
+    expect(banner_controls.get_by_role("button", name="Add banner")).to_be_visible()
+    expect(settings.locator("img[src*='/profile/banner']")).to_have_count(0)
+
+    with page.expect_file_chooser() as chooser:
+        banner_controls.get_by_role("button", name="Add banner").click()
+    chooser.value.set_files(
+        files=[{"name": "banner.png", "mimeType": "image/png", "buffer": BANNER_PNG}]
+    )
+    expect(settings.locator("img[src^='blob:']")).to_be_visible()
+    expect(banner_controls.get_by_role("button", name="Change", exact=True)).to_be_visible()
+    expect(banner_controls.get_by_role("button", name="Remove", exact=True)).to_be_visible()
+    expect(banner_controls.get_by_role("button", name="Add banner")).to_have_count(0)
+
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and "/users/user/profile/banner" in response.url
+        )
+    ) as upload_response:
+        _save(page, settings)
+    assert upload_response.value.status == 200
+    _expect_rendered_banner(settings)
+    served = _profile_banner_response(admin, account)
+    assert served.status_code == 200 and served.headers["content-type"] == "image/png"
+    assert served.content == BANNER_PNG
+
+    page.reload()
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("textbox", name="Name")).not_to_have_value("")
+    banner_controls = settings.get_by_title(
+        "PNG, JPEG, WebP, or GIF. Up to 5 MiB and 25 megapixels."
+    )
+    _expect_rendered_banner(settings)
+    expect(banner_controls.get_by_role("button", name="Change", exact=True)).to_be_visible()
+    expect(banner_controls.get_by_role("button", name="Remove", exact=True)).to_be_visible()
+
+    banner_controls.get_by_role("button", name="Remove", exact=True).click()
+    expect(settings.locator("img[src*='/profile/banner']")).to_have_count(0)
+    expect(banner_controls.get_by_role("button", name="Add banner")).to_be_visible()
+
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "DELETE" and "/users/user/profile/banner" in response.url
+        )
+    ) as delete_response:
+        _save(page, settings)
+    assert delete_response.value.status == 200
+
+    page.reload()
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("textbox", name="Name")).not_to_have_value("")
+    banner_controls = settings.get_by_title(
+        "PNG, JPEG, WebP, or GIF. Up to 5 MiB and 25 megapixels."
+    )
+    expect(banner_controls.get_by_role("button", name="Add banner")).to_be_visible()
+    expect(banner_controls.get_by_role("button", name="Change", exact=True)).to_have_count(0)
+    expect(settings.locator("img[src*='/profile/banner']")).to_have_count(0)
+    assert _profile_banner_response(admin, account).status_code == 404

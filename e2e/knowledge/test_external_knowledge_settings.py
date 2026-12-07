@@ -14,7 +14,10 @@ test does not run), names a database and adds the source; a chat that attaches i
 a local gRPC service played as Milvus found. For an OpenAI-compatible endpoint, Verify Connection
 loads the stores, so the picked store IDs show by name, and the source is created once its Test
 passes; with 'List stores as knowledge bases' on, the connection saves without a test and every
-store shows in Workspace > Knowledge as read-only, where a test question is answered live.
+store shows in Workspace > Knowledge as read-only, where a test question is answered live. Under
+Advanced in a source's form, switching Rerank results on requires re-testing, sends candidates to
+the configured reranker during the test and save, persists across reload (reopening Advanced
+automatically) and stops calling the reranker once switched back off.
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, with the source form sending an
 empty API key on an edit the edit test fails (Qdrant gets no key), with the Create button enabled
@@ -28,7 +31,9 @@ On dev 5032e834e the Qdrant chat test passes; it fails in a frontend build with 
 1369027db (open-webui#32233) reverted (the title links to `/api/v1/files/21/content`).
 The vector store tests pass on dev f80a4f782; in a backend copy, with the store listing reading
 only its first page the verify test fails (two stores loaded), and with the listed stores left out
-of the knowledge search the listing test fails.
+of the knowledge search the listing test fails. On dev c4588285f, dropping `rerank` from the
+connection payload or ignoring `connection.config.rerank` in the backend turns the reranking UI
+test red.
 """
 
 from __future__ import annotations
@@ -60,6 +65,8 @@ from harness.external_knowledge import (
     serve_milvus,
     serve_qdrant,
 )
+from harness.listener import Answer, ReceivedRequest, json_answer
+from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.chat_ui import chat_input, conversation, expect_reply, listed_source, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -503,3 +510,109 @@ def test_listed_stores_show_in_the_workspace_as_read_only_knowledge(page_for, cu
     page.get_by_label("Test Query").fill("who works the winch?")
     page.get_by_role("button", name="Test", exact=True).click()
     expect(page.get_by_text("The slipway winch needs two people.")).to_be_visible()
+
+
+def _serve_reranker(listener, path: str) -> None:
+    def rerank(request: ReceivedRequest) -> Answer:
+        documents = request.json()["documents"]
+        results = [
+            {"index": index, "relevance_score": 0.92 if "oar rack" in document else 0.78}
+            for index, document in enumerate(documents)
+        ]
+        return json_answer({"results": results})
+
+    listener.route("POST", path, rerank)
+
+
+def test_external_knowledge_reranking_setting_persists_across_reload_and_calls_reranker(
+    page_for, curator, listener, preserve
+):
+    preserve(RETRIEVAL_CONFIG)
+    collection = "boathouse_docs"
+    name = f"Boathouse {uuid.uuid4().hex[:6]}"
+    form_data = serve_qdrant(listener, collection, POINTS)
+    _serve_reranker(listener, "/rerank")
+    with (
+        curator.client() as client,
+        external_connection(client, form_data) as connection_id,
+        external_knowledge_base(client, connection_id, collection, name),
+    ):
+        saved_rag = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={
+                "ENABLE_RAG_HYBRID_SEARCH": True,
+                "RAG_RERANKING_ENGINE": "external",
+                "RAG_RERANKING_MODEL": "test-reranker",
+                "RAG_EXTERNAL_RERANKER_URL": f"{listener.base_url}/rerank",
+                "RAG_EXTERNAL_RERANKER_API_KEY": "rerank-key",
+                "TOP_K_RERANKER": 2,
+                "RELEVANCE_THRESHOLD": 0.5,
+            },
+        )
+        assert saved_rag.status_code == 200, saved_rag.text
+
+        page = page_for(curator, path=INTEGRATIONS)
+        settings = _integrations_dialog(page)
+        _row(settings, name).get_by_role("button", name="Configure").click()
+        form = _source_form(page, "Edit Knowledge Connection")
+        advanced = form.get_by_role("button", name="Advanced", exact=True)
+        expect(advanced).to_have_attribute("aria-expanded", "false")
+        advanced.click()
+        expect(advanced).to_have_attribute("aria-expanded", "true")
+        rerank_switch = form.get_by_role("switch", name="Rerank results")
+        expect(rerank_switch).not_to_be_checked()
+
+        form.get_by_label("Test Query").fill(QUESTION)
+        form.get_by_role("button", name="Verify Connection").click()
+        expect(page.get_by_text("Test succeeded.").first).to_be_visible()
+        expect(form.get_by_role("button", name="Save")).to_be_enabled()
+        assert listener.requests_to("/rerank") == [], (
+            "reranker was called while Rerank results was off"
+        )
+
+        # toggling Rerank results invalidates the prior test and requires re-testing
+        rerank_switch.click()
+        expect(rerank_switch).to_be_checked()
+        expect(form.get_by_role("button", name="Save")).to_be_disabled()
+
+        form.get_by_role("button", name="Verify Connection").click()
+        expect(page.get_by_text("Test succeeded.").first).to_be_visible()
+        assert len(listener.requests_to("/rerank")) == 1
+        form.get_by_role("button", name="Save").click()
+        expect(page.get_by_text("Knowledge source updated.").first).to_be_visible()
+        assert len(listener.requests_to("/rerank")) == 2
+
+        settings = _open_integrations(page)
+        stored_on = client.get(f"{CONNECTIONS}/{connection_id}").json()
+        assert stored_on["config"]["rerank"] is True, stored_on
+
+        _row(settings, name).get_by_role("button", name="Configure").click()
+        form = _source_form(page, "Edit Knowledge Connection")
+        expect(form.get_by_role("button", name="Advanced", exact=True)).to_have_attribute(
+            "aria-expanded", "true"
+        )
+        rerank_switch = form.get_by_role("switch", name="Rerank results")
+        expect(rerank_switch).to_be_checked()
+
+        rerank_switch.click()
+        expect(rerank_switch).not_to_be_checked()
+        form.get_by_label("Test Query").fill(QUESTION)
+        expect(form.get_by_role("button", name="Save")).to_be_disabled()
+        form.get_by_role("button", name="Verify Connection").click()
+        expect(page.get_by_text("Test succeeded.").first).to_be_visible()
+        form.get_by_role("button", name="Save").click()
+        expect(page.get_by_text("Knowledge source updated.").first).to_be_visible()
+        assert len(listener.requests_to("/rerank")) == 2, (
+            "reranker was called again after Rerank results was turned off"
+        )
+
+        settings = _open_integrations(page)
+        stored_off = client.get(f"{CONNECTIONS}/{connection_id}").json()
+        assert stored_off["config"]["rerank"] is False, stored_off
+
+        _row(settings, name).get_by_role("button", name="Configure").click()
+        form = _source_form(page, "Edit Knowledge Connection")
+        advanced = form.get_by_role("button", name="Advanced", exact=True)
+        expect(advanced).to_have_attribute("aria-expanded", "false")
+        advanced.click()
+        expect(form.get_by_role("switch", name="Rerank results")).not_to_be_checked()
