@@ -57,7 +57,7 @@ def test_pressing_new_chat_is_announced_by_the_page_title(page_for, make_user, u
     page = page_for(account)
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    # the collapsed rail stays in the page next to the open sidebar, so the open one is the last link
+    # the collapsed rail stays next to the open sidebar, so the open one is the last link
     new_chat = sidebar.get_by_role("link", name="New Chat", exact=True).last
     page.evaluate(RECORD_LIVE_REGION_TEXT)
 
