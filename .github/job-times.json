@@ -4,8 +4,8 @@
         "e2e": 2220,
         "e2e-build": 320,
         "frontend": 85,
-        "integration": 2366,
-        "integration-postgres-redis": 2300,
+        "integration": 3350,
+        "integration-postgres-redis": 2510,
         "run": 345,
         "timeouts": 13
     },
