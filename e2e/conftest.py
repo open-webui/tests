@@ -383,7 +383,8 @@ def context(
 # spinner beside the sidebar until its data is in and #main-content replaces it. A chat shows its
 # input before the model list is in and takes no message until it has the list and its model
 # picker shows (since dev 14892a184). A channel URL mounts Home briefly before activating its tab,
-# so wait until Home's #chat-input is hidden (or a redirect leaves /channels/).
+# so wait until Home's #chat-input is hidden on desktop or covered by the Tabs drawer on a phone
+# (or a redirect leaves /channels/).
 APP_LOADED = """() => !document.getElementById('splash-screen')
     && (!document.getElementById('sidebar-new-chat-button')
         || !!document.getElementById('main-content'))
@@ -392,7 +393,8 @@ APP_LOADED = """() => !document.getElementById('splash-screen')
     && (!location.pathname.startsWith('/channels/')
         || location.pathname.endsWith('/encrypted')
         || !document.getElementById('chat-input')
-        || document.getElementById('chat-input').getClientRects().length === 0)"""
+        || document.getElementById('chat-input').getClientRects().length === 0
+        || !!document.querySelector('[role="dialog"][aria-label="Tabs"] [role="tabpanel"]'))"""
 
 
 def _loaded(
