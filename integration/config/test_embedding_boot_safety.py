@@ -111,7 +111,9 @@ def test_an_unknown_engine_is_still_refused(admin, embedding_settings):
     )
     assert "Unknown embedding engine" in refused.text, refused.text
     with admin.client() as client:
-        after = client.get(EMBEDDING_SETTINGS).json()["RAG_EMBEDDING_ENGINE"]
+        response = client.get(EMBEDDING_SETTINGS[0])
+        response.raise_for_status()
+        after = response.json()["RAG_EMBEDDING_ENGINE"]
     assert after == before, f"unknown engine overwrote saved setting: {after!r}"
 
 
