@@ -112,6 +112,8 @@ def open_files_tab(page: Page) -> Locator:
     page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^Files\b")).click()
     files = page.get_by_role("region", name="File browser")
     expect(files).to_be_visible()
+    # wait for the New tab menu's fade-out so the next menu lookup sees only the new menu
+    expect(page.get_by_role("menu")).to_have_count(0)
     return files
 
 

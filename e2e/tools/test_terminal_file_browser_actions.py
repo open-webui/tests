@@ -89,11 +89,16 @@ def _page(browser: Locator) -> Page:
 
 
 def _choose_action(browser: Locator, action: str) -> None:
+    menu = _page(browser).get_by_role("menu")
+    expect(menu).to_have_count(0)
     browser.get_by_label("Actions", exact=True).click()
-    _page(browser).get_by_role("menu").get_by_role("menuitem", name=action).click()
+    menu.get_by_role("menuitem", name=action, exact=True).click()
+    expect(menu).to_have_count(0)
 
 
 def _row_menu(browser: Locator, name: str) -> Locator:
+    # a menu just used stays in the page while it fades out, beside the one opened next
+    expect(_page(browser).get_by_role("menu")).to_have_count(0)
     row = browser.get_by_text(name, exact=True).locator(
         "xpath=ancestor::*[.//button[@aria-label='More']][1]"
     )
