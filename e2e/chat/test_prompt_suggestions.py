@@ -12,11 +12,12 @@ narrowing tests fail, one that ignores the model's own suggestions fails the mod
 ignores the localized suggestions fails the language test and one that drops the Prompt label
 fails the untitled test.
 
-Since 0.13.5 a model with no suggestions of its own shows the account's five most recent chats
-under Recent in place of the defaults, the one waiting for a tool approval marked as such; a
-recent chat opens when picked, and a model with its own suggestions keeps showing those.
-Discriminates: passes on the dev 0540fd80d build; with that build on a backend copy whose chat
-list never marks a chat as waiting, the marker test fails.
+Since 0.14.0 a model with no suggestions of its own shows the Activity feed in place of the
+defaults, with chats waiting for tool approval listed first and marked as such; clicking an item
+opens its chat or resource, a model with its own suggestions keeps showing those, and the Activity
+menu's Show, From and Sort by choices narrow or reorder the list and survive a reload.
+Discriminates: passes on dev c4588285f for the Activity tests (the default-suggestion tests stay
+red on c4588285f while open-webui#35809 leaks workspace edits into a regular user's feed).
 """
 
 from __future__ import annotations
@@ -189,15 +190,33 @@ def tool_approval_on(admin, preserve) -> None:
 
 
 def _past_chats(owner: Actor, count: int) -> list[str]:
-    """`count` chats updated a minute apart, newest first; returns their titles."""
+    """`count` completed chats updated a minute apart, newest first; returns their titles."""
     now = int(time.time())
     titles = [f"Voyage log {index}" for index in range(count)]
     forms = []
     for age, title in enumerate(titles, start=1):
-        question = {"id": "q1", "parentId": None, "childrenIds": [], "role": "user"}
-        history = {"currentId": "q1", "messages": {"q1": {**question, "content": f"{title}?"}}}
+        ts = now - age * 60
+        question = {
+            "id": "q1",
+            "parentId": None,
+            "childrenIds": ["a1"],
+            "role": "user",
+            "content": f"{title}?",
+            "timestamp": ts,
+        }
+        answer = {
+            "id": "a1",
+            "parentId": "q1",
+            "childrenIds": [],
+            "role": "assistant",
+            "model": MOCK_MODEL_ID,
+            "content": f"Logged {title}.",
+            "done": True,
+            "timestamp": ts,
+        }
+        history = {"currentId": "a1", "messages": {"q1": question, "a1": answer}}
         chat = {"title": title, "history": history}
-        forms.append({"chat": chat, "updated_at": now - age * 60, "created_at": now - age * 60})
+        forms.append({"chat": chat, "updated_at": ts, "created_at": ts})
     with owner.client() as client:
         imported = client.post("/api/v1/chats/import", json={"chats": forms})
     assert imported.status_code == 200, imported.text
@@ -220,34 +239,152 @@ def _waiting_chat(owner: Actor, upstream) -> str:
         return client.get(f"/api/v1/chats/{turn.chat_id}").json()["title"]
 
 
+def _activity_list(page: Page) -> Locator:
+    return page.get_by_role("list", name="Activity")
+
+
+def _open_activity_menu(page: Page) -> None:
+    """Open the More menu beside the Activity heading; the composer has a More button too."""
+    heading = page.get_by_role("heading", name="Activity", exact=True)
+    more = page.get_by_role("button", name="More", exact=True)
+    header = page.locator("div").filter(has=heading).filter(has=more).last
+    header.get_by_role("button", name="More", exact=True).click()
+    expect(page.get_by_role("menu")).to_be_visible()
+
+
+def _pick_activity_menu(page: Page, menu: str, choice: str) -> None:
+    _open_activity_menu(page)
+    trigger = page.get_by_role("menu").get_by_role("menuitem", name=re.compile(f"^{menu}"))
+    trigger.click()
+    option = page.get_by_role("menuitemradio", name=choice, exact=True)
+    expect(option).to_be_visible()
+    with page.expect_response(lambda response: "/api/v1/activity/" in response.url) as fetched:
+        option.click()
+    assert fetched.value.ok, fetched.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+
+def _activity_menu_checked(page: Page, menu: str, expected: str) -> None:
+    _open_activity_menu(page)
+    trigger = page.get_by_role("menu").get_by_role("menuitem", name=re.compile(f"^{menu}"))
+    expect(trigger).to_contain_text(expected)
+    trigger.click()
+    option = page.get_by_role("menuitemradio", name=expected, exact=True)
+    expect(option).to_have_attribute("aria-checked", "true")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+
 def test_recent_chats_replace_the_defaults_and_mark_the_one_waiting_for_approval(
     page_for, model_with_suggestions, default_suggestions, upstream, tool_approval_on
 ):
     default_suggestions([TIDES])
     account, model_id = model_with_suggestions
-    older = _past_chats(account, RECENT_CHATS + 1)
+    older = _past_chats(account, RECENT_CHATS)
     waiting_title = _waiting_chat(account, upstream)
-    shown = [waiting_title, *older[: RECENT_CHATS - 1]]
+    shown = [waiting_title, *older]
     page = page_for(account, path=f"/?model={MOCK_MODEL_ID}")
 
-    recent = page.get_by_role("list", name="Recent")
-    expect(recent.get_by_role("listitem")).to_have_count(RECENT_CHATS)
+    activity = _activity_list(page)
+    expect(activity.get_by_role("listitem")).to_have_count(len(shown))
+    expect(
+        activity.get_by_role("listitem").first,
+        "the chat waiting for approval was not listed first",
+    ).to_contain_text(waiting_title)
     for title in shown:
-        expect(recent.get_by_role("link", name=re.compile(re.escape(title)))).to_be_visible()
-    expect(recent.get_by_role("link", name=re.compile(older[-1]))).to_have_count(0)
+        expect(activity.get_by_role("link", name=re.compile(re.escape(title)))).to_be_visible()
     expect(suggestion(page, "Tide table")).to_have_count(0)
-    waiting_row = recent.get_by_role("listitem").filter(has_text=waiting_title)
+    waiting_row = activity.get_by_role("listitem").filter(has_text=waiting_title)
     expect(
         waiting_row.get_by_role("status", name="Waiting for approval"),
         "the chat waiting for approval is not marked",
     ).to_be_visible()
-    expect(recent.get_by_role("status", name="Waiting for approval")).to_have_count(1)
+    expect(activity.get_by_role("status", name="Waiting for approval")).to_have_count(1)
 
-    recent.get_by_role("link", name=re.compile(older[0])).click()
+    activity.get_by_role("link", name=re.compile(re.escape(older[0]))).click()
     expect(page).to_have_url(re.compile(r"/c/"))
     expect(page.get_by_text(f"{older[0]}?")).to_be_visible()
 
-    # a model with suggestions of its own keeps them in place of the recent chats
+    # a model with suggestions of its own keeps them in place of the activity feed
     page.goto(f"/?model={model_id}")
     expect(suggestion(page, "Knots")).to_be_visible()
-    expect(page.get_by_role("list", name="Recent")).to_have_count(0)
+    expect(_activity_list(page)).to_have_count(0)
+
+
+def test_activity_menus_filter_sort_persist_across_reload_and_open_a_resource(page_for, make_user):
+    account = make_user()
+    tag = uuid.uuid4().hex[:6]
+    [chat_title] = _past_chats(account, 1)
+    draft_title = f"Draft itinerary {tag}"
+    note_title = f"Dock notes {tag}"
+    note_body = f"Check mooring lines {tag}."
+    with account.client() as client:
+        draft = client.post("/api/v1/chats/new", json={"chat": {"title": draft_title}})
+        assert draft.status_code == 200, draft.text
+        note = client.post(
+            "/api/v1/notes/create",
+            json={"title": note_title, "data": {"content": {"md": note_body}}},
+        )
+        assert note.status_code == 200, note.text
+        note_id = note.json()["id"]
+
+    page = page_for(account, path=f"/?model={MOCK_MODEL_ID}")
+    activity = _activity_list(page)
+    chat_link = activity.get_by_role("link", name=re.compile(re.escape(chat_title)))
+    draft_link = activity.get_by_role("link", name=re.compile(re.escape(draft_title)))
+    note_link = activity.get_by_role("link", name=re.compile(re.escape(note_title)))
+
+    expect(chat_link).to_be_visible()
+    expect(note_link).to_be_visible()
+    expect(draft_link).to_have_count(0)
+
+    _pick_activity_menu(page, "Show", "Notes")
+    expect(note_link).to_be_visible()
+    expect(chat_link).to_have_count(0)
+
+    _pick_activity_menu(page, "Show", "Chats")
+    expect(chat_link).to_be_visible()
+    expect(note_link).to_have_count(0)
+
+    _pick_activity_menu(page, "Show", "Tasks")
+    expect(page.get_by_text("No activity", exact=True)).to_be_visible()
+    expect(activity.get_by_role("listitem")).to_have_count(0)
+
+    _pick_activity_menu(page, "Show", "All")
+    expect(chat_link).to_be_visible()
+    expect(note_link).to_be_visible()
+
+    _pick_activity_menu(page, "From", "Agents")
+    expect(chat_link).to_be_visible()
+    expect(note_link).to_have_count(0)
+
+    _pick_activity_menu(page, "From", "People")
+    expect(note_link).to_be_visible()
+    expect(chat_link).to_have_count(0)
+
+    _pick_activity_menu(page, "From", "Everyone")
+    _pick_activity_menu(page, "Show", "Chats")
+    _pick_activity_menu(page, "Sort by", "Last activity")
+    expect(chat_link).to_be_visible()
+    expect(draft_link).to_be_visible()
+
+    _pick_activity_menu(page, "Sort by", "Newest")
+    expect(chat_link).to_be_visible()
+    expect(draft_link).to_have_count(0)
+
+    _pick_activity_menu(page, "Show", "Notes")
+    _pick_activity_menu(page, "From", "People")
+    _pick_activity_menu(page, "Sort by", "Last activity")
+    expect(note_link).to_be_visible()
+
+    page.reload()
+    expect(note_link).to_be_visible()
+    expect(chat_link).to_have_count(0)
+    _activity_menu_checked(page, "Show", "Notes")
+    _activity_menu_checked(page, "From", "People")
+    _activity_menu_checked(page, "Sort by", "Last activity")
+
+    note_link.click()
+    expect(page).to_have_url(re.compile(rf"/notes/{re.escape(note_id)}"))
+    expect(page.get_by_text(note_body)).to_be_visible()

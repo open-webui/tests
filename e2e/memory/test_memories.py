@@ -22,11 +22,17 @@ The test whose subject is the model's memory tool (saving a memory) runs in the 
 side chat; the saved memory is then looked up in the settings dialog of the page. The others walk
 the Personalization settings dialog and the Memory switch, which are page things, and stay on the
 main chat. The side chat variants are green on dev c15f28649 and on head e791cbdde.
+Since 0.14.0 each folder's Edit dialog also has a Personalization tab for switching the folder
+between Default and Folder only memory mode and adding, editing and deleting memories scoped to
+that folder, kept separate from account memories and other folders' memories while still appearing
+with their folder name under Settings > Personalization.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import uuid
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -199,3 +205,115 @@ def test_a_memory_the_model_saves_during_a_chat_is_listed(chat_for, make_user, u
     settings = _personalization(chat.page)
     expect(settings.get_by_text(LATER)).to_be_visible()
     assert _stored_memories(account) == [LATER]
+
+
+FOLDER_MEMORY = "This project uses metric units."
+FOLDER_EDITED = "This project uses metric units and ISO dates."
+OTHER_FOLDER_MEMORY = "Other project uses imperial fathoms."
+DEFAULT_MODE_HINT = "Chats in this folder use this folder’s memories and your account memories."
+FOLDER_ONLY_HINT = "Chats in this folder use only this folder’s memories."
+
+
+def _create_folder(account, name: str) -> str:
+    with account.client() as client:
+        created = client.post("/api/v1/folders/", json={"name": name})
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+def _stored_folder(account, folder_id: str) -> dict:
+    with account.client() as client:
+        found = client.get(f"/api/v1/folders/{folder_id}")
+    assert found.status_code == 200, found.text
+    return found.json()
+
+
+def _open_folder_personalization(page: Page) -> Locator:
+    page.get_by_role("button", name="Edit Folder", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Edit Folder")
+    tab = dialog.get_by_role("tab", name="Personalization", exact=True)
+    tab.click()
+    expect(tab).to_have_attribute("aria-selected", "true")
+    return dialog
+
+
+def test_folder_memories_are_managed_separately_and_mode_switches_between_default_and_folder_only(
+    page_for, make_user
+):
+    account = make_user()
+    tag = uuid.uuid4().hex[:6]
+    folder_name = f"Harbour {tag}"
+    folder_id = _create_folder(account, folder_name)
+    other_folder_id = _create_folder(account, f"Other {tag}")
+    with account.client() as client:
+        added_global = client.post("/api/v1/memories/add", json={"content": FIRST, "type": "user"})
+        assert added_global.status_code == 200, added_global.text
+        added_other = client.post(
+            "/api/v1/memories/add",
+            json={"content": OTHER_FOLDER_MEMORY, "type": "user", "folder_id": other_folder_id},
+        )
+        assert added_other.status_code == 200, added_other.text
+
+    page = page_for(account, path=f"/folders/{folder_id}")
+    dialog = _open_folder_personalization(page)
+    expect(dialog.get_by_text("No memories in this folder yet.")).to_be_visible()
+    expect(dialog.get_by_text(FIRST)).to_have_count(0)
+    expect(dialog.get_by_text(OTHER_FOLDER_MEMORY)).to_have_count(0)
+
+    mode = dialog.get_by_role("combobox", name="Memory", exact=True)
+    expect(mode).to_have_value("")
+    expect(dialog.get_by_text(DEFAULT_MODE_HINT)).to_be_visible()
+    with page.expect_response(re.compile(f"/api/v1/folders/{folder_id}/update$")) as saved:
+        mode.select_option("folder")
+    assert saved.value.ok, saved.value.text()
+    expect(dialog.get_by_text(FOLDER_ONLY_HINT)).to_be_visible()
+    assert (_stored_folder(account, folder_id)["data"] or {}).get("memory") == "folder"
+
+    dialog.get_by_role("button", name="Add Memory", exact=True).click()
+    adding = page.get_by_role("dialog").filter(has_text="Add Memory")
+    adding.get_by_role("textbox", name=MEMORY_FIELD, exact=True).fill(FOLDER_MEMORY)
+    adding.get_by_role("button", name="Add", exact=True).click()
+    expect(dialog.get_by_text(FOLDER_MEMORY)).to_be_visible()
+    expect(dialog.get_by_text("No memories in this folder yet.")).to_have_count(0)
+    expect(dialog.get_by_text(FIRST)).to_have_count(0)
+
+    page.reload()
+    dialog = _open_folder_personalization(page)
+    mode = dialog.get_by_role("combobox", name="Memory", exact=True)
+    expect(mode).to_have_value("folder")
+    expect(dialog.get_by_text(FOLDER_MEMORY)).to_be_visible()
+    expect(dialog.get_by_text(FIRST)).to_have_count(0)
+    expect(dialog.get_by_text(OTHER_FOLDER_MEMORY)).to_have_count(0)
+
+    with page.expect_response(re.compile(f"/api/v1/folders/{folder_id}/update$")) as reset:
+        mode.select_option("")
+    assert reset.value.ok, reset.value.text()
+    expect(dialog.get_by_text(DEFAULT_MODE_HINT)).to_be_visible()
+    assert (_stored_folder(account, folder_id)["data"] or {}).get("memory") is None
+
+    _memory_row(dialog, FOLDER_MEMORY).get_by_role("button", name="Edit", exact=True).click()
+    editing = page.get_by_role("dialog").filter(has_text="Edit Memory")
+    expect(editing.get_by_role("textbox", name=MEMORY_FIELD, exact=True)).to_have_value(
+        FOLDER_MEMORY
+    )
+    editing.get_by_role("textbox", name=MEMORY_FIELD, exact=True).fill(FOLDER_EDITED)
+    editing.get_by_role("button", name="Update").click()
+    expect(dialog.get_by_text(FOLDER_EDITED)).to_be_visible()
+    expect(dialog.get_by_text(FOLDER_MEMORY)).to_have_count(0)
+
+    settings = _personalization(page)
+    expect(settings.get_by_text(FIRST)).to_be_visible()
+    expect(_memory_row(settings, FOLDER_EDITED)).to_contain_text(folder_name)
+
+    page.goto(f"/folders/{folder_id}")
+    dialog = _open_folder_personalization(page)
+    _memory_row(dialog, FOLDER_EDITED).get_by_role("button", name="Delete", exact=True).click()
+    page.get_by_role("dialog", name="Delete Memory?").get_by_role("button", name="Confirm").click()
+    expect(dialog.get_by_text("No memories in this folder yet.")).to_be_visible()
+    expect(dialog.get_by_text(FOLDER_EDITED)).to_have_count(0)
+
+    page.reload()
+    dialog = _open_folder_personalization(page)
+    expect(dialog.get_by_text("No memories in this folder yet.")).to_be_visible()
+    expect(dialog.get_by_text(FOLDER_EDITED)).to_have_count(0)
+    assert set(_stored_memories(account)) == {FIRST, OTHER_FOLDER_MEMORY}

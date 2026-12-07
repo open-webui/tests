@@ -54,6 +54,9 @@ The Overview's chat list was empty on a folder's first open after the app loaded
 renamed, archived or deleted in the sidebar stayed listed there as it was
 (open-webui/open-webui#35734). The Overview test fails on the dev 22fbeabe5 build (no chats on
 the first open) and passes on that build with the fix patched in by hand.
+Since 0.14.0 the folder Overview also edits its summary and description inline, shows collapsible
+sections for its chats, notes, default models and knowledge plus a right-hand rail with Go to links
+and subfolders, and navigates to each linked section or subfolder.
 """
 
 from __future__ import annotations
@@ -69,9 +72,10 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.image_engines import PNG_BASE64
 from harness.knowledge_bases import knowledge_base
+from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import open_chat_tab_from
 from utils.chat_ui import expect_reply, send
-from utils.folder_page import folder_chat, folder_tab, show_folder_section
+from utils.folder_page import folder_chat, folder_page, folder_tab, show_folder_section
 from utils.menus import late_menu_entry
 from utils.sidebar_chats import chat_menu
 from utils.sidebar_chats import chat_row as sidebar_chat_row
@@ -743,3 +747,117 @@ def test_the_folder_overview_lists_its_chats_and_follows_a_rename_an_archive_and
             f"the Overview still listed {title!r} after it was {change} in the sidebar "
             "(open-webui#35734)",
         ).to_have_count(0)
+
+
+def test_the_folder_overview_edits_summary_and_description_inline_and_shows_summary_sections(
+    page_for, make_user, admin
+):
+    owner = make_user()
+    tag = uuid.uuid4().hex[:6]
+    folder_id = create_folder(owner, f"Harbour Ops {tag}")
+    subfolder_name = f"Maintenance {tag}"
+    subfolder_id = create_folder(owner, subfolder_name, parent_id=folder_id)
+    chat_title = f"Berth schedule {tag}"
+    create_chat(owner, chat_title, folder_id)
+    note_title = f"Dock checklist {tag}"
+    with owner.client() as client:
+        created_note = client.post(
+            "/api/v1/notes/create",
+            json={
+                "title": note_title,
+                "folder_id": folder_id,
+                "data": {"content": {"md": "Inspect bollards."}},
+            },
+        )
+        assert created_note.status_code == 200, created_note.text
+
+    base_name = f"Harbour manual {tag}"
+    readable = [{"principal_type": "user", "principal_id": owner.id, "permission": "read"}]
+    with admin.client() as client, knowledge_base(client, base_name, readable) as knowledge_id:
+        with owner.client() as owner_client:
+            configured = owner_client.post(
+                f"/api/v1/folders/{folder_id}/update",
+                json={
+                    "data": {
+                        "model_ids": [MOCK_MODEL_ID],
+                        "files": [{"type": "collection", "id": knowledge_id, "name": base_name}],
+                    }
+                },
+            )
+            assert configured.status_code == 200, configured.text
+
+        page = page_for(owner, path=f"/folders/{folder_id}")
+        expect(folder_tab(page, "Overview")).to_have_attribute("aria-selected", "true")
+        overview = folder_page(page)
+
+        summary_text = f"Daily berth and tide coordination {tag}."
+        description_text = f"Track incoming ferries and dock maintenance {tag}."
+        summary_input = overview.get_by_role("textbox", name="Summary", exact=True)
+        description_input = overview.get_by_role("textbox", name="Description", exact=True)
+
+        with page.expect_response(re.compile(f"/api/v1/folders/{folder_id}/update$")) as saved_sum:
+            summary_input.fill(summary_text)
+            summary_input.press("Enter")
+        assert saved_sum.value.ok, saved_sum.value.text()
+        assert stored_folder(owner, folder_id)["data"]["summary"] == summary_text
+
+        with page.expect_response(re.compile(f"/api/v1/folders/{folder_id}/update$")) as saved_desc:
+            description_input.fill(description_text)
+            description_input.blur()
+        assert saved_desc.value.ok, saved_desc.value.text()
+        assert stored_folder(owner, folder_id)["data"]["description"] == description_text
+
+        page.reload()
+        expect(folder_tab(page, "Overview")).to_have_attribute("aria-selected", "true")
+        expect(overview.get_by_role("textbox", name="Summary", exact=True)).to_have_value(
+            summary_text
+        )
+        expect(overview.get_by_role("textbox", name="Description", exact=True)).to_have_value(
+            description_text
+        )
+
+        # Edit Folder dialog reflects the description saved inline on the Overview
+        overview.get_by_role("button", name="Edit Folder", exact=True).click()
+        edit_dialog = page.get_by_role("dialog", name="Edit Folder")
+        expect(edit_dialog.get_by_role("textbox", name="Description", exact=True)).to_have_value(
+            description_text
+        )
+        edit_dialog.get_by_role("button", name="Back", exact=True).click()
+        expect(edit_dialog).to_have_count(0)
+
+        # Summary sections show the folder's chats, notes, default model, knowledge and subfolders
+        expect(folder_chat(page, chat_title)).to_be_visible()
+        note_link = overview.get_by_role("link", name=note_title, exact=True)
+        expect(note_link).to_be_visible()
+        expect(overview.get_by_text(MOCK_MODEL_ID, exact=True)).to_be_visible()
+        knowledge_button = overview.get_by_role("button", name=base_name, exact=True)
+        expect(knowledge_button).to_be_visible()
+        subfolder_link = overview.get_by_role("link", name=subfolder_name, exact=True)
+        expect(subfolder_link).to_have_attribute("href", f"/folders/{subfolder_id}")
+
+        # Collapsing a section hides its items and persists across reload
+        notes_toggle = overview.get_by_role("button", name="Notes", exact=True)
+        expect(notes_toggle).to_have_attribute("aria-expanded", "true")
+        notes_toggle.click()
+        expect(notes_toggle).to_have_attribute("aria-expanded", "false")
+        expect(note_link).to_have_count(0)
+        page.reload()
+        expect(overview.get_by_role("button", name="Notes", exact=True)).to_have_attribute(
+            "aria-expanded", "false"
+        )
+        expect(note_link).to_have_count(0)
+        overview.get_by_role("button", name="Notes", exact=True).click()
+        expect(note_link).to_be_visible()
+
+        # Clicking a knowledge item and Go to -> Chats jump to their tabs, and subfolder opens it
+        knowledge_button.click()
+        expect(folder_tab(page, "Knowledge")).to_have_attribute("aria-selected", "true")
+        show_folder_section(page, "Overview")
+        overview.get_by_role("complementary").get_by_role(
+            "button", name="Chats", exact=True
+        ).click()
+        expect(folder_tab(page, "Chats")).to_have_attribute("aria-selected", "true")
+        show_folder_section(page, "Overview")
+        subfolder_link.click()
+        expect(page).to_have_url(re.compile(f"/folders/{subfolder_id}$"))
+        expect(page.get_by_role("heading", name=subfolder_name, exact=True)).to_be_visible()
