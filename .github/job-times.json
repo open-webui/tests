@@ -6,7 +6,7 @@
         "frontend": 85,
         "integration": 3350,
         "integration-postgres-redis": 2510,
-        "run": 345,
+        "run": 361,
         "timeouts": 13
     },
     "terminals": {
