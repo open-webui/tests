@@ -420,7 +420,8 @@ LONG_LINES = [f"line {number}: {'heron ' * 9}" for number in range(1, 2501)]
 
 def test_a_line_range_read_stops_at_the_read_size_limit(admin, file_reader, preserve, upstream):
     # a whole-file line range once returned every line and overflowed the context (#33607),
-    # and citation markers added after the cap pushed it over again (#35161); the limit is
+    # and citation markers added after the cap pushed it over again (#35161); serialized JSON
+    # also exceeded the 100k default tool output limit (#35811, PR #35829); the limit is
     # on the file's own text, so the `[N#P] ` markers are not counted
     tag = uuid.uuid4().hex[:8]
     preserve(RETRIEVAL_CONFIG)

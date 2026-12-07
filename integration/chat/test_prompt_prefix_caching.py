@@ -940,6 +940,7 @@ def test_a_background_sub_agent_report_only_appends(
 def test_an_open_terminal_only_appends(
     cached_setup, admin, make_user, preserve, open_terminal, upstream
 ):
+    # regression open-webui/open-webui#35814 (PR #35833): first terminal command installs owui skill
     preserve(TERMINAL_SERVERS_CONFIG)
     person = make_user()
     connection = open_terminal.connection(config={"access_grants": [read_grant(person.id)]})
