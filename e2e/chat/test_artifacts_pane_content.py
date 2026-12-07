@@ -41,7 +41,7 @@ from harness.actors import create_user
 from utils.chat_surface import EVERYWHERE, ChatSurface
 from utils.chat_ui import artifacts_pane, expect_reply, expect_split_screen, last_reply, send
 from utils.clipboard import read_text
-from utils.tooltips import tooltip_button
+from utils.tooltips import tooltip_button, wake_tooltips
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -93,6 +93,7 @@ def test_an_svg_block_opens_the_pane_on_the_drawing(chat_for, make_user, upstrea
     expect(drawing).to_be_visible()
     expect(drawing.locator("circle")).to_have_attribute("fill", "orange")
     expect(pane.locator("iframe")).to_have_count(0)
+    wake_tooltips(pane.get_by_role("button"))
     tooltips = pane.get_by_role("button").evaluate_all(
         "buttons => buttons.map(button => button.parentElement?._tippy?.props.content)"
     )

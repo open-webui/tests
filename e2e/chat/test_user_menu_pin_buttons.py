@@ -24,6 +24,7 @@ import time
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from utils.tooltips import wake_tooltips
 from utils.user_menu import settings_item
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -32,6 +33,11 @@ PIN = "Pin to Sidebar"
 UNPIN = "Unpin from Sidebar"
 BLUR_THE_WINDOW = "() => window.dispatchEvent(new Event('blur'))"
 TOOLTIP_OF = "(button) => button.parentElement._tippy?.props.content"
+
+
+def _tooltip_of(button: Locator):
+    wake_tooltips(button)
+    return button.evaluate(TOOLTIP_OF)
 
 
 @pytest.fixture
@@ -55,7 +61,7 @@ def _tooltip_becomes(button: Locator, expected: str, timeout: float = 5.0) -> No
     deadline = time.monotonic() + timeout
     shown = None
     while time.monotonic() < deadline:
-        shown = button.evaluate(TOOLTIP_OF)
+        shown = _tooltip_of(button)
         if shown == expected:
             return
         time.sleep(0.1)
@@ -86,7 +92,7 @@ def test_a_clicked_pin_button_switches_its_icon_and_tooltip_at_once(page):
     page.keyboard.down("Shift")
     button = _notes_row(page).locator("button")
     expect(button).to_be_visible()
-    first_tooltip = button.evaluate(TOOLTIP_OF)
+    first_tooltip = _tooltip_of(button)
     first_icon = button.inner_html()
     assert first_tooltip in (PIN, UNPIN), first_tooltip
     other_tooltip = UNPIN if first_tooltip == PIN else PIN

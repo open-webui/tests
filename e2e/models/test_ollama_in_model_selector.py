@@ -26,6 +26,7 @@ from harness.listener import json_answer
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, ndjson, serve_ollama
 from utils.chat_ui import chat_input
 from utils.model_selector import SELECTOR_BUTTON, model_options, model_search
+from utils.tooltips import wake_tooltips
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -55,6 +56,7 @@ def searched(page: Page, name: str) -> Locator:
 
 def running_status(option: Locator) -> str | None:
     """The tooltip of the option's loaded dot, or None when the option has no dot."""
+    wake_tooltips(option.locator("*"))
     return option.evaluate(
         "(option) => [...option.querySelectorAll('*')]"
         ".map((element) => element._tippy?.props.content)"

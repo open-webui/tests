@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from playwright.sync_api import Locator
 
+from utils.tooltips import wake_tooltips
+
 REACHABLE_TOOLTIPS = """(buttons, message) => {
     const box = message.getBoundingClientRect();
     return buttons.map((button) => {
@@ -23,9 +25,9 @@ REACHABLE_TOOLTIPS = """(buttons, message) => {
 def message_tooltips(message: Locator) -> list[str | None]:
     """Each page button's tooltip, or None where a person cannot reach it on the hovered message."""
     message.hover()
-    return message.page.get_by_role("button").evaluate_all(
-        REACHABLE_TOOLTIPS, message.element_handle()
-    )
+    buttons = message.page.get_by_role("button")
+    wake_tooltips(buttons)
+    return buttons.evaluate_all(REACHABLE_TOOLTIPS, message.element_handle())
 
 
 def message_action(message: Locator, tooltip: str) -> Locator:

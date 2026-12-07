@@ -132,8 +132,9 @@ def image_chip(chat: ChatSurface) -> Locator:
     """The lit Image chip beside the chat input."""
     form = chat.panel.locator("form")
     chat.page.wait_for_function(
-        "(form) => [...form.querySelectorAll('button')]"
-        ".some((button) => button.parentElement?._tippy?.props.content === 'Image')",
+        "(form) => [...form.querySelectorAll('button')].some((button) => {"
+        "button.parentElement?.dispatchEvent(new Event('pointerenter'));"
+        "return button.parentElement?._tippy?.props.content === 'Image';})",
         arg=form.element_handle(),
     )
     return tooltip_button(form, "Image")
