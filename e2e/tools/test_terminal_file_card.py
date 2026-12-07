@@ -295,6 +295,31 @@ def test_a_chat_opened_with_another_terminal_picked_reads_terminal_unavailable_o
     expect(_open(shown)).to_be_enabled()
 
 
+def test_the_card_follows_the_terminal_picked_for_the_chat_without_a_reload(
+    page_for, person, terminal, upstream, log_text
+):
+    """Red on dev c15f28649 and on v0.13.3 (open-webui/open-webui#34101)."""
+    page = page_for(person)
+    choose_terminal(page, terminal.name)
+    shown = _show(page, upstream, LOG, inline=True)
+    expect(shown.get_by_text(log_text)).to_be_visible()
+    _switch_terminal(page, terminal.name, terminal.other.name)
+    shown = _reopen(page)
+    expect(shown.get_by_text(UNAVAILABLE)).to_be_visible()
+
+    _switch_terminal(page, terminal.other.name, terminal.name)
+
+    # red on dev c15f28649 and 0.13.3: the card keeps the terminal it found when the chat opened
+    expect(shown.get_by_text(log_text)).to_be_visible()
+    expect(shown.get_by_text(UNAVAILABLE)).to_have_count(0)
+    expect(_download(shown)).to_be_enabled()
+
+    _switch_terminal(page, terminal.name, terminal.other.name)
+
+    expect(shown.get_by_text(UNAVAILABLE)).to_be_visible()
+    expect(_open(shown)).to_be_disabled()
+
+
 def test_an_uploaded_file_the_model_shows_is_a_card_read_from_open_webui(
     page_for, person, terminal, upstream
 ):

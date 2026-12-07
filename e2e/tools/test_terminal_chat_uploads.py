@@ -50,12 +50,13 @@ from harness.terminal_server import (
     read_grant,
     serving_terminal,
 )
-from utils.cached_chat import ask, attach, choose_terminal
+from utils.cached_chat import ask, attach, choose_terminal, pick_terminal
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
     chat_input,
     close_menu,
     open_input_menu,
+    split_screen,
 )
 from utils.tooltips import tooltip_button
 
@@ -108,6 +109,14 @@ def _composer(page: Page) -> Locator:
 def _attached(page: Page, name: str) -> Locator:
     """The file `name` above the message box, with its size after the name."""
     return _composer(page).get_by_role("button", name=re.compile(rf"^{re.escape(name)} \d"))
+
+
+def _attach_beside_the_files_tab(page: Page, name: str, content: str) -> None:
+    """Attach a file from the message box's More menu; the Files tab has a More of its own."""
+    _composer(page).get_by_role("button", name="More", exact=True).click()
+    with page.expect_file_chooser() as chooser:
+        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+    chooser.value.set_files({"name": name, "mimeType": "text/plain", "buffer": content.encode()})
 
 
 def _stored_files(person, page: Page) -> list[dict]:
@@ -177,6 +186,37 @@ def test_an_attached_file_is_written_into_the_terminal_under_a_name_that_is_free
         ("filesystem", str(first)),
         ("filesystem", str(second)),
     ], f"the message should carry both uploads as files of the terminal: {stored}"
+
+
+def test_an_attached_file_lands_in_the_folder_the_file_browser_has_open(
+    page_for, person, connect, hold, open_terminal
+):
+    """Red on dev c15f28649 (open-webui/open-webui#34100)."""
+    terminal_name = connect(FILESYSTEM)
+    page = page_for(person)
+    pick_terminal(page, terminal_name)
+    split_screen(page)
+    files = page.get_by_role("region", name="File browser")
+    files.get_by_text(hold.name, exact=True).click()
+    expect(files.get_by_text("ballast.txt", exact=True)).to_be_visible()
+    name = f"manifest-{uuid.uuid4().hex[:6]}.txt"
+
+    _attach_beside_the_files_tab(page, name, "ten casks")
+
+    expect(_attached(page, name)).to_be_visible()
+    in_the_home = open_terminal.home / name
+    arrived = wait_until(lambda: (hold / name).exists() or in_the_home.exists(), UPLOAD_SECONDS)
+    assert arrived, "the upload never reached the terminal"
+    try:
+        # red on dev c15f28649: the file is written to the terminal's working directory
+        # (finding open-webui-chat-upload-misses-the-open-folder)
+        assert (hold / name).exists(), (
+            "the upload is not in the folder the file browser has open; "
+            f"in the terminal's home: {in_the_home.exists()}"
+        )
+    finally:
+        in_the_home.unlink(missing_ok=True)
+    expect(files.get_by_text(name, exact=True)).to_be_visible()
 
 
 def test_with_chat_uploads_on_default_an_attached_file_is_kept_by_open_webui(

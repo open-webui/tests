@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
@@ -726,6 +727,35 @@ def test_a_pull_request_is_closed_after_a_question_and_opened_again(page_for, fo
     expect(git.get_by_text("Open · Review required")).to_be_visible()
 
 
+def test_the_list_shows_a_pull_request_as_it_is_after_it_was_renamed_and_closed(page_for, forge):
+    """Red on dev c15f28649 (open-webui/open-webui#34098, fixed by c981f7661)."""
+    page, git = _pull_requests(page_for, forge)
+    _listed(git, 12).click()
+    expect(git.get_by_text("Six metres at low water.")).to_be_visible()
+    stale = []
+
+    _actions(page, git).get_by_role("menuitem", name="Edit").click()
+    git.get_by_role("textbox", name="Pull request title").fill("Chart both channels")
+    git.get_by_role("button", name="Save", exact=True).click()
+    expect(_title_of_opened(git, 12, "Chart both channels")).to_be_visible()
+    _wait_until(lambda: "Chart both channels" in _row(git, 12))
+    if "Chart both channels" not in _row(git, 12):
+        stale.append(f"renamed to Chart both channels, listed as {_row(git, 12)!r}")
+
+    _actions(page, git).get_by_role("menuitem", name="Close pull request").click()
+    _confirm(page, "Close pull request", "#12 · Chart both channels")
+    expect(git.get_by_text("Closed · Review required")).to_be_visible()
+    # the list shows the open ones
+    _wait_until(lambda: not _row(git, 12))
+    if _row(git, 12):
+        stale.append(f"closed, listed among the open ones as {_row(git, 12)!r}")
+
+    assert not stale, (
+        f"the list beside the pull request did not follow it: {stale}; the terminal was asked "
+        f"for the list {len(forge.asked_to('list'))} time(s)"
+    )
+
+
 def test_a_pull_request_changed_from_its_code_or_checks_shows_its_new_state(page_for, forge):
     """Red on dev d3e87f8b1 (open-webui/open-webui#34288)."""
     page, git = _pull_requests(page_for, forge)
@@ -782,6 +812,22 @@ def _expect_offered(page: Page, git: Locator, offered: list[str], after: str) ->
             expect(item, f"{name} not offered for the pull request {after}").to_have_count(0)
     page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
+
+
+def _row(git: Locator, number: int) -> str:
+    """The list's row of the pull request, empty once it is no longer listed."""
+    rows = _rows(git).all_inner_texts()
+    return next(
+        (" ".join(row.split()) for row in rows if ROW_NUMBER.search(row).group(1) == str(number)),
+        "",
+    )
+
+
+def _wait_until(condition, seconds: float = 5.0) -> None:
+    """Wait for a state the page reaches on its own; the caller asserts it."""
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.1)
 
 
 def _issues(page_for, forge: Forge) -> tuple[Page, Locator]:

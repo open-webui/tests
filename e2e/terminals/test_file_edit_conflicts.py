@@ -32,6 +32,7 @@ save compares the terminal only.
 from __future__ import annotations
 
 import io
+import re
 import shutil
 import threading
 import uuid
@@ -213,6 +214,25 @@ def test_a_save_the_terminal_refuses_keeps_the_text_and_says_so(page, folder):
     save.click()
     assert wait_until(lambda: log.read_text() == WRITTEN + TYPED, 10), (
         f"the second save did not write the kept text: {log.read_text()!r}"
+    )
+    expect(_unsaved_marks(page)).to_have_count(0)
+
+
+def test_a_file_opened_before_the_first_message_is_saved_after_it(page, folder, upstream):
+    """Red on dev c15f28649, green on v0.13.3 (open-webui/open-webui#34106)."""
+    log = folder / "log.txt"
+    open_file(file_browser(page), "log.txt")
+    _say(page, upstream, "Noted.")
+    expect(page).to_have_url(re.compile(r"/c/[0-9a-f-]{36}"))
+    _type_at_the_end(page)
+
+    file_browser(page).get_by_role("button", name="Save", exact=True).click()
+
+    refusal = page.get_by_text("File is not writable.")
+    wait_until(lambda: log.read_text() == WRITTEN + TYPED or refusal.count() > 0, 10)
+    assert log.read_text() == WRITTEN + TYPED, (
+        "a file opened before the chat's first message was not saved after it; the file holds "
+        f"{log.read_text()!r} and the page says {refusal.all_inner_texts()}"
     )
     expect(_unsaved_marks(page)).to_have_count(0)
 

@@ -285,6 +285,46 @@ def test_a_file_dragged_onto_a_folder_moves_into_it(browser, home):
     assert not (home / "draft-letter.txt").exists(), "the file is still in its old folder"
 
 
+def test_the_grid_view_shows_folders_with_their_item_count_and_is_kept_after_a_reload(
+    browser, home
+):
+    """Red in most runs on dev c15f28649 (open-webui/open-webui#34089)."""
+    charts = home / f"charts-{uuid.uuid4().hex[:6]}"
+    charts.mkdir()
+    (charts / "bay.txt").write_text("rocks\n")
+    (charts / "cove.txt").write_text("sand\n")
+    browser.get_by_label("Refresh", exact=True).first.click()
+    expect(browser.get_by_text(charts.name, exact=True)).to_be_visible()
+    # in the list a row's name is its whole line, so no row is named by the file alone
+    expect(browser.get_by_role("button", name="draft-letter.txt", exact=True)).to_have_count(0)
+
+    _choose_action(browser, "Grid view")
+
+    folder = browser.get_by_role("button", name=charts.name, exact=True)
+    expect(folder).to_contain_text("2 items")
+    expect(browser.get_by_role("button", name="draft-letter.txt", exact=True)).to_be_visible()
+    browser.get_by_label("Actions", exact=True).click()
+    menu = _page(browser).get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Grid view")).to_have_attribute("aria-pressed", "true")
+    _page(browser).keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+    folder.click()
+    expect(browser.get_by_role("button", name="cove.txt", exact=True)).to_be_visible()
+
+    page = _page(browser)
+    page.reload()
+    # the reloaded chat keeps the terminal picked; its File browser opens from New tab again
+    picked = page.get_by_role("main").get_by_role("button", name="Open Terminal", exact=True)
+    expect(picked).to_be_visible()
+    region = open_files_tab(page)
+    expect(region.get_by_role("button", name="draft-letter.txt", exact=True)).to_be_visible()
+
+    _choose_action(region, "List view")
+    expect(region.get_by_role("button", name="draft-letter.txt", exact=True)).to_have_count(0)
+    expect(region.get_by_text("draft-letter.txt", exact=True)).to_be_visible()
+
+
 # several Files tabs, selecting by dragging, spring-loaded tabs and attaching by dragging
 
 CHAT_URL = re.compile(r"/c/([0-9a-f-]{36})$")
