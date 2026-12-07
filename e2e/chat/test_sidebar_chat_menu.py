@@ -88,8 +88,16 @@ def _reloaded(sidebar: Locator) -> Locator:
     return sidebar
 
 
+def _start_rename(sidebar: Locator, title: str) -> Locator:
+    chat_menu(sidebar, title).get_by_role("menuitem", name="Rename").click()
+    # the rename input receives focus asynchronously after the menu closes
+    title_field = sidebar.get_by_role("textbox", name="Rename")
+    expect(title_field).to_be_focused()
+    return title_field
+
+
 def test_a_renamed_chat_keeps_its_new_title(sidebar):
-    chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Rename").click()
+    _start_rename(sidebar, TITLE)
     sidebar.page.keyboard.press("Control+A")
     sidebar.page.keyboard.type("Trip to the mountains")
     sidebar.page.keyboard.press("Enter")
@@ -102,7 +110,7 @@ def test_a_renamed_chat_keeps_its_new_title(sidebar):
 
 def test_a_chat_renamed_to_only_spaces_keeps_its_title(sidebar, owner):
     """#32770 (fix 9cbd27011): a title of only spaces was saved and the chat showed blank."""
-    chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Rename").click()
+    _start_rename(sidebar, TITLE)
     sidebar.page.keyboard.press("Control+A")
     sidebar.page.keyboard.type("   ")
     sidebar.page.keyboard.press("Enter")
@@ -117,9 +125,7 @@ def test_a_chat_renamed_to_only_spaces_keeps_its_title(sidebar, owner):
 
 def test_leaving_a_rename_with_escape_gives_the_focus_back_to_the_chat_menu(sidebar):
     # the title field went away with the focus in it, so the focus fell to the page
-    chat_menu(sidebar, TITLE).get_by_role("menuitem", name="Rename").click()
-    title_field = sidebar.get_by_role("textbox")
-    expect(title_field).to_be_focused()
+    title_field = _start_rename(sidebar, TITLE)
 
     sidebar.page.keyboard.press("Escape")
 
