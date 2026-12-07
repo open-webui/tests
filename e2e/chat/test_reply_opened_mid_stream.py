@@ -18,7 +18,8 @@ of it; the fix also changes how such a page builds the reply from the small upda
 Discriminates: passes on dev ef67cc3fa; with `create_task` ignoring the id it is handed, the
 opened chat never shows the first piece before the reply ends. The traffic test fails on dev
 f28453104 (23 times the reply's size) and passes on the fix PR's 01bf88df2 with its own frontend
-build (4.4 times).
+build (4.4 times). Opening a chat mid-stream can still drop chunks arriving while the page loads
+(open-webui/open-webui#35912).
 """
 
 from __future__ import annotations
