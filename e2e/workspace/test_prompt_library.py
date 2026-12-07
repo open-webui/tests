@@ -99,7 +99,9 @@ def test_an_edit_saved_as_a_draft_goes_live_only_when_set_as_production(page_for
             json={**form, "content": "Summarise this.", "commit_message": "Plain"},
         )
         assert live.status_code == 200, live.text
-        history = client.get(f"/api/v1/prompts/id/{prompt_id}/history").json()
+        fetched = client.get(f"/api/v1/prompts/id/{prompt_id}/history")
+        fetched.raise_for_status()
+        history = fetched.json()
     [first] = [entry for entry in history if entry["snapshot"]["content"].endswith("three lines.")]
     page = page_for(account, path=f"/workspace/prompts/{prompt_id}")
 
@@ -135,13 +137,14 @@ def test_a_switched_off_prompt_leaves_the_slash_menu_until_switched_on(page_for,
     kept, switched = f"{prefix}kept", f"{prefix}off"
     add(kept, "Write a memo.")
     add(switched, "Write a short memo.")
-    page = page_for(account)
+    page = page_for(account, path="/workspace/prompts")
 
     def is_search(response) -> bool:
         return "/api/v1/prompts/list" in response.url and "query=" in response.url
 
-    def flip(expected: str) -> None:
-        page.goto("/workspace/prompts")
+    def flip(expected: str, navigate: bool = True) -> None:
+        if navigate:
+            page.goto("/workspace/prompts")
         # the list reloads when the search answers, which undoes a switch clicked before that
         with page.expect_response(is_search):
             page.get_by_role("textbox", name="Search Prompts").fill(switched)
@@ -151,7 +154,7 @@ def test_a_switched_off_prompt_leaves_the_slash_menu_until_switched_on(page_for,
             row.get_by_role("switch").click()
         expect(row.get_by_role("switch")).to_have_attribute("aria-checked", expected)
 
-    flip("false")
+    flip("false", navigate=False)
     menu = _slash_menu(page, prefix)
     expect(_offered(menu, kept)).to_be_visible()
     expect(_offered(menu, switched)).to_have_count(0)
@@ -192,9 +195,13 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
     member, stranger = make_user(), make_user()
     group_id = make_group(admin, [member], PROMPT_USER)
     with admin.client() as client:
-        group_name = client.get(f"/api/v1/groups/id/{group_id}").json()["name"]
-    command = f"crew{uuid.uuid4().hex[:8]}"
+        fetched = client.get(f"/api/v1/groups/id/{group_id}")
+    fetched.raise_for_status()
+    group_name = fetched.json()["name"]
+    prefix = f"crew{uuid.uuid4().hex[:6]}"
+    command, public = f"{prefix}group", f"{prefix}all"
     prompt_id = add(command, "Brief the crew.")
+    _share(account, add(public, "Brief everyone."), [grant("user", "*", "read")])
 
     page = page_for(account, path=f"/workspace/prompts/{prompt_id}")
     page.get_by_role("main").get_by_role("button", name="Access").click()
@@ -209,7 +216,9 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
 
     member_page, stranger_page = page_for(member), page_for(stranger)
     expect(_inserted_text(member_page, command)).to_have_text("Brief the crew.")
-    expect(_offered(_slash_menu(stranger_page, command), command)).to_have_count(0)
+    stranger_menu = _slash_menu(stranger_page, prefix)
+    expect(_offered(stranger_menu, public)).to_be_visible()
+    expect(_offered(stranger_menu, command)).to_have_count(0)
 
     group_row = (
         dialog.locator("div")
@@ -220,4 +229,6 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
     expect(dialog.get_by_text(group_name)).to_have_count(0)
     expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
-    expect(_offered(_slash_menu(member_page, command), command)).to_have_count(0)
+    after_removal = _slash_menu(member_page, prefix)
+    expect(_offered(after_removal, public)).to_be_visible()
+    expect(_offered(after_removal, command)).to_have_count(0)

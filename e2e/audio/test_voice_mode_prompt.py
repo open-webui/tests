@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, expect
 
 from harness import upstream as reply
 from utils.admin_settings import save
@@ -33,8 +33,8 @@ def tasks_restored(preserve):
     preserve("tasks")
 
 
-def open_system_model_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/system-model")
+def open_system_model_settings(page_for, admin) -> Locator:
+    page = page_for(admin, path="/admin/settings/system-model")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Voice Mode Prompt")).to_be_visible()
     return settings
@@ -60,7 +60,7 @@ def first_spoken_request(upstream, typed_requests: int, timeout: float = 60.0) -
 def test_the_admins_voice_template_instructs_the_model_during_a_call_only(
     page_for, voice_page_for, admin, make_user, speech_engine, upstream, tasks_restored
 ):
-    settings = open_system_model_settings(page_for(admin))
+    settings = open_system_model_settings(page_for, admin)
     set_voice_mode_prompt(settings, turn_on=True)
     template = settings.get_by_text("Prompt Template", exact=True)
     template.locator("xpath=following-sibling::div//textarea").fill(ADMIN_TEMPLATE)
@@ -71,7 +71,8 @@ def test_the_admins_voice_template_instructs_the_model_during_a_call_only(
     start_call(page)
     wait_for_transcriptions(speech_engine, 1, timeout=60.0)
 
-    typed, spoken = upstream.chat_requests()[0], first_spoken_request(upstream, 1)
+    typed = next(filter(reply.answering("is the lamp lit?"), upstream.chat_requests()))
+    spoken = first_spoken_request(upstream, 1)
     assert ADMIN_TEMPLATE in str(spoken["messages"])
     assert BUILT_IN_MARKER not in str(spoken["messages"])
     assert ADMIN_TEMPLATE not in str(typed["messages"])
@@ -81,12 +82,14 @@ def test_a_switched_off_voice_mode_prompt_sends_no_voice_instructions(
     page_for, voice_page_for, admin, make_user, speech_engine, upstream, tasks_restored
 ):
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        fetched = client.get("/api/v1/system_model/config")
+        fetched.raise_for_status()
+        current = fetched.json()
         client.post(
             "/api/v1/system_model/config/update",
             json={**current, "ENABLE_VOICE_MODE_PROMPT": True, "VOICE_MODE_PROMPT_TEMPLATE": ""},
         ).raise_for_status()
-    settings = open_system_model_settings(page_for(admin))
+    settings = open_system_model_settings(page_for, admin)
     set_voice_mode_prompt(settings, turn_on=False)
     save(settings)
     page = voice_page_for(make_user())

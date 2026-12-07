@@ -70,9 +70,10 @@ def _entry(page: Page, name: str) -> Locator:
     )
 
 
-def _open_channel(page: Page, channel_id: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_channel(page_for, actor, channel_id: str, **context_options) -> Page:
+    page = page_for(actor, path=f"/channels/{channel_id}", **context_options)
     expect(chat_input(page)).to_be_visible()
+    return page
 
 
 def _message(page: Page, text: str) -> Locator:
@@ -143,8 +144,9 @@ def test_a_group_channel_created_in_the_modal_opens_and_stays_closed_to_outsider
     expect(_entry(page, "harbour-watch")).to_be_visible()
     send(page, "the lamp is lit")
     expect(_message(page, "the lamp is lit")).to_be_visible()
-    outsider_page = page_for(outsider)
-    outsider_page.goto(f"/channels/{_channel_id_named(owner, 'harbour-watch')}")
+    outsider_page = page_for(
+        outsider, path=f"/channels/{_channel_id_named(owner, 'harbour-watch')}"
+    )
     _sent_home(outsider_page)
     expect(_entry(outsider_page, _name_of(owner, letting_in))).to_be_visible()
     expect(_entry(outsider_page, "harbour-watch")).to_have_count(0)
@@ -179,8 +181,7 @@ def test_a_renamed_channel_shows_its_new_name_to_the_owner_and_to_a_member(
 ):
     owner, member = make_user(), make_user()
     channel_id = group_channel(owner, member)
-    page = page_for(owner)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
     entry = _entry(page, "channel-")
     expect(entry).to_have_count(1)
     modal = _open_edit_modal(page, "channel-")
@@ -192,8 +193,7 @@ def test_a_renamed_channel_shows_its_new_name_to_the_owner_and_to_a_member(
     expect(_entry(page, "lighthouse-crew")).to_be_visible()
     page.reload()
     expect(page.locator("nav").filter(has_text="lighthouse-crew")).to_be_visible()
-    member_page = page_for(member)
-    _open_channel(member_page, channel_id)
+    member_page = _open_channel(page_for, member, channel_id)
     expect(_entry(member_page, "lighthouse-crew")).to_be_visible()
     expect(member_page.locator("nav").filter(has_text="lighthouse-crew")).to_be_visible()
 
@@ -202,10 +202,11 @@ def test_a_deleted_channel_leaves_the_sidebar_and_sends_a_member_home(
     channels_on, make_user, page_for
 ):
     owner, member = make_user(), make_user()
+    kept_id = group_channel(owner, member)
     channel_id = group_channel(owner, member)
-    page = page_for(owner)
-    _open_channel(page, channel_id)
-    modal = _open_edit_modal(page, "channel-")
+    kept_name, deleted_name = _name_of(owner, kept_id), _name_of(owner, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
+    modal = _open_edit_modal(page, deleted_name)
 
     modal.get_by_role("button", name="Delete", exact=True).click()
     page.get_by_role("dialog", name="Confirm your action").get_by_role(
@@ -214,10 +215,12 @@ def test_a_deleted_channel_leaves_the_sidebar_and_sends_a_member_home(
 
     expect(page.get_by_text("Channel deleted successfully")).to_be_visible()
     _sent_home(page)
-    expect(_entry(page, "channel-")).to_have_count(0)
+    expect(_entry(page, kept_name)).to_be_visible()
+    expect(_entry(page, deleted_name)).to_have_count(0)
     member_page = page_for(member, path=f"/channels/{channel_id}")
     _sent_home(member_page)
-    expect(_entry(member_page, "channel-")).to_have_count(0)
+    expect(_entry(member_page, kept_name)).to_be_visible()
+    expect(_entry(member_page, deleted_name)).to_have_count(0)
 
 
 def test_a_webhook_made_in_the_modal_posts_under_its_name_until_it_is_deleted(
@@ -226,8 +229,7 @@ def test_a_webhook_made_in_the_modal_posts_under_its_name_until_it_is_deleted(
     """Caught open-webui/open-webui#33775: the webhook's own post collapsed the open window."""
     owner, member = make_user(), make_user()
     channel_id = group_channel(owner, member)
-    page = page_for(owner, permissions=CLIPBOARD)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id, permissions=CLIPBOARD)
     edit = _open_edit_modal(page, "channel-")
     edit.get_by_role("button", name="Manage").click()
     webhooks = page.get_by_role("dialog").filter(has_text="New Webhook")
@@ -235,7 +237,7 @@ def test_a_webhook_made_in_the_modal_posts_under_its_name_until_it_is_deleted(
     webhooks.get_by_role("button", name="New Webhook").click()
     webhooks.get_by_placeholder("Webhook Name").fill("Tide Bot")
     webhooks.get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(webhooks.get_by_role("button", name="Tide Bot")).to_be_visible()
     tooltip_button(webhooks, "Copy URL").click()
     url = urljoin(owner.base_url, read_text(page))
@@ -243,8 +245,7 @@ def test_a_webhook_made_in_the_modal_posts_under_its_name_until_it_is_deleted(
     assert "/channels/webhooks/" in url
     posted = httpx.post(url, json={"content": "high tide at six"}, timeout=30)
     assert posted.status_code == 200, posted.text
-    member_page = page_for(member)
-    _open_channel(member_page, channel_id)
+    member_page = _open_channel(page_for, member, channel_id)
     message = _message(member_page, "high tide at six")
     expect(message).to_be_visible()
     expect(message).to_contain_text("Tide Bot")
@@ -254,7 +255,7 @@ def test_a_webhook_made_in_the_modal_posts_under_its_name_until_it_is_deleted(
         "button", name="Confirm", exact=True
     ).click()
 
-    expect(page.get_by_text("Deleted", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Deleted", exact=True).last).to_be_visible()
     refused = httpx.post(url, json={"content": "high tide again"}, timeout=30)
     assert refused.status_code == 401, refused.text
     post_message(owner, channel_id, "back to people")
@@ -272,20 +273,18 @@ def test_webhook_posts_arrive_live_and_follow_the_webhooks_name(channels_on, mak
     assert made.status_code == 200, made.text
     webhook = made.json()
     url = f"{owner.base_url}/api/v1/channels/webhooks/{webhook['id']}/{webhook['token']}"
-    member_page = page_for(member)
-    _open_channel(member_page, channel_id)
+    member_page = _open_channel(page_for, member, channel_id)
 
     assert httpx.post(url, json={"content": "low tide at noon"}, timeout=30).status_code == 200
 
     expect(_message(member_page, "low tide at noon")).to_contain_text("Tide Bot")
-    page = page_for(owner)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
     _open_edit_modal(page, "channel-").get_by_role("button", name="Manage").click()
     webhooks = page.get_by_role("dialog").filter(has_text="New Webhook")
     webhooks.get_by_role("button", name="Tide Bot").click()
     webhooks.get_by_placeholder("Webhook Name").fill("Harbour Bot")
     webhooks.get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     member_page.reload()
     expect(_message(member_page, "low tide at noon")).to_contain_text("Harbour Bot")
 
@@ -311,8 +310,7 @@ def test_an_unsaved_webhook_rename_survives_a_message_arriving_in_the_channel(
             f"/api/v1/channels/{channel_id}/webhooks/create", json={"name": "Tide Bot"}
         )
     assert made.status_code == 200, made.text
-    page = page_for(owner)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, owner, channel_id)
     _open_edit_modal(page, "channel-").get_by_role("button", name="Manage").click()
     webhooks = page.get_by_role("dialog").filter(has_text="New Webhook")
     webhooks.get_by_role("button", name="Tide Bot").click()
@@ -323,7 +321,8 @@ def test_an_unsaved_webhook_rename_survives_a_message_arriving_in_the_channel(
     expect(_message(page, "ebb tide at nine")).to_be_attached()
     expect(webhooks.get_by_placeholder("Webhook Name")).to_have_value("Harbour Bot")
     webhooks.get_by_role("button", name="Save", exact=True).click()
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     with owner.client() as client:
         listed = client.get(f"/api/v1/channels/{channel_id}/webhooks")
+    listed.raise_for_status()
     assert [webhook["name"] for webhook in listed.json()] == ["Harbour Bot"], listed.text

@@ -98,6 +98,7 @@ def test_interrupting_the_call_stops_the_rest_of_the_reply(
     call_status(page, "Tap to interrupt").click()
     expect(call_status(page, "Listening...")).to_be_visible()
     transcribed = len(long_sentences.transcription_requests())
+    # bounded: confirm the interrupted call stays silent and starts no new turn
     time.sleep(QUIET_SECONDS)
 
     assert page.evaluate(SENTENCES_PLAYED) == 1, "the call spoke on after it was interrupted"

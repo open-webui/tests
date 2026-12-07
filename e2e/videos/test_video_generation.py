@@ -112,12 +112,9 @@ def named_group(admin, members) -> str:
     """A group of `members` that grants nothing beyond the defaults; returns its name."""
     group_id = make_group(admin, members)
     with admin.client() as client:
-        return client.get(f"/api/v1/groups/id/{group_id}").json()["name"]
-
-
-def open_chat(page: Page) -> None:
-    page.goto("/")
-    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        fetched = client.get(f"/api/v1/groups/id/{group_id}")
+    fetched.raise_for_status()
+    return fetched.json()["name"]
 
 
 def video_entry(menu: Locator) -> Locator:
@@ -221,7 +218,9 @@ def test_an_admin_sets_up_video_generation_and_a_user_watches_the_video(
     assert stored.value.ok, f"saving the video connection failed: {stored.value.text()}"
     expect(dialog).to_be_hidden()
     with admin.client() as client:
-        [connection] = client.get(VIDEOS_CONFIG[0]).json()["VIDEO_CONNECTIONS"]
+        fetched = client.get(VIDEOS_CONFIG[0])
+    fetched.raise_for_status()
+    [connection] = fetched.json()["VIDEO_CONNECTIONS"]
     default_ref = model_ref(connection["id"], "sora-2-pro")
     default_model = section.get_by_label("Default Video Model")
     expect(default_model.locator(f"option[value='{default_ref}']")).to_be_attached()
@@ -240,7 +239,7 @@ def test_an_admin_sets_up_video_generation_and_a_user_watches_the_video(
     grant_video_generation(admin_page, named_group(admin, [person]))
 
     page = page_for(person)
-    open_chat(page)
+    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     turn_on_video(page, "sora-2")
     answer = film(page, upstream, "a lighthouse at dusk")
     source = expect_playing_video(page, person)
@@ -265,17 +264,17 @@ def test_video_is_offered_only_with_the_permission_and_the_admin_switch(
     make_group(admin, [permitted], {"features": {"video_generation": True}})
 
     permitted_page = page_for(permitted)
-    open_chat(permitted_page)
+    expect(chat_input(permitted_page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(video_entry(open_integrations_menu(permitted_page))).to_be_visible()
     refused_page = page_for(refused)
-    open_chat(refused_page)
+    expect(chat_input(refused_page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     refused_menu = open_integrations_menu(refused_page)
     expect(refused_menu.get_by_role("menuitem", name="Attachments")).to_be_visible()
     expect(video_entry(refused_menu)).to_have_count(0)
 
     videos(connection, enable=False)
     admin_page = page_for(make_user(role="admin"))
-    open_chat(admin_page)
+    expect(chat_input(admin_page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     admin_menu = open_integrations_menu(admin_page)
     expect(admin_menu.get_by_role("menuitem", name="Attachments")).to_be_visible()
     expect(video_entry(admin_menu)).to_have_count(0)
@@ -303,7 +302,7 @@ def test_a_video_made_from_an_attached_picture_plays_in_the_chat(
     person = make_user()
     make_group(admin, [person], {"features": {"video_generation": True}})
     page = page_for(person)
-    open_chat(page)
+    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     turn_on_video(page)
     file_id = attach_picture(page)
     prompt = f"the harbour coming to life {tag()}"

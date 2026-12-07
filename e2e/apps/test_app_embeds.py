@@ -44,9 +44,10 @@ def _channel_with_app(admin, app, **form) -> str:
     return channel_id
 
 
-def _open_channel(page: Page, channel_id: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_channel(page_for, actor, channel_id: str) -> Page:
+    page = page_for(actor, path=f"/channels/{channel_id}")
     expect(chat_input(page)).to_be_visible()
+    return page
 
 
 def _card(page: Page, title: str):
@@ -58,7 +59,9 @@ def _post_card(admin, channel_id: str, app_id: str) -> dict:
         post(client, channel_id, "!card")
         listed = []
         for _ in range(100):
-            listed = client.get(f"/api/v1/channels/{channel_id}/messages").json()
+            response = client.get(f"/api/v1/channels/{channel_id}/messages")
+            response.raise_for_status()
+            listed = response.json()
             found = [message for message in listed if message["user"]["id"] == app_id]
             if found:
                 return found[0]
@@ -69,8 +72,7 @@ def _post_card(admin, channel_id: str, app_id: str) -> dict:
 def test_a_card_shows_every_part(page_for, apps_admin, installed_app):
     channel_id = _channel_with_app(apps_admin, installed_app)
     _post_card(apps_admin, channel_id, installed_app["id"])
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     card = _card(page, "Advisory reported")
     expect(card).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
     expect(card).to_contain_text("Security Desk")
@@ -89,8 +91,7 @@ def test_a_link_button_opens_its_url_without_calling_the_app(
 ):
     channel_id = _channel_with_app(apps_admin, installed_app)
     _post_card(apps_admin, channel_id, installed_app["id"])
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     link = page.get_by_role("link", name="View Full Report")
     expect(link).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
     expect(link).to_have_attribute("href", "https://example.com/advisories/1")
@@ -102,6 +103,7 @@ def test_a_link_button_opens_its_url_without_calling_the_app(
         link.click()
     assert opened.value.url == "https://example.com/advisories/1"
     opened.value.close()
+    # bounded: a wrongly wired link button would deliver an action within a second
     page.wait_for_timeout(1000)
     assert reference_app.records("action.generic", app_id=installed_app["id"]) == []
 
@@ -120,8 +122,7 @@ def test_a_card_description_shows_no_raw_html(page_for, apps_admin, raw_card_app
         ],
     )
     assert created["status"] == 200, created
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     card = _card(page, "Untrusted")
     expect(card).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
     expect(card).to_contain_text("before")
@@ -134,8 +135,7 @@ def test_an_edited_card_is_replaced_for_everyone(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    watcher = page_for(member)
-    _open_channel(watcher, channel_id)
+    watcher = _open_channel(page_for, member, channel_id)
     with apps_admin.client() as client:
         post(client, channel_id, "!recard")
     expect(_card(watcher, "Advisory resolved")).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
@@ -153,9 +153,8 @@ def test_a_button_can_answer_privately_with_a_card(
     with apps_admin.client() as client:
         post(client, channel_id, "!tools")
         wait_for_message(client, channel_id, "Tools")
-    presser, watcher = page_for(member), page_for(apps_admin)
-    _open_channel(presser, channel_id)
-    _open_channel(watcher, channel_id)
+    presser = _open_channel(page_for, member, channel_id)
+    watcher = _open_channel(page_for, apps_admin, channel_id)
     presser.get_by_role("button", name="Card", exact=True).click()
     reply = presser.locator(f"[data-app-reply='{installed_app['id']}']")
     expect(reply.locator(".app-embed")).to_contain_text(
@@ -170,8 +169,7 @@ def test_a_reply_to_a_card_quotes_its_text(page_for, apps_admin, installed_app):
     card_message = _post_card(apps_admin, channel_id, installed_app["id"])
     with apps_admin.client() as client:
         post(client, channel_id, "about that card", reply_to_id=card_message["id"])
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     expect(page.get_by_text("about that card")).to_be_visible()
     quote = page.get_by_role("button").filter(has_text=installed_app["name"]).first
     expect(quote).to_contain_text("Advisory reported", timeout=ANSWER_TIMEOUT_MS)
@@ -185,5 +183,5 @@ def raw_card_app(apps_admin):
             assert connect(client, raw.installed["id"]).status_code == 200
             raw.wait_until_ready()
             channel_id = new_channel(client)
-            invite(client, channel_id, raw.installed["id"])
+            assert invite(client, channel_id, raw.installed["id"]).status_code == 200
         yield raw, channel_id

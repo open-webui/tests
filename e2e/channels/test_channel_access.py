@@ -90,9 +90,8 @@ def test_a_read_only_member_reads_live_but_cannot_post_reply_or_react(
         [(writer.id, "read"), (writer.id, "write"), (reader.id, "read")],
     )
     post_message(writer, channel_id, "the pool opens at eight")
-    writer_page, reader_page = page_for(writer), page_for(reader)
-    for page in (writer_page, reader_page):
-        page.goto(f"/channels/{channel_id}")
+    writer_page = page_for(writer, path=f"/channels/{channel_id}")
+    reader_page = page_for(reader, path=f"/channels/{channel_id}")
     expect(chat_input(writer_page)).to_be_visible()
     reader_box = reader_page.get_by_label(READ_ONLY)
     expect(reader_box).to_be_visible()

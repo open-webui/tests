@@ -72,7 +72,9 @@ def chat_page(chat_for, instance_with, notes_model, preserve):
     if chat_for.place != MAIN_CHAT:
         preserve("permissions", on=launched)
         with admin.client() as client:
-            permissions = client.get("/api/v1/users/default/permissions").json()
+            fetched = client.get("/api/v1/users/default/permissions")
+            fetched.raise_for_status()
+            permissions = fetched.json()
             permissions["chat"].update(side_chat=True)
             saved = client.post("/api/v1/users/default/permissions", json=permissions)
         assert saved.status_code == 200, saved.text
@@ -85,8 +87,12 @@ def chat_page(chat_for, instance_with, notes_model, preserve):
 def _kb_exec_result(chat_page: tuple[ChatSurface, object], command: str):
     """Have the model run `command` and open its result in the reply."""
     chat, upstream = chat_page
-    upstream.queue(reply.tool_call("kb_exec", {"command": command}), reply.text("searched"))
-    send(chat, "search the notes")
+    prompt = "search the notes"
+    upstream.queue(
+        reply.tool_call("kb_exec", {"command": command}, match=reply.answering(prompt)),
+        reply.text("searched", match=reply.answering(prompt)),
+    )
+    send(chat, prompt)
     expect_reply(chat, "searched")
     answer = last_reply(chat)
     # a builtin call reads its fixed label, not its name

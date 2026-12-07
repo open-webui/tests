@@ -88,10 +88,13 @@ def _create_note(owner: Actor, title: str, markdown: str, grants: list[dict] | N
 def _stored_notes(owner: Actor) -> dict[str, str]:
     """`{title: markdown}` of the notes the account owns."""
     with owner.client() as client:
-        notes = client.get("/api/v1/notes/").json()
+        listed = client.get("/api/v1/notes/")
+        listed.raise_for_status()
         stored = {}
-        for note in notes:
-            full = client.get(f"/api/v1/notes/{note['id']}").json()
+        for note in listed.json():
+            fetched = client.get(f"/api/v1/notes/{note['id']}")
+            fetched.raise_for_status()
+            full = fetched.json()
             stored[full["title"]] = full["data"]["content"]["md"]
     return stored
 
@@ -101,12 +104,13 @@ def _list_row(page: Page, title: str) -> Locator:
 
 
 def _grid_title(page: Page, title: str) -> Locator:
-    return page.get_by_role("main").get_by_role("link", name=title, exact=True)
+    return page.get_by_role("tabpanel").get_by_role("link", name=title, exact=True)
 
 
-def _open_notes_page(page: Page, title: str) -> None:
-    page.goto("/notes")
+def _open_notes_page(page_for, actor: Actor, title: str) -> Page:
+    page = page_for(actor, path="/notes")
     expect(page.get_by_role("tabpanel").get_by_text(title).first).to_be_visible()
+    return page
 
 
 # ---------------------------------------------------------------- import
@@ -168,21 +172,21 @@ def test_the_grid_layout_shows_the_notes_text_and_stays_after_a_reload(page_for,
     author = make_user()
     title = _unique("Birdwatch")
     _create_note(author, title, "two herons by the weir")
-    page = page_for(author)
-    _open_notes_page(page, title)
-    expect(page.get_by_role("main").get_by_text("two herons by the weir")).to_have_count(0)
+    page = _open_notes_page(page_for, author, title)
+    notes = page.get_by_role("tabpanel")
+    expect(notes.get_by_text("two herons by the weir")).to_have_count(0)
 
     choose(page, "Display options", "Grid")
 
     expect(_grid_title(page, title)).to_be_visible()
-    expect(page.get_by_role("main").get_by_text("two herons by the weir")).to_be_visible()
+    expect(notes.get_by_text("two herons by the weir")).to_be_visible()
     page.reload()
-    expect(page.get_by_role("main").get_by_text("two herons by the weir")).to_be_visible()
+    expect(notes.get_by_text("two herons by the weir")).to_be_visible()
 
     choose(page, "Display options", "List")
 
     expect(_list_row(page, title)).to_have_count(1)
-    expect(page.get_by_role("main").get_by_text("two herons by the weir")).to_have_count(0)
+    expect(notes.get_by_text("two herons by the weir")).to_have_count(0)
 
 
 @pytest.mark.parametrize("layout", ["List", "Grid"])
@@ -190,8 +194,7 @@ def test_a_note_opens_from_the_list_in_either_layout(page_for, make_user, layout
     author = make_user()
     title = _unique("Allotment")
     note_id = _create_note(author, title, "sow the broad beans")
-    page = page_for(author)
-    _open_notes_page(page, title)
+    page = _open_notes_page(page_for, author, title)
     if layout == "Grid":
         choose(page, "Display options", "Grid")
         _grid_title(page, title).click()
@@ -230,8 +233,7 @@ def _expect_listed(page: Page, titles: dict[str, str], *listed: str) -> None:
 
 def test_all_lists_own_and_editable_notes_and_read_only_the_rest(page_for, shared_notes):
     viewer, titles = shared_notes
-    page = page_for(viewer)
-    _open_notes_page(page, titles["own"])
+    page = _open_notes_page(page_for, viewer, titles["own"])
 
     _expect_listed(page, titles, "own", "write")
     choose(page, "Filter", "Read Only")
@@ -240,8 +242,7 @@ def test_all_lists_own_and_editable_notes_and_read_only_the_rest(page_for, share
 
 def test_created_by_you_keeps_only_the_accounts_own_notes(page_for, shared_notes):
     viewer, titles = shared_notes
-    page = page_for(viewer)
-    _open_notes_page(page, titles["own"])
+    page = _open_notes_page(page_for, viewer, titles["own"])
 
     choose(page, "Filter", "Created by you")
 
@@ -253,8 +254,7 @@ def test_created_by_you_keeps_only_the_accounts_own_notes(page_for, shared_notes
 
 def test_shared_with_you_splits_notes_by_access_and_survives_a_reload(page_for, shared_notes):
     viewer, titles = shared_notes
-    page = page_for(viewer)
-    _open_notes_page(page, titles["own"])
+    page = _open_notes_page(page_for, viewer, titles["own"])
 
     choose(page, "Filter", "Shared with you")
     _expect_listed(page, titles, "write")
@@ -274,17 +274,17 @@ def test_the_title_column_sorts_the_list_both_ways(page_for, make_user):
     tag = uuid.uuid4().hex[:6]
     for fruit in ("Mango", "Zucchini", "Apple"):
         _create_note(author, f"{fruit} {tag}", fruit.lower())
-    page = page_for(author)
-    _open_notes_page(page, f"Apple {tag}")
+    page = _open_notes_page(page_for, author, f"Apple {tag}")
+    notes = page.get_by_role("tabpanel")
     rows = note_rows(page)
     newest_first = [f"Apple {tag}", f"Zucchini {tag}", f"Mango {tag}"]
     expect(rows).to_have_text([re.compile(title) for title in newest_first])
 
-    page.get_by_role("main").get_by_role("button", name="Title", exact=True).click()
+    notes.get_by_role("button", name="Title", exact=True).click()
     ascending = [f"Apple {tag}", f"Mango {tag}", f"Zucchini {tag}"]
     expect(rows).to_have_text([re.compile(title) for title in ascending])
 
-    page.get_by_role("main").get_by_role("button", name="Title", exact=True).click()
+    notes.get_by_role("button", name="Title", exact=True).click()
     expect(rows).to_have_text([re.compile(title) for title in reversed(ascending)])
 
 
@@ -295,8 +295,7 @@ def test_holding_shift_deletes_a_note_at_once(page_for, make_user, layout):
     _create_note(author, kept, "keep this")
     # the newest note is listed first
     _create_note(author, doomed, "scrap this")
-    page = page_for(author)
-    _open_notes_page(page, doomed)
+    page = _open_notes_page(page_for, author, doomed)
     if layout == "Grid":
         choose(page, "Display options", "Grid")
     notes = page.get_by_role("tabpanel")
@@ -316,10 +315,9 @@ def test_holding_shift_keeps_the_menu_a_keyboard_user_tabbed_onto(page_for, make
     author = make_user()
     title = _unique("Tabbed")
     _create_note(author, title, "keep this")
-    page = page_for(author)
-    _open_notes_page(page, title)
-    main = page.get_by_role("main")
-    menu = main.get_by_label("Note Menu")
+    page = _open_notes_page(page_for, author, title)
+    notes = page.get_by_role("tabpanel")
+    menu = notes.get_by_label("Note Menu")
     expect(menu).to_have_count(1)
 
     for _ in range(40):
@@ -334,10 +332,10 @@ def test_holding_shift_keeps_the_menu_a_keyboard_user_tabbed_onto(page_for, make
     page.keyboard.up("Shift")
 
     # a mouse click on another button leaves no keyboard focus, so Shift swaps again
-    main.get_by_role("button", name="Title", exact=True).click()
+    notes.get_by_role("button", name="Title", exact=True).click()
     page.keyboard.down("Shift")
     expect(menu).to_have_count(0)
-    expect(main.get_by_role("button", name="Delete")).to_have_count(1)
+    expect(notes.get_by_role("button", name="Delete")).to_have_count(1)
     page.keyboard.up("Shift")
 
 
@@ -359,10 +357,11 @@ def _pinned_note_entry(page: Page, title: str) -> Locator:
 
 def _only_notes_menu(page: Page, title: str) -> Locator:
     """Open the menu of the one note the account has, in either layout."""
-    button = page.get_by_role("main").get_by_label("Note Menu")
+    notes = page.get_by_role("tabpanel")
+    button = notes.get_by_label("Note Menu")
     expect(button).to_have_count(1)
     # the list shows the button only while the pointer is on the note
-    page.get_by_role("main").get_by_role("link", name=title).hover()
+    notes.get_by_role("link", name=title).hover()
     button.click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Delete")).to_be_visible()
@@ -379,8 +378,7 @@ def test_a_note_unpinned_from_the_sidebar_offers_pin_again_in_the_list(page_for,
     with author.client() as client:
         pinned = client.post(f"/api/v1/notes/{note_id}/pin")
     assert pinned.status_code == 200, pinned.text
-    page = page_for(author)
-    _open_notes_page(page, title)
+    page = _open_notes_page(page_for, author, title)
     if layout == "Grid":
         choose(page, "Display options", "Grid")
     menu = _only_notes_menu(page, title)
@@ -393,7 +391,9 @@ def test_a_note_unpinned_from_the_sidebar_offers_pin_again_in_the_list(page_for,
     entry.get_by_role("button", name="Unpin").click()
     expect(entry).to_have_count(0)
     with author.client() as client:
-        assert client.get("/api/v1/notes/pinned").json() == []
+        remaining = client.get("/api/v1/notes/pinned")
+        remaining.raise_for_status()
+        assert remaining.json() == []
 
     menu = _only_notes_menu(page, title)
     expect(

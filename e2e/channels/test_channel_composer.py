@@ -258,8 +258,11 @@ def _attached_content(account, channel_id: str) -> list[str]:
     """The text of every file on the channel's messages, as `account` downloads it."""
     contents = []
     with account.client() as client:
-        for message in client.get(f"/api/v1/channels/{channel_id}/messages").json():
+        listed = client.get(f"/api/v1/channels/{channel_id}/messages")
+        listed.raise_for_status()
+        for message in listed.json():
             data = client.get(f"/api/v1/channels/{channel_id}/messages/{message['id']}/data")
+            data.raise_for_status()
             for attached in (data.json() or {}).get("files") or []:
                 downloaded = client.get(f"/api/v1/files/{attached['id']}/content")
                 contents.append(downloaded.text if downloaded.status_code == 200 else None)

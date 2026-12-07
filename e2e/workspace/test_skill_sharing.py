@@ -84,12 +84,12 @@ def _suffix(skill: dict) -> str:
     return skill["name"].split()[1]
 
 
-def _access_dialog(page: Page, skill: dict) -> Locator:
-    page.goto(f"/workspace/skills/edit?id={skill['id']}")
+def _access_dialog(page_for, owner, skill: dict) -> tuple[Page, Locator]:
+    page = page_for(owner, path=f"/workspace/skills/edit?id={skill['id']}")
     page.get_by_role("main").get_by_role("button", name="Access").click()
     dialog = page.get_by_role("dialog").filter(has_text="Access Control")
     expect(dialog).to_be_visible()
-    return dialog
+    return page, dialog
 
 
 def _add_access(page: Page, dialog: Locator, name: str) -> None:
@@ -132,9 +132,9 @@ def test_a_skill_shared_with_a_group_reaches_its_member_and_not_an_outsider(
     member, outsider = make_user(), make_user()
     _, group_name = group_of(member)
     skill = _skill(owner, "Tie a bowline for a fixed loop.")
-    page = page_for(owner)
+    page, dialog = _access_dialog(page_for, owner, skill)
 
-    _add_access(page, _access_dialog(page, skill), group_name)
+    _add_access(page, dialog, group_name)
 
     member_page = page_for(member)
     assert "Tie a bowline for a fixed loop." in _mention_and_ask(member_page, upstream, skill)
@@ -148,8 +148,7 @@ def test_taking_the_group_off_the_access_list_withdraws_the_skill(
     member = make_user()
     _, group_name = group_of(member)
     skill = _skill(owner, "Tie a clove hitch to a post.")
-    page = page_for(owner)
-    dialog = _access_dialog(page, skill)
+    page, dialog = _access_dialog(page_for, owner, skill)
     _add_access(page, dialog, group_name)
     member_page = page_for(member)
     expect(_dollar_menu(member_page, _suffix(skill)).filter(has_text=skill["name"])).to_be_visible()
@@ -169,8 +168,7 @@ def test_a_writer_changes_the_instructions_and_a_reader_meets_a_read_only_editor
     writer, reader = make_user(), make_user()
     group_of(writer, reader)
     skill = _skill(owner, "Tie a reef knot.")
-    page = page_for(owner)
-    dialog = _access_dialog(page, skill)
+    page, dialog = _access_dialog(page_for, owner, skill)
     _add_access(page, dialog, writer.name)
     access_row(dialog, writer.name).get_by_role("combobox").select_option("write")
     expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()

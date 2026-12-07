@@ -144,8 +144,9 @@ def _folder_tabs(page: Page) -> Locator:
     return page.get_by_role("tablist", name="Folder", exact=True)
 
 
-def _open_folder_tasks(page: Page, folder_id: str) -> None:
-    page.goto(f"/folders/{folder_id}")
+def _open_folder_tasks(page: Page, folder_id: str, navigate: bool = True) -> None:
+    if navigate:
+        page.goto(f"/folders/{folder_id}")
     tab = _folder_tabs(page).get_by_role("tab", name="Tasks", exact=True)
     tab.click()
     expect(tab).to_have_attribute("aria-selected", "true")
@@ -202,8 +203,8 @@ def test_a_task_is_made_on_the_folder_page_then_renamed_moved_on_and_deleted(
     owner = make_user()
     tag = _tag()
     folder_id = _folder(owner, f"Kitchen {tag}")
-    page = page_for(owner)
-    _open_folder_tasks(page, folder_id)
+    page = page_for(owner, path=f"/folders/{folder_id}")
+    _open_folder_tasks(page, folder_id, navigate=False)
     expect(page.get_by_text("No tasks yet", exact=True)).to_be_visible()
     expect(page.get_by_text("Tasks in this folder will show up here.", exact=True)).to_be_visible()
 
@@ -231,7 +232,7 @@ def test_a_task_is_made_on_the_folder_page_then_renamed_moved_on_and_deleted(
     expect(page.get_by_role("button", name=f"Status for {renamed}: In progress")).to_be_visible()
     _wait_stored(owner, stored["id"], "status", "in_progress")
 
-    page.get_by_role("button", name="More", exact=True).click()
+    page.get_by_role("tabpanel").get_by_role("button", name="More", exact=True).click()
     page.get_by_role("menu").get_by_role("menuitem", name="Delete").click()
     dialog = page.get_by_role("dialog", name="Delete task?")
     expect(dialog).to_contain_text("#1")
@@ -280,7 +281,9 @@ def test_a_reading_member_sees_a_task_read_only_and_a_stranger_sees_it_gone(page
     expect(page.get_by_role("heading", name=task["title"])).to_be_visible()
     expect(page.get_by_text(f"book trains {tag}")).to_be_visible()
     expect(page.get_by_role("textbox", name="Task title")).to_have_count(0)
-    expect(page.get_by_role("button", name="More", exact=True)).to_have_count(0)
+    expect(
+        page.get_by_role("tabpanel").get_by_role("button", name="More", exact=True)
+    ).to_have_count(0)
     expect(page.get_by_role("button", name=re.compile(r"^Status for "))).to_have_count(0)
 
     page = page_for(stranger, path=f"/tasks/{task['id']}")
@@ -297,7 +300,7 @@ def test_the_folder_owner_may_delete_a_task_a_member_created(page_for, crew):
 
     page = page_for(owner, path=f"/tasks/{task['id']}")
     expect(page.get_by_role("textbox", name="Task title")).to_have_value(task["title"])
-    page.get_by_role("button", name="More", exact=True).click()
+    page.get_by_role("tabpanel").get_by_role("button", name="More", exact=True).click()
     page.get_by_role("menu").get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete task?").get_by_role("button", name="Confirm").click()
     expect(page).to_have_url(re.compile(rf"/folders/{folder_id}"))
@@ -309,8 +312,8 @@ def test_a_change_by_someone_else_shows_in_an_open_task_list(page_for, crew):
     tag = _tag()
     folder_id = _shared_folder(owner, f"Live {tag}", reader, writer)
     task = _task(owner, folder_id, f"Before {tag}")
-    page = page_for(owner)
-    _open_folder_tasks(page, folder_id)
+    page = page_for(owner, path=f"/folders/{folder_id}")
+    _open_folder_tasks(page, folder_id, navigate=False)
     expect(_task_row(page, task["title"], "To do")).to_be_visible()
 
     with writer.client() as client:

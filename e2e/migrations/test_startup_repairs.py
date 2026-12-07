@@ -40,7 +40,9 @@ def new_chat_page(browser, instance_with, tmp_path_factory):
     repaired.upstream.models = [FIRST_LISTED_MODEL, MOCK_MODEL_ID]
     with repaired.client() as client:
         client.get("/api/models", params={"refresh": "true"}).raise_for_status()
-        client.post("/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}})
+        client.post(
+            "/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}}
+        ).raise_for_status()
 
     context = browser.new_context(
         viewport={"width": 1920, "height": 1080}, base_url=repaired.base_url

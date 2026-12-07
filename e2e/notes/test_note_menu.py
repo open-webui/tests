@@ -81,18 +81,22 @@ def _create_note(owner: Actor, title: str, markdown: str) -> str:
 
 def _stored_note(owner: Actor, note_id: str) -> dict:
     with owner.client() as client:
-        return client.get(f"/api/v1/notes/{note_id}").json()
+        fetched = client.get(f"/api/v1/notes/{note_id}")
+    fetched.raise_for_status()
+    return fetched.json()
 
 
 def _note_editor(page: Page) -> Locator:
     return page.get_by_role("main").get_by_label("Write something...")
 
 
-def _open_note(page: Page, note_id: str, text: str) -> Locator:
-    page.goto(f"/notes/{note_id}")
+def _open_note(
+    page_for, actor: Actor, note_id: str, text: str, **context_options
+) -> tuple[Page, Locator]:
+    page = page_for(actor, path=f"/notes/{note_id}", **context_options)
     editor = _note_editor(page)
     expect(editor).to_contain_text(text)
-    return editor
+    return page, editor
 
 
 def _share_submenu(page: Page, menu: Locator) -> None:
@@ -120,8 +124,7 @@ def _clipboard_text(page: Page) -> str:
 def test_copy_link_in_the_editor_copies_an_address_that_opens_the_note(page_for, make_user):
     author = make_user()
     note_id = _create_note(author, _unique("Link me"), "reachable by link")
-    page = page_for(author, permissions=CLIPBOARD)
-    _open_note(page, note_id, "reachable by link")
+    page, _ = _open_note(page_for, author, note_id, "reachable by link", permissions=CLIPBOARD)
 
     _share_submenu(page, open_note_menu(page))
     page.get_by_role("menuitem", name="Copy link").click()
@@ -154,8 +157,7 @@ def test_copy_link_on_the_notes_page_copies_the_notes_address(page_for, make_use
 def test_copy_to_clipboard_copies_the_markdown_and_the_formatting(page_for, make_user):
     author = make_user()
     note_id = _create_note(author, _unique("Recipe"), "# Soup\n\nuse **fresh** leeks")
-    page = page_for(author, permissions=CLIPBOARD)
-    _open_note(page, note_id, "fresh")
+    page, _ = _open_note(page_for, author, note_id, "fresh", permissions=CLIPBOARD)
 
     _share_submenu(page, open_note_menu(page))
     page.get_by_role("menuitem", name="Copy to clipboard").click()
@@ -174,8 +176,7 @@ def test_download_as_plain_text_saves_what_the_editor_holds(page_for, make_user)
     author = make_user()
     title = _unique("Shopping")
     note_id = _create_note(author, title, "eggs")
-    page = page_for(author)
-    editor = _open_note(page, note_id, "eggs")
+    page, editor = _open_note(page_for, author, note_id, "eggs")
     editor.click()
     page.keyboard.press("End")
     page.keyboard.type(" and flour")
@@ -214,8 +215,7 @@ def test_download_keeps_a_two_line_table_cell_inside_its_row(page_for, make_user
         )
     assert created.status_code == 200, created.text
     note_id = created.json()["id"]
-    page = page_for(author)
-    editor = _open_note(page, note_id, "Green")
+    page, editor = _open_note(page_for, author, note_id, "Green")
     editor.get_by_text("end", exact=True).click()
     page.keyboard.press("End")
     page.keyboard.type(" of list")
@@ -251,8 +251,7 @@ def _stored_file_names(owner: Actor, note_id: str) -> list[str]:
 def test_a_file_uploaded_into_a_note_is_attached_and_kept(page_for, make_user):
     author = make_user()
     note_id = _create_note(author, _unique("Trip"), "see the itinerary")
-    page = page_for(author)
-    _open_note(page, note_id, "see the itinerary")
+    page, _ = _open_note(page_for, author, note_id, "see the itinerary")
 
     _attach_file(page, "itinerary.txt", b"Monday: ferry to the island")
 
@@ -266,8 +265,7 @@ def test_a_file_uploaded_into_a_note_is_attached_and_kept(page_for, make_user):
 def test_the_close_button_on_a_notes_file_detaches_it(page_for, make_user):
     author = make_user()
     note_id = _create_note(author, _unique("Trip"), "see the itinerary")
-    page = page_for(author)
-    _open_note(page, note_id, "see the itinerary")
+    page, _ = _open_note(page_for, author, note_id, "see the itinerary")
     _attach_file(page, "itinerary.txt", b"Monday: ferry to the island")
     _eventually(lambda: _stored_file_names(author, note_id), ["itinerary.txt"])
 
@@ -291,8 +289,7 @@ def test_delete_in_the_editor_removes_the_note_from_the_list_and_the_server(page
     kept = _unique("Kept")
     doomed_id = _create_note(author, doomed, "to be thrown out")
     _create_note(author, kept, "to be kept")
-    page = page_for(author)
-    _open_note(page, doomed_id, "to be thrown out")
+    page, _ = _open_note(page_for, author, doomed_id, "to be thrown out")
 
     open_note_menu(page).get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Confirm").click()
@@ -333,7 +330,7 @@ def _add_access(page: Page, panel: Locator, name: str) -> None:
     picker.get_by_placeholder("Search").fill(name)
     pick_member(picker, name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
 
 def _stored_grants(owner: Actor, note_id: str) -> set[tuple[str, str, str]]:
@@ -341,14 +338,14 @@ def _stored_grants(owner: Actor, note_id: str) -> set[tuple[str, str, str]]:
     return {(item["principal_type"], item["principal_id"], item["permission"]) for item in grants}
 
 
-def _expect_read_only(page: Page, note_id: str, text: str) -> None:
-    editor = _open_note(page, note_id, text)
+def _expect_read_only(page_for, actor: Actor, note_id: str, text: str) -> None:
+    page, editor = _open_note(page_for, actor, note_id, text)
     expect(page.get_by_role("main").get_by_text("Read-Only Access")).to_be_visible()
     expect(editor).to_have_attribute("contenteditable", "false")
 
 
-def _expect_editable(page: Page, note_id: str, text: str) -> None:
-    editor = _open_note(page, note_id, text)
+def _expect_editable(page_for, actor: Actor, note_id: str, text: str) -> None:
+    page, editor = _open_note(page_for, actor, note_id, text)
     expect(page.get_by_role("main").get_by_text("Read-Only Access")).to_have_count(0)
     expect(editor).to_have_attribute("contenteditable", "true")
 
@@ -356,22 +353,20 @@ def _expect_editable(page: Page, note_id: str, text: str) -> None:
 def test_adding_a_person_in_the_access_panel_shares_the_note_to_read(page_for, sharer, make_user):
     reader = make_user()
     note_id = _create_note(sharer, _unique("Minutes"), "we agreed on Friday")
-    page = page_for(sharer)
-    _open_note(page, note_id, "we agreed on Friday")
+    page, _ = _open_note(page_for, sharer, note_id, "we agreed on Friday")
 
     panel = _open_access_panel(page)
     _add_access(page, panel, reader.name)
 
     expect(panel.get_by_role("combobox", name="Access level")).to_have_value("read")
     assert _stored_grants(sharer, note_id) == {("user", reader.id, "read")}
-    _expect_read_only(page_for(reader), note_id, "we agreed on Friday")
+    _expect_read_only(page_for, reader, note_id, "we agreed on Friday")
 
 
 def test_raising_a_person_to_write_lets_them_edit(page_for, sharer, make_user):
     writer = make_user()
     note_id = _create_note(sharer, _unique("Plan"), "draft plan")
-    page = page_for(sharer)
-    _open_note(page, note_id, "draft plan")
+    page, _ = _open_note(page_for, sharer, note_id, "draft plan")
     panel = _open_access_panel(page)
     _add_access(page, panel, writer.name)
 
@@ -379,7 +374,7 @@ def test_raising_a_person_to_write_lets_them_edit(page_for, sharer, make_user):
 
     expected = {("user", writer.id, "read"), ("user", writer.id, "write")}
     _eventually(lambda: _stored_grants(sharer, note_id), expected)
-    _expect_editable(page_for(writer), note_id, "draft plan")
+    _expect_editable(page_for, writer, note_id, "draft plan")
 
 
 def test_a_group_added_for_writing_lets_its_members_edit(page_for, sharer, make_user, admin):
@@ -387,10 +382,11 @@ def test_a_group_added_for_writing_lets_its_members_edit(page_for, sharer, make_
     # an account may share with the groups it belongs to
     group_id = make_group(admin, [sharer, member])
     with admin.client() as client:
-        group_name = client.get(f"/api/v1/groups/id/{group_id}").json()["name"]
+        fetched = client.get(f"/api/v1/groups/id/{group_id}")
+    fetched.raise_for_status()
+    group_name = fetched.json()["name"]
     note_id = _create_note(sharer, _unique("Rota"), "who cooks when")
-    page = page_for(sharer)
-    _open_note(page, note_id, "who cooks when")
+    page, _ = _open_note(page_for, sharer, note_id, "who cooks when")
     panel = _open_access_panel(page)
     _add_access(page, panel, group_name)
     expect(panel.get_by_text(group_name)).to_be_visible()
@@ -399,14 +395,13 @@ def test_a_group_added_for_writing_lets_its_members_edit(page_for, sharer, make_
 
     expected = {("group", group_id, "read"), ("group", group_id, "write")}
     _eventually(lambda: _stored_grants(sharer, note_id), expected)
-    _expect_editable(page_for(member), note_id, "who cooks when")
+    _expect_editable(page_for, member, note_id, "who cooks when")
 
 
 def test_removing_a_person_from_the_access_list_shuts_them_out(page_for, sharer, make_user):
     former = make_user()
     note_id = _create_note(sharer, _unique("Budget"), "numbers for the quarter")
-    page = page_for(sharer)
-    _open_note(page, note_id, "numbers for the quarter")
+    page, _ = _open_note(page_for, sharer, note_id, "numbers for the quarter")
     panel = _open_access_panel(page)
     _add_access(page, panel, former.name)
     assert _stored_grants(sharer, note_id) == {("user", former.id, "read")}
@@ -424,17 +419,16 @@ def test_removing_a_person_from_the_access_list_shuts_them_out(page_for, sharer,
 def test_making_a_note_public_lets_any_account_read_it(page_for, sharer, make_user):
     anyone = make_user()
     note_id = _create_note(sharer, _unique("Notice"), "office closed on Monday")
-    page = page_for(sharer)
-    _open_note(page, note_id, "office closed on Monday")
+    page, _ = _open_note(page_for, sharer, note_id, "office closed on Monday")
     panel = _open_access_panel(page)
 
     try:
         choose_visibility(panel, "Public")
 
-        expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         expect(panel.get_by_text("Accessible to all users")).to_be_visible()
         assert ("user", "*", "read") in _stored_grants(sharer, note_id)
-        _expect_read_only(page_for(anyone), note_id, "office closed on Monday")
+        _expect_read_only(page_for, anyone, note_id, "office closed on Monday")
     finally:
         # a public note shows in every later account's notes list
         with sharer.client() as client:
@@ -446,15 +440,16 @@ def test_without_the_sharing_permission_the_note_offers_no_access(
 ):
     preserve("permissions")
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        current = client.get("/api/v1/users/default/permissions")
+        current.raise_for_status()
+        permissions = current.json()
         permissions["sharing"].update(notes=False, public_notes=False)
         saved = client.post("/api/v1/users/default/permissions", json=permissions)
     assert saved.status_code == 200, saved.text
     owner = make_user()
     title = _unique("Private")
     note_id = _create_note(owner, title, "just for me")
-    page = page_for(owner)
-    _open_note(page, note_id, "just for me")
+    page, _ = _open_note(page_for, owner, note_id, "just for me")
 
     access = page.get_by_role("main").get_by_role("button", name="Access", exact=True)
     expect(access).to_have_count(0)

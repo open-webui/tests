@@ -122,7 +122,7 @@ def _skill_given_after_mention(page: Page, upstream, typed: str, shown: str) -> 
     page.keyboard.type(question)
     page.keyboard.press("Enter")
     # the conversation's label is translated, so the reply is found by its class
-    expect(page.locator(".chat-assistant").last).to_contain_text("On it.")
+    expect(page.get_by_role("main").locator(".chat-assistant").last).to_contain_text("On it.")
     request = next(filter(reply.answering(question), upstream.chat_requests()))
     return "\n".join(reply.context_results(request, "view_skill"))
 

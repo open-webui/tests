@@ -57,6 +57,7 @@ def open_from_url(page: Page, query: str) -> None:
 
 
 def expect_no_call(page: Page) -> None:
+    # bounded: a call started from the URL opens within this time
     page.wait_for_timeout(NO_CALL_WAIT_MS)
     refused_call = end_call_button(page)
     expect(refused_call, "#31825: the URL opened a call the button refuses").to_have_count(0)
@@ -68,6 +69,7 @@ def second_model(upstream, admin):
     upstream.models.append(model_id)
     with admin.client() as client:
         listed = client.get("/api/models", params={"refresh": "true"})
+        listed.raise_for_status()
         assert model_id in [entry["id"] for entry in listed.json()["data"]], listed.text
         grant = {"principal_type": "user", "principal_id": "*", "permission": "read"}
         shared = client.post(

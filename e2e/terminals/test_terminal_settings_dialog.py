@@ -314,7 +314,9 @@ def test_a_terminal_shared_from_its_settings_shows_up_at_once_and_goes_when_unsh
         # a new terminal is shared with its creator; this one is shared with nobody
         share_template(client, private_id)
         share_template(client, terminal.terminal_id, read_grant(reader.id), read_grant(member.id))
-        team_name = client.get(f"/api/v1/groups/id/{team}").json()["name"]
+        fetched = client.get(f"/api/v1/groups/id/{team}")
+        fetched.raise_for_status()
+        team_name = fetched.json()["name"]
     reader_page, member_page = page_for(reader), page_for(member)
     for other_page in (reader_page, member_page):
         open_terminal_menu(other_page)
@@ -327,7 +329,7 @@ def test_a_terminal_shared_from_its_settings_shows_up_at_once_and_goes_when_unsh
     expect(visibility_choices(access)).to_have_text(["Restricted"])
     page.keyboard.press("Escape")
     _share_with(page, access, reader.name)
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(access.get_by_text("Read", exact=True)).to_be_visible()
     expect(access.get_by_role("combobox", name="Access level")).to_have_count(0)
 

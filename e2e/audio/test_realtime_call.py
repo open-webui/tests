@@ -129,8 +129,9 @@ def chat_id_of(page: Page) -> str:
 
 def stored_messages(actor, chat_id: str) -> list[dict]:
     with actor.client() as client:
-        chat = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]
-    return list(chat["history"]["messages"].values())
+        fetched = client.get(f"/api/v1/chats/{chat_id}")
+    fetched.raise_for_status()
+    return list(fetched.json()["chat"]["history"]["messages"].values())
 
 
 def wait_for_stored(actor, chat_id: str, condition, what: str) -> list[dict]:
@@ -248,6 +249,7 @@ def test_muting_stops_the_microphone_reaching_the_provider(voice_page_for, make_
     expect(call_status(page, "Unmute to continue")).to_be_visible()
     realtime.wait_for(lambda: call.received("input_audio_buffer.clear"), "the buffer cleared")
     sent_while_muted = len(call.received("input_audio_buffer.append"))
+    # bounded: confirm muted microphone sends no further audio frames
     time.sleep(1)
     assert len(call.received("input_audio_buffer.append")) == sent_while_muted
 
@@ -526,7 +528,9 @@ def smart_router(admin, preserve, targets, decider) -> Target:
     preserve(ROUTER_MODELS_CONFIG)
     preserve("tasks")
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        fetched = client.get("/api/v1/system_model/config")
+        fetched.raise_for_status()
+        current = fetched.json()
         updated = client.post(
             "/api/v1/system_model/config/update",
             json={
@@ -578,9 +582,11 @@ def judged_instructions(decider: Decider) -> list[str]:
 
 def stored_chat(actor, chat_id: str) -> tuple[str, list[str]]:
     with actor.client() as client:
-        title = client.get(f"/api/v1/chats/{chat_id}").json()["title"]
-        tags = [tag["name"] for tag in client.get(f"/api/v1/chats/{chat_id}/tags").json()]
-    return title, tags
+        chat = client.get(f"/api/v1/chats/{chat_id}")
+        chat.raise_for_status()
+        tags_response = client.get(f"/api/v1/chats/{chat_id}/tags")
+        tags_response.raise_for_status()
+    return chat.json()["title"], [tag["name"] for tag in tags_response.json()]
 
 
 def test_a_router_model_call_is_titled_and_tagged_by_the_model_that_answered(
@@ -634,9 +640,12 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_task_model(
     tasks = task_model["tasks"]
     try:
         with admin.client() as client:
-            current = client.get("/api/v1/system_model/config").json()
+            fetched = client.get("/api/v1/system_model/config")
+            fetched.raise_for_status()
+            current = fetched.json()
             updated = client.post(
-                "/api/v1/system_model/config/update", json={**current, "SYSTEM_MODEL_EXTERNAL": tasks.id}
+                "/api/v1/system_model/config/update",
+                json={**current, "SYSTEM_MODEL_EXTERNAL": tasks.id},
             )
             assert updated.status_code == 200, updated.text
         decider.scores = {LEGAL: 0.9}

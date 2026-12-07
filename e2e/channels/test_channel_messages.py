@@ -41,9 +41,11 @@ def people(admin, preserve, make_user):
 def channel_pages(people, page_for):
     """The author's and the reader's pages, both open on one group channel."""
     author, reader, channel_id = people
-    pages = page_for(author), page_for(reader)
+    pages = (
+        page_for(author, path=f"/channels/{channel_id}"),
+        page_for(reader, path=f"/channels/{channel_id}"),
+    )
     for page in pages:
-        page.goto(f"/channels/{channel_id}")
         expect(chat_input(page)).to_be_visible()
     return pages
 

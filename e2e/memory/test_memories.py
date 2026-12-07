@@ -42,8 +42,9 @@ LATER = "I ride a bicycle to work every day."
 MEMORY_FIELD = "Memory"
 
 
-def _personalization(page: Page) -> Locator:
-    page.goto("/?settings=personalization")
+def _personalization(page: Page, navigate: bool = True) -> Locator:
+    if navigate:
+        page.goto("/?settings=personalization")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", name="Personalization", selected=True)).to_be_visible()
     return settings
@@ -54,8 +55,8 @@ def _memory_row(settings: Locator, memory: str) -> Locator:
 
 
 def test_a_memory_is_added_edited_used_and_deleted(page_for, make_user, upstream):
-    page = page_for(make_user())
-    settings = _personalization(page)
+    page = page_for(make_user(), path="/?settings=personalization")
+    settings = _personalization(page, navigate=False)
     settings.get_by_role("button", name="Actions").first.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Add Memory").click()
     adding = page.get_by_role("dialog").filter(has_text="Add Memory")
@@ -92,8 +93,13 @@ def test_a_memory_is_added_edited_used_and_deleted(page_for, make_user, upstream
     expect(settings.get_by_text(EDITED)).to_have_count(0)
 
 
-def _memory_switch(page: Page) -> Locator:
-    return _personalization(page).locator("#tab-personalization").get_by_role("switch").first
+def _memory_switch(page: Page, navigate: bool = True) -> Locator:
+    return (
+        _personalization(page, navigate=navigate)
+        .locator("#tab-personalization")
+        .get_by_role("switch")
+        .first
+    )
 
 
 def _account_remembering(make_user, memory: str):
@@ -113,8 +119,8 @@ def _sent_for(page: Page, upstream, question: str) -> str:
 
 
 def test_switching_memory_off_keeps_memories_out_of_the_chat(page_for, make_user, upstream):
-    page = page_for(_account_remembering(make_user, FIRST))
-    switch = _memory_switch(page)
+    page = page_for(_account_remembering(make_user, FIRST), path="/?settings=personalization")
+    switch = _memory_switch(page, navigate=False)
     expect(switch).to_have_attribute("aria-checked", "true")
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         switch.click()
@@ -149,8 +155,8 @@ def _stored_memories(account) -> list[str]:
 def test_clearing_memory_forgets_every_memory_of_the_account(page_for, make_user, upstream):
     account = _remembering(make_user, FIRST, LATER)
     other = _remembering(make_user, FIRST)
-    page = page_for(account)
-    settings = _personalization(page)
+    page = page_for(account, path="/?settings=personalization")
+    settings = _personalization(page, navigate=False)
     expect(settings.get_by_text(LATER)).to_be_visible()
 
     settings.get_by_role("button", name="Actions").first.click()
@@ -167,7 +173,8 @@ def test_clearing_memory_forgets_every_memory_of_the_account(page_for, make_user
 
 
 def test_searching_memories_narrows_the_list(page_for, make_user):
-    settings = _personalization(page_for(_remembering(make_user, FIRST, LATER)))
+    page = page_for(_remembering(make_user, FIRST, LATER), path="/?settings=personalization")
+    settings = _personalization(page, navigate=False)
     expect(settings.get_by_text(FIRST)).to_be_visible()
 
     settings.get_by_placeholder("Search Memories").fill("bicycle")

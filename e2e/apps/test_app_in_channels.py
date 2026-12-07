@@ -50,9 +50,10 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ANSWER_TIMEOUT_MS = 20_000
 
 
-def _open_channel(page: Page, channel_id: str) -> None:
-    page.goto(f"/channels/{channel_id}")
+def _open_channel(page_for, actor, channel_id: str) -> Page:
+    page = page_for(actor, path=f"/channels/{channel_id}")
     expect(chat_input(page)).to_be_visible()
+    return page
 
 
 def _type_mention(
@@ -93,10 +94,11 @@ def test_a_manager_invites_and_removes_an_app_from_the_member_list(
     page_for, apps_admin, installed_app
 ):
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"name": "Invitable App"})
+        client.patch(
+            f"/api/v1/apps/{installed_app['id']}", json={"name": "Invitable App"}
+        ).raise_for_status()
         channel_id = new_channel(client)
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     members = _open_member_list(page)
     members.get_by_role("button", name="Add Member").click()
     adding = page.get_by_role("dialog").filter(has_text="Add Members")
@@ -105,13 +107,17 @@ def test_a_manager_invites_and_removes_an_app_from_the_member_list(
     adding.get_by_role("button", name="Add", exact=True).click()
     expect(page.get_by_text("Members added successfully")).to_be_visible()
     with apps_admin.client() as client:
-        joined = client.get(f"/api/v1/channels/{channel_id}/apps").json()
+        listed = client.get(f"/api/v1/channels/{channel_id}/apps")
+        listed.raise_for_status()
+        joined = listed.json()
     assert [app["id"] for app in joined] == [installed_app["id"]]
     expect(members.get_by_text("Invitable App")).to_be_visible()
     members.get_by_role("button", name="Remove Invitable App").click()
     expect(members.get_by_text("Invitable App")).to_have_count(0)
     with apps_admin.client() as client:
-        assert client.get(f"/api/v1/channels/{channel_id}/apps").json() == []
+        remaining = client.get(f"/api/v1/channels/{channel_id}/apps")
+        remaining.raise_for_status()
+        assert remaining.json() == []
 
 
 def test_a_plain_member_sees_the_app_but_cannot_manage_it(
@@ -119,8 +125,7 @@ def test_a_plain_member_sees_the_app_but_cannot_manage_it(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    page = page_for(member)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, member, channel_id)
     members = _open_member_list(page)
     expect(members.get_by_text(installed_app["name"])).to_be_visible()
     remove = members.get_by_role("button", name=f"Remove {installed_app['name']}")
@@ -133,9 +138,8 @@ def test_the_app_answers_a_command_for_everyone_under_its_name(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    asker, watcher = page_for(apps_admin), page_for(member)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, apps_admin, channel_id)
+    watcher = _open_channel(page_for, member, channel_id)
     chat_input(asker).click()
     asker.keyboard.type("!echo seen by all")
     asker.keyboard.press("Enter")
@@ -151,9 +155,8 @@ def test_a_mention_is_answered_for_everyone(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    asker, watcher = page_for(apps_admin), page_for(member)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, apps_admin, channel_id)
+    watcher = _open_channel(page_for, member, channel_id)
     _type_mention(asker, installed_app["name"], "hello", picked=picked)
     for page in (asker, watcher):
         expect(page.get_by_text("hello").last).to_be_visible()
@@ -171,12 +174,13 @@ def test_a_mention_the_app_cannot_answer_tells_only_the_asker(
     channel_id = _channel_with_app(
         apps_admin, installed_app, type="group", user_ids=[asker_account.id, watcher_account.id]
     )
-    asker, watcher = page_for(asker_account), page_for(watcher_account)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, asker_account, channel_id)
+    watcher = _open_channel(page_for, watcher_account, channel_id)
     _type_mention(asker, installed_app["name"], "secret question", send=False)
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        client.patch(
+            f"/api/v1/apps/{installed_app['id']}", json={"is_active": False}
+        ).raise_for_status()
     asker.keyboard.press("Enter")
     reply = _private_reply(asker, installed_app["id"])
     expect(reply).to_contain_text("App is inactive", timeout=ANSWER_TIMEOUT_MS)
@@ -195,12 +199,13 @@ def test_a_mention_that_cannot_be_delivered_shows_the_app_error_to_everyone(
     channel_id = _channel_with_app(
         apps_admin, installed_app, type="group", user_ids=[asker_account.id, watcher_account.id]
     )
-    asker, watcher = page_for(asker_account), page_for(watcher_account)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, asker_account, channel_id)
+    watcher = _open_channel(page_for, watcher_account, channel_id)
     _type_mention(asker, installed_app["name"], "open question", send=False)
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        client.patch(
+            f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []}
+        ).raise_for_status()
     asker.keyboard.press("Enter")
     for page in (asker, watcher):
         error = page.locator("[id^='message-']").filter(has_text="App invocation denied").last
@@ -215,9 +220,8 @@ def test_a_public_mention_answer_shows_to_everyone(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    asker, watcher = page_for(apps_admin), page_for(member)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, apps_admin, channel_id)
+    watcher = _open_channel(page_for, member, channel_id)
     _type_mention(asker, installed_app["name"], "public")
     expected = f"public answer for {apps_admin.id}"
     expect(asker.get_by_text(expected)).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
@@ -232,9 +236,8 @@ def test_pressing_a_button_updates_the_message_for_everyone(
     with apps_admin.client() as client:
         post(client, channel_id, "!buttons")
         wait_for_message(client, channel_id, "Pick one")
-    presser, watcher = page_for(member), page_for(apps_admin)
-    _open_channel(presser, channel_id)
-    _open_channel(watcher, channel_id)
+    presser = _open_channel(page_for, member, channel_id)
+    watcher = _open_channel(page_for, apps_admin, channel_id)
     presser.get_by_role("button", name="Approve").click()
     expected = f"Approved by {member.id}"
     expect(presser.get_by_text(expected)).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
@@ -250,9 +253,8 @@ def test_a_button_with_a_private_answer_tells_only_the_presser(
     with apps_admin.client() as client:
         post(client, channel_id, "!buttons")
         wait_for_message(client, channel_id, "Pick one")
-    presser, watcher = page_for(member), page_for(apps_admin)
-    _open_channel(presser, channel_id)
-    _open_channel(watcher, channel_id)
+    presser = _open_channel(page_for, member, channel_id)
+    watcher = _open_channel(page_for, apps_admin, channel_id)
     presser.get_by_role("button", name="Who am I").click()
     reply = _private_reply(presser, installed_app["id"])
     expect(reply).to_contain_text(f"you are {member.id} admin=False", timeout=ANSWER_TIMEOUT_MS)
@@ -264,9 +266,8 @@ def test_acknowledged_work_shows_nothing_until_its_result_arrives(
 ):
     member = make_apps_user()
     channel_id = _channel_with_app(apps_admin, installed_app, type="group", user_ids=[member.id])
-    asker, watcher = page_for(member), page_for(apps_admin)
-    _open_channel(asker, channel_id)
-    _open_channel(watcher, channel_id)
+    asker = _open_channel(page_for, member, channel_id)
+    watcher = _open_channel(page_for, apps_admin, channel_id)
     _type_mention(asker, installed_app["name"], "later")
     result = f"Job finished for {member.name}"
     expect(asker.get_by_text(result)).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
@@ -281,26 +282,25 @@ def test_a_button_the_app_acknowledges_shows_nothing(
     with apps_admin.client() as client:
         post(client, channel_id, "!buttons")
         wait_for_message(client, channel_id, "Pick one")
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     page.get_by_role("button", name="Noted").click()
     reference_app.wait_for("action.noted", app_id=installed_app["id"], channel_id=channel_id)
+    # bounded: an unexpected private reply or alert would appear within a second
     page.wait_for_timeout(1000)
     expect(_private_reply(page, installed_app["id"])).to_have_count(0)
     expect(page.get_by_role("alert")).to_have_count(0)
 
 
-def _tools(page: Page, admin, channel_id: str) -> None:
+def _tools(page_for, admin, channel_id: str) -> Page:
     with admin.client() as client:
         post(client, channel_id, "!tools")
         wait_for_message(client, channel_id, "Tools")
-    _open_channel(page, channel_id)
+    return _open_channel(page_for, admin, channel_id)
 
 
 def test_a_download_answer_offers_its_file(page_for, apps_admin, installed_app):
     channel_id = _channel_with_app(apps_admin, installed_app)
-    page = page_for(apps_admin)
-    _tools(page, apps_admin, channel_id)
+    page = _tools(page_for, apps_admin, channel_id)
     page.get_by_role("button", name="Report", exact=True).click()
     reply = _private_reply(page, installed_app["id"])
     button = reply.get_by_role("button", name="Download weekly-report.md")
@@ -312,8 +312,7 @@ def test_a_download_answer_offers_its_file(page_for, apps_admin, installed_app):
 
 def test_an_error_answer_tells_the_presser_why(page_for, apps_admin, installed_app):
     channel_id = _channel_with_app(apps_admin, installed_app)
-    page = page_for(apps_admin)
-    _tools(page, apps_admin, channel_id)
+    page = _tools(page_for, apps_admin, channel_id)
     page.get_by_role("button", name="Fail", exact=True).click()
     reply = _private_reply(page, installed_app["id"])
     expect(reply).to_contain_text("It broke", timeout=ANSWER_TIMEOUT_MS)
@@ -322,8 +321,7 @@ def test_an_error_answer_tells_the_presser_why(page_for, apps_admin, installed_a
 
 def test_a_button_that_times_out_shows_an_error(page_for, apps_admin, installed_app):
     channel_id = _channel_with_app(apps_admin, installed_app)
-    page = page_for(apps_admin)
-    _tools(page, apps_admin, channel_id)
+    page = _tools(page_for, apps_admin, channel_id)
     page.get_by_role("button", name="Slow", exact=True).click()
     expect(page.get_by_role("alert").first).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
 
@@ -333,11 +331,14 @@ def test_the_picker_offers_only_apps_in_this_channel(
 ):
     with apps_admin.client() as client:
         outsider = installed(client, reference_app)
-        client.patch(f"/api/v1/apps/{outsider['id']}", json={"name": "Outsider App"})
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"name": "Insider App"})
+        client.patch(
+            f"/api/v1/apps/{outsider['id']}", json={"name": "Outsider App"}
+        ).raise_for_status()
+        client.patch(
+            f"/api/v1/apps/{installed_app['id']}", json={"name": "Insider App"}
+        ).raise_for_status()
     channel_id = _channel_with_app(apps_admin, installed_app)
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     chat_input(page).click()
     page.keyboard.type("@")
     expect(page.get_by_role("button", name="Insider App")).to_be_visible()
@@ -346,8 +347,7 @@ def test_the_picker_offers_only_apps_in_this_channel(
 
 def test_the_app_starts_a_thread_people_can_open(page_for, apps_admin, installed_app):
     channel_id = _channel_with_app(apps_admin, installed_app)
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     chat_input(page).click()
     page.keyboard.type("!thread written in a thread")
     page.keyboard.press("Enter")
@@ -370,7 +370,7 @@ def raw_app_channel(apps_admin):
             assert connect(client, raw.installed["id"]).status_code == 200
             raw.wait_until_ready()
             channel_id = new_channel(client)
-            invite(client, channel_id, raw.installed["id"])
+            assert invite(client, channel_id, raw.installed["id"]).status_code == 200
         yield raw, channel_id
 
 
@@ -383,8 +383,7 @@ def test_a_person_an_app_mentions_by_id_is_shown_by_name(
     content = f"over to {form.format(id=mentioned.id)} now"
     created = raw.request("create_message", channel_id=channel_id, content=content)
     assert created["status"] == 200, created
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     expect(page.get_by_text("over to")).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
     expect(page.locator(".mention").first).to_have_text(
         f"@{mentioned.name}", timeout=ANSWER_TIMEOUT_MS
@@ -400,7 +399,6 @@ def test_a_person_who_no_longer_exists_is_shown_as_unknown(
     content = f"ask {form.format(id=missing)}"
     created = raw.request("create_message", channel_id=channel_id, content=content)
     assert created["status"] == 200, created
-    page = page_for(apps_admin)
-    _open_channel(page, channel_id)
+    page = _open_channel(page_for, apps_admin, channel_id)
     expect(page.get_by_text("ask")).to_be_visible(timeout=ANSWER_TIMEOUT_MS)
     expect(page.locator(".mention").first).to_have_text("@Unknown", timeout=ANSWER_TIMEOUT_MS)

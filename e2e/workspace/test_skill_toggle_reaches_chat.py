@@ -21,7 +21,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
-from utils.chat_ui import chat_input, open_integrations_menu
+from utils.chat_ui import chat_input, close_menu, open_integrations_menu
 from utils.workspace_list import item_row
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -69,15 +69,6 @@ def _switch_in_workspace(page: Page, name: str) -> None:
     expect(chat_input(page)).to_be_visible()
 
 
-def _close_the_menus(page: Page) -> None:
-    """Escape closes one menu level at a time: the Skills list, then the Integrations menu."""
-    menus = page.get_by_role("menu")
-    while menus.count():
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
-    expect(menus).to_have_count(0)
-
-
 def _skills_in_chat_menu(page: Page, anchor: str):
     """Open the chat's Integrations > Skills list; returns it once `anchor` shows in it."""
     expect(chat_input(page)).to_be_visible()
@@ -99,7 +90,7 @@ def test_a_skill_turned_off_leaves_the_chat_menu_at_once(page_for, skill_owner):
     expect(
         before.get_by_role("menuitemcheckbox", name=re.compile(re.escape(switched)))
     ).to_be_visible()
-    _close_the_menus(page)
+    close_menu(page)
 
     _switch_in_workspace(page, switched)
     after = _skills_in_chat_menu(page, anchor)
@@ -120,7 +111,7 @@ def test_a_skill_turned_on_joins_the_chat_menu_at_once(page_for, skill_owner):
     expect(
         before.get_by_role("menuitemcheckbox", name=re.compile(re.escape(switched)))
     ).to_have_count(0)
-    _close_the_menus(page)
+    close_menu(page)
 
     _switch_in_workspace(page, switched)
     after = _skills_in_chat_menu(page, anchor)
