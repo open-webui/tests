@@ -9,7 +9,10 @@ file of up to that many characters whole and searches one a character longer; it
 reload, and Always Use Full Text (renamed from Full Context Mode in c5f24f588) is kept with it and
 greys the threshold out. Reindex Vectors (0.14.0) asks to confirm before rebuilding vectors in the
 background, shows live progress and Stop while running, reports completion and keeps seeded
-knowledge searchable.
+knowledge searchable. Decisions API reranking (451751915) defaults its model to gpt-6-luna and an
+empty API Base URL to https://api.openai.com/v1 when selected under Hybrid Search, keeps custom
+endpoint settings across reloads, reranks hybrid search queries through `/decisions` and refuses an
+invalid URL or empty model with the server's error message without changing stored settings.
 
 Discriminates: passes on dev 30f3f6a8f; in a backend copy whose retrieval settings update ignores
 Top K, Bypass Embedding and Retrieval, Max Upload Size, Max Upload Count and Allowed File
@@ -17,6 +20,10 @@ Extensions, every test but the default upload fails. On dev f659c0d12, in a back
 file threshold is ignored the at-the-threshold case fails, and in one whose settings answer leaves
 the threshold out the reload test fails (the field comes back empty). The Reindex Vectors UI test
 passes on dev c4588285f and fails when reindex skips embedding knowledge files or does not finish.
+The Decisions API reranker journey passes on dev afdb27185 (451751915) and fails when Decisions
+reranking is omitted or scores are ignored; the invalid Decisions settings test is red on dev
+afdb27185 because Documents.svelte does not catch errors thrown by updateRAGConfig, leaving the
+refusal silent in the UI.
 """
 
 from __future__ import annotations
@@ -34,7 +41,7 @@ from harness import upstream as reply
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.listener import Answer, ReceivedRequest, json_answer
 from harness.web_retrieval import RETRIEVAL_CONFIG
-from utils.admin_settings import save
+from utils.admin_settings import save, submit
 from utils.chat_ui import expect_reply, open_input_menu, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -356,3 +363,177 @@ def test_reindexing_vectors_from_documents_settings_rebuilds_knowledge_and_keeps
         finally:
             release_reindex.set()
             _wait_until_reindex_idle(client)
+
+
+def _retrieval_section(settings: Locator) -> Locator:
+    return settings.locator("section").filter(
+        has=settings.page.get_by_role("heading", name="Retrieval", exact=True)
+    )
+
+
+def _reset_reranking_config(admin) -> None:
+    with admin.client() as client:
+        reset = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={
+                "BYPASS_EMBEDDING_AND_RETRIEVAL": False,
+                "RAG_FULL_CONTEXT": False,
+                "ENABLE_RAG_HYBRID_SEARCH": False,
+                "RAG_RERANKING_ENGINE": "",
+                "RAG_RERANKING_MODEL": "",
+                "RAG_EXTERNAL_RERANKER_URL": "",
+                "RAG_EXTERNAL_RERANKER_API_KEY": "",
+                "TOP_K": 5,
+                "TOP_K_RERANKER": 3,
+                "RELEVANCE_THRESHOLD": 0.0,
+            },
+        )
+        assert reset.status_code == 200, f"resetting retrieval config failed: {reset.text}"
+
+
+def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
+    admin, admin_page, preserve, listener
+):
+    preserve(RETRIEVAL_CONFIG)
+    _reset_reranking_config(admin)
+    tag = uuid.uuid4().hex[:8]
+    api_key = f"sk-decisions-{tag}"
+    model_name = f"decisions-judge-{tag}"
+    preferred = {"castle": "Liebenfels"}
+
+    def serve_decisions(request: ReceivedRequest) -> Answer:
+        questions = request.json()["questions"]
+        answers = [
+            {
+                "type": "predicate",
+                "name": question["name"],
+                "probability": 0.95 if preferred["castle"] in question["instructions"] else 0.1,
+            }
+            for question in questions
+        ]
+        return json_answer({"answers": answers})
+
+    listener.route("POST", "/decisions", serve_decisions)
+
+    settings = open_documents(admin_page)
+    retrieval = _retrieval_section(settings)
+    set_switch(retrieval, "Hybrid Search", turn_on=True)
+    engine = retrieval.get_by_label("Reranking Engine", exact=True)
+    expect(engine).to_be_visible()
+    expect(retrieval.get_by_label("API Base URL", exact=True)).to_have_count(0)
+
+    engine.select_option(label="Decisions API")
+    expect(retrieval.get_by_label("Reranking Model", exact=True)).to_have_value("gpt-6-luna")
+    expect(retrieval.get_by_label("API Base URL", exact=True)).to_have_value(
+        "https://api.openai.com/v1"
+    )
+    expect(field(retrieval, "API Key")).to_be_visible()
+
+    retrieval.get_by_label("API Base URL", exact=True).fill(listener.base_url)
+    field(retrieval, "API Key").fill(api_key)
+    retrieval.get_by_label("Reranking Model", exact=True).fill(model_name)
+    field(retrieval, "Top K Reranker").fill("1")
+    save(settings)
+
+    with admin.client() as client:
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+    assert {
+        "ENABLE_RAG_HYBRID_SEARCH": stored["ENABLE_RAG_HYBRID_SEARCH"],
+        "RAG_RERANKING_ENGINE": stored["RAG_RERANKING_ENGINE"],
+        "RAG_EXTERNAL_RERANKER_URL": stored["RAG_EXTERNAL_RERANKER_URL"],
+        "RAG_EXTERNAL_RERANKER_API_KEY": stored["RAG_EXTERNAL_RERANKER_API_KEY"],
+        "RAG_RERANKING_MODEL": stored["RAG_RERANKING_MODEL"],
+        "TOP_K_RERANKER": stored["TOP_K_RERANKER"],
+    } == {
+        "ENABLE_RAG_HYBRID_SEARCH": True,
+        "RAG_RERANKING_ENGINE": "decisions",
+        "RAG_EXTERNAL_RERANKER_URL": listener.base_url,
+        "RAG_EXTERNAL_RERANKER_API_KEY": api_key,
+        "RAG_RERANKING_MODEL": model_name,
+        "TOP_K_RERANKER": 1,
+    }
+
+    reloaded = _retrieval_section(open_documents(admin_page))
+    expect(reloaded.get_by_role("switch", name="Hybrid Search", exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
+    expect(reloaded.get_by_label("Reranking Engine", exact=True)).to_have_value("decisions")
+    expect(reloaded.get_by_label("API Base URL", exact=True)).to_have_value(listener.base_url)
+    expect(field(reloaded, "API Key")).to_have_value(api_key)
+    expect(reloaded.get_by_label("Reranking Model", exact=True)).to_have_value(model_name)
+
+    query = f"Which castle overlooks the valley {tag}?"
+    with admin.client() as client, knowledge_base(client, f"Castles {tag}") as knowledge_id:
+        add_text_file(
+            client,
+            knowledge_id,
+            f"landskron-{tag}.txt",
+            f"Landskron castle stands above the rocky valley {tag}.",
+        )
+        add_text_file(
+            client,
+            knowledge_id,
+            f"liebenfels-{tag}.txt",
+            f"Liebenfels castle overlooks the quiet valley {tag}.",
+        )
+
+        first = client.post(
+            "/api/v1/retrieval/query/collection",
+            json={"collection_names": [knowledge_id], "query": query},
+        )
+        assert first.status_code == 200, f"hybrid query with Decisions failed: {first.text}"
+        first_docs = first.json()["documents"][0]
+        assert len(first_docs) == 1 and "Liebenfels" in first_docs[0], first_docs
+
+        preferred["castle"] = "Landskron"
+        second = client.post(
+            "/api/v1/retrieval/query/collection",
+            json={"collection_names": [knowledge_id], "query": query},
+        )
+        assert second.status_code == 200, (
+            f"second hybrid query with Decisions failed: {second.text}"
+        )
+        second_docs = second.json()["documents"][0]
+        assert len(second_docs) == 1 and "Landskron" in second_docs[0], second_docs
+
+    calls = listener.requests_to("/decisions")
+    assert len(calls) == 2, f"expected 2 Decisions API rerank calls, got {len(calls)}"
+    assert calls[0].headers.get("Authorization") == f"Bearer {api_key}"
+    payload = calls[0].json()
+    assert (payload["model"], payload["input"]) == (model_name, query)
+    passages = "\n".join(question["instructions"] for question in payload["questions"])
+    assert "Landskron" in passages and "Liebenfels" in passages, passages
+
+
+def test_invalid_decisions_api_reranker_settings_are_refused_with_a_message(
+    admin, admin_page, preserve
+):
+    preserve(RETRIEVAL_CONFIG)
+    _reset_reranking_config(admin)
+
+    settings = open_documents(admin_page)
+    retrieval = _retrieval_section(settings)
+    set_switch(retrieval, "Hybrid Search", turn_on=True)
+    retrieval.get_by_label("Reranking Engine", exact=True).select_option(label="Decisions API")
+
+    retrieval.get_by_label("API Base URL", exact=True).fill("not-a-url")
+    submit(settings)
+    expect(
+        admin_page.get_by_text(
+            "Decisions API requires an HTTP(S) base URL without credentials, query, or fragment."
+        )
+    ).to_be_visible()
+    with admin.client() as client:
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+    assert stored["ENABLE_RAG_HYBRID_SEARCH"] is False, "invalid Decisions URL was saved"
+    assert stored["RAG_RERANKING_ENGINE"] == "", "invalid Decisions engine was saved"
+    assert stored["RAG_EXTERNAL_RERANKER_URL"] == "", "invalid Decisions URL persisted"
+
+    retrieval.get_by_label("API Base URL", exact=True).fill("https://decide.example.test/v1")
+    retrieval.get_by_label("Reranking Model", exact=True).fill("")
+    submit(settings)
+    expect(admin_page.get_by_text("Decisions API requires a model name.")).to_be_visible()
+    with admin.client() as client:
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+    assert stored["ENABLE_RAG_HYBRID_SEARCH"] is False, "empty Decisions model was saved"
+    assert stored["RAG_RERANKING_ENGINE"] == "", "empty Decisions model saved engine"
