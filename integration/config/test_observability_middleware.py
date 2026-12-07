@@ -177,10 +177,11 @@ def test_a_fast_response_reports_its_fractional_process_time(user):
 
 def test_a_streamed_reply_arrives_whole_with_each_header_once(observed):
     pieces = [f"piece-{index} " for index in range(20)]
-    observed.upstream.queue(reply.text(pieces))
+    prompt = f"stream to me {uuid.uuid4().hex[:8]}"
+    observed.upstream.queue(reply.text(pieces, match=reply.answering(prompt)))
     request = {
         "model": MOCK_MODEL_ID,
-        "messages": [{"role": "user", "content": "stream to me"}],
+        "messages": [{"role": "user", "content": prompt}],
         "stream": True,
     }
 
@@ -223,6 +224,7 @@ def test_a_compressed_response_is_recorded_readable(observed):
     with admin_of(observed).client() as client:
         # between the compression threshold and the audit body cap, so it is both
         created = _create_note(client, title, words=30, headers={"Accept-Encoding": "gzip"})
+    assert created.status_code == 200, created.text
     assert created.headers.get("content-encoding") == "gzip", "the response was not compressed"
 
     audited = _eventually(
@@ -287,8 +289,11 @@ def test_a_sign_in_is_logged_under_the_account_that_signed_in(observed):
 def test_a_sign_up_is_logged_under_the_new_account(observed, preserve):
     preserve("admin_config", on=observed)
     with admin_of(observed).client() as client:
-        config = client.get("/api/v1/auths/admin/config").json()
-        opened = client.post("/api/v1/auths/admin/config", json={**config, "ENABLE_SIGNUP": True})
+        config_response = client.get("/api/v1/auths/admin/config")
+        assert config_response.status_code == 200, config_response.text
+        opened = client.post(
+            "/api/v1/auths/admin/config", json={**config_response.json(), "ENABLE_SIGNUP": True}
+        )
     assert opened.status_code == 200, opened.text
     marker = uuid.uuid4().hex
     email = f"signup-{marker[:12]}@example.com"
@@ -509,9 +514,11 @@ def test_a_background_title_task_writes_model_usage_naming_its_task(observed, pr
     preserve("tasks", on=observed)
     owner = admin_of(observed)
     with owner.client() as client:
-        tasks = client.get("/api/v1/system_model/config").json()
+        tasks_response = client.get("/api/v1/system_model/config")
+        assert tasks_response.status_code == 200, tasks_response.text
         enabled = client.post(
-            "/api/v1/system_model/config/update", json={**tasks, "ENABLE_TITLE_GENERATION": True}
+            "/api/v1/system_model/config/update",
+            json={**tasks_response.json(), "ENABLE_TITLE_GENERATION": True},
         )
     assert enabled.status_code == 200, enabled.text
     prompt = f"title me {uuid.uuid4().hex[:8]}"
@@ -620,13 +627,14 @@ def test_a_blocked_webhook_target_logs_one_warning_without_a_traceback(observed)
 
 
 @pytest.mark.parametrize("status, level", [(400, "WARNING"), (429, "WARNING"), (503, "ERROR")])
-def test_a_provider_rejection_reaches_the_server_log(instance, user, upstream, status, level):
+def test_a_provider_rejection_reaches_the_server_log(instance, make_user, upstream, status, level):
     reason = f"max_tokens is too large ({uuid.uuid4().hex[:6]})"
-    upstream.queue(reply.error(status, reason))
+    prompt = f"hello {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.error(status, reason, match=reply.answering(prompt)))
     offset = instance.log_size()
 
-    with user.client() as client:
-        ask(client, "hello")
+    with make_user().client() as client:
+        ask(client, prompt)
 
     lines = _eventually(
         lambda: [line for line in instance.log_since(offset).splitlines() if reason in line]
@@ -647,11 +655,11 @@ def _feedback_events(listener, event_name: str) -> list[dict]:
     return [event for event in received if event["event"] == event_name]
 
 
-def test_feedback_events_carry_the_rating(admin, user, listener):
+def test_feedback_events_carry_the_rating(admin, make_user, listener):
     listener.route("POST", "/events", json_answer({}))
     source = FORWARD_FEEDBACK_EVENTS.format(url=f"{listener.base_url}/events")
 
-    with installed_function(admin, source), user.client() as client:
+    with installed_function(admin, source), make_user().client() as client:
         created = client.post(
             "/api/v1/evaluations/feedback",
             json={"type": "rating", "data": {"rating": 1, "model_id": MOCK_MODEL_ID}},

@@ -85,7 +85,7 @@ def raw(apps_admin, channel):
             raw.installed = install_raw_app(client, raw)
             assert connect(client, raw.installed["id"]).status_code == 200
             raw.wait_until_ready()
-            invite(client, channel, raw.installed["id"])
+            assert invite(client, channel, raw.installed["id"]).status_code == 200
         yield raw
 
 
@@ -310,6 +310,7 @@ def test_a_channel_button_answer_can_post_a_card(apps_admin, raw, channel):
         content="Pick",
         actions=[{"action_id": "go", "label": "Go"}],
     )
+    assert created["status"] == 200, created
     raw.event_answer = {"visibility": "channel", "content": "Posted", "embeds": [CARD]}
     with apps_admin.client() as client:
         pressed = client.post(

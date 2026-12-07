@@ -491,15 +491,16 @@ def test_deleting_a_skill_takes_its_history_with_it(owner):
 
 def test_a_mentioned_skill_reaches_the_model_with_the_list_of_its_files(owner, upstream):
     skill = _tide_skill(owner)
-    upstream.queue(reply.text("done"))
+    question = f"when is high water? {skill['id']}"
+    upstream.queue(reply.text("done", match=reply.answering(question)))
 
     with owner.client() as client:
-        ask(client, f"<${skill['id']}|Tides> when is high water?")
+        ask(client, f"<${skill['id']}|Tides> {question}")
 
     # the mentioned skill arrives as a view_skill result Open WebUI preloads
-    viewed = [
-        json.loads(result) for result in context_results(upstream.chat_requests()[-1], "view_skill")
-    ]
+    requests = [body for body in upstream.chat_requests() if reply.answering(question)(body)]
+    assert requests, f"the provider never received {question!r}"
+    viewed = [json.loads(result) for result in context_results(requests[-1], "view_skill")]
     assert [entry["id"] for entry in viewed] == [skill["id"]], viewed
     assert "Read the tide table first." in viewed[0]["content"]
     listed = {entry["path"] for entry in viewed[0]["files"]}

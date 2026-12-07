@@ -129,9 +129,9 @@ def test_history_pages_follow_the_cursor_without_overlap(
 
 def test_the_app_lists_only_channels_it_joined(apps_admin, installed_app, reference_app):
     with apps_admin.client() as client:
-        joined = new_channel(client, name="joined-by-app")
-        new_channel(client, name="not-joined-by-app")
-        invite(client, joined, installed_app["id"])
+        joined = new_channel(client)
+        new_channel(client)
+        assert invite(client, joined, installed_app["id"]).status_code == 200
         post(client, joined, "!channels")
     listed = reference_app.wait_for("channels", app_id=installed_app["id"], channel_id=joined)
     assert [entry["id"] for entry in listed["channels"]] == [joined]
@@ -169,6 +169,7 @@ def test_the_app_ignores_its_own_messages_by_default(
     with apps_admin.client() as client:
         post(client, channel, "!loop")
         wait_for_message(client, channel, "loop: first")
+    # bounded pause showing that the app's own reply triggers no second message
     time.sleep(2)
     with apps_admin.client() as client:
         contents = [message["content"] for message in channel_messages(client, channel)]
@@ -187,7 +188,7 @@ def test_an_app_hearing_itself_answers_its_own_message_once(apps_instance, apps_
         with apps_admin.client() as client:
             loud = installed(client, app)
             channel_id = new_channel(client)
-            invite(client, channel_id, loud["id"])
+            assert invite(client, channel_id, loud["id"]).status_code == 200
             post(client, channel_id, "!loop")
             wait_for_message(client, channel_id, "loop: second")
 
@@ -200,6 +201,7 @@ def test_messages_in_other_channels_never_reach_the_app(
         post(client, elsewhere, "not for the app")
         post(client, channel, "for the app")
     reference_app.wait_for("message.created", app_id=installed_app["id"], channel_id=channel)
+    # bounded pause giving any leaked event from the other channel time to arrive
     time.sleep(1)
     assert _seen(reference_app, installed_app, "message.created", elsewhere) == []
 
@@ -210,7 +212,7 @@ def test_several_people_talking_at_once_each_reach_the_app_once(
     people = [make_apps_user() for _ in range(4)]
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[person.id for person in people])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     for round_number in range(3):
         for person in people:
             with person.client() as client:
@@ -231,7 +233,7 @@ def test_several_people_each_get_their_own_answer(apps_admin, make_apps_user, in
     people = [make_apps_user() for _ in range(3)]
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[person.id for person in people])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     posted = {}
     for person in people:
         with person.client() as client:
@@ -250,8 +252,8 @@ def test_one_message_reaches_every_app_in_the_channel(apps_instance, apps_admin,
             first_install = installed(client, reference_app)
             second_install = installed(client, second)
             channel_id = new_channel(client)
-            invite(client, channel_id, first_install["id"])
-            invite(client, channel_id, second_install["id"])
+            assert invite(client, channel_id, first_install["id"]).status_code == 200
+            assert invite(client, channel_id, second_install["id"]).status_code == 200
             post(client, channel_id, "for both apps")
         reference_app.wait_for("message.created", app_id=first_install["id"], channel_id=channel_id)
         second.wait_for("message.created", app_id=second_install["id"], channel_id=channel_id)
@@ -265,14 +267,15 @@ def test_apps_hear_each_others_messages(apps_instance, apps_admin, reference_app
             speaker = installed(client, reference_app)
             listener_install = installed(client, listener_app)
             channel_id = new_channel(client)
-            invite(client, channel_id, speaker["id"])
-            invite(client, channel_id, listener_install["id"])
+            assert invite(client, channel_id, speaker["id"]).status_code == 200
+            assert invite(client, channel_id, listener_install["id"]).status_code == 200
             post(client, channel_id, "!send spoken by an app")
         heard = [
             entry
             for entry in _wait_all(listener_app, listener_install["id"], channel_id, 2)
             if entry["message"]["author"]["type"] == "app"
         ]
+    assert heard, "the listener app never heard the speaker app's message"
     assert heard[0]["message"]["author"]["id"] == speaker["id"]
 
 

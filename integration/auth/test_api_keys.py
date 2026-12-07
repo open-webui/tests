@@ -88,6 +88,7 @@ def test_a_key_is_generated_read_back_and_acts_as_its_owner(instance, make_user,
         session = client.get(OWN_ACCOUNT)
 
     assert api_key.startswith("sk-")
+    assert read_back.status_code == 200, read_back.text
     assert read_back.json()["api_key"] == api_key
     assert session.status_code == 200, session.text
     assert session.json()["id"] == account.id
@@ -182,7 +183,8 @@ def test_a_key_restricted_to_the_chat_routes_runs_a_client_and_nothing_more(
     instance, admin, make_user, api_keys_on, upstream
 ):
     api_key = generate_key(make_user())
-    upstream.queue(reply.text("still answering"))
+    prompt = f"are you there? {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text("still answering", match=reply.answering(prompt)))
     save_admin_config(
         admin,
         ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=True,
@@ -192,7 +194,7 @@ def test_a_key_restricted_to_the_chat_routes_runs_a_client_and_nothing_more(
 
     listed = [model.id for model in client.models.list().data]
     completion = client.chat.completions.create(
-        model=MOCK_MODEL_ID, messages=[{"role": "user", "content": "are you there?"}]
+        model=MOCK_MODEL_ID, messages=[{"role": "user", "content": prompt}]
     )
     with instance.client(api_key) as raw:
         upload = raw.post("/api/v1/files/", files={"file": ("a.txt", b"text", "text/plain")})
@@ -208,7 +210,9 @@ def test_a_key_in_the_x_api_key_header_acts_as_its_owner_under_the_restrictions(
     account = make_user()
     api_key = generate_key(account)
 
-    with httpx.Client(base_url=instance.base_url, headers={"x-api-key": api_key}) as client:
+    with httpx.Client(
+        base_url=instance.base_url, headers={"x-api-key": api_key}, timeout=30.0
+    ) as client:
         own_account = client.get(OWN_ACCOUNT)
         save_admin_config(
             admin,
@@ -306,12 +310,12 @@ def test_only_the_first_admin_manages_the_first_admins_key(instance, admin, make
     other_admin = make_user(role="admin")
 
     own_rotation = rotate_for(admin, admin.id)
+    assert own_rotation.status_code == 200, own_rotation.text
     rotated_by_another = rotate_for(other_admin, admin.id)
     deleted_by_another = delete_for(other_admin, admin.id)
-    first_admin_key_status = status_with_key(instance, own_rotation.json().get("api_key", ""))
+    first_admin_key_status = status_with_key(instance, own_rotation.json()["api_key"])
     own_deletion = delete_for(admin, admin.id)
 
-    assert own_rotation.status_code == 200, own_rotation.text
     assert rotated_by_another.status_code == 403, rotated_by_another.text
     assert "api_key" not in rotated_by_another.json()
     assert deleted_by_another.status_code == 403, deleted_by_another.text

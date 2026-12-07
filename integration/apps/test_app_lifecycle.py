@@ -59,7 +59,7 @@ def test_the_app_posts_unprompted_into_a_channel_it_joined(apps_admin):
         with apps_admin.client() as client:
             connected = installed(client, app)
             channel_id = new_channel(client)
-            invite(client, channel_id, connected["id"])
+            assert invite(client, channel_id, connected["id"]).status_code == 200
         pushed = _push(app, connected["data"]["installation_id"], channel_id, "good morning")
         assert pushed.status_code == 200, pushed.text
         with apps_admin.client() as client:
@@ -72,7 +72,7 @@ def test_an_unknown_installation_is_refused_without_sending(apps_admin):
         with apps_admin.client() as client:
             connected = installed(client, app)
             channel_id = new_channel(client)
-            invite(client, channel_id, connected["id"])
+            assert invite(client, channel_id, connected["id"]).status_code == 200
         pushed = _push(app, "00000000-0000-4000-8000-000000000000", channel_id, "lost")
         with apps_admin.client() as client:
             contents = [
@@ -88,7 +88,7 @@ def test_an_app_keeps_its_installation_across_its_own_restart(apps_admin):
         with apps_admin.client() as client:
             connected = installed(client, first_run)
             channel_id = new_channel(client)
-            invite(client, channel_id, connected["id"])
+            assert invite(client, channel_id, connected["id"]).status_code == 200
         saved = {
             "installation_id": connected["data"]["installation_id"],
             "api_key": first_run.api_key,
@@ -121,7 +121,7 @@ def test_an_app_keeps_working_after_open_webui_restarts(instance_with):
         with admin.client() as client:
             connected = installed(client, app)
             channel_id = new_channel(client)
-            invite(client, channel_id, connected["id"])
+            assert invite(client, channel_id, connected["id"]).status_code == 200
         restarting.restart()
         with admin.client() as client:
             listed = {entry["id"]: entry for entry in client.get("/api/v1/apps").json()}
@@ -154,11 +154,11 @@ def test_one_app_serves_two_instances_independently(apps_instance, apps_admin, i
         with apps_admin.client() as client:
             here = installed(client, app)
             here_channel = new_channel(client)
-            invite(client, here_channel, here["id"])
+            assert invite(client, here_channel, here["id"]).status_code == 200
         with other_admin.client() as client:
             there = installed(client, app)
             there_channel = new_channel(client)
-            invite(client, there_channel, there["id"])
+            assert invite(client, there_channel, there["id"]).status_code == 200
         with apps_admin.client() as client:
             post(client, here_channel, "!echo on the first")
             wait_for_message(client, here_channel, "echo: on the first")

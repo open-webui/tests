@@ -14,6 +14,8 @@ saved-installation comparison turns test_a_reconnect_claiming_another_installati
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from harness.apps import (
@@ -170,12 +172,20 @@ def test_a_reconnect_presents_the_saved_credential_and_keeps_the_installation(ap
     with serving_raw_app() as raw:
         with apps_admin.client() as client:
             created = install_raw_app(client, raw)
-            first = connect(client, created["id"]).json()
-            client.patch(f"/api/v1/apps/{created['id']}", json={"is_active": False})
+            first_response = connect(client, created["id"])
+            assert first_response.status_code == 200, first_response.text
+            first = first_response.json()
+            saved_token = raw.connection_token
+            assert saved_token, "the first handshake stored no connection credential"
+            assert raw.connects[0]["connection_token"] is None
+            disabled = client.patch(f"/api/v1/apps/{created['id']}", json={"is_active": False})
+            assert disabled.status_code == 200, disabled.text
             again = connect(client, created["id"])
     assert again.status_code == 200, again.text
-    assert raw.connects[-1]["connection_token"] == raw.connects[0]["connection_token"] or (
-        raw.connects[-1]["connection_token"] is not None
+    assert len(raw.connects) >= 2, raw.connects
+    assert raw.connects[-1]["connection_token"] == saved_token, (
+        f"reconnect presented {raw.connects[-1]['connection_token']!r} instead of the saved "
+        "connection credential"
     )
     assert again.json()["data"]["installation_id"] == first["data"]["installation_id"]
 
@@ -185,7 +195,8 @@ def test_a_reconnect_claiming_another_installation_is_refused(apps_admin):
         with apps_admin.client() as client:
             created = install_raw_app(client, raw)
             assert connect(client, created["id"]).status_code == 200
-            client.patch(f"/api/v1/apps/{created['id']}", json={"is_active": False})
+            disabled = client.patch(f"/api/v1/apps/{created['id']}", json={"is_active": False})
+            assert disabled.status_code == 200, disabled.text
             raw.installation_id = "00000000-0000-4000-8000-000000000000"
             again = connect(client, created["id"])
             after = client.get(f"/api/v1/apps/{created['id']}").json()
@@ -198,6 +209,7 @@ def test_a_proof_signed_by_another_key_is_refused(apps_admin, reference_app):
     manifest = reference_app.manifest(public_key=_other_public_key())
     with apps_admin.client() as client:
         created = install(client, reference_app, manifest=manifest)
+        assert created.status_code == 200, created.text
         connected = connect(client, created.json()["id"])
         after = client.get(f"/api/v1/apps/{created.json()['id']}").json()
     assert connected.status_code == 502
@@ -208,6 +220,7 @@ def test_a_proof_signed_by_another_key_is_refused(apps_admin, reference_app):
 def test_connect_with_a_wrong_stored_key_says_the_app_rejected_it(apps_admin, reference_app):
     with apps_admin.client() as client:
         created = install(client, reference_app)
+        assert created.status_code == 200, created.text
         connected = connect(client, created.json()["id"], api_key="wrong-" + "k" * 32)
         after = client.get(f"/api/v1/apps/{created.json()['id']}").json()
     assert connected.status_code == 502
@@ -218,7 +231,9 @@ def test_connect_with_a_wrong_stored_key_says_the_app_rejected_it(apps_admin, re
 def test_reconnecting_with_the_right_key_after_a_failure_goes_live(apps_admin, reference_app):
     with apps_admin.client() as client:
         created = install(client, reference_app)
-        connect(client, created.json()["id"], api_key="wrong-" + "k" * 32)
+        assert created.status_code == 200, created.text
+        failed = connect(client, created.json()["id"], api_key="wrong-" + "k" * 32)
+        assert failed.status_code == 502, failed.text
         fixed = connect(client, created.json()["id"], api_key=reference_app.api_key)
     assert fixed.status_code == 200, fixed.text
     assert fixed.json()["is_active"] is True
@@ -228,6 +243,7 @@ def test_connect_to_an_app_that_went_away_reports_it_unreachable(apps_instance, 
     with serving_reference_app() as app:
         with apps_admin.client() as client:
             created = install(client, app)
+            assert created.status_code == 200, created.text
     with apps_admin.client() as client:
         connected = connect(client, created.json()["id"])
     assert connected.status_code == 502
@@ -269,9 +285,10 @@ def test_an_install_refuses_scopes_the_app_never_requested(apps_instance, apps_a
 
 
 def test_a_second_install_with_the_same_handle_is_a_conflict(apps_admin, reference_app):
+    slug = f"same-handle-{uuid.uuid4().hex[:8]}"
     with apps_admin.client() as client:
-        first = install(client, reference_app, slug="same-handle-app")
-        second = install(client, reference_app, slug="same-handle-app")
+        first = install(client, reference_app, slug=slug)
+        second = install(client, reference_app, slug=slug)
     assert first.status_code == 200, first.text
     assert second.status_code == 409
 

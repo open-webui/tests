@@ -34,20 +34,24 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 PUBLIC = grant("user", "*", "read")
 
 
+MODELS_CONFIG = ("/api/v1/configs/models", "/api/v1/configs/models")
+
+
 @pytest.fixture
-def global_default(admin):
+def global_default(admin, preserve):
     """`set(value)` changes the instance's Selected Models; the original is put back."""
+    preserve(MODELS_CONFIG)
     with admin.client() as client:
-        original = client.get("/api/v1/configs/models").json()
+        current = client.get(MODELS_CONFIG[0])
+        assert current.status_code == 200, current.text
+        original = current.json()
 
-        def set_default(value: str) -> None:
-            saved = client.post(
-                "/api/v1/configs/models", json={**original, "DEFAULT_MODELS": value}
-            )
-            assert saved.status_code == 200, saved.text
+    def set_default(value: str) -> None:
+        with admin.client() as client:
+            saved = client.post(MODELS_CONFIG[1], json={**original, "DEFAULT_MODELS": value})
+        assert saved.status_code == 200, saved.text
 
-        yield set_default
-        client.post("/api/v1/configs/models", json=original)
+    return set_default
 
 
 @pytest.fixture

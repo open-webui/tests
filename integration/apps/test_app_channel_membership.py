@@ -36,7 +36,8 @@ def test_an_invited_app_is_listed_on_the_channel(apps_admin, installed_app):
 def test_inviting_twice_keeps_one_membership(apps_admin, installed_app):
     with apps_admin.client() as client:
         channel_id = new_channel(client)
-        invite(client, channel_id, installed_app["id"])
+        first = invite(client, channel_id, installed_app["id"])
+        assert first.status_code == 200, first.text
         again = invite(client, channel_id, installed_app["id"])
         listed = _channel_apps(client, channel_id).json()
     assert again.status_code == 200
@@ -46,10 +47,11 @@ def test_inviting_twice_keeps_one_membership(apps_admin, installed_app):
 def test_a_removed_app_can_be_invited_back(apps_admin, installed_app):
     with apps_admin.client() as client:
         channel_id = new_channel(client)
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         removed = client.delete(f"/api/v1/channels/{channel_id}/apps/{installed_app['id']}")
         after_removal = _channel_apps(client, channel_id).json()
-        invite(client, channel_id, installed_app["id"])
+        returned = invite(client, channel_id, installed_app["id"])
+        assert returned.status_code == 200, returned.text
         after_return = _channel_apps(client, channel_id).json()
     assert removed.status_code == 200
     assert after_removal == []
@@ -59,12 +61,14 @@ def test_a_removed_app_can_be_invited_back(apps_admin, installed_app):
 def test_a_removed_app_stops_receiving_messages(apps_admin, installed_app, reference_app):
     with apps_admin.client() as client:
         channel_id = new_channel(client)
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         post(client, channel_id, "before removal")
         reference_app.wait_for("message.created", app_id=installed_app["id"], channel_id=channel_id)
-        client.delete(f"/api/v1/channels/{channel_id}/apps/{installed_app['id']}")
+        removed = client.delete(f"/api/v1/channels/{channel_id}/apps/{installed_app['id']}")
+        assert removed.status_code == 200, removed.text
         post(client, channel_id, "after removal")
         post(client, channel_id, "!send still here?")
+    # bounded pause showing that nothing posted after removal reaches the app
     time.sleep(2)
     seen = [
         entry["message"]["content"]
@@ -76,7 +80,8 @@ def test_a_removed_app_stops_receiving_messages(apps_admin, installed_app, refer
 
 def test_an_inactive_app_cannot_be_invited(apps_admin, installed_app):
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        disabled = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        assert disabled.status_code == 200, disabled.text
         channel_id = new_channel(client)
         invited = invite(client, channel_id, installed_app["id"])
     assert invited.status_code == 403
@@ -114,7 +119,7 @@ def test_a_plain_member_cannot_invite_or_remove_apps(apps_admin, make_apps_user,
     owner, member = make_apps_user(), make_apps_user()
     with owner.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     with member.client() as client:
         listed = _channel_apps(client, channel_id)
         invited = invite(client, channel_id, installed_app["id"])
@@ -129,7 +134,7 @@ def test_an_outsider_cannot_see_which_apps_a_group_has(make_apps_user, installed
     owner, outsider = make_apps_user(), make_apps_user()
     with owner.client() as client:
         channel_id = new_channel(client, type="group")
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     with outsider.client() as client:
         listed = _channel_apps(client, channel_id)
         invited = invite(client, channel_id, installed_app["id"])
@@ -143,8 +148,8 @@ def test_direct_messages_take_no_apps(apps_admin, make_apps_user, installed_app)
         dm = client.post(
             "/api/v1/channels/create", json={"name": "", "type": "dm", "user_ids": [friend.id]}
         )
+        assert dm.status_code == 200, dm.text
         invited = invite(client, dm.json()["id"], installed_app["id"])
-    assert dm.status_code == 200, dm.text
     assert invited.status_code == 404
     assert invited.json()["detail"] == "Channel unavailable"
 

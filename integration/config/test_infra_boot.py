@@ -264,7 +264,9 @@ def test_a_colbert_reranker_reranks_a_knowledge_search(
             "/api/v1/retrieval/query/collection",
             json={"collection_names": [knowledge_id], "query": "who is the harbour master?"},
         )
-        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+        stored_response = client.get(RETRIEVAL_CONFIG[0])
+        assert stored_response.status_code == 200, stored_response.text
+        stored = stored_response.json()
 
     assert saved["ENABLE_RAG_HYBRID_SEARCH"] is True, (
         "saving the jina-colbert-v2 reranker switched hybrid search back off: the ColBERT model "
@@ -377,7 +379,10 @@ def test_the_token_stays_off_a_vector_store_on_another_database(
         "the main database's IAM token replaced the vector store's own password, although the "
         f"token is only valid for owui@127.0.0.1:{rds.port}: {vector_proxy.passwords_for(vectors)}"
     )
-    assert all(_is_iam_token(p, "127.0.0.1", rds.port, "owui") for p in rds.passwords_for(main))
+    main_passwords = rds.passwords_for(main)
+    assert main_passwords and all(
+        _is_iam_token(p, "127.0.0.1", rds.port, "owui") for p in main_passwords
+    ), f"main database connections did not all use the IAM token: {main_passwords}"
     assert "IAM token auth not applied" in launched.log_since(0)
 
 

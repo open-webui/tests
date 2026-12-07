@@ -49,7 +49,9 @@ def served(instance) -> dict:
     with httpx.Client(base_url=instance.base_url, timeout=60.0) as signed_out:
         changelog = signed_out.get("/api/changelog")
     assert changelog.status_code == 200, changelog.text
-    return changelog.json()
+    releases = changelog.json()
+    assert releases, "/api/changelog served no releases"
+    return releases
 
 
 def test_the_dialog_is_served_the_five_newest_releases(served):

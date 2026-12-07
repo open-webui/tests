@@ -175,7 +175,8 @@ def test_an_uninstalled_app_reconnects_once_given_its_key_again(
     apps_admin, installed_app, reference_app
 ):
     with apps_admin.client() as client:
-        client.delete(f"/api/v1/apps/{installed_app['id']}")
+        removed = client.delete(f"/api/v1/apps/{installed_app['id']}")
+        assert removed.status_code == 200, removed.text
         reconnected = connect(client, installed_app["id"], api_key=reference_app.api_key)
     assert reconnected.status_code == 200
     assert reconnected.json()["is_active"] is True
@@ -205,7 +206,8 @@ def test_users_only_see_active_apps_they_may_use(apps_admin, make_apps_user, ref
             ],
         )
         disabled = installed(client, reference_app)
-        client.patch(f"/api/v1/apps/{disabled['id']}", json={"is_active": False})
+        turned_off = client.patch(f"/api/v1/apps/{disabled['id']}", json={"is_active": False})
+        assert turned_off.status_code == 200, turned_off.text
         admin_sees = {entry["id"] for entry in client.get("/api/v1/apps").json()}
     with member.client() as client:
         member_sees = {entry["id"] for entry in client.get("/api/v1/apps").json()}
@@ -219,7 +221,8 @@ def test_users_only_see_active_apps_they_may_use(apps_admin, make_apps_user, ref
 def test_access_grants_can_be_replaced_later(apps_admin, make_apps_user, installed_app):
     member = make_apps_user()
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        cleared = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        assert cleared.status_code == 200, cleared.text
     with member.client() as client:
         hidden = {entry["id"] for entry in client.get("/api/v1/apps").json()}
     assert installed_app["id"] not in hidden
@@ -247,7 +250,7 @@ def test_only_admins_manage_apps(make_apps_user, installed_app, method, path, bo
 def test_signed_out_callers_cannot_list_apps(apps_instance):
     import httpx
 
-    assert httpx.get(f"{apps_instance.base_url}/api/v1/apps").status_code == 401
+    assert httpx.get(f"{apps_instance.base_url}/api/v1/apps", timeout=30.0).status_code == 401
 
 
 def test_turning_apps_off_hides_every_app_endpoint(
@@ -256,7 +259,8 @@ def test_turning_apps_off_hides_every_app_endpoint(
     preserve("admin_config", on=apps_instance)
     with apps_admin.client() as client:
         config = client.get(ADMIN_CONFIG).json()
-        client.post(ADMIN_CONFIG, json={**config, "ENABLE_APPS": False})
+        turned_off = client.post(ADMIN_CONFIG, json={**config, "ENABLE_APPS": False})
+        assert turned_off.status_code == 200, turned_off.text
         listed = client.get("/api/v1/apps")
         details = _app(client, installed_app["id"])
         public_config = client.get("/api/config").json()
@@ -286,8 +290,12 @@ def test_saving_other_settings_leaves_apps_on(apps_admin, preserve, apps_instanc
 
 def test_installing_twice_from_one_manifest_gives_independent_apps(apps_admin, reference_app):
     with apps_admin.client() as client:
-        first = install(client, reference_app).json()
-        second = install(client, reference_app).json()
-        client.delete(f"/api/v1/apps/{first['id']}")
+        first_response = install(client, reference_app)
+        assert first_response.status_code == 200, first_response.text
+        second_response = install(client, reference_app)
+        assert second_response.status_code == 200, second_response.text
+        first, second = first_response.json(), second_response.json()
+        removed = client.delete(f"/api/v1/apps/{first['id']}")
+        assert removed.status_code == 200, removed.text
         second_after = _app(client, second["id"]).json()
     assert second_after["configured"] is True

@@ -144,6 +144,7 @@ def test_a_delivered_mention_sends_the_asker_nothing_privately(
         reference_app.wait_for("mention", app_id=installed_app["id"], channel_id=channel)
         with apps_admin.client() as client:
             wait_for_message(client, channel, f"pong: {posted['content']}")
+        # bounded pause showing that no private socket reply follows a delivered mention
         time.sleep(1)
         assert _replies_to(socket, posted["id"]) == []
 
@@ -152,7 +153,7 @@ def test_a_mention_answer_is_seen_by_every_member(apps_admin, make_apps_user, in
     asker, bystander = make_apps_user(), make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[asker.id, bystander.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     posted = _mention(asker, channel_id, installed_app, "for everyone")
     with bystander.client() as client:
         answer = wait_for_message(client, channel_id, f"pong: {posted['content']}")
@@ -184,6 +185,7 @@ def test_a_handler_that_crashes_after_the_receipt_shows_nothing(
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel, installed_app, "crash")
         reference_app.wait_for("mention", app_id=installed_app["id"], channel_id=channel)
+        # bounded pause showing that a post-receipt crash emits no socket error
         time.sleep(1.5)
         assert _replies_to(socket, posted["id"]) == [], "the app had already confirmed receipt"
     with apps_admin.client() as client:
@@ -196,7 +198,7 @@ def test_the_app_rechecks_the_execution_token(apps_admin, make_apps_user, instal
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     _mention(member, channel_id, installed_app, "authorize")
     with member.client() as client:
         wait_for_message(client, channel_id, f"authorized {member.id} admin=False")
@@ -208,8 +210,8 @@ def test_mentioning_two_apps_asks_both(apps_admin, reference_app):
             first = installed(client, reference_app)
             second = installed(client, other)
             channel_id = new_channel(client)
-            invite(client, channel_id, first["id"])
-            invite(client, channel_id, second["id"])
+            assert invite(client, channel_id, first["id"]).status_code == 200
+            assert invite(client, channel_id, second["id"]).status_code == 200
             text = f"{mention_text(first, '')} {mention_text(second, 'both of you')}"
             posted = post(client, channel_id, text)
         reference_app.wait_for("mention", app_id=first["id"], channel_id=channel_id)
@@ -249,10 +251,11 @@ def test_a_user_without_access_to_the_app_is_refused(apps_admin, make_apps_user,
     with apps_admin.client() as client:
         restricted = installed(client, reference_app, access_grants=[])
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, restricted["id"])
+        assert invite(client, channel_id, restricted["id"]).status_code == 200
     with connected(member) as socket:
         posted = _mention(member, channel_id, restricted, "let me in")
         error = _posted_error(apps_admin, channel_id, restricted, posted, "App invocation denied")
+        # bounded pause showing that no private socket error accompanies the public error reply
         time.sleep(1)
         assert _replies_to(socket, posted["id"]) == [], "the channel was told, so not privately"
     assert reference_app.records("mention", app_id=restricted["id"]) == []
@@ -261,7 +264,8 @@ def test_a_user_without_access_to_the_app_is_refused(apps_admin, make_apps_user,
 
 def test_a_mention_of_a_disabled_app_is_refused(apps_admin, installed_app, reference_app, channel):
     with apps_admin.client() as client:
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        disabled = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        assert disabled.status_code == 200, disabled.text
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel, installed_app, "wake up")
         event = reply_events(socket, message_id=posted["id"])
@@ -278,10 +282,11 @@ def test_a_failure_the_app_cannot_post_is_told_only_to_the_asker(
     with apps_admin.client() as client:
         app = installed(client, reference_app, scopes=read_only, access_grants=[])
         channel_id = new_channel(client, type="group", user_ids=[asker.id])
-        invite(client, channel_id, app["id"])
+        assert invite(client, channel_id, app["id"]).status_code == 200
     with connected(asker) as asker_socket, connected(apps_admin) as bystander_socket:
         posted = _mention(asker, channel_id, app, "only I should know")
         event = reply_events(asker_socket, message_id=posted["id"])
+        # bounded pause showing that the bystander's socket receives no private error
         time.sleep(1)
         assert _replies_to(bystander_socket, posted["id"]) == []
     assert event["reply"] == {"type": "error", "content": "App invocation denied"}
@@ -292,8 +297,9 @@ def test_a_failed_delivery_is_told_to_the_whole_channel(apps_admin, make_apps_us
     asker = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[asker.id])
-        invite(client, channel_id, installed_app["id"])
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
+        cleared = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        assert cleared.status_code == 200, cleared.text
     with apps_admin.client() as client:
         root = post(client, channel_id, "thread root")
     with connected(asker) as asker_socket, connected(apps_admin) as bystander_socket:
@@ -304,6 +310,7 @@ def test_a_failed_delivery_is_told_to_the_whole_channel(apps_admin, make_apps_us
             error = wait_for_message(
                 client, channel_id, app_error("App invocation denied"), parent_id=root["id"]
             )
+        # bounded pause showing that neither socket receives a private fallback
         time.sleep(1)
         assert _replies_to(asker_socket, posted["id"]) == []
         assert _replies_to(bystander_socket, posted["id"]) == []
@@ -315,11 +322,12 @@ def test_a_mention_only_app_hears_mentions_but_not_other_messages(apps_admin, re
     with apps_admin.client() as client:
         quiet = installed(client, reference_app, scopes=["channels:mentions:read"])
         channel_id = new_channel(client)
-        invite(client, channel_id, quiet["id"])
+        assert invite(client, channel_id, quiet["id"]).status_code == 200
         post(client, channel_id, "an ordinary message")
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel_id, quiet, "only mentions")
         reference_app.wait_for("mention", app_id=quiet["id"], channel_id=channel_id)
+        # bounded pause showing that no private error or message event follows
         time.sleep(1)
         assert _replies_to(socket, posted["id"]) == []
     assert reference_app.records("message.created", app_id=quiet["id"]) == []
@@ -330,7 +338,7 @@ def test_an_app_without_write_scope_cannot_post_publicly(apps_admin, reference_a
     with apps_admin.client() as client:
         app = installed(client, reference_app, scopes=read_only)
         channel_id = new_channel(client)
-        invite(client, channel_id, app["id"])
+        assert invite(client, channel_id, app["id"]).status_code == 200
         post(client, channel_id, "!send not allowed")
     refused = reference_app.wait_for("api_error", app_id=app["id"], channel_id=channel_id)
     assert refused["status"] == 403
@@ -350,7 +358,7 @@ def test_an_app_without_channel_scope_cannot_list_channels(apps_admin, reference
     with apps_admin.client() as client:
         app = installed(client, reference_app, scopes=scopes)
         channel_id = new_channel(client)
-        invite(client, channel_id, app["id"])
+        assert invite(client, channel_id, app["id"]).status_code == 200
         post(client, channel_id, "!channels")
     refused = reference_app.wait_for("api_error", app_id=app["id"], channel_id=channel_id)
     assert refused["status"] == 403
@@ -395,11 +403,13 @@ def test_a_button_answer_names_whoever_pressed_it(apps_admin, make_apps_user, in
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         post(client, channel_id, "!buttons")
         message = wait_for_message(client, channel_id, "Pick one")
     by_member = _press(member, installed_app["id"], message["id"], "whoami")
     by_admin = _press(apps_admin, installed_app["id"], message["id"], "whoami")
+    assert by_member.status_code == 200, by_member.text
+    assert by_admin.status_code == 200, by_admin.text
     assert by_member.json()["content"] == f"you are {member.id} admin=False"
     assert by_admin.json()["content"] == f"you are {apps_admin.id} admin=True"
 
@@ -487,7 +497,7 @@ def test_someone_outside_the_channel_cannot_press_its_buttons(
     outsider = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group")
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         post(client, channel_id, "!buttons")
         message = wait_for_message(client, channel_id, "Pick one")
     pressed = _press(outsider, installed_app["id"], message["id"], "whoami")
@@ -498,7 +508,8 @@ def test_a_disabled_app_takes_no_button_presses(apps_admin, installed_app, chann
     with apps_admin.client() as client:
         post(client, channel, "!buttons")
         message = wait_for_message(client, channel, "Pick one")
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        disabled = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"is_active": False})
+        assert disabled.status_code == 200, disabled.text
     pressed = _press(apps_admin, installed_app["id"], message["id"], "whoami")
     assert pressed.status_code == 403
     assert pressed.json()["detail"] == "App is inactive"
@@ -521,7 +532,7 @@ def test_background_work_loses_access_when_the_asker_leaves(
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
     _mention(member, channel_id, installed_app, "later")
     # the app has confirmed receipt and is working; only now does the asker leave
     reference_app.wait_for("mention", app_id=installed_app["id"], channel_id=channel_id)
@@ -546,7 +557,7 @@ def raw(apps_admin, channel):
             raw.installed = install_raw_app(client, raw)
             assert connect(client, raw.installed["id"]).status_code == 200
             raw.wait_until_ready()
-            invite(client, channel, raw.installed["id"])
+            assert invite(client, channel, raw.installed["id"]).status_code == 200
         yield raw
 
 
@@ -587,6 +598,7 @@ def test_the_channel_learns_why_a_mention_was_not_delivered(
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel, raw.installed, "anything")
         error = _posted_error(apps_admin, channel, raw.installed, posted, detail)
+        # bounded pause showing that no private socket error accompanies the public error reply
         time.sleep(1)
         assert _replies_to(socket, posted["id"]) == [], "the channel was told, so not privately"
     assert _contents(apps_admin, channel) == [error["content"], posted["content"]]
@@ -648,7 +660,7 @@ def test_leaving_the_channel_revokes_interactions(apps_admin, make_apps_user, in
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         post(client, channel_id, "!buttons")
         message = wait_for_message(client, channel_id, "Pick one")
         assert _press(member, installed_app["id"], message["id"], "whoami").status_code == 200
@@ -663,10 +675,11 @@ def test_losing_access_to_the_app_revokes_interactions(apps_admin, make_apps_use
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
-        invite(client, channel_id, installed_app["id"])
+        assert invite(client, channel_id, installed_app["id"]).status_code == 200
         post(client, channel_id, "!buttons")
         message = wait_for_message(client, channel_id, "Pick one")
-        client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        cleared = client.patch(f"/api/v1/apps/{installed_app['id']}", json={"access_grants": []})
+        assert cleared.status_code == 200, cleared.text
     pressed = _press(member, installed_app["id"], message["id"], "whoami")
     assert pressed.status_code == 403
     assert pressed.json()["detail"] == "App invocation denied"

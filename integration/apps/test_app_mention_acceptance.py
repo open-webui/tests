@@ -43,7 +43,7 @@ def setup(apps_admin, admitting_app):
     with apps_admin.client() as client:
         app = installed(client, admitting_app)
         channel_id = new_channel(client)
-        invite(client, channel_id, app["id"])
+        assert invite(client, channel_id, app["id"]).status_code == 200
     return app, channel_id
 
 
@@ -66,6 +66,7 @@ def test_a_stored_mention_is_accepted_silently(apps_admin, admitting_app, setup)
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel_id, app, "remember this")
         stored = admitting_app.wait_for("admitted", app_id=app["id"], channel_id=channel_id)
+        # bounded pause showing that no private socket reply follows an admitted mention
         time.sleep(1)
         assert [e for e in socket.app_events if e["message_id"] == posted["id"]] == []
     assert stored["data"]["message_id"] == posted["id"]
@@ -76,6 +77,7 @@ def test_a_mention_the_app_cannot_store_fails_delivery(apps_admin, setup):
     with connected(apps_admin) as socket:
         posted = _mention(apps_admin, channel_id, app, "refuse")
         _error_reply(apps_admin, channel_id, app, posted, "App handler failed")
+        # bounded pause showing that no private socket error accompanies the public error reply
         time.sleep(1)
         assert [e for e in socket.app_events if e["message_id"] == posted["id"]] == []
 

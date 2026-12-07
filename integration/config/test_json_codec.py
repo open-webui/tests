@@ -72,11 +72,12 @@ def orjson_instance(instance_with):
 
 def _streamed_frames(instance, pieces: list[str]) -> list[str]:
     """The data lines of a filtered streamed reply, split the way `str.splitlines()` splits."""
-    instance.upstream.queue(reply.text(pieces))
+    prompt = f"say it {uuid.uuid4().hex[:8]}"
+    instance.upstream.queue(reply.text(pieces, match=reply.answering(prompt)))
     admin = admin_of(instance)
     request = {
         "model": MOCK_MODEL_ID,
-        "messages": [{"role": "user", "content": "say it"}],
+        "messages": [{"role": "user", "content": prompt}],
         "stream": True,
     }
     with installed_function(admin, PASS_THROUGH_STREAM_FILTER, is_global=True):
@@ -140,12 +141,13 @@ def test_a_note_with_structured_markdown_is_stored_as_indented_json(orjson_insta
     )
 
 
-def test_a_reply_arriving_as_one_oversized_line_is_stored_whole(user, upstream):
+def test_a_reply_arriving_as_one_oversized_line_is_stored_whole(make_user, upstream):
     oversized = "x" * OVERSIZED_LINE
-    upstream.queue(reply.text(oversized))
+    prompt = f"one very long line please {uuid.uuid4().hex[:8]}"
+    upstream.queue(reply.text(oversized, match=reply.answering(prompt)))
 
-    with user.client() as client:
-        _, message = ask(client, "one very long line please")
+    with make_user().client() as client:
+        _, message = ask(client, prompt)
 
     assert message["content"] == oversized, (
         "a reply that arrived as one line over aiohttp's limit was cut off on default settings, "
@@ -157,10 +159,11 @@ def test_a_reply_arriving_as_one_oversized_line_is_stored_whole(user, upstream):
 def test_a_reply_arriving_as_one_oversized_line_survives_a_disabled_limit(instance_with, disabled):
     unlimited = instance_with({BUFFER_SIZE: disabled})
     oversized = "y" * OVERSIZED_LINE
-    unlimited.upstream.queue(reply.text(oversized))
+    prompt = f"one very long line please {uuid.uuid4().hex[:8]}"
+    unlimited.upstream.queue(reply.text(oversized, match=reply.answering(prompt)))
 
     with admin_of(unlimited).client() as client:
-        _, message = ask(client, "one very long line please")
+        _, message = ask(client, prompt)
 
     assert message["content"] == oversized, (
         f"{BUFFER_SIZE}={disabled} means no limit, yet the reply was cut off at aiohttp's own "
@@ -170,10 +173,13 @@ def test_a_reply_arriving_as_one_oversized_line_survives_a_disabled_limit(instan
 
 def test_a_configured_limit_drops_only_the_oversized_line(instance_with):
     limited = instance_with({BUFFER_SIZE: "100000"})
-    limited.upstream.queue(reply.text(["before ", "z" * 200_000, "after"]))
+    prompt = f"three lines, one too long {uuid.uuid4().hex[:8]}"
+    limited.upstream.queue(
+        reply.text(["before ", "z" * 200_000, "after"], match=reply.answering(prompt))
+    )
 
     with admin_of(limited).client() as client:
-        _, message = ask(client, "three lines, one too long")
+        _, message = ask(client, prompt)
 
     assert message["content"] == "before after"
 

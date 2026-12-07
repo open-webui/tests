@@ -38,11 +38,15 @@ def test_the_app_picture_is_stored_with_its_manifest(apps_admin, tmp_path):
     picture.write_bytes(base64.b64decode(PNG_BASE64))
     with serving_reference_app(profile_image=picture) as app:
         with apps_admin.client() as client:
-            previewed = client.post(
+            previewed_response = client.post(
                 "/api/v1/apps/manifest/preview", json={"url": app.url, "api_key": app.api_key}
-            ).json()
+            )
+            assert previewed_response.status_code == 200, previewed_response.text
+            previewed = previewed_response.json()
             connected = installed(client, app, manifest=previewed)
-            listed = {entry["id"]: entry for entry in client.get("/api/v1/apps").json()}
+            listed_response = client.get("/api/v1/apps")
+            assert listed_response.status_code == 200, listed_response.text
+            listed = {entry["id"]: entry for entry in listed_response.json()}
     expected = "data:image/png;base64," + PNG_BASE64
     assert previewed["profile_image_url"] == expected
     assert listed[connected["id"]]["data"]["manifest"]["profile_image_url"] == expected
@@ -70,7 +74,7 @@ def test_a_replica_without_the_connection_routes_through_the_one_with_it(apps_ad
             with apps_admin.client() as client:
                 app = installed(client, connected_replica)
                 channel_id = new_channel(client)
-                invite(client, channel_id, app["id"])
+                assert invite(client, channel_id, app["id"]).status_code == 200
             with serving_reference_app(
                 server="fastapi", manifest_id="replicated", redis_url=redis_url, **shared
             ) as idle_replica:

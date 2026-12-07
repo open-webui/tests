@@ -327,12 +327,14 @@ def test_inbox_starts_on_and_while_off_nothing_reaches_it(admin, make_user, pres
 
 
 @pytest.mark.slow
-def test_the_environment_switch_turns_the_inbox_off(instance_with):
+def test_the_environment_switch_turns_the_inbox_off(instance_with, preserve):
     launched = instance_with({"ENABLE_NOTIFICATIONS": "false", "ENABLE_COMMENTS": "true"})
+    preserve("admin_config", on=launched)
     admin = admin_of(launched)
     owner, reader = create_user(launched), create_user(launched)
     with admin.client() as client:
         config = client.get(ADMIN_CONFIG)
+    assert config.status_code == 200, config.text
     assert config.json().get("ENABLE_NOTIFICATIONS") is False, (
         "ENABLE_NOTIFICATIONS=false left the inbox on"
     )
