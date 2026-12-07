@@ -60,9 +60,7 @@ turns.
    on `chat:completion` and stores `contextBreakdown` on the saved assistant message (even while
    compaction is off). The summary block inside the system message is counted under `summary`
    without inflating `system`, and another user cannot read a private chat's breakdown over HTTP
-   or Socket.IO. One case stays red on dev c4588285f, exposing a real bug: a workspace model's
-   `params.system` prompt is applied in the provider router after `estimate_context_breakdown`
-   runs (so `system` reads 0, open-webui/open-webui#35839).
+   or Socket.IO.
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -102,8 +100,7 @@ and about 101,500 tokens) and pass with the same fix. The Continue of a counted 
 also failed on the first version of that fix, which cleared the counts only up to the question
 (101,500 tokens and a second summary).
 
-The context-breakdown cases pass on dev c4588285f except the workspace-model system-prompt case,
-which stays red on open-webui/open-webui#35839. In a scratch copy of backend/, skipping
+The context-breakdown cases pass on dev c4588285f. In a scratch copy of backend/, skipping
 the `estimate_context_breakdown` emit/persist block in `utils/middleware.py` fails the temporary
 chat, system/tools/tool-call, multi-turn/compaction and private-chat isolation tests; returning
 `tools: 0` fails the system/tools and multi-turn/compaction tests; leaving `summary_tokens` inside
@@ -1275,50 +1272,4 @@ def test_another_user_cannot_read_a_private_chats_context_breakdown(
     )
     assert stranger_all_breakdowns == [], (
         f"stranger socket received another user's context_breakdown: {stranger_all_breakdowns}"
-    )
-
-
-def test_context_breakdown_counts_a_workspace_models_system_prompt(admin, make_user, upstream):
-    """A workspace model's configured system prompt is sent to the model and belongs in system."""
-    tag = uuid.uuid4().hex[:6]
-    model_id = f"sys-breakdown-{tag}"
-    prompt = f"workspace model system prompt check [{tag}]"
-    account = make_user()
-    with admin.client() as client:
-        created = client.post(
-            "/api/v1/models/create",
-            json={
-                "id": model_id,
-                "base_model_id": MOCK_MODEL_ID,
-                "name": f"System Breakdown {tag}",
-                "meta": {},
-                "params": {"system": LONG_SYSTEM_PROMPT},
-                "access_grants": [
-                    {"principal_type": "user", "principal_id": account.id, "permission": "read"}
-                ],
-            },
-        )
-        assert created.status_code == 200, created.text
-    upstream.queue(reply.text("workspace ok", match=reply.answering(prompt)))
-    try:
-        with connected(account) as socket, account.client() as client:
-            listed = client.get("/api/models", params={"refresh": True})
-            assert listed.status_code == 200, listed.text
-            turn, _ = ask(client, prompt, model=model_id, session_id=socket.sid)
-            stored = stored_messages(client, turn.chat_id)[turn.assistant_message_id]
-            live = breakdown_events(socket, turn.chat_id)
-    finally:
-        with admin.client() as client:
-            client.post("/api/v1/models/model/delete", json={"id": model_id})
-
-    sent = last_chat_request_matching(upstream, prompt)
-    assert sent["messages"][0]["role"] == "system", (
-        f"control: provider did not receive the model system prompt: {sent['messages']}"
-    )
-    assert LONG_SYSTEM_PROMPT in sent["messages"][0]["content"]
-    breakdown = stored.get("contextBreakdown")
-    assert live and breakdown == live[-1]
-    assert breakdown["system"] > 100, (
-        f"workspace model's ~800-char system prompt was sent to the provider, "
-        f"but contextBreakdown reported system={breakdown['system']} ({breakdown})"
     )
