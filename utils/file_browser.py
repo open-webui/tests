@@ -87,6 +87,8 @@ def enter(browser: Locator, folder: str, shows: str) -> None:
 
 
 def open_actions(browser: Locator) -> Locator:
+    # a menu just used stays in the page while it fades out, beside the one opened next
+    expect(browser.page.get_by_role("menu")).to_have_count(0)
     browser.get_by_label("Actions", exact=True).click()
     menu = browser.page.get_by_role("menu")
     expect(menu).to_be_visible()
@@ -98,6 +100,7 @@ def choose_action(browser: Locator, action: str) -> None:
 
 
 def sort_by(browser: Locator, order: str) -> None:
+    expect(browser.page.get_by_role("menu")).to_have_count(0)
     browser.get_by_label("Sort", exact=True).click()
     menu = browser.page.get_by_role("menu")
     menu.get_by_role("menuitem", name=order, exact=True).click()
@@ -105,7 +108,6 @@ def sort_by(browser: Locator, order: str) -> None:
 
 
 def row_menu(browser: Locator, name: str) -> Locator:
-    # a menu just used stays in the page while it fades out, beside the one opened next
     expect(browser.page.get_by_role("menu")).to_have_count(0)
     entry = row(browser, name)
     entry.hover()
