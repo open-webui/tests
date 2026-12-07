@@ -55,6 +55,15 @@ turns.
    102% where about 40% was left, and the next message compacted it again. Regenerating the
    refused reply, editing and resending its question, or a Continue that compacted did the same,
    also when the continued reply already had its own count and the Continue then failed.
+14. Context usage breakdown (dev 164992796): each saved or temporary chat turn estimates the
+   non-conversation parts of the request (`system`, `summary`, `tools`), emits `context_breakdown`
+   on `chat:completion` and stores `contextBreakdown` on the saved assistant message (even while
+   compaction is off). The summary block inside the system message is counted under `summary`
+   without inflating `system`, and another user cannot read a private chat's breakdown over HTTP
+   or Socket.IO. Two cases stay red on dev c4588285f, exposing real bugs: a workspace model's
+   `params.system` prompt is applied in the provider router after `estimate_context_breakdown`
+   runs (so `system` reads 0), and `POST /api/v1/chats/{id}/compact` saves `contextSummary`
+   without updating `contextBreakdown["summary"]` (so `summary` stays 0 until the next turn).
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -93,6 +102,13 @@ The try-again cases (Regenerate, edit and resend, Continue) fail on dev 22fbeabe
 and about 101,500 tokens) and pass with the same fix. The Continue of a counted reply that fails
 also failed on the first version of that fix, which cleared the counts only up to the question
 (101,500 tokens and a second summary).
+
+The context-breakdown cases pass on dev c4588285f except the workspace-model system-prompt and
+manual-compaction cases, which stay red on real dev bugs. In a scratch copy of backend/, skipping
+the `estimate_context_breakdown` emit/persist block in `utils/middleware.py` fails the temporary
+chat, system/tools/tool-call, multi-turn/compaction and private-chat isolation tests; returning
+`tools: 0` fails the system/tools and multi-turn/compaction tests; leaving `summary_tokens` inside
+`system` fails the multi-turn/compaction test (system jumps from 198 to 328).
 """
 
 from __future__ import annotations
@@ -110,6 +126,7 @@ from harness import upstream as reply
 from harness.chat import ChatTurn, ask, send_message
 from harness.chat_history import seed_chat
 from harness.plugins import installed_function
+from harness.python_tools import python_tool
 from harness.socket_client import connected
 from harness.upstream import MOCK_MODEL_ID, conversation
 
@@ -809,6 +826,14 @@ def test_a_temporary_chat_compacts_and_hands_the_summary_to_the_page(
         f"the page was not given the summary of a temporary chat: {compacted['data']}"
     )
     assert compacted["data"].get("checkpoint_message_id") == history[4]["id"]
+    breakdowns = breakdown_events(socket, chat_id)
+    assert len(breakdowns) >= 2, (
+        f"a temporary chat did not emit context_breakdown on both turns: {breakdowns}"
+    )
+    for turn_breakdown in breakdowns[:2]:
+        assert turn_breakdown["system"] > 0 and turn_breakdown["summary"] > 0, (
+            f"temporary chat breakdown missed system prompt or summary: {turn_breakdown}"
+        )
     follow_up = main_call(upstream)
     assert f"[CONVERSATION SUMMARY]\n{SUMMARY}" in follow_up[0]["content"]
     assert [message["content"][:10] for message in follow_up[1:]] == [
@@ -895,4 +920,451 @@ def test_the_reply_after_a_compaction_is_measured_without_the_replaced_history(
     assert compactions_after_short_message == 1, "a short message compacted the chat again"
     assert len(summary_requests(upstream)) == 2, (
         "a message that really took the chat past the threshold was not compacted"
+    )
+
+
+LONG_SYSTEM_PROMPT = (
+    (
+        "You are a harbour traffic coordinator tracking berth assignments, pilot schedules, "
+        "weather advisories and vessel clearances across every terminal in the port. "
+    )
+    * 5
+).strip()
+LONG_SUMMARY = (
+    (
+        "The user asked for a full berth inspection across the northern and southern piers, "
+        "confirmed tidal windows for three cargo vessels and recorded pilot handoff times. "
+    )
+    * 3
+).strip()
+BREAKDOWN_TOOL_SOURCE = '''
+class Tools:
+    def inspect_harbour_berth(
+        self,
+        berth_code: str,
+        include_tidal_schedule: bool = True,
+        include_pilot_notes: bool = False,
+    ) -> str:
+        """Inspect a harbour berth and return its clearance, depth and mooring status.
+
+        Use this tool whenever a dispatcher asks about berth availability, vessel draft
+        limits, pilot boarding windows, shore power hookups or weather restrictions for a
+        named terminal berth in the port ledger.
+        :param berth_code: Short terminal and berth identifier such as north-4 or south-2.
+        :param include_tidal_schedule: Whether to append the next four high and low tide windows.
+        :param include_pilot_notes: Whether to include recent tug and harbour pilot advisories.
+        """
+        return f"Berth {berth_code} is clear with 14m depth."
+'''
+
+
+def breakdown_events(socket, chat_id: str) -> list[dict]:
+    """Every `context_breakdown` payload emitted on `chat:completion` for this chat."""
+    return [
+        event["data"]["context_breakdown"]
+        for event in socket.events_of(chat_id)
+        if event.get("type") == "chat:completion"
+        and isinstance((event.get("data") or {}).get("context_breakdown"), dict)
+    ]
+
+
+def stored_breakdown(client: httpx.Client, chat_id: str, message_id: str) -> dict:
+    """The `contextBreakdown` stored on an assistant message, failing plainly if absent."""
+    message = stored_messages(client, chat_id)[message_id]
+    breakdown = message.get("contextBreakdown")
+    assert isinstance(breakdown, dict), (
+        f"assistant message {message_id} stored no contextBreakdown: {breakdown!r}"
+    )
+    return breakdown
+
+
+def upload_text_file(client: httpx.Client, name: str, text: str) -> dict:
+    """Upload a plain-text file as the chat input does and return the attachment entry."""
+    uploaded = client.post(
+        "/api/v1/files/",
+        params={"process": "true", "process_in_background": "false"},
+        files={"file": (name, text.encode(), "text/plain")},
+    )
+    assert uploaded.status_code == 200, f"file upload failed: {uploaded.text}"
+    stored = uploaded.json()
+    return {
+        "type": "file",
+        "id": stored["id"],
+        "url": f"/api/v1/files/{stored['id']}",
+        "name": name,
+        "content_type": "text/plain",
+        "size": len(text),
+        "status": "uploaded",
+    }
+
+
+def last_chat_request_matching(upstream, marker: str) -> dict:
+    matches = [
+        body
+        for body in upstream.chat_requests()
+        if is_chat_request(body) and marker in json.dumps(body)
+    ]
+    assert matches, f"no provider chat request carried {marker!r}"
+    return matches[-1]
+
+
+def test_context_breakdown_reflects_system_prompt_tools_and_survives_a_tool_call(
+    admin, make_user, upstream
+):
+    """Breakdown works with compaction off, reflects system prompt and tools and persists."""
+    tag = uuid.uuid4().hex[:6]
+    bare_prompt = f"plain status check [{tag}]"
+    rich_prompt = f"check berth north-4 and the attached manifest [{tag}]"
+    tool_answer = f"Berth north-4 is clear [{tag}]."
+    upstream.queue(
+        reply.text("plain ok", match=reply.answering(bare_prompt)),
+        reply.tool_call(
+            "inspect_harbour_berth",
+            {"berth_code": "north-4"},
+            match=reply.answering(rich_prompt),
+        ),
+        reply.text(tool_answer, match=reply.answering(rich_prompt)),
+    )
+    owner = make_user()
+    with (
+        python_tool(admin, BREAKDOWN_TOOL_SOURCE, name=f"Harbour {tag}") as tool_id,
+        connected(owner) as socket,
+        owner.client() as client,
+    ):
+        bare_turn, _ = ask(client, bare_prompt, session_id=socket.sid)
+        bare_stored = stored_messages(client, bare_turn.chat_id)[bare_turn.assistant_message_id]
+        bare_live = breakdown_events(socket, bare_turn.chat_id)
+
+        manifest = upload_text_file(
+            client, f"manifest-{tag}.txt", "Vessel MV Northstar draft 11.2m.\n" * 10
+        )
+        rich_turn, _ = ask(
+            client,
+            rich_prompt,
+            history=[{"role": "system", "content": LONG_SYSTEM_PROMPT}],
+            tool_ids=[tool_id],
+            chat_files=[manifest],
+            session_id=socket.sid,
+        )
+        rich_stored = stored_messages(client, rich_turn.chat_id)[rich_turn.assistant_message_id]
+        rich_live = breakdown_events(socket, rich_turn.chat_id)
+
+    assert bare_live, "bare chat emitted no live context_breakdown event"
+    bare_breakdown = bare_stored.get("contextBreakdown")
+    assert bare_breakdown == bare_live[-1], (
+        f"stored breakdown {bare_breakdown} differed from live socket event {bare_live[-1]}"
+    )
+    assert bare_breakdown["system"] == 0, (
+        f"chat without a system prompt reported non-zero system tokens: {bare_breakdown}"
+    )
+    assert bare_breakdown["summary"] == 0, (
+        f"uncompacted chat reported non-zero summary tokens: {bare_breakdown}"
+    )
+
+    assert rich_live, "rich chat emitted no live context_breakdown event"
+    rich_breakdown = rich_stored.get("contextBreakdown")
+    assert rich_breakdown == rich_live[-1], (
+        f"stored breakdown {rich_breakdown} differed from live socket event {rich_live[-1]}"
+    )
+    assert any(
+        item.get("type") == "function_call_output" for item in rich_stored.get("output") or []
+    ), f"control: the tool call did not finish and store its output: {rich_stored.get('output')}"
+    assert tool_answer in str(rich_stored.get("content") or "")
+
+    sent = last_chat_request_matching(upstream, rich_prompt)
+    assert any(
+        (tool.get("function") or {}).get("name") == "inspect_harbour_berth"
+        for tool in sent.get("tools") or []
+    ), "control: the provider request did not carry the custom tool definition"
+    assert manifest["id"] in json.dumps(sent["messages"]), (
+        "control: the provider request did not carry the attached file reference"
+    )
+    assert rich_breakdown["system"] > 100, (
+        f"~800-char system prompt reported too few system tokens: {rich_breakdown}"
+    )
+    assert rich_breakdown["tools"] > bare_breakdown["tools"] + 100, (
+        f"attaching a documented tool did not raise tools tokens enough: "
+        f"bare={bare_breakdown}, rich={rich_breakdown}"
+    )
+    assert rich_breakdown["summary"] == 0, (
+        f"uncompacted rich chat reported non-zero summary tokens: {rich_breakdown}"
+    )
+
+
+def test_context_breakdown_tracks_multi_turn_growth_and_automatic_compaction(
+    admin, make_user, upstream, compaction
+):
+    """Multi-turn growth stays out of system/tools, and compaction populates summary cleanly."""
+    compaction(threshold=1_400)
+    tag = uuid.uuid4().hex[:6]
+    filler = "harbour dispatch ledger entry " * 30  # ~900 chars (~225 tokens) per message
+    q1 = f"turn 1 [{tag}] {filler}"
+    q2 = f"turn 2 [{tag}] {filler}"
+    q3 = f"turn 3 [{tag}] {filler}"
+    q4 = f"turn 4 [{tag}] short follow-up"
+    upstream.queue(
+        reply.text(f"reply 1 [{tag}] {filler}", match=reply.answering(q1)),
+        reply.text(f"reply 2 [{tag}] {filler}", match=reply.answering(q2)),
+        reply.text(LONG_SUMMARY, match=is_summary_request),
+        reply.text(f"reply 3 [{tag}] concise.", match=reply.answering(q3)),
+        reply.text(f"reply 4 [{tag}] done.", match=reply.answering(q4)),
+    )
+    owner = make_user()
+    with (
+        python_tool(admin, BREAKDOWN_TOOL_SOURCE, name=f"Compaction {tag}") as tool_id,
+        connected(owner) as socket,
+        owner.client() as client,
+    ):
+        system_history = [{"role": "system", "content": LONG_SYSTEM_PROMPT}]
+        turn1, _ = ask(
+            client, q1, history=system_history, tool_ids=[tool_id], session_id=socket.sid
+        )
+        usage1 = context_tokens(client, turn1.chat_id)
+        bd1 = stored_breakdown(client, turn1.chat_id, turn1.assistant_message_id)
+
+        turn2, _ = ask(
+            client,
+            q2,
+            chat_id=turn1.chat_id,
+            parent_id=turn1.assistant_message_id,
+            history=system_history,
+            tool_ids=[tool_id],
+            session_id=socket.sid,
+        )
+        usage2 = context_tokens(client, turn1.chat_id)
+        bd2 = stored_breakdown(client, turn1.chat_id, turn2.assistant_message_id)
+
+        turn3, _ = ask(
+            client,
+            q3,
+            chat_id=turn1.chat_id,
+            parent_id=turn2.assistant_message_id,
+            history=system_history,
+            tool_ids=[tool_id],
+            session_id=socket.sid,
+        )
+        usage3 = context_tokens(client, turn1.chat_id)
+        bd3 = stored_breakdown(client, turn1.chat_id, turn3.assistant_message_id)
+        live_events = breakdown_events(socket, turn1.chat_id)
+
+        compaction(threshold=1_000_000)
+        turn4, _ = ask(
+            client,
+            q4,
+            chat_id=turn1.chat_id,
+            parent_id=turn3.assistant_message_id,
+            history=system_history,
+            session_id=socket.sid,
+        )
+        bd4 = stored_breakdown(client, turn1.chat_id, turn4.assistant_message_id)
+
+        # Without a base system prompt, a compacted chat still keeps system at 0 and counts summary.
+        compaction(threshold=50)
+        no_sys_q = f"no-system compact [{tag}]"
+        upstream.queue(
+            reply.text(LONG_SUMMARY, match=is_summary_request),
+            reply.text("no-system answer", match=reply.answering(no_sys_q)),
+        )
+        no_sys_chat_id, no_sys_last_id = seed_chat(client, turns(3))
+        no_sys_turn, _ = ask(
+            client, no_sys_q, chat_id=no_sys_chat_id, parent_id=no_sys_last_id, history=[]
+        )
+        no_sys_bd = stored_breakdown(client, no_sys_chat_id, no_sys_turn.assistant_message_id)
+
+    assert usage2 > usage1, (
+        f"second turn did not grow context usage: turn1={usage1}, turn2={usage2}"
+    )
+    assert bd1["system"] > 100 and bd1["tools"] > 100 and bd1["summary"] == 0, bd1
+    assert bd2 == bd1, (
+        f"multi-turn growth changed non-conversation breakdown: turn1={bd1}, turn2={bd2}"
+    )
+
+    assert len(summary_requests(upstream)) == 2, (
+        f"expected two compactions (main + no-system), got {len(summary_requests(upstream))}"
+    )
+    assert bd3 in live_events, (
+        f"compacting turn breakdown {bd3} was not emitted on the socket: {live_events}"
+    )
+    assert bd3["summary"] > 50, (
+        f"compacting turn did not report the summary tokens in breakdown: {bd3}"
+    )
+    assert abs(bd3["system"] - bd1["system"]) <= 1, (
+        f"compaction summary inflated the system prompt count: before={bd1}, after={bd3}"
+    )
+    assert bd3["tools"] == bd1["tools"], (
+        f"compaction changed the tools count unexpectedly: before={bd1}, after={bd3}"
+    )
+    assert usage3 < usage2, (
+        f"compaction did not reduce chat context usage: before={usage2}, after={usage3}"
+    )
+
+    assert bd4["summary"] == bd3["summary"] > 50, (
+        f"follow-up turn lost the summary breakdown: compact={bd3}, follow_up={bd4}"
+    )
+    assert abs(bd4["system"] - bd1["system"]) <= 1, (
+        f"follow-up turn changed system prompt count: turn1={bd1}, follow_up={bd4}"
+    )
+    assert bd4["tools"] < bd3["tools"] - 100, (
+        f"detaching the custom tool did not lower tools tokens: with={bd3}, without={bd4}"
+    )
+
+    assert no_sys_bd["system"] == 0 and no_sys_bd["summary"] > 50, (
+        f"compacting without a base system prompt misattributed summary tokens to system: "
+        f"{no_sys_bd}"
+    )
+
+
+def test_another_user_cannot_read_a_private_chats_context_breakdown(
+    make_user, upstream, compaction
+):
+    """A stranger cannot read a private chat's breakdown over HTTP or receive it on a socket."""
+    compaction(threshold=1_000_000)
+    tag = uuid.uuid4().hex[:6]
+    prompt = f"private harbour note [{tag}]"
+    upstream.queue(reply.text("private reply", match=reply.answering(prompt)))
+    owner, stranger = make_user(), make_user()
+    with (
+        connected(owner) as owner_socket,
+        connected(stranger) as stranger_socket,
+        owner.client() as owner_client,
+        stranger.client() as stranger_client,
+    ):
+        turn, _ = ask(
+            owner_client,
+            prompt,
+            history=[{"role": "system", "content": LONG_SYSTEM_PROMPT}],
+            session_id=owner_socket.sid,
+        )
+        owner_chat = owner_client.get(f"/api/v1/chats/{turn.chat_id}")
+        stranger_get = stranger_client.get(f"/api/v1/chats/{turn.chat_id}")
+        stranger_share = stranger_client.get(f"/api/v1/chats/share/{turn.chat_id}")
+        stranger_compact = stranger_client.post(f"/api/v1/chats/{turn.chat_id}/compact")
+        owner_live = breakdown_events(owner_socket, turn.chat_id)
+        stranger_chat_events = stranger_socket.events_of(turn.chat_id)
+        stranger_all_breakdowns = [
+            entry
+            for entry in list(stranger_socket.events)
+            if isinstance(
+                ((entry.get("data") or {}).get("data") or {}).get("context_breakdown"), dict
+            )
+        ]
+
+    assert owner_chat.status_code == 200, owner_chat.text
+    owner_body = owner_chat.json()
+    owner_breakdown = owner_body["chat"]["history"]["messages"][turn.assistant_message_id].get(
+        "contextBreakdown"
+    )
+    assert owner_live and owner_breakdown and owner_breakdown["system"] > 100, (
+        f"control: owner did not receive their own breakdown: live={owner_live}, "
+        f"stored={owner_breakdown}"
+    )
+    assert (owner_body.get("context_usage") or {}).get("tokens", 0) > 0
+
+    assert stranger_get.status_code == 401, (
+        f"stranger read a private chat (HTTP {stranger_get.status_code}): {stranger_get.text[:200]}"
+    )
+    assert "contextBreakdown" not in stranger_get.text
+    assert "context_usage" not in stranger_get.text
+    assert stranger_share.status_code == 401, (
+        f"stranger read a private chat via /share (HTTP {stranger_share.status_code})"
+    )
+    assert stranger_compact.status_code == 401, (
+        f"stranger compacted a private chat (HTTP {stranger_compact.status_code})"
+    )
+    assert stranger_chat_events == [], (
+        f"stranger socket received events for owner's private chat: {stranger_chat_events}"
+    )
+    assert stranger_all_breakdowns == [], (
+        f"stranger socket received another user's context_breakdown: {stranger_all_breakdowns}"
+    )
+
+
+def test_context_breakdown_counts_a_workspace_models_system_prompt(admin, make_user, upstream):
+    """A workspace model's configured system prompt is sent to the model and belongs in system."""
+    tag = uuid.uuid4().hex[:6]
+    model_id = f"sys-breakdown-{tag}"
+    prompt = f"workspace model system prompt check [{tag}]"
+    account = make_user()
+    with admin.client() as client:
+        created = client.post(
+            "/api/v1/models/create",
+            json={
+                "id": model_id,
+                "base_model_id": MOCK_MODEL_ID,
+                "name": f"System Breakdown {tag}",
+                "meta": {},
+                "params": {"system": LONG_SYSTEM_PROMPT},
+                "access_grants": [
+                    {"principal_type": "user", "principal_id": account.id, "permission": "read"}
+                ],
+            },
+        )
+        assert created.status_code == 200, created.text
+    upstream.queue(reply.text("workspace ok", match=reply.answering(prompt)))
+    try:
+        with connected(account) as socket, account.client() as client:
+            listed = client.get("/api/models", params={"refresh": True})
+            assert listed.status_code == 200, listed.text
+            turn, _ = ask(client, prompt, model=model_id, session_id=socket.sid)
+            stored = stored_messages(client, turn.chat_id)[turn.assistant_message_id]
+            live = breakdown_events(socket, turn.chat_id)
+    finally:
+        with admin.client() as client:
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
+
+    sent = last_chat_request_matching(upstream, prompt)
+    assert sent["messages"][0]["role"] == "system", (
+        f"control: provider did not receive the model system prompt: {sent['messages']}"
+    )
+    assert LONG_SYSTEM_PROMPT in sent["messages"][0]["content"]
+    breakdown = stored.get("contextBreakdown")
+    assert live and breakdown == live[-1]
+    assert breakdown["system"] > 100, (
+        f"workspace model's ~800-char system prompt was sent to the provider, "
+        f"but contextBreakdown reported system={breakdown['system']} ({breakdown})"
+    )
+
+
+def test_manual_compaction_updates_the_stored_context_breakdown_summary(
+    make_user, upstream, compaction
+):
+    """Compacting on demand updates the chat's stored contextBreakdown summary immediately."""
+    compaction(threshold=1_000_000)
+    tag = uuid.uuid4().hex[:6]
+    filler = "harbour dispatch ledger entry " * 25
+    q1 = f"manual turn 1 [{tag}] {filler}"
+    q2 = f"manual turn 2 [{tag}] {filler}"
+    upstream.queue(
+        reply.text(f"manual reply 1 [{tag}] {filler}", match=reply.answering(q1)),
+        reply.text(f"manual reply 2 [{tag}] {filler}", match=reply.answering(q2)),
+        reply.text(LONG_SUMMARY, match=is_summary_request),
+    )
+    owner = make_user()
+    with owner.client() as client:
+        system_history = [{"role": "system", "content": LONG_SYSTEM_PROMPT}]
+        turn1, _ = ask(client, q1, history=system_history)
+        turn2, _ = ask(
+            client,
+            q2,
+            chat_id=turn1.chat_id,
+            parent_id=turn1.assistant_message_id,
+            history=system_history,
+        )
+        before_tokens = context_tokens(client, turn1.chat_id)
+        before_breakdown = stored_breakdown(client, turn1.chat_id, turn2.assistant_message_id)
+        compacted = client.post(f"/api/v1/chats/{turn1.chat_id}/compact")
+        assert compacted.status_code == 200, compacted.text
+        compact_result = compacted.json()
+        after_stored = stored_messages(client, turn1.chat_id)[turn2.assistant_message_id]
+
+    assert compact_result["compacted"] is True, compact_result
+    assert compact_result["context_usage"]["tokens"] < before_tokens
+    assert after_stored.get("contextSummary") == LONG_SUMMARY
+    assert before_breakdown["system"] > 100 and before_breakdown["summary"] == 0
+    after_breakdown = after_stored.get("contextBreakdown") or {}
+    assert after_breakdown.get("summary", 0) > 50, (
+        f"after compacting on demand, context_usage dropped from {before_tokens} to "
+        f"{compact_result['context_usage']['tokens']} tokens and contextSummary was saved, "
+        f"but contextBreakdown still reported summary={after_breakdown.get('summary')} "
+        f"({after_breakdown})"
     )
