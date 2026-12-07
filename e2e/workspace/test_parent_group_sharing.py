@@ -254,7 +254,7 @@ def test_a_knowledge_base_shared_with_the_parent_in_the_access_dialog_reaches_a_
     picker.get_by_placeholder("Search").fill(parent_name)
     pick_member(picker, parent_name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text(parent_name)).to_be_visible()
 
     member_page = page_for(family.member)
@@ -400,7 +400,7 @@ def test_a_subgroup_member_shares_a_note_with_a_members_only_parent(
     picker.get_by_placeholder("Search").fill(parent_name)
     pick_member(picker, parent_name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved", exact=True)).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
     sibling_page = page_for(sibling)
     _read_only_note(sibling_page, title).click()

@@ -122,7 +122,7 @@ def _choose_view(page: Page, current: str, view: str) -> None:
 
 
 def _listed(page: Page, name: str):
-    return page.get_by_role("main").get_by_text(name, exact=True)
+    return page.get_by_role("tabpanel").get_by_text(name, exact=True)
 
 
 def _search(page: Page, section: str, typed: str) -> None:
@@ -233,14 +233,14 @@ def test_paging_the_prompt_list_from_the_keyboard_keeps_the_focus_in_the_page_bu
     try:
         page = page_for(owner, path="/workspace/prompts")
         _search(page, "prompts", f"Pager {tag}")
-        main = page.get_by_role("main")
-        expect(main.get_by_text(f"Pager {tag}", exact=False).first).to_be_visible()
-        next_page = main.get_by_role("button", name="Next page")
-        previous_page = main.get_by_role("button", name="Previous page")
+        panel = page.get_by_role("tabpanel")
+        expect(panel.get_by_text(f"Pager {tag}", exact=False).first).to_be_visible()
+        next_page = panel.get_by_role("button", name="Next page")
+        previous_page = panel.get_by_role("button", name="Previous page")
 
         next_page.focus()
         page.keyboard.press("Enter")
-        last = main.get_by_role("button", name="Page 2", exact=True)
+        last = panel.get_by_role("button", name="Page 2", exact=True)
         expect(last).to_have_attribute("aria-current", "page")
         expect(next_page).to_be_disabled()
         expect(
@@ -250,7 +250,7 @@ def test_paging_the_prompt_list_from_the_keyboard_keeps_the_focus_in_the_page_bu
 
         previous_page.focus()
         page.keyboard.press("Enter")
-        first = main.get_by_role("button", name="Page 1", exact=True)
+        first = panel.get_by_role("button", name="Page 1", exact=True)
         expect(first).to_have_attribute("aria-current", "page")
         expect(
             first,

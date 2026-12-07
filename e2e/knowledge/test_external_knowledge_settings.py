@@ -472,7 +472,7 @@ def test_listed_stores_show_in_the_workspace_as_read_only_knowledge(page_for, cu
     expect(form.get_by_label("Store IDs")).to_be_visible()
     expect(form.get_by_label("Test Query")).to_have_count(0)
     form.get_by_role("button", name="Create").click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
     settings = _open_integrations(page)
     expect(settings.get_by_text("openai · All stores")).to_be_visible()

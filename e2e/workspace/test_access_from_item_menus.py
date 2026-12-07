@@ -194,18 +194,18 @@ def _add_access(page: Page, dialog: Locator, name: str) -> None:
     picker.get_by_placeholder("Search").fill(name)
     pick_member(picker, name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text(name)).to_be_visible()
 
 
 def _set_level(page: Page, dialog: Locator, name: str, level: str) -> None:
     access_row(dialog, name).get_by_role("combobox").select_option(level)
-    expect(page.get_by_text("Saved").last).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
 
 def _remove_row(page: Page, dialog: Locator, name: str) -> None:
     remove_access(dialog, name)
-    expect(page.get_by_text("Saved").last).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text("No access grants. Private to you.")).to_be_visible()
 
 
@@ -470,11 +470,11 @@ def test_with_the_public_sharing_permission_a_skill_made_public_reaches_anyone(
     try:
         dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
         _choose_visibility(page, dialog, "Public")
-        expect(page.get_by_text("Saved").first).to_be_visible()
+        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         assert _read_skill(stranger, skill) == 200
 
         _choose_visibility(page, dialog, "Private")
-        expect(page.get_by_text("Saved").last).to_be_visible()
+        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         assert _read_skill(stranger, skill) != 200
     finally:
         with sharer.client() as client:

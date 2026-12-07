@@ -19,12 +19,12 @@ folded in here.
 Discriminates: passes on dev 176d31d1d. In a frontend copy the save and reload test fails when
 the save sends the max output for the max iterations or the max iterations for the max
 background, or when the tab reads the system prompt back as empty; the off-and-on tests fail when
-the save always sends sub-agents as on, or resets the limits while off; the
-visibility test fails when the limits show while off; the env test fails when the tab ignores what it loads; the model test fails when the
-Sub-agents tick cannot be unticked. In a backend copy the offered-tools tests fail when the tool
-is offered whatever the setting says (or never) or when the model's tick is ignored; the tab
-tests fail when the max output is not stored,
-when a default differs or when its environment variable is ignored. The model test was
+the save always sends sub-agents as on, or resets the limits while off; the visibility test fails
+when the limits show while off; the env test fails when the tab ignores what it loads; the model
+test fails when the Sub-agents tick cannot be unticked. In a backend copy the offered-tools tests
+fail when the tool is offered whatever the setting says (or never) or when the model's tick is
+ignored; the tab tests fail when the max output is not stored, when a default differs or when its
+environment variable is ignored. The model test was
 retargeted for 8d0ff76f2, whose Sub-agents switch sits in the editor's Builtin Tools section:
 it passes on dev 76ad6f97c (3 of 3) and fails in a build of it whose save leaves the builtin
 tools as loaded.
@@ -56,6 +56,7 @@ BUILT_IN_DEFAULTS = {
     "SUBAGENTS_MAX_ITERATIONS": None,
     "SUBAGENTS_MAX_OUTPUT": None,
     "SUBAGENTS_SYSTEM_PROMPT": "",
+    "SUBAGENTS_MODEL_IDS": [],
 }
 FROM_THE_ENVIRONMENT = {
     "ENABLE_SUBAGENTS": True,
@@ -128,7 +129,7 @@ def _ask_in_new_chat(page: Page, question: str, upstream, *, model: str = MOCK_M
 
 def test_every_subagent_setting_saves_and_survives_a_reload(admin_page, admin, preserve):
     preserve(SUBAGENTS)
-    _start_with(admin, ENABLE_SUBAGENTS=False)
+    _start_with(admin, ENABLE_SUBAGENTS=False, SUBAGENTS_MODEL_IDS=[])
     prompt = f"Report in two lines only, batch {uuid.uuid4().hex[:6]}."
     settings = _open_tab(admin_page)
     fields = _fields(settings)
@@ -147,6 +148,7 @@ def test_every_subagent_setting_saves_and_survives_a_reload(admin_page, admin, p
         "SUBAGENTS_MAX_ITERATIONS": 11,
         "SUBAGENTS_MAX_OUTPUT": 5000,
         "SUBAGENTS_SYSTEM_PROMPT": prompt,
+        "SUBAGENTS_MODEL_IDS": [],
     }
     assert _stored(admin) == expected
     _expect_shown(_open_tab(admin_page), expected)

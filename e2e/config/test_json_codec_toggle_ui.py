@@ -237,7 +237,7 @@ def test_a_preset_with_a_non_ascii_name_and_tag_is_listed_and_found_by_its_tag(
             assert created.status_code == 200, created.text
 
     page = page_for(_viewer(admin, pair, reader), path="/workspace/models")
-    listing = page.get_by_role("main")
+    listing = page.get_by_role("tabpanel")
     expect(listing.get_by_text(tagged, exact=True)).to_be_visible()
     expect(listing.get_by_text(plain, exact=True)).to_be_visible()
 
@@ -264,7 +264,7 @@ def test_a_prompt_with_a_mixed_text_title_shows_in_the_library(page_for, pair, w
 
     page = page_for(_viewer(admin, pair, reader), path="/workspace/prompts")
     page.get_by_role("textbox", name="Search Prompts").fill(suffix)
-    expect(page.get_by_role("main").get_by_text(name)).to_be_visible()
+    expect(page.get_by_role("tabpanel").get_by_text(name)).to_be_visible()
 
 
 # ---------------------------------------------------------------- user variables

@@ -164,7 +164,7 @@ def _publish_on_page(path: str) -> Callable[[Page, dict], None]:
         page.goto(path.format(**item))
         dialog = _access_dialog(page)
         choose_visibility(dialog, "Public")
-        expect(page.get_by_text("Saved").first).to_be_visible()
+        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         expect(dialog.get_by_text("Accessible to all users")).to_be_visible()
 
     return publish

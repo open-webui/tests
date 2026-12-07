@@ -106,7 +106,7 @@ def _grid_title(page: Page, title: str) -> Locator:
 
 def _open_notes_page(page: Page, title: str) -> None:
     page.goto("/notes")
-    expect(page.get_by_role("main").get_by_text(title).first).to_be_visible()
+    expect(page.get_by_role("tabpanel").get_by_text(title).first).to_be_visible()
 
 
 # ---------------------------------------------------------------- import
@@ -299,16 +299,16 @@ def test_holding_shift_deletes_a_note_at_once(page_for, make_user, layout):
     _open_notes_page(page, doomed)
     if layout == "Grid":
         choose(page, "Display options", "Grid")
-    main = page.get_by_role("main")
-    expect(main.get_by_label("Note Menu")).to_have_count(2)
+    notes = page.get_by_role("tabpanel")
+    expect(notes.get_by_label("Note Menu")).to_have_count(2)
 
     page.keyboard.down("Shift")
-    expect(main.get_by_label("Note Menu")).to_have_count(0)
-    main.get_by_role("button", name="Delete").first.click()
+    expect(notes.get_by_label("Note Menu")).to_have_count(0)
+    notes.get_by_role("button", name="Delete").first.click()
     page.keyboard.up("Shift")
 
-    expect(main.get_by_text(doomed)).to_have_count(0)
-    expect(main.get_by_label("Note Menu")).to_have_count(1)
+    expect(notes.get_by_text(doomed)).to_have_count(0)
+    expect(notes.get_by_label("Note Menu")).to_have_count(1)
     assert list(_stored_notes(author)) == [kept]
 
 

@@ -622,7 +622,7 @@ def _share_with_group(page: Page, base: Locator, group_name: str) -> Locator:
     picker.get_by_placeholder("Search").fill(group_name)
     pick_member(picker, group_name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_role("combobox", name="Access level")).to_have_value("read")
     return dialog
 

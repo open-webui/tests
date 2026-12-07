@@ -204,7 +204,7 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
     picker.get_by_placeholder("Search").fill(group_name)
     pick_member(picker, group_name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text(group_name)).to_be_visible()
 
     member_page, stranger_page = page_for(member), page_for(stranger)
@@ -218,6 +218,6 @@ def test_a_prompt_shared_with_a_group_in_the_access_dialog_is_offered_until_the_
     )
     group_row.last.get_by_role("button").last.click()  # the row's remove button has no label
     expect(dialog.get_by_text(group_name)).to_have_count(0)
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
 
     expect(_offered(_slash_menu(member_page, command), command)).to_have_count(0)

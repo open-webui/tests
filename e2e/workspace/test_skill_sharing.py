@@ -98,7 +98,7 @@ def _add_access(page: Page, dialog: Locator, name: str) -> None:
     picker.get_by_placeholder("Search").fill(name)
     pick_member(picker, name)
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_text("Saved").first).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text(name)).to_be_visible()
 
 
@@ -155,7 +155,7 @@ def test_taking_the_group_off_the_access_list_withdraws_the_skill(
     expect(_dollar_menu(member_page, _suffix(skill)).filter(has_text=skill["name"])).to_be_visible()
 
     remove_access(dialog, group_name)
-    expect(page.get_by_text("Saved").last).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text("No access grants. Private to you.")).to_be_visible()
 
     expect(_dollar_menu(member_page, _suffix(skill)).filter(has_text=skill["name"])).to_have_count(
@@ -173,7 +173,7 @@ def test_a_writer_changes_the_instructions_and_a_reader_meets_a_read_only_editor
     dialog = _access_dialog(page, skill)
     _add_access(page, dialog, writer.name)
     access_row(dialog, writer.name).get_by_role("combobox").select_option("write")
-    expect(page.get_by_text("Saved").last).to_be_visible()
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     _add_access(page, dialog, reader.name)
 
     writer_page = page_for(writer, path=f"/workspace/skills/edit?id={skill['id']}")

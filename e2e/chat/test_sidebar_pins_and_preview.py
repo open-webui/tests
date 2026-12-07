@@ -183,7 +183,7 @@ def test_an_unpinned_note_leaves_the_sidebar(page_for, noted):
     assert not _is_pinned(author, note_id)
     page.reload()
     expect(chat_input(page)).to_be_visible()
-    expect(page.get_by_role("link", name=title)).to_have_count(0)
+    expect(sidebar.get_by_role("link", name=title)).to_have_count(0)
 
 
 FIRST_QUESTION = "what do owls eat?"
