@@ -318,11 +318,22 @@ def test_the_new_tab_menu_opens_tabs_over_plain_http(page_for, terminal_account)
 
 def _panes(page: Page) -> list[list[str]]:
     """The tab names of each pane, the panes from left to right and then top to bottom."""
-    strips = page.get_by_role("tablist", name="Tabs").all()
-    placed = sorted(
-        strips, key=lambda strip: (round(strip.bounding_box()["x"]), strip.bounding_box()["y"])
+    # one browser snapshot prevents a layout update mid-read from returning a torn subset of panes
+    strips = page.get_by_role("tablist", name="Tabs").evaluate_all(
+        """strips => strips.map(strip => {
+            const box = strip.getBoundingClientRect();
+            const tabs = Array.from(strip.querySelectorAll('[role="tab"]'))
+                .map(tab => [tab.innerText.trim(), tab.title]);
+            return { x: Math.round(box.x), y: box.y, tabs };
+        }).sort((a, b) => a.x - b.x || a.y - b.y)"""
     )
-    return [_names(strip) for strip in placed]
+    return [
+        [
+            FILES if name == HOME_TAB and tooltip.startswith("/") else name
+            for name, tooltip in strip["tabs"]
+        ]
+        for strip in strips
+    ]
 
 
 def _expect_panes(page: Page, expected: list[list[str]], any_order: bool = False) -> None:
@@ -381,6 +392,7 @@ def _answered_chat(page: Page, upstream, terminal: str) -> str:
     send(page, question)
     expect_reply(page, "Start at the lighthouse.")
     expect(page).to_have_url(re.compile(r"/c/"))
+    expect(_tab_strip(page).get_by_role("tab", name=question, exact=True)).to_be_visible()
     return page.url.rsplit("/", 1)[-1]
 
 
@@ -594,10 +606,10 @@ def test_a_layout_arranged_before_the_first_message_is_kept_with_the_chat(
     held = (50, CHAT)
     _wait_until(lambda: _layout_of(_saved_view(person, chat_id)) == held)
     assert _layout_of(_saved_view(person, chat_id)) == held, _saved_view(person, chat_id)
+    _expect_panes(page, [[question], [FILES]])
     page.reload()
     expect(page.get_by_text("From the east pier.")).to_be_visible(timeout=config.navigation_timeout)
-    title = _panes(page)[0][0]
-    _expect_panes(page, [[title], [FILES]])
+    _expect_panes(page, [[question], [FILES]])
 
 
 def test_layout_changes_after_a_network_reconnect_are_still_saved(
@@ -978,7 +990,8 @@ def _answered(page: Page, upstream) -> str:
     send(page, question)
     expect_reply(page, "Try the north cove.")
     expect(page).to_have_url(re.compile(r"/c/"))
-    return _tab_strip(page).get_by_role("tab").first.inner_text().strip()
+    expect(_tab_strip(page).get_by_role("tab", name=question, exact=True)).to_be_visible()
+    return question
 
 
 def test_the_new_chat_tab_shortcut_answers_everyone_and_comments_only_where_on(
@@ -1042,6 +1055,8 @@ def _pick_another_terminal(page: Page, current: str, new: str) -> None:
     composer.get_by_role("button", name=current, exact=True).click()
     page.get_by_role("menu").get_by_role("menuitemradio", name=new).click()
     expect(composer.get_by_role("button", name=new, exact=True)).to_be_visible()
+    # wait for the Machine menu to finish closing so the next menu check sees only its own menu
+    expect(page.get_by_role("menu")).to_have_count(0)
 
 
 def test_picking_another_terminal_before_the_first_message_shows_its_files(
