@@ -141,8 +141,15 @@ def _is_pinned(actor: Actor, note_id: str) -> bool:
 
 
 def _pin_from_notes_page(page: Page, title: str) -> None:
+    expect(
+        page.get_by_role("main").get_by_role("button", name="New Note", exact=True)
+    ).to_be_visible()
     menu = open_row_menu(page, note_row(page, title))
-    menu.get_by_role("menuitem", name="Pin to Sidebar").click()
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith("/pin")
+    ) as pinned:
+        menu.get_by_role("menuitem", name="Pin to Sidebar").click()
+    assert pinned.value.ok, f"pin note: HTTP {pinned.value.status}"
 
 
 def _notes_section(sidebar: Locator) -> Locator:

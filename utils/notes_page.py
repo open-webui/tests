@@ -27,7 +27,8 @@ NOTE_URL = re.compile(r"/notes/[0-9a-f-]+$")
 
 
 def note_rows(page: Page) -> Locator:
-    return page.get_by_role("main").get_by_role("list").get_by_role("listitem")
+    # scope to the Notes container so Home's Activity list cannot match while /notes mounts
+    return page.locator("#notes-container").get_by_role("list").get_by_role("listitem")
 
 
 def note_row(page: Page, title: str) -> Locator:

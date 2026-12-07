@@ -31,7 +31,6 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action, message_tooltips
-from utils.chat_ui import chat_input
 from utils.menus import late_menu_entry
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -46,9 +45,13 @@ def people(admin, preserve, make_user):
     return author, member, group_channel(author, member)
 
 
+def _channel_input(page: Page, channel_id: str) -> Locator:
+    return page.locator(f"#channel-input-{channel_id}-main")
+
+
 def _open_channel(page_for, account, channel_id: str) -> Page:
     page = page_for(account, path=f"/channels/{channel_id}")
-    expect(chat_input(page)).to_be_visible()
+    expect(_channel_input(page, channel_id)).to_be_visible()
     return page
 
 
@@ -122,8 +125,9 @@ def test_a_keyboard_user_tabs_into_a_messages_actions_beside_that_message(people
     post_message(member, channel_id, "see you at the pier")
     post_message(author, channel_id, "bring the tickets")
     page = _open_channel(page_for, author, channel_id)
-    # the message box takes focus a moment after it shows; a click before that loses focus to it
-    expect(chat_input(page)).to_be_focused()
+    # channel MessageInput refocuses 100 ms after mount; wait it out before moving focus away
+    expect(_channel_input(page, channel_id)).to_be_focused()
+    page.wait_for_timeout(200)
     _message(page, "see you at the pier").get_by_text("see you at the pier").click()
     page.mouse.move(0, 0)
 

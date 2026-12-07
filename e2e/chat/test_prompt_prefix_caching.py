@@ -336,7 +336,8 @@ def test_every_terminal_tool_only_appends(terminal_chat, open_terminal, upstream
         page,
         upstream,
         "start a counter",
-        calling("run_command", {"command": "read line && echo got $line", "wait": 0}),
+        # keep the process alive after echoing so kill_process stops it cleanly
+        calling("run_command", {"command": "read line && echo got $line && read _", "wait": 0}),
         reply.text("Started."),
     )
     process_id = json.loads(chat_requests(upstream)[-1]["messages"][-1]["content"])["id"]
@@ -346,7 +347,7 @@ def test_every_terminal_tool_only_appends(terminal_chat, open_terminal, upstream
         "feed it and stop it",
         calling("list_processes", {}),
         calling("send_process_input", {"process_id": process_id, "input": "tide\n"}),
-        calling("get_process_status", {"process_id": process_id, "wait": 5}),
+        calling("get_process_status", {"process_id": process_id, "wait": 1}),
         calling("kill_process", {"process_id": process_id}),
         reply.text("Done."),
     )

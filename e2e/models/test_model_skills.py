@@ -273,8 +273,8 @@ def test_native_function_calling_lists_the_skill_and_the_viewer_loads_it(
     instructions = unique("Raise the green flag at dusk.")
     model = make_model(params={"function_calling": "native"})
     skill = make_skill(instructions)
-    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
-    attach_in_editor(page, model, skill)
+    # since 3b6ee6254 lazy loading lists every readable skill without attaching it in the editor
+    page = page_for(builder, path=f"/?model={model['id']}")
     open_chat_on(page, model["id"], model["name"])
     question = "what does the dock expect?"
 
@@ -307,8 +307,7 @@ def test_unticking_skills_in_the_editor_withdraws_the_list_and_the_viewer(
     instructions = unique("Check the tide table.")
     model = make_model(params={"function_calling": "native"})
     skill = make_skill(instructions)
-    page = page_for(builder, path=f"/workspace/models/edit?id={model['id']}")
-    attach_in_editor(page, model, skill)
+    page = page_for(builder, path=f"/?model={model['id']}")
     open_chat_on(page, model["id"], model["name"])
     ticked = reply_request(page, upstream, "when do we sail?")
     listed = "\n".join(reply.context_results(ticked, "list_available_skills"))
@@ -317,6 +316,8 @@ def test_unticking_skills_in_the_editor_withdraws_the_list_and_the_viewer(
 
     editor = open_editor(page, model)
     set_checkbox(editor, "Builtin Tools", "Skills", False)
+    # since 3b6ee6254 the Skills selector shows only once lazy skill loading is off for the model
+    pick(editor, "Skills", skill["name"])
     save(editor)
 
     open_chat_on(page, model["id"], model["name"])

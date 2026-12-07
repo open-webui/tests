@@ -223,8 +223,10 @@ def test_an_edited_source_is_saved_under_its_new_name_with_the_key_kept(
         form.get_by_label("Name", exact=True).fill(renamed)
         form.get_by_label("Test Query").fill(QUESTION)
         form.get_by_role("button", name="Verify Connection").click()
+        expect(form.get_by_role("button", name="Save")).to_be_enabled()
         expect(page.get_by_text("Test succeeded.").first).to_be_visible()
         form.get_by_role("button", name="Save").click()
+        expect(form).to_be_hidden()
         expect(page.get_by_text("Knowledge source updated.").first).to_be_visible()
 
         settings = _open_integrations(page)
@@ -576,9 +578,11 @@ def test_external_knowledge_reranking_setting_persists_across_reload_and_calls_r
         expect(form.get_by_role("button", name="Save")).to_be_disabled()
 
         form.get_by_role("button", name="Verify Connection").click()
+        expect(form.get_by_role("button", name="Save")).to_be_enabled()
         expect(page.get_by_text("Test succeeded.").first).to_be_visible()
         assert len(listener.requests_to("/rerank")) == 1
         form.get_by_role("button", name="Save").click()
+        expect(form).to_be_hidden()
         expect(page.get_by_text("Knowledge source updated.").first).to_be_visible()
         assert len(listener.requests_to("/rerank")) == 2
 
@@ -599,8 +603,10 @@ def test_external_knowledge_reranking_setting_persists_across_reload_and_calls_r
         form.get_by_label("Test Query").fill(QUESTION)
         expect(form.get_by_role("button", name="Save")).to_be_disabled()
         form.get_by_role("button", name="Verify Connection").click()
+        expect(form.get_by_role("button", name="Save")).to_be_enabled()
         expect(page.get_by_text("Test succeeded.").first).to_be_visible()
         form.get_by_role("button", name="Save").click()
+        expect(form).to_be_hidden()
         expect(page.get_by_text("Knowledge source updated.").first).to_be_visible()
         assert len(listener.requests_to("/rerank")) == 2, (
             "reranker was called again after Rerank results was turned off"

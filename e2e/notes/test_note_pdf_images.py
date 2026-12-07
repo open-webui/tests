@@ -95,6 +95,10 @@ def _write_note(page: Page, author: Actor, title: str, with_image: bool) -> str:
 
 def _download_pdf(page: Page, title: str) -> tuple[str, Image.Image]:
     page.goto("/notes")
+    # wait for the Notes tab to hide the Home tab's Activity list before matching a row
+    expect(
+        page.get_by_role("main").get_by_role("button", name="New Note", exact=True)
+    ).to_be_visible()
     menu = open_row_menu(page, note_row(page, title))
     menu.get_by_role("menuitem", name="Download").hover()
     with page.expect_download() as download_info:

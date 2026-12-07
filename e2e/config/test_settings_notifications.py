@@ -293,7 +293,7 @@ def test_a_denied_permission_keeps_browser_notifications_off(page_for, make_user
 
     expect(page.get_by_text(DENIED)).to_be_visible()
     with account.client() as client:
-        stored = client.get("/api/v1/users/user/settings").json()["ui"]
+        stored = (client.get("/api/v1/users/user/settings").json() or {}).get("ui") or {}
     assert stored.get("notificationEnabled") is not True
     flipped_on = "the switch flipped on though the setting stayed off (open-webui/open-webui#32024)"
     expect(switch, flipped_on).to_have_attribute("aria-checked", "false")
@@ -368,7 +368,7 @@ def test_the_chosen_sound_style_is_previewed_kept_and_played(page_for, make_user
     page.wait_for_function("window.playedTones.length > 0")
     assert tones_played(page) == BELL, "the preview did not play the Bell style picked"
     with account.client() as client:
-        stored = client.get("/api/v1/users/user/settings").json()["ui"]
+        stored = (client.get("/api/v1/users/user/settings").json() or {}).get("ui") or {}
     assert stored.get("notificationSoundType") == "bell", stored
 
     load(page, "/?settings=notifications")

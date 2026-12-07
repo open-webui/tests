@@ -43,23 +43,23 @@ The knowledge base, full context and relevance threshold tests also check that t
 log does not name the file a search found (open-webui/open-webui#34129). They fail on dev
 262a8c6f7 and pass on the fix branch Classic298:fix/retrieved-content-in-info-logs.
 
-With `RAG_RERANKING_ENGINE` set to `decisions` (commit 451751915), hybrid search and collection
-queries send candidate passages as predicate questions to `<url>/decisions`, order and filter by
-the returned probabilities, reload config live without a restart, reject invalid URLs or empty
-models when hybrid search is on, refuse non-admin updates and never follow 302 redirects or leak
-the query, URL or API key into the server log on failure. In a backend copy of dev afdb27185,
-dropping `validate_decisions_config` from `update_rag_config` turned the config validation test
-red; reversing the returned score list in `DecisionsReranker.predict` turned the scoring and
-live-reload test red; and setting `allow_redirects=True` in `DecisionsReranker.predict` turned the
-redirect and error resilience test red. Two honest red tests pin real bugs on dev afdb27185:
-surrounding whitespace on URL or model passes `update_rag_config` validation (200) but is sent
-unstripped by `DecisionsReranker` (requesting `/v1/%20/decisions` with `" judge-1 "`), and
-`/api/v1/retrieval/query/collection` returns HTTP 400 when a reranker returns no scores because
-`merge_and_sort_query_results` sorts `None` distances.
+With `RAG_RERANKING_ENGINE` set to `decisions` (commit 451751915, choice/predicate protocol in
+fbf796594), hybrid search and collection queries send candidate passages to `<url>/decisions`
+(one `choice` question over all passages when there are two or more, falling back to per-passage
+`predicate` questions), order and filter by the returned probabilities, reload config live without
+a restart, reject invalid URLs or empty models when hybrid search is on, refuse non-admin updates
+and never follow 302 redirects or leak the query, URL or API key into the server log on failure.
+In a backend copy of dev afdb27185, dropping `validate_decisions_config` from `update_rag_config`
+turned the config validation test red; reversing the returned score list in
+`DecisionsReranker.predict` turned the scoring and live-reload test red; and setting
+`allow_redirects=True` in `DecisionsReranker.predict` turned the redirect and error resilience
+test red. Surrounding whitespace on URL/model (#35852) and `/query/collection` failing when a
+reranker returns no scores (#35853) were fixed on dev.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 
@@ -412,16 +412,40 @@ def test_a_failing_external_reranker_keeps_the_question_and_its_address_out_of_t
 def _serve_decisions(listener, path: str, scores_by_text: dict[str, float]) -> None:
     """Answer Decisions API rerank requests on `path` using substring scores."""
 
+    def score_text(text: str) -> float:
+        return next(
+            (value for marker, value in scores_by_text.items() if marker in text),
+            0.05,
+        )
+
     def decide(request: ReceivedRequest) -> Answer:
-        questions = request.json()["questions"]
+        body = request.json()
+        payload_input = json.loads(body["input"])
         answers = []
-        for question in questions:
-            instructions = question["instructions"]
-            score = next(
-                (value for marker, value in scores_by_text.items() if marker in instructions),
-                0.05,
-            )
-            answers.append({"name": question["name"], "type": "predicate", "probability": score})
+        for question in body["questions"]:
+            if question["type"] == "choice":
+                passages = payload_input["passages"]
+                answers.append(
+                    {
+                        "name": question["name"],
+                        "type": "choice",
+                        "probabilities": [
+                            {
+                                "value": choice["value"],
+                                "probability": score_text(passages[choice["value"]]),
+                            }
+                            for choice in question["choices"]
+                        ],
+                    }
+                )
+            else:
+                answers.append(
+                    {
+                        "name": question["name"],
+                        "type": "predicate",
+                        "probability": score_text(payload_input["passage"]),
+                    }
+                )
         return json_answer({"answers": answers})
 
     listener.route("POST", path, decide)
@@ -563,21 +587,19 @@ def test_the_decisions_reranker_scores_orders_filters_and_reloads_live(ranked, s
         assert len(v1_requests) == 2, f"expected two Decisions requests: {decisions.received}"
         assert v1_requests[0].headers.get("Authorization") == "Bearer decisions-key-1"
         body = v1_requests[0].json()
-        assert (body["model"], body["input"]) == ("judge-1", "Where does the heron hunt?")
-        questions = body["questions"]
-        assert len(questions) == len(PARAGRAPHS), questions
-        assert [question["name"] for question in questions] == [
-            str(index) for index in range(len(PARAGRAPHS))
-        ]
-        assert all(question["type"] == "predicate" for question in questions), questions
-        sent_passages = {
-            paragraph
-            for paragraph in PARAGRAPHS
-            if any(paragraph in question["instructions"] for question in questions)
-        }
-        assert sent_passages == set(PARAGRAPHS), (
-            f"candidate passages missing from Decisions questions: {questions}"
+        assert body["model"] == "judge-1"
+        payload_input = json.loads(body["input"])
+        assert payload_input["query"] == "Where does the heron hunt?"
+        expected_labels = [f"p{index}" for index in range(len(PARAGRAPHS))]
+        assert list(payload_input["passages"]) == expected_labels, payload_input
+        assert set(payload_input["passages"].values()) == set(PARAGRAPHS), (
+            f"candidate passages missing from Decisions input: {payload_input}"
         )
+        questions = body["questions"]
+        assert len(questions) == 1, questions
+        [question] = questions
+        assert (question["type"], question["name"]) == ("choice", "best"), question
+        assert [choice["value"] for choice in question["choices"]] == expected_labels, question
 
         # chat RAG uses the same Decisions scores, order and relevance threshold
         sent_v1, _ = ask_about(ranked, reader, "Where does the heron hunt?", [notes])
@@ -668,11 +690,29 @@ def test_decisions_reranker_errors_and_redirects_degrade_cleanly_without_leaking
         failing.route(
             "POST", "/malformed/decisions", text_answer("not-json{{{", "application/json")
         )
-        failing.route(
-            "POST",
-            "/bad-score/decisions",
-            json_answer({"answers": [{"name": "0", "type": "predicate", "probability": 1.5}]}),
-        )
+
+        def bad_score(request: ReceivedRequest) -> Answer:
+            question = request.json()["questions"][0]
+            if question["type"] == "choice":
+                return json_answer(
+                    {
+                        "answers": [
+                            {
+                                "name": question["name"],
+                                "type": "choice",
+                                "probabilities": [
+                                    {"value": choice["value"], "probability": 1.5}
+                                    for choice in question["choices"]
+                                ],
+                            }
+                        ]
+                    }
+                )
+            return json_answer(
+                {"answers": [{"name": question["name"], "type": "predicate", "probability": 1.5}]}
+            )
+
+        failing.route("POST", "/bad-score/decisions", bad_score)
 
         def stall(_request: ReceivedRequest) -> Answer:
             release_stalled.wait(timeout=10)

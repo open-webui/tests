@@ -353,7 +353,7 @@ def drag_beside_the_chat(page: Page, row: Locator) -> Locator:
     page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
     page.mouse.down()
     page.mouse.move(
-        target["x"] + target["width"] * 0.9, target["y"] + target["height"] / 2, steps=5
+        target["x"] + target["width"] * 0.9, target["y"] + target["height"] / 2, steps=20
     )
     return page.get_by_role("status").filter(has_text="Open in side panel")
 

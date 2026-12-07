@@ -15,7 +15,6 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action
-from utils.chat_ui import chat_input
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -33,14 +32,18 @@ def member_with(make_user, **ui):
     return account
 
 
+def channel_input(page: Page, channel_id: str) -> Locator:
+    return page.locator(f"#channel-input-{channel_id}-main")
+
+
 def open_channel(page_for, account, channel_id: str) -> Page:
     page = page_for(account, path=f"/channels/{channel_id}")
-    expect(chat_input(page)).to_be_visible()
+    expect(channel_input(page, channel_id)).to_be_visible()
     return page
 
 
 def messages(page: Page) -> Locator:
-    return page.locator("[id^='message-']")
+    return page.locator("[id^='message-']:not(#message-input-container)")
 
 
 def posted(account, channel_id: str) -> list[str]:
@@ -62,10 +65,13 @@ def test_enter_starts_a_new_line_and_ctrl_enter_sends(channel, make_user, page_f
     channel_id = group_channel(account)
     page = open_channel(page_for, account, channel_id)
 
-    type_two_lines(page, chat_input(page))
+    type_two_lines(page, channel_input(page, channel_id))
     page.wait_for_timeout(500)  # bounded: an Enter that sends would have posted by now
     assert posted(account, channel_id) == []
-    page.keyboard.press("Control+Enter")
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/channels/{channel_id}/messages/post") and r.ok
+    ):
+        page.keyboard.press("Control+Enter")
 
     expect(messages(page).filter(has_text="second line").first).to_be_visible()
     [content] = posted(account, channel_id)
@@ -95,9 +101,12 @@ def test_without_the_setting_enter_sends(channel, make_user, page_for):
     channel_id = group_channel(account)
     page = open_channel(page_for, account, channel_id)
 
-    chat_input(page).click()
+    channel_input(page, channel_id).click()
     page.keyboard.type("just one line")
-    page.keyboard.press("Enter")
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/channels/{channel_id}/messages/post") and r.ok
+    ):
+        page.keyboard.press("Enter")
 
     expect(messages(page).filter(has_text="just one line").first).to_be_visible()
     assert posted(account, channel_id) == ["just one line"]

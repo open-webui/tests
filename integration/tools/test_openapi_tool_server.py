@@ -17,6 +17,7 @@ with fd1e59b25 reverted (the server gets one `tag` holding the list's text).
 from __future__ import annotations
 
 import json
+import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -24,7 +25,7 @@ import pytest
 from harness import upstream as reply
 from harness.chat import ask
 from harness.listener import json_answer, text_answer
-from harness.tool_calls import run_tool, without_hidden_calls
+from harness.tool_calls import offered_tool_specs, run_tool, without_hidden_calls
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -132,20 +133,18 @@ def owner(make_user):
     return make_user(role="admin")
 
 
-def _offered_tools(upstream) -> dict[str, dict]:
-    tools = upstream.chat_requests()[0]["tools"]
-    return {tool["function"]["name"]: tool["function"] for tool in tools}
-
-
 def _call(owner, upstream, name: str, arguments: dict) -> str:
     with owner.client() as client:
         return run_tool(client, upstream, name, arguments, tool_ids=TOOL_IDS)
 
 
-def test_every_operation_is_offered_with_its_parameters(owner, upstream, pets_server):
-    _call(owner, upstream, "get_report", {})
+def _requests_matching(upstream, predicate) -> list[dict]:
+    return [request for request in upstream.chat_requests() if predicate(request)]
 
-    offered = _offered_tools(upstream)
+
+def test_every_operation_is_offered_with_its_parameters(owner, upstream, pets_server):
+    with owner.client() as client:
+        offered = offered_tool_specs(client, upstream, tool_ids=TOOL_IDS)
     get_pet = offered["get_pet"]["parameters"]
     assert set(get_pet["properties"]) == {"pet_id", "lang"}
     assert get_pet["required"] == ["pet_id"]
@@ -220,11 +219,16 @@ def test_a_plain_text_answer_reaches_the_model_as_is(owner, upstream, pets_serve
 def test_a_failed_call_tells_the_model_the_status(
     owner, upstream, pets_server, name, arguments, expected
 ):
-    upstream.queue(reply.tool_call(name, arguments), reply.text("that failed"))
+    prompt = f"use {name} ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(name, arguments, match=answering),
+        reply.text("that failed", match=answering),
+    )
     with owner.client() as client:
-        _, message = ask(client, f"use {name}", tool_ids=TOOL_IDS)
+        _, message = ask(client, prompt, tool_ids=TOOL_IDS)
 
-    sent_back = reply.conversation(upstream.chat_requests()[-1])[-1]
+    sent_back = reply.conversation(_requests_matching(upstream, answering)[-1])[-1]
     assert sent_back["role"] == "tool"
     assert json.loads(sent_back["content"]) == {"error": expected}
     [result] = [
@@ -236,9 +240,14 @@ def test_a_failed_call_tells_the_model_the_status(
 
 
 def test_an_image_answer_is_shown_to_the_model(owner, upstream, pets_server):
-    upstream.queue(reply.tool_call("get_photo", {"pet_id": "1"}), reply.text("a cute dog"))
+    prompt = f"show me ({uuid.uuid4().hex[:8]})"
+    mentioning = reply.mentioning(prompt)
+    upstream.queue(
+        reply.tool_call("get_photo", {"pet_id": "1"}, match=mentioning),
+        reply.text("a cute dog", match=mentioning),
+    )
     with owner.client() as client:
-        _, message = ask(client, "show me", tool_ids=TOOL_IDS)
+        _, message = ask(client, prompt, tool_ids=TOOL_IDS)
 
     [result] = [
         item
@@ -249,15 +258,20 @@ def test_an_image_answer_is_shown_to_the_model(owner, upstream, pets_server):
     assert texts == ["get_photo: Image file read successfully."]
     [image] = [part for part in result["output"] if part["type"] == "input_image"]
     assert image["image_url"]
-    sent_back = json.dumps(reply.conversation(upstream.chat_requests()[-1]))
+    sent_back = json.dumps(reply.conversation(_requests_matching(upstream, mentioning)[-1]))
     assert "get_photo: Image file read successfully." in sent_back
     assert "image_url" in sent_back
 
 
 def test_an_inline_html_answer_becomes_a_card_for_the_user(owner, upstream, pets_server):
-    upstream.queue(reply.tool_call("get_card", {"pet_id": "1"}), reply.text("here is Rex"))
+    prompt = f"card please ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("get_card", {"pet_id": "1"}, match=answering),
+        reply.text("here is Rex", match=answering),
+    )
     with owner.client() as client:
-        _, message = ask(client, "card please", tool_ids=TOOL_IDS)
+        _, message = ask(client, prompt, tool_ids=TOOL_IDS)
 
     [result] = [
         item
@@ -265,6 +279,7 @@ def test_an_inline_html_answer_becomes_a_card_for_the_user(owner, upstream, pets
         if item["type"] == "function_call_output"
     ]
     assert result["embeds"] == [CARD]
-    told = json.loads(reply.conversation(upstream.chat_requests()[-1])[-1]["content"])
+    last_request = _requests_matching(upstream, answering)[-1]
+    told = json.loads(reply.conversation(last_request)[-1]["content"])
     assert told["code"] == "ui_component"
-    assert CARD not in json.dumps(upstream.chat_requests()[-1])
+    assert CARD not in json.dumps(last_request)

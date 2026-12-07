@@ -182,6 +182,7 @@ def set_up_from_the_key(page: Page) -> Authenticator:
 
 
 def sign_out(page: Page, secured) -> None:
+    expect(chat_input(page)).to_be_visible()
     quiet_changelog(secured, page.evaluate("localStorage.token"))
     page.reload()
     expect(chat_input(page)).to_be_visible()

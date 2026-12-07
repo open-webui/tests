@@ -62,8 +62,11 @@ COUNT_SPEECH = """() => {
     const fetchOriginal = window.fetch;
     window.fetch = (...args) => {
         const url = String(args[0]?.url ?? args[0]);
-        if (url.endsWith('/api/v1/audio/speech')) window.speechCalls += 1;
-        return fetchOriginal(...args);
+        const result = fetchOriginal(...args);
+        if (url.endsWith('/api/v1/audio/speech')) {
+            result.finally(() => { window.speechCalls += 1; });
+        }
+        return result;
     };
 }"""
 # a recognizer that reports one final phrase 200 ms after it starts
@@ -124,7 +127,12 @@ def admin_page(make_user, page_for) -> Page:
 
 def open_admin_audio(page: Page) -> Locator:
     """The admin Audio tab, freshly loaded so it shows the settings as they are stored now."""
-    page.goto("/settings/admin/audio")
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/v1/audio/config") and response.request.method == "GET"
+        )
+    ):
+        page.goto("/settings/admin/audio")
     settings = admin_tab(page, "Audio")
     expect(settings.get_by_role("combobox", name="Speech-to-Text Engine")).to_be_visible()
     return settings

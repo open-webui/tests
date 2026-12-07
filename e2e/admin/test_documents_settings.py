@@ -20,10 +20,9 @@ Extensions, every test but the default upload fails. On dev f659c0d12, in a back
 file threshold is ignored the at-the-threshold case fails, and in one whose settings answer leaves
 the threshold out the reload test fails (the field comes back empty). The Reindex Vectors UI test
 passes on dev c4588285f and fails when reindex skips embedding knowledge files or does not finish.
-The Decisions API reranker journey passes on dev afdb27185 (451751915) and fails when Decisions
-reranking is omitted or scores are ignored; the invalid Decisions settings test is red on dev
-afdb27185 because Documents.svelte does not catch errors thrown by updateRAGConfig, leaving the
-refusal silent in the UI.
+The Decisions API reranker journey passes on dev 222785d71 (451751915, fbf796594) and fails when
+Decisions reranking is omitted or scores are ignored; the invalid Decisions settings test pins
+#35854 (Documents.svelte catching errors thrown by updateRAGConfig).
 """
 
 from __future__ import annotations
@@ -406,15 +405,39 @@ def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
     preferred = {"castle": "Liebenfels"}
 
     def serve_decisions(request: ReceivedRequest) -> Answer:
-        questions = request.json()["questions"]
-        answers = [
-            {
-                "type": "predicate",
-                "name": question["name"],
-                "probability": 0.95 if preferred["castle"] in question["instructions"] else 0.1,
-            }
-            for question in questions
-        ]
+        body = request.json()
+        payload_input = json.loads(body["input"])
+        answers = []
+        for question in body["questions"]:
+            if question["type"] == "choice":
+                passages = payload_input["passages"]
+                answers.append(
+                    {
+                        "type": "choice",
+                        "name": question["name"],
+                        "probabilities": [
+                            {
+                                "value": choice["value"],
+                                "probability": (
+                                    0.95
+                                    if preferred["castle"] in passages[choice["value"]]
+                                    else 0.1
+                                ),
+                            }
+                            for choice in question["choices"]
+                        ],
+                    }
+                )
+            else:
+                answers.append(
+                    {
+                        "type": "predicate",
+                        "name": question["name"],
+                        "probability": (
+                            0.95 if preferred["castle"] in payload_input["passage"] else 0.1
+                        ),
+                    }
+                )
         return json_answer({"answers": answers})
 
     listener.route("POST", "/decisions", serve_decisions)
@@ -504,8 +527,13 @@ def test_decisions_api_reranker_defaults_persist_and_rerank_hybrid_search(
     assert len(calls) == 2, f"expected 2 Decisions API rerank calls, got {len(calls)}"
     assert calls[0].headers.get("Authorization") == f"Bearer {api_key}"
     payload = calls[0].json()
-    assert (payload["model"], payload["input"]) == (model_name, query)
-    passages = "\n".join(question["instructions"] for question in payload["questions"])
+    assert payload["model"] == model_name
+    payload_input = json.loads(payload["input"])
+    assert payload_input["query"] == query
+    [question] = payload["questions"]
+    assert (question["type"], question["name"]) == ("choice", "best"), question
+    assert [choice["value"] for choice in question["choices"]] == list(payload_input["passages"])
+    passages = "\n".join(payload_input["passages"].values())
     assert "Landskron" in passages and "Liebenfels" in passages, passages
 
 

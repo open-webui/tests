@@ -740,9 +740,9 @@ def test_the_git_panel_shows_a_changed_files_diff_commits_it_and_undoes_the_comm
 
     # since c24c3d914 a file's stage box is a checkbox that reads its state
     git.get_by_role("checkbox", name="Stage tides.txt").click()
-    expect(git.get_by_role("checkbox", name="Unstage tides.txt")).to_have_attribute(
-        "aria-checked", "true"
-    )
+    tides_box = git.get_by_role("checkbox", name="Unstage tides.txt")
+    expect(tides_box).to_have_attribute("aria-checked", "true")
+    expect(tides_box).to_have_attribute("aria-busy", "false")
     assert _staged(repository) == {"tides.txt"}
     git.get_by_label("Commit summary").fill("Move high water to seven")
     git.get_by_role("button", name="Commit 1 file to main").click()

@@ -378,6 +378,7 @@ def test_a_chat_started_from_a_task_is_listed_on_it(page_for, make_user, upstrea
     assert len(chats) == 1, "the chat started from the task is not linked to it"
 
     page.goto(f"/tasks/{task['id']}")
-    chat_link = page.get_by_role("link").filter(has_text=chats[0]["title"])
+    expect(page.get_by_role("textbox", name="Task title")).to_have_value(task["title"])
+    chat_link = page.get_by_role("tabpanel").get_by_role("link").filter(has_text=chats[0]["title"])
     expect(chat_link).to_be_visible()
     expect(chat_link).to_have_attribute("href", f"/c/{chats[0]['id']}")

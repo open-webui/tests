@@ -63,6 +63,10 @@ def test_a_written_note_survives_a_reload_and_a_deleted_one_is_gone(page_for, ma
     expect(editor_page.get_by_label("Write something...")).to_have_text(TEXT)
 
     page.goto("/notes")
+    # wait for the Notes tab to hide the Home tab's Activity list before matching a row
+    expect(
+        page.get_by_role("main").get_by_role("button", name="New Note", exact=True)
+    ).to_be_visible()
     card = _note_card(page, TITLE)
     open_row_menu(page, card).get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Confirm").click()

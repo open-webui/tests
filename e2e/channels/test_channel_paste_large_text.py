@@ -19,7 +19,6 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action
-from utils.chat_ui import chat_input
 from utils.clipboard import write_text
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -42,9 +41,13 @@ def member_with(make_user, **ui):
     return account
 
 
+def channel_input(page: Page, channel_id: str) -> Locator:
+    return page.locator(f"#channel-input-{channel_id}-main")
+
+
 def open_channel(page_for, account, channel_id: str) -> Page:
     page = page_for(account, path=f"/channels/{channel_id}", permissions=CLIPBOARD)
-    expect(chat_input(page)).to_be_visible()
+    expect(channel_input(page, channel_id)).to_be_visible()
     return page
 
 
@@ -57,6 +60,7 @@ def open_thread(page: Page, text: str) -> Locator:
 def paste(page: Page, box: Locator, text: str) -> None:
     write_text(page, text)
     box.click()
+    expect(box).to_be_focused()
     page.keyboard.press("Control+V")
 
 
@@ -87,7 +91,7 @@ def test_a_long_paste_in_the_channel_becomes_a_file_that_posts_with_the_message(
     account = member_with(make_user, largeTextAsFile=True)
     channel_id = group_channel(account)
     page = open_channel(page_for, account, channel_id)
-    box = chat_input(page)
+    box = channel_input(page, channel_id)
 
     paste(page, box, LONG_TEXT)
 
@@ -96,8 +100,12 @@ def test_a_long_paste_in_the_channel_becomes_a_file_that_posts_with_the_message(
     expect(page.locator("#message-input-container .spinner_ajPY")).to_have_count(0)
     box.click()
     page.keyboard.type("the full log")
-    page.keyboard.press("Enter")
-    expect(page.get_by_text("the full log")).to_be_visible()
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/channels/{channel_id}/messages/post") and r.ok
+    ):
+        page.keyboard.press("Enter")
+    posted = page.locator("[id^='message-']:not(#message-input-container)")
+    expect(posted.filter(has_text="the full log").first).to_be_visible()
     [message] = stored(account, channel_id)
     assert message["content"] == "the full log"
     assert attached_texts(account, channel_id) == [LONG_TEXT]
@@ -106,7 +114,8 @@ def test_a_long_paste_in_the_channel_becomes_a_file_that_posts_with_the_message(
         client.post(
             "/api/v1/users/user/settings/update", json={"ui": {"largeTextAsFile": False}}
         ).raise_for_status()
-    page.reload()
+    with page.expect_response(lambda r: r.url.endswith("/users/user/settings") and r.ok):
+        page.reload()
     expect(box).to_be_visible()
     paste(page, box, LONG_TEXT)
     expect(box).to_contain_text("line 59 of the long log")
@@ -130,8 +139,9 @@ def test_a_long_paste_in_a_thread_reply_becomes_a_file(channel, make_user, page_
 
 def test_a_short_paste_stays_text_in_the_box(channel, make_user, page_for):
     account = member_with(make_user, largeTextAsFile=True)
-    page = open_channel(page_for, account, group_channel(account))
-    box = chat_input(page)
+    channel_id = group_channel(account)
+    page = open_channel(page_for, account, channel_id)
+    box = channel_input(page, channel_id)
 
     paste(page, box, SHORT_TEXT)
 

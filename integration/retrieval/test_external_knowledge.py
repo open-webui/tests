@@ -708,16 +708,40 @@ def test_external_knowledge_reranks_results_and_reloads_reranker_config_live(
 def _serve_decisions_reranker(listener, path: str, scores_by_text: dict[str, float]) -> None:
     """Answer Decisions API rerank requests on `path` using substring scores."""
 
+    def score_text(text: str) -> float:
+        return next(
+            (value for marker, value in scores_by_text.items() if marker in text),
+            0.0,
+        )
+
     def decide(request: ReceivedRequest) -> Answer:
-        questions = request.json()["questions"]
+        body = request.json()
+        payload_input = json.loads(body["input"])
         answers = []
-        for question in questions:
-            instructions = question["instructions"]
-            score = next(
-                (value for marker, value in scores_by_text.items() if marker in instructions),
-                0.0,
-            )
-            answers.append({"name": question["name"], "type": "predicate", "probability": score})
+        for question in body["questions"]:
+            if question["type"] == "choice":
+                passages = payload_input["passages"]
+                answers.append(
+                    {
+                        "name": question["name"],
+                        "type": "choice",
+                        "probabilities": [
+                            {
+                                "value": choice["value"],
+                                "probability": score_text(passages[choice["value"]]),
+                            }
+                            for choice in question["choices"]
+                        ],
+                    }
+                )
+            else:
+                answers.append(
+                    {
+                        "name": question["name"],
+                        "type": "predicate",
+                        "probability": score_text(payload_input["passage"]),
+                    }
+                )
         return json_answer({"answers": answers})
 
     listener.route("POST", path, decide)
@@ -779,9 +803,18 @@ def test_external_knowledge_reranks_results_with_decisions_api(admin, listener, 
         assert len(v1_requests) == 1, f"expected one Decisions v1 call: {v1_requests}"
         assert v1_requests[0].headers.get("Authorization") == "Bearer decisions-key-v1"
         v1_body = v1_requests[0].json()
-        assert (v1_body["model"], v1_body["input"]) == ("judge-v1", "harbour gate code")
-        assert len(v1_body["questions"]) == 3
-        assert all(q["type"] == "predicate" for q in v1_body["questions"])
+        assert v1_body["model"] == "judge-v1"
+        v1_input = json.loads(v1_body["input"])
+        assert v1_input["query"] == "harbour gate code"
+        assert set(v1_input["passages"].values()) == {
+            "Old harbour rules are archived.",
+            "Night watch starts at 21:00.",
+            "The harbour gate code is 8824.",
+        }
+        assert len(v1_body["questions"]) == 1
+        [v1_question] = v1_body["questions"]
+        assert (v1_question["type"], v1_question["name"]) == ("choice", "best")
+        assert [choice["value"] for choice in v1_question["choices"]] == list(v1_input["passages"])
 
         with external_knowledge_base(client, conn_id, COLLECTION) as kb:
             question_v1 = f"what is the harbour gate code? {uuid.uuid4().hex[:8]}"

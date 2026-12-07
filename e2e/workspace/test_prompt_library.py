@@ -72,6 +72,10 @@ def _slash_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
     if reload:
         page.goto("/")
     expect(chat_input(page)).to_be_visible()
+    if reload:
+        # initNewChat restores any saved draft after the models load, which would land after clear
+        expect(page.get_by_role("button", name=re.compile("^Selected model"))).to_be_visible()
+        expect(page.get_by_role("button", name="Temporary Chat")).to_be_visible()
     chat_input(page).click()
     # the chat keeps text inserted earlier as a draft
     page.keyboard.press("ControlOrMeta+A")

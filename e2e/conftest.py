@@ -243,23 +243,23 @@ class _PooledContext:
     anchor: Page
     cdp: CDPSession
     raw_base_url: str
-    pool_key: str
+    pool_key: tuple[int, str]
     baseline_listeners: dict[str, int] | None
 
 
 class _ContextPool:
     """Reuses default-option browser contexts across tests to keep Chromium's HTTP and V8 caches."""
 
-    def __init__(self, browser: Browser, config: AppConfig) -> None:
-        self._browser = browser
+    def __init__(self, config: AppConfig) -> None:
         self._config = config
-        self._idle: dict[str, list[_PooledContext]] = {}
+        self._idle: dict[tuple[int, str], list[_PooledContext]] = {}
 
-    def acquire(self, base_url: str) -> _PooledContext:
+    def acquire(self, browser: Browser, base_url: str) -> _PooledContext:
         effective_url = (
             base_url if plain_http.is_secure_context_test() else plain_http.lan_url(base_url)
         )
-        bucket = self._idle.get(effective_url)
+        pool_key = (id(browser), effective_url)
+        bucket = self._idle.get(pool_key)
         while bucket:
             entry = bucket.pop()
             try:
@@ -267,10 +267,12 @@ class _ContextPool:
                 return entry
             except PlaywrightError:
                 self._discard(entry)
-        return self._create(base_url, effective_url)
+        return self._create(browser, base_url, pool_key)
 
-    def _create(self, raw_base_url: str, effective_url: str) -> _PooledContext:
-        context = _new_context(self._browser, self._config, raw_base_url)
+    def _create(
+        self, browser: Browser, raw_base_url: str, pool_key: tuple[int, str]
+    ) -> _PooledContext:
+        context = _new_context(browser, self._config, raw_base_url)
         # keeping an about:blank anchor open preserves Chromium's HTTP and V8 caches between tests
         anchor = context.new_page()
         cdp = context.new_cdp_session(anchor)
@@ -282,7 +284,7 @@ class _ContextPool:
             anchor=anchor,
             cdp=cdp,
             raw_base_url=raw_base_url,
-            pool_key=effective_url,
+            pool_key=pool_key,
             baseline_listeners=baseline_listeners,
         )
 
@@ -358,18 +360,21 @@ class _ContextPool:
 
 
 @pytest.fixture(scope="session")
-def _context_pool(browser: Browser, config: AppConfig) -> Generator[_ContextPool, None, None]:
-    pool = _ContextPool(browser, config)
+def _context_pool(config: AppConfig) -> Generator[_ContextPool, None, None]:
+    pool = _ContextPool(config)
     yield pool
     pool.close_all()
 
 
 @pytest.fixture
 def context(
-    _context_pool: _ContextPool, config: AppConfig, request: pytest.FixtureRequest
+    browser: Browser,
+    _context_pool: _ContextPool,
+    config: AppConfig,
+    request: pytest.FixtureRequest,
 ) -> Generator[BrowserContext, None, None]:
     """The signed-out browser behind `page`, traced like the signed-in ones."""
-    entry = _context_pool.acquire(config.base_url)
+    entry = _context_pool.acquire(browser, config.base_url)
     yield entry.context
     _context_pool.release(entry, request.node, "signed-out")
 
@@ -484,7 +489,7 @@ def page_for(
             browser_context = _new_context(browser, config, actor.base_url, **context_options)
             opened.append(browser_context)
         else:
-            entry = _context_pool.acquire(actor.base_url)
+            entry = _context_pool.acquire(browser, actor.base_url)
             opened.append(entry)
             browser_context = entry.context
         return _signed_in_page(

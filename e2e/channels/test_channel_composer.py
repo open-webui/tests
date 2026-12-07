@@ -86,9 +86,13 @@ def people(admin, preserve, make_user):
     return sender, member, group_channel(sender, member)
 
 
+def _channel_input(page: Page, channel_id: str) -> Locator:
+    return page.locator(f"#channel-input-{channel_id}-main")
+
+
 def _open_channel(page_for, account, channel_id: str) -> Page:
     page = page_for(account, path=f"/channels/{channel_id}")
-    expect(chat_input(page)).to_be_visible()
+    expect(_channel_input(page, channel_id)).to_be_visible()
     return page
 
 
@@ -610,14 +614,18 @@ def test_a_mention_copied_from_a_message_keeps_its_person(people, namesakes, pag
     first, _ = namesakes
     post_message(member, channel_id, f"<@U:{first.id}|{first.name}> has the boat keys")
     page = page_for(sender, path=f"/channels/{channel_id}", permissions=CLIPBOARD)
+    box = _channel_input(page, channel_id)
+    # channel MessageInput refocuses 100 ms after mount and would collapse the text selection
+    expect(box).to_be_focused()
+    page.wait_for_timeout(200)
     original = _message(page, "has the boat keys")
     expect(original.locator(".mention")).to_have_text(f"@{first.name}")
 
     original.get_by_text("has the boat keys").click(click_count=3)
     page.keyboard.press("ControlOrMeta+C")
-    chat_input(page).click()
+    box.click()
     page.keyboard.press("ControlOrMeta+V")
-    expect(chat_input(page)).to_contain_text("has the boat keys")
+    expect(box).to_contain_text("has the boat keys")
     page.keyboard.type(" today")
     page.keyboard.press("Enter")
 

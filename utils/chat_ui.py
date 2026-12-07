@@ -34,8 +34,9 @@ def chat_scope(chat: Chat) -> Page | Locator:
     return chat.panel if isinstance(chat, ChatSurface) else chat
 
 
+CHANNEL_MESSAGE_BOX = "[id^='channel-input-'][id$='-main']"
 # since da850248d a channel opens as a page tab with a box of its own, the chat's hidden behind
-PAGE_MESSAGE_BOX = "#chat-input, [id^='channel-input-'][id$='-main']"
+PAGE_MESSAGE_BOX = f"#chat-input, {CHANNEL_MESSAGE_BOX}"
 # since 1fbb42be9 a chat in a folder opens in a tab beside the folder
 TAB_MESSAGE_BOX = "[role='textbox'][id^='note-chat-input-']"
 
@@ -45,6 +46,9 @@ def chat_input(chat: Chat) -> Locator:
     the box of the chat tab in view."""
     if isinstance(chat, ChatSurface):
         return chat.input
+    # while a channel page mounts, Home's #chat-input shows briefly before the channel tab activates
+    if "/channels/" in chat.url and not chat.url.rstrip("/").endswith("/encrypted"):
+        return chat.locator(CHANNEL_MESSAGE_BOX).filter(visible=True).first
     shown = chat.locator(PAGE_MESSAGE_BOX).filter(visible=True)
     return shown.or_(chat.locator(TAB_MESSAGE_BOX).filter(visible=True)).first
 
