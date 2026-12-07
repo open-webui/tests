@@ -80,5 +80,5 @@ def test_a_blocked_server_is_told_to_set_a_youtube_proxy_and_a_transcript_reache
     send(page, prompt)
 
     expect_reply(page, "it sings")
-    sent = str(youtube_instance.upstream.chat_requests()[-1]["messages"])
-    assert "never gonna give you up" in sent
+    request = next(filter(reply.answering(prompt), youtube_instance.upstream.chat_requests()))
+    assert "never gonna give you up" in str(request["messages"])

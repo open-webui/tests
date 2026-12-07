@@ -32,11 +32,11 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ADMIN_CONFIG = "/api/v1/auths/admin/config"
 
 
-def open_database_settings(page: Page) -> Locator:
-    page.goto("/admin/settings/db")
+def open_database_settings(page_for, admin) -> tuple[Page, Locator]:
+    page = page_for(admin, path="/admin/settings/db")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("Export Config", exact=True)).to_be_visible()
-    return settings
+    return page, settings
 
 
 def download(page: Page, button: Locator) -> bytes:
@@ -65,8 +65,7 @@ def test_export_config_downloads_what_the_admin_saved(page_for, admin, preserve)
     preserve("admin_config")
     watermark = f"Exported watermark {uuid.uuid4().hex[:6]}"
     save_admin_config(admin, RESPONSE_WATERMARK=watermark, ENABLE_NOTES=True)
-    page = page_for(admin)
-    settings = open_database_settings(page)
+    page, settings = open_database_settings(page_for, admin)
 
     exported = json.loads(download(page, setting_button(settings, "Export Config")))
 
@@ -81,8 +80,7 @@ def test_an_imported_config_switches_notes_off_for_users(
     save_admin_config(admin, ENABLE_NOTES=True)
     user_page = page_for(make_user())
     expect(notes_link(user_page)).to_be_visible()
-    page = page_for(admin)
-    settings = open_database_settings(page)
+    page, settings = open_database_settings(page_for, admin)
     exported = json.loads(download(page, setting_button(settings, "Export Config")))
     edited = tmp_path / "config.json"
     edited.write_text(json.dumps({**exported, "notes.enable": False}))
@@ -103,8 +101,7 @@ def test_all_chats_export_holds_every_accounts_chat(page_for, admin, make_user):
     with make_user().client() as client:
         created = client.post("/api/v1/chats/new", json={"chat": {"title": title}})
     assert created.status_code == 200, created.text
-    page = page_for(admin)
-    settings = open_database_settings(page)
+    page, settings = open_database_settings(page_for, admin)
 
     exported = json.loads(download(page, setting_button(settings, "All Chats")))
 
@@ -113,8 +110,7 @@ def test_all_chats_export_holds_every_accounts_chat(page_for, admin, make_user):
 
 def test_users_export_lists_every_account(page_for, admin, make_user):
     account = make_user(name="Keeper Export")
-    page = page_for(admin)
-    settings = open_database_settings(page)
+    page, settings = open_database_settings(page_for, admin)
 
     exported = download(page, setting_button(settings, "Users")).decode()
 
@@ -125,8 +121,7 @@ def test_users_export_lists_every_account(page_for, admin, make_user):
 
 @pytest.mark.skipif(backends.DATABASE != "sqlite", reason="only a SQLite database is downloaded")
 def test_the_database_download_is_the_sqlite_file(page_for, admin):
-    page = page_for(admin)
-    settings = open_database_settings(page)
+    page, settings = open_database_settings(page_for, admin)
 
     downloaded = download(page, setting_button(settings, "Database"))
 

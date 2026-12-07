@@ -63,25 +63,24 @@ from utils.image_settings import add_connection, add_model_id, configure_connect
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
-@pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's own settings."""
-    return page_for(make_user(role="admin"))
-
-
 def _open_tab(page: Page, tab: str) -> Locator:
     """The admin settings on `tab`, freshly loaded from the server."""
     page.goto(f"/admin/settings/{tab}")
+    return _settings_dialog(page)
+
+
+def _settings_dialog(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", selected=True)).to_be_visible()
     return settings
 
 
 @pytest.mark.usefixtures("file_context_on")
-def test_a_saved_rag_template_wraps_an_uploaded_file(admin_page, preserve, upstream):
+def test_a_saved_rag_template_wraps_an_uploaded_file(page_for, make_user, preserve, upstream):
     preserve(RETRIEVAL_CONFIG)
     marker = f"Answer from these notes only, batch {uuid.uuid4().hex[:6]}."
-    settings = _open_tab(admin_page, "documents")
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/documents")
+    settings = _settings_dialog(admin_page)
     template = settings.get_by_role("textbox", name="RAG Template", exact=True)
     template.fill(f"{marker}\n<context>{{{{CONTEXT}}}}</context>")
     save(settings)
@@ -112,7 +111,7 @@ def test_a_saved_rag_template_wraps_an_uploaded_file(admin_page, preserve, upstr
 
 
 def test_a_saved_search_engine_answers_the_models_web_search(
-    admin_page, preserve, listener, upstream
+    page_for, make_user, preserve, listener, upstream
 ):
     preserve(RETRIEVAL_CONFIG)
     listener.route(
@@ -128,7 +127,8 @@ def test_a_saved_search_engine_answers_the_models_web_search(
             ]
         ),
     )
-    settings = _open_tab(admin_page, "web")
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/web")
+    settings = _settings_dialog(admin_page)
     settings.get_by_role("switch", name="Web Search", exact=True).click()
     settings.get_by_role("combobox", name="Web Search Engine").select_option("external")
     settings.get_by_role("textbox", name="External Web Search URL").fill(
@@ -184,9 +184,12 @@ def _first_speech_request(engine, timeout: float = 15.0) -> dict:
     raise AssertionError("the speech engine was never asked to read the reply")
 
 
-def test_a_saved_speech_engine_reads_a_reply_aloud(admin_page, audio_restored, listener, upstream):
+def test_a_saved_speech_engine_reads_a_reply_aloud(
+    page_for, make_user, audio_restored, listener, upstream
+):
     engine = serve_audio_engine(listener)
-    settings = _open_tab(admin_page, "audio")
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
+    settings = _settings_dialog(admin_page)
     # local Whisper would load a model on save, which an offline instance cannot
     settings.get_by_role("combobox", name="Speech-to-Text Engine").select_option(label="OpenAI")
     settings.get_by_role("combobox", name="Text-to-Speech Engine").select_option(label="OpenAI")
@@ -216,13 +219,14 @@ def test_a_saved_speech_engine_reads_a_reply_aloud(admin_page, audio_restored, l
 
 
 def test_a_saved_image_engine_draws_the_models_picture(
-    admin_page, admin, preserve, listener, upstream
+    page_for, make_user, admin, preserve, listener, upstream
 ):
     preserve(IMAGES_CONFIG)
     with admin.client() as client:
         save_image_settings(client, **image_settings(generation=False, edit=False))
     serve_gemini(listener)
-    settings = _open_tab(admin_page, "images")
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/images")
+    settings = _settings_dialog(admin_page)
     settings.get_by_role("switch", name="Image Generation").click()
     dialog = add_connection(admin_page, settings, "Gemini")
     dialog.get_by_label("URL", exact=True).fill(listener.base_url)

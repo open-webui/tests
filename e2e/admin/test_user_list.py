@@ -49,7 +49,8 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import sign_in
-from utils.admin_areas import choose_user_action, open_users, user_row
+from utils.admin_areas import USERS, choose_user_action, open_users, user_row
+from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
 from utils.user_roles import expect_role
 
@@ -60,8 +61,8 @@ INVALID_CREDENTIALS = "The email or password provided is incorrect."
 
 @pytest.fixture
 def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's settings."""
-    return page_for(make_user(role="admin"))
+    """A fresh admin's page opened on Users, so nothing here touches the shared admin's settings."""
+    return page_for(make_user(role="admin"), path=USERS)
 
 
 def _search(users: Locator, query: str) -> None:
@@ -97,7 +98,7 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
         "edited-pw-1",
     )
 
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     _search(users, account.email)
     choose_user_action(user_row(users, account.email), "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
@@ -124,7 +125,7 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
 
 def test_a_deleted_account_leaves_the_list_and_cannot_sign_in(admin_page, make_user, page):
     account = make_user()
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     _search(users, account.email)
 
     choose_user_action(user_row(users, account.email), "Delete User")
@@ -132,7 +133,10 @@ def test_a_deleted_account_leaves_the_list_and_cannot_sign_in(admin_page, make_u
 
     expect(user_row(users, account.email)).to_have_count(0)
     admin_page.reload()
-    _search(users, account.email)
+    users = users_tab(admin_page)
+    expect(users.get_by_role("row").nth(1)).to_be_visible()
+    with admin_page.expect_response(lambda response: "/api/v1/users/" in response.url):
+        _search(users, account.email)
     expect(users.get_by_role("row")).to_have_count(1)  # the header alone
     _sign_in(page, account.email, account.password)
     expect(page.get_by_text(INVALID_CREDENTIALS)).to_be_visible()
@@ -143,7 +147,7 @@ def test_the_search_narrows_the_list_by_name_or_email(admin_page, make_user):
     suffix = uuid.uuid4().hex[:8]
     wanted = make_user(name=f"Wanted {suffix}", email=f"wanted-{suffix}@example.com")
     other = make_user(name=f"Other {suffix}", email=f"other-{suffix}@example.com")
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
 
     _search(users, suffix)
     expect(user_row(users, wanted.email)).to_be_visible()
@@ -163,7 +167,7 @@ def test_the_column_headers_sort_the_list_both_ways(admin_page, make_user):
     # created, name and email orders all differ, so each sort shows a list of its own
     for name, email_prefix in (("Abe", "b"), ("Zed", "c"), ("Mia", "a")):
         make_user(name=f"{name} {suffix}", email=f"{email_prefix}-sort-{suffix}@example.com")
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     _search(users, f"sort-{suffix}")
     rows = users.get_by_role("row").filter(has_text=suffix)
     expect(rows).to_have_count(3)
@@ -185,7 +189,7 @@ def test_the_column_headers_sort_the_list_both_ways(admin_page, make_user):
 
 
 def test_the_sorted_column_header_tells_assistive_technology_its_direction(admin_page):
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     name_header = users.get_by_role("columnheader", name="Name")
     created_header = users.get_by_role("columnheader", name="Created at")
     expect(created_header).to_have_attribute("aria-sort", "ascending")
@@ -203,7 +207,7 @@ def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, 
     accounts_page = page_for(account)
     expect(chat_input(accounts_page)).to_be_visible()
 
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     _search(users, account.email)
     choose_user_action(user_row(users, account.email), "Edit User")
     editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
@@ -236,7 +240,7 @@ def test_an_account_added_as_admin_signs_in_and_opens_the_admin_panel(admin_page
     suffix = uuid.uuid4().hex[:8]
     # letters beyond ASCII before the @ (open-webui/open-webui#33681)
     email, password = f"ådded-admin-{suffix}@example.com", "added-admin-pw-1"
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
 
     form = _add_user(admin_page, users, f"Added Admin {suffix}", email, password, "admin")
     expect(form).to_be_hidden()
@@ -256,7 +260,7 @@ def test_adding_an_email_already_registered_says_so_and_keeps_the_dialog_open(
     admin_page, make_user, admin
 ):
     existing = make_user()
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
 
     form = _add_user(
         admin_page, users, "Second Comer", existing.email.upper(), "second-pw-123", "user"
@@ -265,7 +269,9 @@ def test_adding_an_email_already_registered_says_so_and_keeps_the_dialog_open(
     expect(admin_page.get_by_text("This email is already registered")).to_be_visible()
     expect(form).to_be_visible()
     with admin.client() as client:
-        found = client.get("/api/v1/users/", params={"query": existing.email}).json()["users"]
+        response = client.get("/api/v1/users/", params={"query": existing.email})
+        response.raise_for_status()
+        found = response.json()["users"]
     assert [account["email"] for account in found] == [existing.email]
 
 
@@ -290,7 +296,7 @@ def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
     _expect_no_phone_keyboard_edits(page.get_by_label("Email"), "sign-in")
 
     account = make_user()
-    users = open_users(admin_page)
+    users = users_tab(admin_page)
     users.get_by_role("button", name="Add User").click()
     adding = admin_page.get_by_role("dialog").filter(has_text="Add User")
     _expect_no_phone_keyboard_edits(adding.get_by_role("textbox", name="Email"), "Add User")

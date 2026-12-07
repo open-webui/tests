@@ -66,10 +66,16 @@ def test_a_tag_in_the_reply_stays_text_under_native_function_calling(chat_page, 
 
 def test_legacy_function_calling_still_runs_the_tag_in_the_browser(chat_page, upstream):
     page = chat_page("legacy")
-    upstream.queue(reply.text(TAG_REPLY), reply.text("It printed the answer."))
-    send(page, "run the snippet")
+    prompt = "run the snippet"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.text(TAG_REPLY, match=answering),
+        reply.text("It printed the answer.", match=answering),
+    )
+    send(page, prompt)
     expect_reply(page, "It printed the answer.")
 
     expect(last_reply(page).get_by_text("Analyzed")).to_be_visible()
-    sent_back = upstream.chat_requests()[-1]["messages"][-1]["content"]
+    follow_up = [body for body in upstream.chat_requests() if answering(body)][-1]
+    sent_back = follow_up["messages"][-1]["content"]
     assert "42" in sent_back, f"the browser never ran the tag's code: {sent_back}"

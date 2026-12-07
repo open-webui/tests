@@ -125,10 +125,13 @@ def _tool_result(page):
 def test_the_execute_code_tool_refuses_a_blocked_import(page_on, instance_with):
     blocking = instance_with(BLOCKLIST)
     page = page_on(blocking)
+    prompt = "run the tool import check"
+    answering = reply.answering(prompt)
     blocking.upstream.queue(
-        reply.tool_call("execute_code", {"code": IMPORTS_CELL}), reply.text("ran it")
+        reply.tool_call("execute_code", {"code": IMPORTS_CELL}, match=answering),
+        reply.text("ran it", match=answering),
     )
-    send(page, "run it")
+    send(page, prompt)
     expect_reply(page, "ran it")
 
     result = _tool_result(page)
@@ -139,14 +142,18 @@ def test_the_execute_code_tool_refuses_a_blocked_import(page_on, instance_with):
 def test_a_code_interpreter_tag_refuses_a_blocked_import(page_on, instance_with):
     blocking = instance_with(BLOCKLIST)
     page = page_on(blocking, function_calling="legacy")
+    prompt = "run the tag import check"
+    answering = reply.answering(prompt)
     blocking.upstream.queue(
-        reply.text(f"{TAG_FORMAT}\n{IMPORTS_CELL}\n</code_interpreter>"), reply.text("ran it")
+        reply.text(f"{TAG_FORMAT}\n{IMPORTS_CELL}\n</code_interpreter>", match=answering),
+        reply.text("ran it", match=answering),
     )
-    send(page, "run it")
+    send(page, prompt)
     expect_reply(page, "ran it")
 
     expect(last_reply(page).get_by_text("Analyzed")).to_be_visible()
-    sent_back = blocking.upstream.chat_requests()[-1]["messages"][-1]["content"]
+    follow_up = [body for body in blocking.upstream.chat_requests() if answering(body)][-1]
+    sent_back = follow_up["messages"][-1]["content"]
     assert SOCKET_REFUSED in sent_back, (
         f"the browser sandbox imported a blocked module from a code interpreter tag (#27245): "
         f"{sent_back}"
@@ -158,8 +165,13 @@ def test_a_code_interpreter_tag_refuses_a_blocked_import(page_on, instance_with)
 
 def test_a_chart_in_a_code_block_runs_and_renders(page_for, make_user, upstream):
     page = page_for(make_user())
-    upstream.queue(reply.text(f"Here is a chart:\n\n```python\n{CHART_CELL}\n```\n"))
-    send(page, "draw a line")
+    prompt = "draw a line"
+    upstream.queue(
+        reply.text(
+            f"Here is a chart:\n\n```python\n{CHART_CELL}\n```\n", match=reply.answering(prompt)
+        )
+    )
+    send(page, prompt)
     expect_reply(page, "Here is a chart:")
 
     last_reply(page).get_by_role("button", name="Run").click()
@@ -179,10 +191,13 @@ def test_a_chart_from_the_execute_code_tool_renders_with_a_blocklist(
 ):
     launched = instance_with(SANDBOXES[sandbox])
     page = page_on(launched)
+    prompt = f"draw a line in {sandbox}"
+    answering = reply.answering(prompt)
     launched.upstream.queue(
-        reply.tool_call("execute_code", {"code": CHART_CELL}), reply.text("drew it")
+        reply.tool_call("execute_code", {"code": CHART_CELL}, match=answering),
+        reply.text("drew it", match=answering),
     )
-    send(page, "draw a line")
+    send(page, prompt)
     expect(last_reply(page)).to_contain_text("drew it", timeout=TOOL_CHART_TIMEOUT_MS)
 
     result = _tool_result(page)

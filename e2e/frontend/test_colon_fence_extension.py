@@ -49,8 +49,9 @@ The braces body.
 @pytest.fixture
 def fenced_reply(page_for, make_user, upstream):
     page = page_for(make_user())
-    upstream.queue(reply.text(FENCED_REPLY))
-    send(page, "draft it for me")
+    prompt = "draft it for me"
+    upstream.queue(reply.text(FENCED_REPLY, match=reply.answering(prompt)))
+    send(page, prompt)
     expect_reply(page, "The braces body.")
     return last_reply(page)
 

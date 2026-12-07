@@ -118,11 +118,26 @@ def _add_files(owner: Actor, knowledge_id: str, files: dict[str, str]) -> None:
             add_text_file(client, knowledge_id, filename, text)
 
 
-def _open_base(page: Page, knowledge_id: str) -> Locator:
-    page.goto(f"/workspace/knowledge/{knowledge_id}")
+# Playwright cannot drive Chromium's directory picker; the page then offers a file input
+NO_DIRECTORY_PICKER = (
+    "delete Window.prototype.showDirectoryPicker; delete window.showDirectoryPicker;"
+)
+
+
+def _base_panel(page: Page) -> Locator:
     base = page.get_by_role("main")
     expect(base.get_by_role("textbox", name="Knowledge Name")).to_be_visible()
     return base
+
+
+def _open_base(page: Page, knowledge_id: str) -> Locator:
+    page.goto(f"/workspace/knowledge/{knowledge_id}")
+    return _base_panel(page)
+
+
+def _base_page(page_for, actor: Actor, knowledge_id: str, **options) -> tuple[Page, Locator]:
+    page = page_for(actor, path=f"/workspace/knowledge/{knowledge_id}", **options)
+    return page, _base_panel(page)
 
 
 def _entry(base: Locator | Page, name: str) -> Locator:
@@ -223,8 +238,7 @@ def test_a_knowledge_base_is_created_found_in_the_list_and_deleted(page_for, cur
 
 def test_uploaded_files_and_pasted_text_are_listed_once_processed(page_for, curator):
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     with page.expect_file_chooser() as chooser:
         _add_content(page, base, "Upload files")
@@ -252,22 +266,13 @@ def test_uploaded_files_and_pasted_text_are_listed_once_processed(page_for, cura
     ]
 
 
-def _without_directory_picker(page: Page) -> None:
-    # Playwright cannot drive Chromium's directory picker; the page then offers a file input
-    page.add_init_script(
-        "delete Window.prototype.showDirectoryPicker; delete window.showDirectoryPicker;"
-    )
-
-
 def test_an_uploaded_folder_keeps_its_subfolders(page_for, curator, tmp_path: Path):
     folder = tmp_path / "harbour"
     (folder / "moorings").mkdir(parents=True)
     (folder / "tides.txt").write_text("High tide at 06:40.\n")
     (folder / "moorings" / "berths.txt").write_text("Berth 9 is free.\n")
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    _without_directory_picker(page)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id, init_script=NO_DIRECTORY_PICKER)
 
     with page.expect_file_chooser() as chooser:
         _add_content(page, base, "Upload directory")
@@ -285,8 +290,7 @@ def test_an_uploaded_folder_keeps_its_subfolders(page_for, curator, tmp_path: Pa
 def test_opening_a_file_shows_its_text(page_for, curator):
     knowledge_id = _create_base(curator, _unique("Harbour"))
     _add_files(curator, knowledge_id, {"tides.txt": "High tide at 06:40, low tide at 12:55."})
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     content = _open_file(page, base, "tides.txt")
 
@@ -300,8 +304,7 @@ def test_searching_the_base_lists_only_matching_files(page_for, curator):
         knowledge_id,
         {"tides.txt": "High tide.", "moorings.txt": "Berth 9.", "fuel.txt": "Cards only."},
     )
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
     _expect_listed(base, "tides.txt", "moorings.txt", "fuel.txt")
 
     base.get_by_role("textbox", name="Search Files").fill("moor")
@@ -319,8 +322,7 @@ def test_a_removed_file_is_no_longer_sent_to_a_chat(page_for, curator, upstream)
         knowledge_id,
         {"gate.txt": "The gate code is 4242.", "fuel.txt": "The fuel dock takes cards only."},
     )
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     _row_menu(page, _file_row(base, "gate.txt"), "Remove from knowledge")
     page.get_by_role("dialog", name="Remove file from knowledge?").get_by_role(
@@ -353,8 +355,7 @@ def test_a_new_directory_holds_its_text_and_deleting_it_removes_that_text(
     name = _unique("Harbour")
     knowledge_id = _create_base(curator, name)
     _add_files(curator, knowledge_id, {"fuel.txt": "The fuel dock takes cards only."})
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     _add_content(page, base, "New directory")
     naming = base.get_by_role("textbox", name="Folder name")
@@ -440,8 +441,7 @@ def test_a_renamed_directory_keeps_its_files_under_the_new_name(page_for, curato
     knowledge_id = _create_base(curator, _unique("Harbour"))
     moorings = _create_directory(curator, knowledge_id, "moorings")
     _file_in_directory(curator, knowledge_id, moorings, "gate.txt", "The gate code is 4242.")
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     _row_menu(page, _directory_row(base, "moorings"), "Rename")
     renaming = base.get_by_role("textbox", name="Rename")
@@ -467,8 +467,7 @@ def test_a_file_dragged_onto_a_directory_is_listed_inside_it(page_for, curator):
         knowledge_id,
         {"gate.txt": "The gate code is 4242.", "fuel.txt": "The fuel dock takes cards only."},
     )
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
     expect(_file_row(base, "gate.txt")).to_be_visible()
 
     _entry(base, "gate.txt").drag_to(_directory_row(base, "moorings"))
@@ -490,8 +489,7 @@ def test_a_directory_dragged_onto_another_shows_nested_with_its_files(page_for, 
     moorings = _create_directory(curator, knowledge_id, "moorings")
     harbour = _create_directory(curator, knowledge_id, "quay")
     _file_in_directory(curator, knowledge_id, moorings, "gate.txt", "The gate code is 4242.")
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
     expect(_directory_row(base, "quay")).to_be_visible()
 
     _entry(base, "moorings").drag_to(_directory_row(base, "quay"))
@@ -518,8 +516,7 @@ def test_deleting_a_directory_but_keeping_its_contents_moves_the_files_up(
     moorings = _create_directory(curator, knowledge_id, "moorings")
     _add_files(curator, knowledge_id, {"fuel.txt": "The fuel dock takes cards only."})
     _file_in_directory(curator, knowledge_id, moorings, "gate.txt", "The gate code is 4242.")
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     _row_menu(page, _directory_row(base, "moorings"), "Delete folder")
     deleting = page.get_by_role("dialog", name="Delete directory?")
@@ -555,8 +552,7 @@ def test_a_webpage_added_by_its_link_is_listed_and_its_text_reaches_a_chat(
     owner = admin_of(launched)
     knowledge_id = _create_base(owner, _unique("Harbour"))
     link = f"http://localhost:{pages.port}/tides"
-    page = page_for(owner)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, owner, knowledge_id)
 
     _add_content(page, base, "Add webpage")
     page.get_by_role("textbox", name="Webpage URLs").fill(link)
@@ -630,8 +626,7 @@ def _share_with_group(page: Page, base: Locator, group_name: str) -> Locator:
 def test_a_renamed_base_shows_its_new_name_to_a_group_member(page_for, curator, team):
     member, _, group_name = team
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
     _share_with_group(page, base, group_name)
     page.keyboard.press("Escape")
 
@@ -655,8 +650,8 @@ def test_a_group_with_read_access_sees_the_base_read_only(page_for, curator, tea
     name = _unique("Harbour")
     knowledge_id = _create_base(curator, name)
     _add_files(curator, knowledge_id, {"tides.txt": "High tide at 06:40."})
-    page = page_for(curator)
-    _share_with_group(page, _open_base(page, knowledge_id), group_name)
+    page, base = _base_page(page_for, curator, knowledge_id)
+    _share_with_group(page, base, group_name)
 
     member_page = page_for(member)
     expect(_list_row(member_page, name)).to_contain_text("Read Only")
@@ -681,8 +676,8 @@ def test_granting_write_lets_a_group_member_edit_the_base(page_for, curator, tea
     member, _, group_name = team
     name = _unique("Harbour")
     knowledge_id = _create_base(curator, name)
-    page = page_for(curator)
-    dialog = _share_with_group(page, _open_base(page, knowledge_id), group_name)
+    page, base = _base_page(page_for, curator, knowledge_id)
+    dialog = _share_with_group(page, base, group_name)
 
     with page.expect_response(lambda response: "/access/update" in response.url) as saved:
         dialog.get_by_role("combobox", name="Access level").select_option("write")
@@ -706,8 +701,7 @@ def test_granting_write_lets_a_group_member_edit_the_base(page_for, curator, tea
 def test_resetting_the_base_empties_it(page_for, curator):
     knowledge_id = _create_base(curator, _unique("Harbour"))
     _add_files(curator, knowledge_id, {"tides.txt": "High tide.", "fuel.txt": "Cards only."})
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
     _expect_listed(base, "tides.txt", "fuel.txt")
 
     _add_content(page, base, "Reset")
@@ -740,9 +734,7 @@ def test_syncing_a_directory_mirrors_its_changes_into_the_base(
     (folder / "fuel.txt").write_text("The fuel dock takes cards only.\n")
     (folder / "moorings" / "berths.txt").write_text("Berth 9 is free.\n")
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    _without_directory_picker(page)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id, init_script=NO_DIRECTORY_PICKER)
 
     _sync_directory(page, base, folder, 3)
     expect(
@@ -786,8 +778,7 @@ def test_a_file_over_the_max_upload_size_is_refused_with_the_limit_named(
     page_for, curator, one_megabyte_uploads
 ):
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id)
 
     with page.expect_file_chooser() as chooser:
         _add_content(page, base, "Upload files")
@@ -821,9 +812,7 @@ def test_a_directory_with_a_file_over_the_max_upload_size_is_refused_with_the_li
     (folder / "atlas.txt").write_text(LARGE_FILE)
     (folder / "tides.txt").write_text("High tide at 06:40.\n")
     knowledge_id = _create_base(curator, _unique("Harbour"))
-    page = page_for(curator)
-    _without_directory_picker(page)
-    base = _open_base(page, knowledge_id)
+    page, base = _base_page(page_for, curator, knowledge_id, init_script=NO_DIRECTORY_PICKER)
 
     with page.expect_file_chooser() as chooser:
         _add_content(page, base, "Upload directory")

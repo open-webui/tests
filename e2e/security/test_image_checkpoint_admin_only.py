@@ -40,14 +40,16 @@ def test_a_generated_image_shows_in_the_reply(
     settings = serve_automatic1111(listener)
     with admin.client() as client:
         save_image_settings(client, **settings)
+    prompt = "draw a red square"
+    answering = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call("generate_image", {"prompt": "a red square"}),
-        reply.text("Here is your red square."),
+        reply.tool_call("generate_image", {"prompt": "a red square"}, match=answering),
+        reply.text("Here is your red square.", match=answering),
     )
     page = page_for(make_user())
 
     turn_on_integration(page, "Image")
-    send(page, "draw a red square")
+    send(page, prompt)
 
     expect_reply(page, "Here is your red square.")
     image = last_reply(page).get_by_role("img")
@@ -56,5 +58,7 @@ def test_a_generated_image_shows_in_the_reply(
     assert listener.requests_to("/sdapi/v1/txt2img"), "the image never reached Automatic1111"
     assert checkpoint_switches(listener) == []
     with admin.client() as client:
-        saved = client.get(IMAGES_CONFIG[0]).json()["IMAGE_CONNECTIONS"]
+        response = client.get(IMAGES_CONFIG[0])
+        response.raise_for_status()
+        saved = response.json()["IMAGE_CONNECTIONS"]
     assert [connection["config"]["model_ids"] for connection in saved] == [[CHECKPOINT]]

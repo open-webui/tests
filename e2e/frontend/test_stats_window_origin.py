@@ -48,9 +48,10 @@ NOT_STATISTICS = ("loaded", "end of messages")
 def community_sharing(admin, preserve):
     preserve("admin_config")
     with admin.client() as client:
-        current = client.get("/api/v1/auths/admin/config").json()
+        current = client.get("/api/v1/auths/admin/config")
+        current.raise_for_status()
         saved = client.post(
-            "/api/v1/auths/admin/config", json={**current, "ENABLE_COMMUNITY_SHARING": True}
+            "/api/v1/auths/admin/config", json={**current.json(), "ENABLE_COMMUNITY_SHARING": True}
         )
     saved.raise_for_status()
 
@@ -59,9 +60,10 @@ def community_sharing(admin, preserve):
 def owner(make_user, upstream):
     """A fresh account with one chat, and that chat's id."""
     account = make_user()
-    upstream.queue(reply.text("hi"))
+    prompt = "hello"
+    upstream.queue(reply.text("hi", match=reply.answering(prompt)))
     with account.client() as client:
-        turn, _ = ask(client, "hello")
+        turn, _ = ask(client, prompt)
     return account, turn.chat_id
 
 

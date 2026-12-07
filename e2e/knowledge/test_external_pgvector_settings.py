@@ -63,12 +63,19 @@ def source_form():
         yield form
 
 
-def _open_integrations(page: Page) -> Locator:
-    """The Integrations tab of the admin settings, freshly loaded from the server."""
-    page.goto("/admin/settings/integrations")
+INTEGRATIONS = "/admin/settings/integrations"
+
+
+def _integrations_dialog(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("External Knowledge Sources", exact=True)).to_be_visible()
     return settings
+
+
+def _open_integrations(page: Page) -> Locator:
+    """The Integrations tab of the admin settings, freshly loaded from the server."""
+    page.goto(INTEGRATIONS)
+    return _integrations_dialog(page)
 
 
 def _add_button(settings: Locator) -> Locator:
@@ -78,7 +85,7 @@ def _add_button(settings: Locator) -> Locator:
 
 
 def _open_new_pgvector_form(page: Page) -> Locator:
-    _add_button(_open_integrations(page)).click()
+    _add_button(_integrations_dialog(page)).click()
     form = page.get_by_role("dialog").filter(
         has=page.get_by_role("heading", name="Add Knowledge Connection")
     )
@@ -94,8 +101,8 @@ def _fill_new_source(form: Locator, name: str, endpoint: str, collection: str) -
 
 
 def test_choosing_pgvector_swaps_the_api_key_for_the_table_fields(page_for, curator):
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = page.get_by_role("dialog").filter(
         has=page.get_by_role("heading", name="Add Knowledge Connection")
     )
@@ -118,7 +125,7 @@ def test_a_source_is_added_once_its_test_query_finds_rows_and_survives_a_reload(
     page_for, curator, source_form
 ):
     name = f"Harbour {uuid.uuid4().hex[:6]}"
-    page = page_for(curator)
+    page = page_for(curator, path=INTEGRATIONS)
     form = _open_new_pgvector_form(page)
     _fill_new_source(form, name, source_form["endpoint"], COLLECTION)
     expect(form.get_by_role("button", name="Create")).to_be_disabled()
@@ -142,7 +149,7 @@ def test_a_source_is_added_once_its_test_query_finds_rows_and_survives_a_reload(
 
 @pytest.mark.requires_postgres
 def test_a_source_whose_collection_holds_no_rows_cannot_be_created(page_for, curator, source_form):
-    page = page_for(curator)
+    page = page_for(curator, path=INTEGRATIONS)
     form = _open_new_pgvector_form(page)
     _fill_new_source(
         form, f"Empty {uuid.uuid4().hex[:6]}", source_form["endpoint"], "no_such_collection"
@@ -155,18 +162,18 @@ def test_a_source_whose_collection_holds_no_rows_cannot_be_created(page_for, cur
 
 
 @pytest.mark.requires_postgres
+@pytest.mark.usefixtures("file_context_on")
 def test_a_chat_with_the_source_attached_is_sent_the_nearest_rows_of_its_collection(
     page_for, curator, source_form, upstream
 ):
     name = f"Harbour {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("In the harbour office.", match=reply.answering(QUESTION)))
-    page = page_for(curator)
     with (
         curator.client() as client,
         external_connection(client, source_form) as connection_id,
         external_knowledge_base(client, connection_id, COLLECTION, name, config=SOURCE_CONFIG),
     ):
-        page.goto("/")
+        page = page_for(curator)
         chat_input(page).click()
         page.keyboard.type("#Harbour")
         page.get_by_role("tooltip").get_by_role("button", name=name).click()

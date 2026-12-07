@@ -62,7 +62,6 @@ element => {
 
 
 def pick_language(page: Page, code: str) -> None:
-    page.goto("/?settings=general")
     settings = page.get_by_role("dialog")
     # found by what it offers, since its own label changes with the language
     settings.locator("select").filter(has=page.locator("option[value='en-US']")).select_option(code)
@@ -84,7 +83,7 @@ def assert_on_screen(locator: Locator, what: str) -> None:
 def test_a_right_to_left_language_relabels_the_app_and_keeps_it_on_screen(
     page_for, make_user, code
 ):
-    page = page_for(make_user())
+    page = page_for(make_user(), path="/?settings=general")
     pick_language(page, code)
     landmark, new_chat, user_menu = RTL_LANGUAGES[code]
     sidebar = page.get_by_role("navigation", name=landmark, exact=True)

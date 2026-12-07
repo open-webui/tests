@@ -54,9 +54,8 @@ def _stored_chat(owner, chat_id: str) -> dict | None:
     return found.json() if found.status_code == 200 else None
 
 
-def _delete_on_the_folder_page(page: Page, folder_id: str, delete_contents: bool) -> str:
+def _delete_on_the_folder_page(page: Page, delete_contents: bool) -> str:
     """Delete through the folder page's options menu; returns the toast it shows."""
-    page.goto(f"/folders/{folder_id}")
     page.get_by_label("Folder options").click()
     page.get_by_role("menuitem", name="Delete", exact=True).click()
     dialog = page.get_by_role("dialog", name="Delete folder?")
@@ -83,7 +82,9 @@ def test_a_write_collaborator_is_refused_deleting_a_shared_subfolder(page_for, a
     assert shared.status_code == 200, shared.text
 
     try:
-        outcome = _delete_on_the_folder_page(page_for(collaborator), child, delete_contents=True)
+        outcome = _delete_on_the_folder_page(
+            page_for(collaborator, path=f"/folders/{child}"), delete_contents=True
+        )
         assert REFUSED in outcome, "a write collaborator deleted a folder they do not own (#27003)"
         assert _stored_chat(admin, chat_id) is not None, "the owner's chat was deleted (#27003)"
     finally:
@@ -96,7 +97,9 @@ def test_a_folder_can_be_deleted_keeping_its_chats_without_chat_delete(
 ):
     preserve("permissions")
     with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
+        current = client.get("/api/v1/users/default/permissions")
+        current.raise_for_status()
+        permissions = current.json()
         permissions["chat"]["delete"] = False
         saved = client.post("/api/v1/users/default/permissions", json=permissions)
     assert saved.status_code == 200, saved.text
@@ -104,7 +107,9 @@ def test_a_folder_can_be_deleted_keeping_its_chats_without_chat_delete(
     folder_id = _create_folder(owner)
     chat_id = _create_chat(owner, folder_id)
 
-    outcome = _delete_on_the_folder_page(page_for(owner), folder_id, delete_contents=False)
+    outcome = _delete_on_the_folder_page(
+        page_for(owner, path=f"/folders/{folder_id}"), delete_contents=False
+    )
 
     assert DELETED in outcome, (
         f"a keep-chats folder delete was refused for lack of chat.delete (#30163): {outcome}"

@@ -34,7 +34,6 @@ def _version_heading(dialog: Locator, version: str) -> Locator:
 
 
 def _open_whats_new(page: Page) -> Locator:
-    page.goto("/admin/settings/general")
     page.get_by_role("button", name="See what's new").click()
     dialog = page.get_by_role("dialog").filter(has_text="What's New in")
     expect(dialog).to_be_visible()
@@ -43,7 +42,7 @@ def _open_whats_new(page: Page) -> Locator:
 
 def test_the_dialog_lists_the_five_newest_releases_with_their_dates(page_for, make_user):
     releases = newest_release_headings()
-    dialog = _open_whats_new(page_for(make_user(role="admin")))
+    dialog = _open_whats_new(page_for(make_user(role="admin"), path="/admin/settings/general"))
 
     listed = dialog.get_by_role("heading", level=3)
     expect(listed).to_have_text([f"v{version}" for version, _ in releases])
@@ -54,7 +53,7 @@ def test_the_dialog_lists_the_five_newest_releases_with_their_dates(page_for, ma
 
 def test_closing_the_dialog_records_the_version_seen(page_for, make_user):
     admin = make_user(role="admin")
-    page = page_for(admin)
+    page = page_for(admin, path="/admin/settings/general")
     dialog = _open_whats_new(page)
 
     with page.expect_response(lambda response: "/users/user/settings/update" in response.url):

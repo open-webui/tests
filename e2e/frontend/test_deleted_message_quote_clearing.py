@@ -55,9 +55,12 @@ def left_on_screen(page: Page, deleted_rendered_id: str, author_name: str) -> di
 def test_deleting_a_message_clears_its_quote_and_the_reply_chip(channel, page_for):
     channel_id, author, reader = channel
     quoted_id = post_message(author, channel_id, QUOTED)
-    reader_page, author_page = page_for(reader), page_for(author)
+    channel_path = f"/channels/{channel_id}"
+    reader_page, author_page = (
+        page_for(reader, path=channel_path),
+        page_for(author, path=channel_path),
+    )
     for page in (reader_page, author_page):
-        page.goto(f"/channels/{channel_id}")
         expect(page.get_by_text(QUOTED)).to_be_visible()
 
     message_action(message_rows(reader_page, quoted_id).first, "Reply").click()

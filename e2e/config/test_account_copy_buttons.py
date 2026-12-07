@@ -66,7 +66,7 @@ def test_a_copy_button_does_not_save_an_edited_name(page_for, account_owner, cop
         lambda request: "/auths/update/profile" in request.url and profile_saves.append(request),
     )
     settings.get_by_role("button", name=copy_button).click()
-    page.wait_for_timeout(1000)
+    page.wait_for_timeout(1000)  # a form submission fires at once when the button type is missing
 
     assert profile_saves == [], f"{copy_button} saved the account form (#30955)"
     assert _stored_name(account_owner) == account_owner.name

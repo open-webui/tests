@@ -98,8 +98,7 @@ def archived_chat(account, title: str) -> str:
     return chat_id
 
 
-def header_menu(page: Page, chat_id: str) -> Locator:
-    page.goto(f"/c/{chat_id}")
+def header_menu(page: Page) -> Locator:
     page.get_by_label("Chat actions").click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Delete", exact=True)).to_be_visible()
@@ -193,9 +192,9 @@ def test_hidden_archive_takes_archive_and_unarchive_from_users_only(
     chat_id = archived_chat(account, title)
     with account.client() as client:
         open_chat, _ = seed_chat(client, [{"role": "user", "content": "Is the pier open?"}])
-    page = page_for(account)
+    page = page_for(account, path=f"/c/{chat_id}")
 
-    menu = header_menu(page, chat_id)
+    menu = header_menu(page)
     expect(menu.get_by_role("menuitem", name="Unarchive")).to_have_count(0)
     expect(menu.get_by_role("menuitem", name="Archive", exact=True)).to_have_count(0)
     page.keyboard.press("Escape")
@@ -218,7 +217,7 @@ def test_hidden_archive_takes_archive_and_unarchive_from_users_only(
         assert not client.get(f"/api/v1/chats/{open_chat}").json()["archived"]
 
     admin_chat = archived_chat(admin, f"Admin pier {uuid.uuid4().hex[:8]}")
-    admin_menu = header_menu(page_for(admin), admin_chat)
+    admin_menu = header_menu(page_for(admin, path=f"/c/{admin_chat}"))
     expect(admin_menu.get_by_role("menuitem", name="Unarchive")).to_be_visible()
 
 

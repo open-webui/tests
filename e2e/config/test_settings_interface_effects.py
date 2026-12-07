@@ -334,7 +334,8 @@ def follow_ups_on(admin, preserve):
     with admin.client() as client:
         current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/system_model/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
+            "/api/v1/system_model/config/update",
+            json={**current, "ENABLE_FOLLOW_UP_GENERATION": True},
         )
     saved.raise_for_status()
 
@@ -434,7 +435,7 @@ def test_auto_copy_response_puts_a_finished_reply_on_the_clipboard(
     other = chat_for(make_user(), permissions=CLIPBOARD)
     write_text(other.page, "nothing copied")
     answer_once(other, upstream, "Is the lamp lit this night?")
-    other.page.wait_for_timeout(1000)
+    other.page.wait_for_timeout(1000)  # auto-copy writes to the clipboard as the reply finishes
     assert read_text(other.page) == "nothing copied"
 
 

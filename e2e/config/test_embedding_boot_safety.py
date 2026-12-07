@@ -89,4 +89,5 @@ def test_a_knowledge_base_embedded_locally_answers_a_chat(page_for, retrieving):
     send(page, QUESTION)
     expect_reply(page, "It is 5151.")
 
-    assert "gate code is 5151" in json.dumps(upstream.chat_requests()[-1]["messages"])
+    request = next(filter(reply.answering(QUESTION), upstream.chat_requests()))
+    assert "gate code is 5151" in json.dumps(request["messages"])

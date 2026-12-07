@@ -143,8 +143,8 @@ def test_a_link_becomes_an_attachment_and_its_text_reaches_the_model(
     expect(chat.panel.get_by_text(link(pages, "/tides"))).to_be_visible(timeout=30_000)
     send(chat, prompt)
     expect_reply(chat, "at noon")
-    sent = str(fetching_instance.upstream.chat_requests()[-1]["messages"])
-    assert "High tide at the harbour is at noon" in sent
+    request = next(filter(reply.answering(prompt), fetching_instance.upstream.chat_requests()))
+    assert "High tide at the harbour is at noon" in str(request["messages"])
 
 
 @pytest.mark.chat_surfaces(*EVERYWHERE)
@@ -192,12 +192,13 @@ def test_the_attachment_stays_on_the_message_once_it_is_sent(
 def test_a_link_in_the_load_url_parameter_is_attached_once_confirmed(
     page_for, fetching_instance, pages
 ):
-    page = page_for(create_user(fetching_instance))
     prompt = "what does the linked page say?"
     fetching_instance.upstream.queue(reply.text("about tides", match=reply.answering(prompt)))
     fetched_before = len(pages.requests_to("/tides"))
 
-    page.goto(f"/?load-url={quote(link(pages, '/tides'))}")
+    page = page_for(
+        create_user(fetching_instance), path=f"/?load-url={quote(link(pages, '/tides'))}"
+    )
 
     expect(link_dialog(page)).to_contain_text(link(pages, "/tides"))
     assert len(pages.requests_to("/tides")) == fetched_before, "fetched before it was confirmed"
@@ -206,8 +207,8 @@ def test_a_link_in_the_load_url_parameter_is_attached_once_confirmed(
     expect(page.get_by_text(link(pages, "/tides"))).to_be_visible(timeout=30_000)
     send(page, prompt)
     expect_reply(page, "about tides")
-    sent = str(fetching_instance.upstream.chat_requests()[-1]["messages"])
-    assert "High tide at the harbour is at noon" in sent
+    request = next(filter(reply.answering(prompt), fetching_instance.upstream.chat_requests()))
+    assert "High tide at the harbour is at noon" in str(request["messages"])
 
 
 def test_several_links_are_attached_one_per_line_and_repeats_once(
@@ -224,7 +225,8 @@ def test_several_links_are_attached_one_per_line_and_repeats_once(
     fetching_instance.upstream.queue(reply.text("done", match=reply.answering(prompt)))
     send(chat, prompt)
     expect_reply(chat, "done")
-    sent = str(fetching_instance.upstream.chat_requests()[-1]["messages"])
+    request = next(filter(reply.answering(prompt), fetching_instance.upstream.chat_requests()))
+    sent = str(request["messages"])
     assert "High tide at the harbour is at noon" in sent
     assert "Ferries leave from the north pier" in sent
 

@@ -83,11 +83,15 @@ def ordered_models(admin, preserve):
     models.delete_all()
 
 
-def _open_models_page(page: Page) -> Locator:
-    page.goto("/admin/settings/models")
+def _models_dialog(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("textbox", name="Search Models")).to_be_visible()
     return settings
+
+
+def _open_models_page(page: Page) -> Locator:
+    page.goto("/admin/settings/models")
+    return _models_dialog(page)
 
 
 def _row(settings: Locator, name: str) -> Locator:
@@ -140,8 +144,8 @@ def test_a_searched_model_moves_and_the_hidden_models_keep_their_places(
         ordered_models.create(prefix, label)
     ordered_models.put_first(["A", "H1", "B", "H2", "C", "H3"])
 
-    page = page_for(make_user(role="admin"))
-    settings = _open_models_page(page)
+    page = page_for(make_user(role="admin"), path="/admin/settings/models")
+    settings = _models_dialog(page)
     settings.get_by_role("textbox", name="Search Models").fill(shown)
     listed = _listed_names(settings, shown)
     expect(listed).to_have_text([f"{shown} A", f"{shown} B", f"{shown} C"])
@@ -162,8 +166,8 @@ def test_a_model_in_a_tag_moves_and_the_untagged_models_stay_in_the_order(
         ordered_models.create(prefix, label, tags)
     ordered_models.put_first(["A", "H1", "B", "H2", "C"])
 
-    page = page_for(make_user(role="admin"))
-    settings = _open_models_page(page)
+    page = page_for(make_user(role="admin"), path="/admin/settings/models")
+    settings = _models_dialog(page)
     choose_filter(settings, "Tags", tag)
     listed = _listed_names(settings, prefix)
     expect(listed).to_have_text([f"{prefix} A", f"{prefix} B", f"{prefix} C"])
@@ -184,8 +188,8 @@ def test_a_model_dragged_in_the_full_list_keeps_its_new_place(page_for, make_use
         ordered_models.create(prefix, label)
     ordered_models.put_first(["A", "B", "C"])
 
-    page = page_for(make_user(role="admin"))
-    settings = _open_models_page(page)
+    page = page_for(make_user(role="admin"), path="/admin/settings/models")
+    settings = _models_dialog(page)
     listed = _listed_names(settings, prefix)
     expect(listed).to_have_text([f"{prefix} A", f"{prefix} B", f"{prefix} C"])
 

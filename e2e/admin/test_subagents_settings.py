@@ -68,18 +68,17 @@ FROM_THE_ENVIRONMENT = {
 }
 
 
-@pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so nothing here touches the shared admin's own settings."""
-    return page_for(make_user(role="admin"))
+def _tab(page: Page) -> Locator:
+    """The Sub-agents settings dialog already open in `page`."""
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("switch", name="Enable sub-agents")).to_be_visible()
+    return settings
 
 
 def _open_tab(page: Page) -> Locator:
     """The Sub-agents settings, freshly loaded from the server."""
     page.goto("/admin/settings/subagents")
-    settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("switch", name="Enable sub-agents")).to_be_visible()
-    return settings
+    return _tab(page)
 
 
 def _fields(settings: Locator) -> dict[str, Locator]:
@@ -103,14 +102,17 @@ def _expect_shown(settings: Locator, values: dict) -> None:
 
 def _stored(admin) -> dict:
     with admin.client() as client:
-        return client.get(SUBAGENTS[0]).json()
+        current = client.get(SUBAGENTS[0])
+    current.raise_for_status()
+    return current.json()
 
 
 def _start_with(admin, **values) -> None:
     """Store the sub-agent settings the test starts from; call it after `preserve(SUBAGENTS)`."""
     with admin.client() as client:
-        current = client.get(SUBAGENTS[0]).json()
-        client.post(SUBAGENTS[1], json={**current, **values}).raise_for_status()
+        current = client.get(SUBAGENTS[0])
+        current.raise_for_status()
+        client.post(SUBAGENTS[1], json={**current.json(), **values}).raise_for_status()
 
 
 def _offered(request: dict) -> dict[str, dict]:
@@ -127,11 +129,12 @@ def _ask_in_new_chat(page: Page, question: str, upstream, *, model: str = MOCK_M
     return next(filter(reply.answering(question), upstream.chat_requests()))
 
 
-def test_every_subagent_setting_saves_and_survives_a_reload(admin_page, admin, preserve):
+def test_every_subagent_setting_saves_and_survives_a_reload(page_for, make_user, admin, preserve):
     preserve(SUBAGENTS)
     _start_with(admin, ENABLE_SUBAGENTS=False, SUBAGENTS_MODEL_IDS=[])
     prompt = f"Report in two lines only, batch {uuid.uuid4().hex[:6]}."
-    settings = _open_tab(admin_page)
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/subagents")
+    settings = _tab(admin_page)
     fields = _fields(settings)
     fields["ENABLE_SUBAGENTS"].click()
     fields["SUBAGENTS_MAX_CONCURRENT"].fill("3")
@@ -155,11 +158,12 @@ def test_every_subagent_setting_saves_and_survives_a_reload(admin_page, admin, p
 
 
 def test_switching_sub_agents_off_keeps_the_limits_for_when_they_come_back(
-    admin_page, admin, preserve
+    page_for, make_user, admin, preserve
 ):
     preserve(SUBAGENTS)
     _start_with(admin, ENABLE_SUBAGENTS=False)
-    settings = _open_tab(admin_page)
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/subagents")
+    settings = _tab(admin_page)
     fields = _fields(settings)
     fields["ENABLE_SUBAGENTS"].click()
     fields["SUBAGENTS_MAX_CONCURRENT"].fill("4")
@@ -184,10 +188,11 @@ def test_switching_sub_agents_off_keeps_the_limits_for_when_they_come_back(
     expect(fields["SUBAGENTS_SYSTEM_PROMPT"]).to_have_value("Keep it short.")
 
 
-def test_the_limits_show_only_while_sub_agents_are_on(admin_page, admin, preserve):
+def test_the_limits_show_only_while_sub_agents_are_on(page_for, make_user, admin, preserve):
     preserve(SUBAGENTS)
     _start_with(admin, ENABLE_SUBAGENTS=False)
-    settings = _open_tab(admin_page)
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/subagents")
+    settings = _tab(admin_page)
     fields = _fields(settings)
 
     for name in list(fields)[1:]:
@@ -215,31 +220,34 @@ def test_the_tab_starts_from_the_environment_variables(instance_with, page_for):
             "SUBAGENTS_SYSTEM_PROMPT": FROM_THE_ENVIRONMENT["SUBAGENTS_SYSTEM_PROMPT"],
         }
     )
-    page = page_for(admin_of(booted))
+    page = page_for(admin_of(booted), path="/admin/settings/subagents")
 
-    _expect_shown(_open_tab(page), FROM_THE_ENVIRONMENT)
+    _expect_shown(_tab(page), FROM_THE_ENVIRONMENT)
 
 
 @pytest.mark.slow
 def test_the_tab_starts_from_the_built_in_defaults(instance_with, page_for):
     # a fresh instance, since the shared one's settings may have been changed
     booted = instance_with({"ENABLE_SUBAGENTS": "false"})
-    page = page_for(admin_of(booted))
+    page = page_for(admin_of(booted), path="/admin/settings/subagents")
 
-    settings = _open_tab(page)
+    settings = _tab(page)
     fields = _fields(settings)
     expect(fields["ENABLE_SUBAGENTS"]).not_to_be_checked()
     fields["ENABLE_SUBAGENTS"].click()
     _expect_shown(settings, {**BUILT_IN_DEFAULTS, "ENABLE_SUBAGENTS": True})
     with booted.client() as client:
-        assert client.get(SUBAGENTS[0]).json() == BUILT_IN_DEFAULTS
+        current = client.get(SUBAGENTS[0])
+        current.raise_for_status()
+        assert current.json() == BUILT_IN_DEFAULTS
 
 
 def test_the_model_is_offered_delegation_only_while_sub_agents_are_on(
-    admin_page, admin, preserve, upstream
+    page_for, make_user, admin, preserve, upstream
 ):
     preserve(SUBAGENTS)
     _start_with(admin, ENABLE_SUBAGENTS=True)
+    admin_page = page_for(make_user(role="admin"))
     on = _ask_in_new_chat(admin_page, "is delegation on?", upstream)
 
     settings = _open_tab(admin_page)
@@ -277,9 +285,11 @@ def model_with_delegation(admin, preserve):
 
 
 def test_unticking_sub_agents_in_a_models_editor_withdraws_delegation_from_that_model(
-    admin_page, model_with_delegation, upstream
+    page_for, make_user, model_with_delegation, upstream
 ):
-    admin_page.goto(f"/workspace/models/edit?id={model_with_delegation}")
+    admin_page = page_for(
+        make_user(role="admin"), path=f"/workspace/models/edit?id={model_with_delegation}"
+    )
     editor = admin_page.get_by_role("main")
     subagents_tick = section(editor, "Builtin Tools").get_by_role("switch", name="Sub-agents")
     expect(subagents_tick).to_have_attribute("aria-checked", "true")

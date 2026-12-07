@@ -69,14 +69,8 @@ def no_banners(admin):
     _publish(admin, before)
 
 
-@pytest.fixture
-def admin_page(make_user, page_for) -> Page:
-    """A fresh admin's page, so the shared admin's browser is left alone."""
-    return page_for(make_user(role="admin"))
-
-
-def _open_interface_settings(page: Page):
-    page.goto("/admin/settings/interface")
+def _open_interface_settings(page_for, make_user):
+    page = page_for(make_user(role="admin"), path="/admin/settings/interface")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("button", name="Add banner")).to_be_visible()
     return settings
@@ -87,10 +81,10 @@ def _close_button(page: Page):
 
 
 def test_an_admin_adds_a_banner_and_a_user_sees_its_type_and_text(
-    admin_page, page_for, make_user, admin, no_banners
+    page_for, make_user, admin, no_banners
 ):
     text = f"Maintenance tonight {uuid.uuid4().hex[:6]}"
-    settings = _open_interface_settings(admin_page)
+    settings = _open_interface_settings(page_for, make_user)
     settings.get_by_role("button", name="Add banner").click()
     settings.get_by_label("Type").select_option("Warning")
     settings.get_by_label("Content").fill(text)
@@ -128,8 +122,10 @@ def test_banner_content_is_rendered_as_markdown_and_sanitized(
     expect(page.locator("[onerror]")).to_have_count(0)
 
 
-def test_an_admin_can_save_a_banner_without_remembered_dismissal(admin_page, admin, no_banners):
-    settings = _open_interface_settings(admin_page)
+def test_an_admin_can_save_a_banner_without_remembered_dismissal(
+    page_for, make_user, admin, no_banners
+):
+    settings = _open_interface_settings(page_for, make_user)
     settings.get_by_role("button", name="Add banner").click()
     settings.get_by_label("Type").select_option("Error")
     settings.get_by_label("Content").fill("Outage in progress")
@@ -217,14 +213,12 @@ def test_banners_are_not_shown_above_an_open_chat(admin, page_for, make_user, up
     expect(page.get_by_text("Only for new chats")).to_be_hidden()
 
 
-def test_an_admin_removes_a_banner_and_users_stop_seeing_it(
-    admin_page, admin, page_for, make_user, no_banners
-):
+def test_an_admin_removes_a_banner_and_users_stop_seeing_it(admin, page_for, make_user, no_banners):
     _publish(admin, [_banner("About to be removed"), _banner("Stays for everyone")])
     user_page = page_for(make_user())
     expect(user_page.get_by_text("About to be removed")).to_be_visible()
 
-    settings = _open_interface_settings(admin_page)
+    settings = _open_interface_settings(page_for, make_user)
     settings.get_by_role("button", name="Delete").first.click()
     save(settings)
 

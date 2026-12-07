@@ -99,12 +99,19 @@ def curator(make_user):
                 client.delete(f"{CONNECTIONS}/{connection['id']}")
 
 
-def _open_integrations(page: Page) -> Locator:
-    """The Integrations tab of the admin settings, freshly loaded from the server."""
-    page.goto("/admin/settings/integrations")
+INTEGRATIONS = "/admin/settings/integrations"
+
+
+def _integrations_dialog(page: Page) -> Locator:
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("External Knowledge Sources", exact=True)).to_be_visible()
     return settings
+
+
+def _open_integrations(page: Page) -> Locator:
+    """The Integrations tab of the admin settings, freshly loaded from the server."""
+    page.goto(INTEGRATIONS)
+    return _integrations_dialog(page)
 
 
 def _add_button(settings: Locator) -> Locator:
@@ -142,8 +149,8 @@ def test_a_source_is_added_once_its_test_query_passes_and_survives_a_reload(
     name = f"Boathouse {uuid.uuid4().hex[:6]}"
     collection = "boathouse_docs"
     endpoint = serve_qdrant(listener, collection, POINTS)["endpoint"]
-    page = page_for(curator)
-    settings = _open_integrations(page)
+    page = page_for(curator, path=INTEGRATIONS)
+    settings = _integrations_dialog(page)
     _add_button(settings).click()
     form = _source_form(page, "Add Knowledge Connection")
     _fill_new_source(form, name, endpoint, collection, QUESTION)
@@ -173,8 +180,8 @@ def test_a_source_is_added_once_its_test_query_passes_and_survives_a_reload(
 def test_a_source_whose_test_query_finds_nothing_cannot_be_created(page_for, curator, listener):
     collection = "empty_docs"
     endpoint = serve_qdrant(listener, collection, [])["endpoint"]
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = _source_form(page, "Add Knowledge Connection")
     _fill_new_source(form, f"Empty {uuid.uuid4().hex[:6]}", endpoint, collection, QUESTION)
 
@@ -192,13 +199,13 @@ def test_an_edited_source_is_saved_under_its_new_name_with_the_key_kept(
     name = f"Boathouse {uuid.uuid4().hex[:6]}"
     renamed = f"Slipway {uuid.uuid4().hex[:6]}"
     form_data = serve_qdrant(listener, collection, POINTS)
-    page = page_for(curator)
     with (
         curator.client() as client,
         external_connection(client, form_data) as connection_id,
         external_knowledge_base(client, connection_id, collection, name),
     ):
-        settings = _open_integrations(page)
+        page = page_for(curator, path=INTEGRATIONS)
+        settings = _integrations_dialog(page)
         row = _row(settings, name)
         row.get_by_role("button", name="Configure").click()
         form = _source_form(page, "Edit Knowledge Connection")
@@ -223,7 +230,6 @@ def test_an_edited_source_is_saved_under_its_new_name_with_the_key_kept(
 
 
 def _attach_and_ask(page: Page, knowledge_name: str, prefix: str) -> None:
-    page.goto("/")
     chat_input(page).click()
     page.keyboard.type(f"#{prefix}")
     page.get_by_role("tooltip").get_by_role("button", name=knowledge_name).click()
@@ -238,12 +244,12 @@ def test_a_chat_with_the_source_attached_is_sent_the_points_qdrant_found(
     name = f"Boathouse {uuid.uuid4().hex[:6]}"
     form_data = serve_qdrant(listener, collection, POINTS)
     upstream.queue(reply.text("Behind the oar rack.", match=reply.answering(QUESTION)))
-    page = page_for(curator)
     with (
         curator.client() as client,
         external_connection(client, form_data) as connection_id,
         external_knowledge_base(client, connection_id, collection, name),
     ):
+        page = page_for(curator)
         _attach_and_ask(page, name, "Boathouse")
         expect_reply(page, "Behind the oar rack.")
 
@@ -279,13 +285,13 @@ def test_a_switched_off_source_stays_off_after_a_reload_and_a_chat_gets_no_point
     name = f"Boathouse {uuid.uuid4().hex[:6]}"
     form_data = serve_qdrant(listener, collection, POINTS)
     upstream.queue(reply.text("I do not know.", match=reply.answering(QUESTION)))
-    page = page_for(curator)
     with (
         curator.client() as client,
         external_connection(client, form_data) as connection_id,
         external_knowledge_base(client, connection_id, collection, name),
     ):
-        settings = _open_integrations(page)
+        page = page_for(curator, path=INTEGRATIONS)
+        settings = _integrations_dialog(page)
         row = _row(settings, name)
         row.get_by_role("switch").click()
         expect(row.get_by_role("switch")).not_to_be_checked()
@@ -295,6 +301,7 @@ def test_a_switched_off_source_stays_off_after_a_reload_and_a_chat_gets_no_point
         expect(row.get_by_role("switch")).not_to_be_checked()
         assert client.get(f"{CONNECTIONS}/{connection_id}").json()["enabled"] is False
 
+        page.goto("/")
         _attach_and_ask(page, name, "Boathouse")
         expect_reply(page, "I do not know.")
 
@@ -309,8 +316,8 @@ def test_a_milvus_source_is_added_with_the_columns_and_database_it_was_given(
     name = f"Fuelquay {uuid.uuid4().hex[:6]}"
     collection = "fuel_docs"
     endpoint = serve_milvus(milvus_service, collection, MILVUS_ROWS)["endpoint"]
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = _source_form(page, "Add Knowledge Connection")
     form.get_by_label("Provider").select_option("milvus")
     expect(form.get_by_label("Content Field")).to_have_value("data.text")
@@ -351,8 +358,8 @@ def test_a_milvus_source_is_added_with_the_columns_and_database_it_was_given(
 def test_a_milvus_source_without_a_vector_field_is_not_tried(page_for, curator, milvus_service):
     collection = "fuel_docs"
     endpoint = serve_milvus(milvus_service, collection, MILVUS_ROWS)["endpoint"]
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = _source_form(page, "Add Knowledge Connection")
     form.get_by_label("Provider").select_option("milvus")
     form.get_by_label("Name", exact=True).fill(f"Fuel dock {uuid.uuid4().hex[:6]}")
@@ -376,13 +383,12 @@ def test_a_chat_with_the_milvus_source_attached_is_sent_the_rows_milvus_found(
     name = f"Fuelquay {uuid.uuid4().hex[:6]}"
     form_data = serve_milvus(milvus_service, collection, MILVUS_ROWS)
     upstream.queue(reply.text("Cards only.", match=reply.answering(FUEL_QUESTION)))
-    page = page_for(curator)
     with (
         curator.client() as client,
         external_connection(client, form_data) as connection_id,
         external_knowledge_base(client, connection_id, collection, name, MILVUS_SOURCE_CONFIG),
     ):
-        page.goto("/")
+        page = page_for(curator)
         chat_input(page).click()
         page.keyboard.type("#Fuelquay")
         page.get_by_role("tooltip").get_by_role("button", name=name).click()
@@ -433,8 +439,8 @@ def test_an_openai_compatible_source_is_built_from_the_stores_verify_connection_
 ):
     name = f"Slipway {uuid.uuid4().hex[:6]}"
     endpoint = _vector_stores(listener)
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = _source_form(page, "Add Knowledge Connection")
     _fill_vector_store_connection(form, name, endpoint.endpoint)
 
@@ -464,8 +470,8 @@ def test_an_openai_compatible_source_is_built_from_the_stores_verify_connection_
 def test_listed_stores_show_in_the_workspace_as_read_only_knowledge(page_for, curator, listener):
     name = f"Harbour stores {uuid.uuid4().hex[:6]}"
     endpoint = _vector_stores(listener)
-    page = page_for(curator)
-    _add_button(_open_integrations(page)).click()
+    page = page_for(curator, path=INTEGRATIONS)
+    _add_button(_integrations_dialog(page)).click()
     form = _source_form(page, "Add Knowledge Connection")
     _fill_vector_store_connection(form, name, endpoint.endpoint)
     form.get_by_label("List stores as knowledge bases").click()

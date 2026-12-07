@@ -52,7 +52,7 @@ from harness.listener import Listener, json_answer
 from harness.web_retrieval import LOCAL_WEB_FETCH
 from utils.admin_settings import save
 from utils.chat_surface import MAIN_CHAT, ChatOpener
-from utils.chat_ui import Chat, expect_reply, send
+from utils.chat_ui import Chat, conversation, expect_reply, send
 from utils.tooltips import tooltip_button
 from utils.user_menu import open_settings
 
@@ -327,7 +327,6 @@ def _webhook_enabled(client, name: str) -> bool:
 
 
 def _add_event_webhook(page: Page, name: str, url: str, pattern: str) -> None:
-    page.goto("/admin/settings/general")
     general = page.get_by_role("dialog")
     expect(general.get_by_text("Send product events as JSON")).to_be_visible()
     tooltip_button(general, "Add webhook").click()
@@ -345,7 +344,7 @@ def test_an_admin_adds_an_event_webhook_and_a_new_account_reaches_it(
     fetching_instance, hook, event_webhooks, page_for
 ):
     admin = create_user(fetching_instance, role="admin")
-    page = page_for(admin)
+    page = page_for(admin, path="/admin/settings/general")
 
     _add_event_webhook(page, "Sign-ups audit", f"{hook.base_url}/events", "user.created")
     expect(page.get_by_text("Sign-ups audit")).to_be_visible()
@@ -361,7 +360,7 @@ def test_an_event_webhook_switched_off_in_the_list_is_not_called(
     fetching_instance, hook, event_webhooks, page_for
 ):
     admin = create_user(fetching_instance, role="admin")
-    page = page_for(admin)
+    page = page_for(admin, path="/admin/settings/general")
     _add_event_webhook(page, "Paused audit", f"{hook.base_url}/events", "user.created")
     row = page.get_by_text("Paused audit", exact=True).locator(
         "xpath=ancestor::div[.//button[@role='switch']][1]"
@@ -370,8 +369,9 @@ def test_an_event_webhook_switched_off_in_the_list_is_not_called(
     row.get_by_role("switch").click()
     with admin_of(fetching_instance).client() as client:
         assert _wait_for(lambda: _webhook_enabled(client, "Paused audit") is False)
-    create_user(fetching_instance)
-    row.get_by_role("switch").click()
+        create_user(fetching_instance)
+        row.get_by_role("switch").click()
+        assert _wait_for(lambda: _webhook_enabled(client, "Paused audit") is True)
     second = create_user(fetching_instance)
 
     assert _wait_for(lambda: hook.requests_to("/events")), "the enabled webhook was not called"
@@ -446,9 +446,7 @@ def test_a_target_for_failed_chats_hears_of_a_reply_that_failed(
         reply.error(500, "the provider is down", match=reply.answering(prompt))
     )
     send(page, prompt)
-    expect(
-        page.get_by_label("Chat Conversation").get_by_text("the provider is down")
-    ).to_be_visible()
+    expect(conversation(page).get_by_text("the provider is down")).to_be_visible()
 
     # the docs promise chat.failed for a failed response; on dev only a finished one is announced
     assert _wait_for(lambda: hook.requests_to("/hook")), (
@@ -479,7 +477,7 @@ def test_make_default_sends_the_models_notification_to_that_target(
     prompt = "ping me when the kettle is on"
     fetching_instance.upstream.queue(
         reply.tool_call("notify", {"message": "kettle is on"}, match=reply.answering(prompt)),
-        reply.text("I sent it."),
+        reply.text("I sent it.", match=reply.answering(prompt)),
     )
     send(page, prompt)
     expect_reply(page, "I sent it.")

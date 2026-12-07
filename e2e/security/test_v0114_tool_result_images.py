@@ -65,12 +65,14 @@ def test_an_image_returned_inside_a_tool_result_shows_under_the_reply(
     page = page_for(legacy_tool_user)
     turn_on_tool(page, "Chart renderer")
 
+    prompt = "draw the sales chart"
+    answering = reply.answering(prompt)
     # legacy mode asks the model which tool to call, then asks again for the answer
     upstream.queue(
-        reply.text(json.dumps({"name": "render_chart", "parameters": {}})),
-        reply.text("Here is the sales chart."),
+        reply.text(json.dumps({"name": "render_chart", "parameters": {}}), match=answering),
+        reply.text("Here is the sales chart.", match=answering),
     )
-    send(page, "draw the sales chart")
+    send(page, prompt)
     expect_reply(page, "Here is the sales chart.")
 
     chart = conversation(page).get_by_alt_text("Generated Image")

@@ -78,7 +78,8 @@ def test_an_uploaded_file_is_retrieved_and_cited_in_a_chat(page_for, chat_for, c
     send(chat, QUESTION)
     expect_reply(chat, "It is 4242.")
 
-    sent = json.dumps(upstream.chat_requests()[-1]["messages"])
+    request = next(filter(reply.answering(QUESTION), upstream.chat_requests()))
+    sent = json.dumps(request["messages"])
     assert "gate code is 4242" in sent
 
     messages = conversation(chat)

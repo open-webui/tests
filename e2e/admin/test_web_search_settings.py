@@ -47,12 +47,11 @@ def engine(admin, preserve, listener):
     return listener
 
 
-def web_search_tab(page: Page) -> Locator:
-    with page.expect_response(lambda response: response.url.endswith("/retrieval/config")):
-        page.goto("/admin/settings/web")
+def web_search_tab(page_for, admin) -> tuple[Page, Locator]:
+    page = page_for(admin, path="/admin/settings/web")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("switch", name="Web Search", exact=True)).to_be_checked()
-    return settings
+    return page, settings
 
 
 DOMAIN_FILTER = "Enter domains separated by commas (e.g., example.com,site.org,!excludedsite.com)"
@@ -74,8 +73,7 @@ def search_in_a_chat(page: Page, upstream) -> list[dict]:
 def test_the_engine_is_asked_for_the_saved_result_count(
     page_for, admin, make_user, upstream, engine
 ):
-    admin_page = page_for(admin)
-    settings = web_search_tab(admin_page)
+    _, settings = web_search_tab(page_for, admin)
     settings.get_by_placeholder("Search Result Count").fill("2")
     save(settings)
 
@@ -88,8 +86,7 @@ def test_the_engine_is_asked_for_the_saved_result_count(
 def test_the_model_gets_only_the_hits_from_the_listed_domains(
     page_for, admin, make_user, upstream, engine
 ):
-    admin_page = page_for(admin)
-    settings = web_search_tab(admin_page)
+    _, settings = web_search_tab(page_for, admin)
     settings.get_by_placeholder("Search Result Count").fill("2")
     settings.get_by_placeholder(DOMAIN_FILTER).fill("harbour.example")
     save(settings)
@@ -122,8 +119,7 @@ def test_searxng_is_asked_the_query_in_the_saved_language(
             }
         ),
     )
-    admin_page = page_for(admin)
-    settings = web_search_tab(admin_page)
+    admin_page, settings = web_search_tab(page_for, admin)
     settings.get_by_role("combobox").filter(
         has=admin_page.get_by_role("option", name="searxng", exact=True)
     ).select_option("searxng")

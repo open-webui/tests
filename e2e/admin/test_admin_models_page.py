@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness.upstream import MOCK_MODEL_ID
 from utils.model_selector import SELECTOR_BUTTON, model_options
 from utils.tooltips import tooltip_button
 
@@ -82,12 +83,15 @@ def second_preset(admin):
 
 
 def model_row(page: Page, name: str) -> Locator:
-    page.goto("/admin/settings/models")
     settings = page.get_by_role("dialog")
     settings.get_by_role("textbox", name="Search Models").fill(name)
     row = settings.locator("#model-list > div").filter(has_text=name)
     expect(row).to_have_count(1)
     return row
+
+
+def open_models(page_for, admin) -> Page:
+    return page_for(admin, path="/admin/settings/models")
 
 
 def is_model_save(response) -> bool:
@@ -106,6 +110,12 @@ def offered_to(page: Page, name: str) -> Locator:
     return model_options(page, name)
 
 
+def expect_not_offered(page: Page, name: str, *, present: str = MOCK_MODEL_ID) -> None:
+    """Prove the selector's model list loaded via `present`, then assert `name` is absent."""
+    expect(offered_to(page, present)).to_have_count(1)
+    expect(offered_to(page, name)).to_have_count(0)
+
+
 def test_a_model_is_offered_to_a_user_by_default(page_for, make_user, preset):
     page = page_for(make_user())
 
@@ -115,14 +125,14 @@ def test_a_model_is_offered_to_a_user_by_default(page_for, make_user, preset):
 def test_a_model_switched_off_in_its_row_leaves_the_users_selector(
     page_for, admin, make_user, preset
 ):
-    row = model_row(page_for(admin), preset["name"])
-    row.get_by_role("switch").click()
+    admin_page = open_models(page_for, admin)
+    row = model_row(admin_page, preset["name"])
+    with admin_page.expect_response(is_model_save) as saved:
+        row.get_by_role("switch").click()
+    assert saved.value.ok, saved.value.status
     expect(row.get_by_role("switch")).to_have_attribute("aria-checked", "false")
 
-    page = page_for(make_user())
-
-    expect(page.get_by_role("button", name=SELECTOR_BUTTON)).to_be_visible()
-    expect(offered_to(page, preset["name"])).to_have_count(0)
+    expect_not_offered(page_for(make_user()), preset["name"])
 
 
 @pytest.fixture
@@ -147,7 +157,7 @@ def stored_model(admin, model_id: str) -> dict:
 @pytest.mark.regression
 def test_a_provider_model_switched_off_can_be_switched_back_on(page_for, admin, provider_model):
     # open-webui#32354: the first change saved the model, the second tried to create it again
-    page = page_for(admin)
+    page = open_models(page_for, admin)
     switch = model_row(page, provider_model).get_by_role("switch")
     for wanted in (False, True):
         with page.expect_response(is_model_save):
@@ -159,7 +169,7 @@ def test_a_provider_model_switched_off_can_be_switched_back_on(page_for, admin, 
 @pytest.mark.regression
 def test_a_hidden_provider_model_can_be_shown_again(page_for, admin, provider_model):
     # red on dev 5032e834e: after #32354 Show Model still sends the row without params (422)
-    page = page_for(admin)
+    page = open_models(page_for, admin)
     row = model_row(page, provider_model)
     for wanted, entry in ((True, "Hide Model"), (False, "Show Model")):
         choose_from_menu(page, row, entry)
@@ -179,7 +189,7 @@ def test_a_provider_model_made_public_is_then_hidden_and_switched_off(
     page_for, admin, provider_model
 ):
     # open-webui/open-webui#32655 (issue #32654), fix d8bef1ef9
-    page = page_for(admin)
+    page = open_models(page_for, admin)
     row = model_row(page, provider_model)
     choose_from_menu(page, row, "Make Public")
     expect(page.get_by_text("Model is now public")).to_be_visible()
@@ -204,29 +214,25 @@ def test_a_provider_model_made_public_is_then_hidden_and_switched_off(
 
 
 def test_a_model_made_private_leaves_the_users_selector(page_for, admin, make_user, preset):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     row = model_row(admin_page, preset["name"])
     choose_from_menu(admin_page, row, "Make Private")
     expect(admin_page.get_by_text("Model is now private")).to_be_visible()
 
-    page = page_for(make_user())
-
-    expect(offered_to(page, preset["name"])).to_have_count(0)
+    expect_not_offered(page_for(make_user()), preset["name"])
 
 
 def test_a_hidden_model_leaves_the_users_selector(page_for, admin, make_user, preset):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     row = model_row(admin_page, preset["name"])
     choose_from_menu(admin_page, row, "Hide Model")
     expect(admin_page.get_by_text(f"Model {preset['id']} is now hidden")).to_be_visible()
 
-    page = page_for(make_user())
-
-    expect(offered_to(page, preset["name"])).to_have_count(0)
+    expect_not_offered(page_for(make_user()), preset["name"])
 
 
 def test_a_selected_model_is_where_a_new_users_chat_starts(page_for, admin, make_user, preset):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     row = model_row(admin_page, preset["name"])
     choose_from_menu(admin_page, row, "Set as Selected Model")
     expect(admin_page.get_by_text("Model added to selected models")).to_be_visible()
@@ -237,7 +243,7 @@ def test_a_selected_model_is_where_a_new_users_chat_starts(page_for, admin, make
 
 
 def test_a_pinned_model_shows_in_a_new_users_sidebar(page_for, admin, make_user, preset):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     row = model_row(admin_page, preset["name"])
     choose_from_menu(admin_page, row, "Set as Pinned Model")
     expect(admin_page.get_by_text("Model added to pinned models")).to_be_visible()
@@ -261,19 +267,18 @@ def choose_action(page: Page, action: str) -> None:
 def test_disable_all_switches_off_only_the_searched_models(
     page_for, admin, make_user, preset, second_preset
 ):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     row = model_row(admin_page, preset["name"])
-    choose_action(admin_page, "Disable All")
+    with admin_page.expect_response(is_model_save) as saved:
+        choose_action(admin_page, "Disable All")
+    assert saved.value.ok, saved.value.status
     expect(row.get_by_role("switch")).to_have_attribute("aria-checked", "false")
 
-    page = page_for(make_user())
-
-    expect(offered_to(page, preset["name"])).to_have_count(0)
-    expect(offered_to(page, second_preset["name"])).to_have_count(1)
+    expect_not_offered(page_for(make_user()), preset["name"], present=second_preset["name"])
 
 
 def test_an_exported_model_comes_back_through_import(page_for, admin, make_user, preset):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     model_row(admin_page, preset["name"])
     with admin_page.expect_download() as downloaded:
         choose_action(admin_page, "Export")
@@ -298,7 +303,9 @@ def test_an_exported_model_comes_back_through_import(page_for, admin, make_user,
     page = page_for(make_user())
     expect(offered_to(page, preset["name"])).to_have_count(1)
     with admin.client() as client:
-        restored = client.get("/api/v1/models/model", params={"id": preset["id"]}).json()
+        response = client.get("/api/v1/models/model", params={"id": preset["id"]})
+        response.raise_for_status()
+        restored = response.json()
     assert restored["meta"]["description"] == "Atlas for the harbour"
 
 
@@ -309,7 +316,9 @@ def put_away(admin, preset: dict, how: str) -> None:
             switched = client.post("/api/v1/models/model/toggle", params={"id": preset["id"]})
             switched.raise_for_status()
             return
-        stored = client.get("/api/v1/models/model", params={"id": preset["id"]}).json()
+        response = client.get("/api/v1/models/model", params={"id": preset["id"]})
+        response.raise_for_status()
+        stored = response.json()
         stored["meta"] = {**stored["meta"], "hidden": True}
         updated = client.post(
             "/api/v1/models/model/update", params={"id": preset["id"]}, json=stored
@@ -322,11 +331,13 @@ def test_a_bulk_action_brings_back_the_searched_model(
     action, how, page_for, admin, make_user, preset
 ):
     put_away(admin, preset, how)
-    expect(offered_to(page_for(make_user()), preset["name"])).to_have_count(0)
-    admin_page = page_for(admin)
+    expect_not_offered(page_for(make_user()), preset["name"])
+    admin_page = open_models(page_for, admin)
     model_row(admin_page, preset["name"])
 
-    choose_action(admin_page, action)
+    with admin_page.expect_response(is_model_save) as saved:
+        choose_action(admin_page, action)
+    assert saved.value.ok, saved.value.status
 
     expect(offered_to(page_for(make_user()), preset["name"])).to_have_count(1)
 
@@ -334,12 +345,12 @@ def test_a_bulk_action_brings_back_the_searched_model(
 def test_hide_all_takes_the_searched_model_out_of_the_selector(
     page_for, admin, make_user, preset, second_preset
 ):
-    admin_page = page_for(admin)
+    admin_page = open_models(page_for, admin)
     model_row(admin_page, preset["name"])
 
-    choose_action(admin_page, "Hide All")
+    with admin_page.expect_response(is_model_save) as saved:
+        choose_action(admin_page, "Hide All")
+    assert saved.value.ok, saved.value.status
     expect(admin_page.get_by_text("All models are now hidden")).to_be_visible()
 
-    page = page_for(make_user())
-    expect(offered_to(page, preset["name"])).to_have_count(0)
-    expect(offered_to(page, second_preset["name"])).to_have_count(1)
+    expect_not_offered(page_for(make_user()), preset["name"], present=second_preset["name"])

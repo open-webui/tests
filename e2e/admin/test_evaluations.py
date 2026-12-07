@@ -105,10 +105,11 @@ def duel(make_contender, make_user, page_for, upstream):
             settings = {"ui": {"models": [first[0], second[0]]}}
             client.post("/api/v1/users/user/settings/update", json=settings).raise_for_status()
         page = page_for(rater)
-        for position, verdict, *tags in ratings:
+        for index, (position, verdict, *tags) in enumerate(ratings):
             upstream.queue(reply.text(ANSWER, match=reply.answering(QUESTION)))
             upstream.queue(reply.text(ANSWER, match=reply.answering(QUESTION)))
-            page.goto("/")
+            if index:
+                page.goto("/")
             send(page, QUESTION)
             expect(replies(page)).to_have_count(2)
             expect(replies(page).first).to_contain_text(ANSWER)
@@ -283,27 +284,26 @@ def test_rating_the_first_reply_of_a_comparison_opens_the_rating_form(
     ).to_be_visible()
 
 
-def _ranked(page: Page, *names: str) -> list[str]:
-    """`names` in the order the leaderboard shows them."""
-    expect(page.get_by_role("row").filter(has_text=names[0])).to_have_count(1)
-    rows = page.get_by_role("row").all_inner_texts()
-    return [name for row in rows for name in names if name in row]
+def _expect_ranked(page: Page, *names: str) -> None:
+    """Wait until `names` appear in the leaderboard in that exact order."""
+    both = re.compile("|".join(re.escape(name) for name in names))
+    rows = page.get_by_role("row").filter(has_text=both)
+    expect(rows).to_have_text([re.compile(re.escape(name)) for name in names])
 
 
 def test_the_leaderboard_column_headers_reorder_the_models(duel, admin, page_for):
     _, (_, winner), (_, loser) = duel([(0, "Good Response"), (0, "Good Response")])
     page = _open_evaluations(admin, page_for, "leaderboard")
-    assert _ranked(page, winner, loser) == [winner, loser]
+    _expect_ranked(page, winner, loser)
 
     page.get_by_role("columnheader", name="Lost").click()
-    expect(page.get_by_role("columnheader", name="Lost")).to_contain_text("Lost")
+    _expect_ranked(page, loser, winner)
     expect(page.get_by_role("row").filter(has_text=loser).get_by_role("cell").nth(4)).to_have_text(
         _count(2)
     )
-    assert _ranked(page, winner, loser) == [loser, winner]
 
     page.get_by_role("columnheader", name="Lost").click()
-    assert _ranked(page, winner, loser) == [winner, loser]
+    _expect_ranked(page, winner, loser)
 
 
 def test_a_leaderboard_row_shows_the_tags_its_ratings_were_given(duel, admin, page_for):

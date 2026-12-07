@@ -97,8 +97,8 @@ def add_upload(owner: Actor, knowledge_id: str, name: str, mime: str, data: byte
     return file_id
 
 
-def open_base(page: Page, knowledge_id: str) -> Page:
-    page.goto(f"/workspace/knowledge/{knowledge_id}")
+def open_base(page_for, actor: Actor, knowledge_id: str) -> Page:
+    page = page_for(actor, path=f"/workspace/knowledge/{knowledge_id}")
     expect(page.get_by_role("textbox", name="Search Files")).to_be_visible()
     return page
 
@@ -131,7 +131,7 @@ def open_file(page: Page, name: str) -> None:
 def test_sorting_by_name_lists_the_files_in_name_order_both_ways(page_for, curator):
     knowledge_id = create_base(curator)
     add_files(curator, knowledge_id, {"buoys.txt": "b", "charts.txt": "c", "anchors.txt": "a"})
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     expect(entry(page, "anchors.txt")).to_be_visible()
 
     menu = sort_menu(page)
@@ -155,7 +155,7 @@ def test_a_base_of_more_than_one_page_loads_the_rest_on_request(page_for, curato
         knowledge_id,
         {f"berth-{number:02}.txt": f"Berth {number}." for number in range(35)},
     )
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     rows = page.locator("button[data-knowledge-entry]")
     expect(rows).to_have_count(30)
 
@@ -175,7 +175,7 @@ def test_a_search_lists_files_from_every_folder_with_their_folder(page_for, cura
         harbour = create_folder(client, knowledge_id, "Harbour")
         berths = create_folder(client, knowledge_id, "Berths", harbour)
         assert move_file(client, knowledge_id, files["berth-plan.txt"], berths).status_code == 200
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     expect(entry(page, "berth-fees.txt")).to_be_visible()  # the list has loaded
     expect(entry(page, "berth-plan.txt")).to_have_count(0)  # folded away inside Harbour
 
@@ -194,7 +194,7 @@ def test_searching_file_content_finds_a_file_by_its_text(page_for, curator):
         knowledge_id,
         {"notes.txt": "Drop anchor in the outer anchorage.", "fees.txt": "Ten a night."},
     )
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
 
     search(page, "anchorage")
     expect(page.get_by_text("No results found")).to_be_visible()
@@ -207,7 +207,7 @@ def test_searching_file_content_finds_a_file_by_its_text(page_for, curator):
 def test_a_text_file_previews_and_shows_its_indexed_text(page_for, curator):
     knowledge_id = create_base(curator)
     add_files(curator, knowledge_id, {"tides.txt": "High tide at noon."})
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     expect(page.get_by_text("Select a file to preview")).to_be_visible()
 
     open_file(page, "tides.txt")
@@ -227,7 +227,7 @@ def test_a_typescript_file_the_browser_calls_video_previews_as_its_code(page_for
     knowledge_id = create_base(curator)
     # browsers label .ts uploads as MPEG transport stream video
     add_upload(curator, knowledge_id, "berths.ts", "video/mp2t", b"export const berths = 12;\n")
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
 
     open_file(page, "berths.ts")
 
@@ -239,7 +239,7 @@ def test_an_html_file_previews_without_running_its_scripts(page_for, curator):
     knowledge_id = create_base(curator)
     html = b"<p>Departures board</p><script>document.body.dataset.ran = 'yes';</script>"
     add_upload(curator, knowledge_id, "board.html", "text/html", html)
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
 
     open_file(page, "board.html")
 
@@ -260,7 +260,7 @@ def test_a_file_whose_upload_is_gone_opens_on_its_indexed_text(
     knowledge_id = create_base(curator)
     files = add_files(curator, knowledge_id, {"tides.txt": "High tide at noon."})
     stored_upload(instance, files["tides.txt"]).unlink()
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
 
     entry(page, "tides.txt").click()
 
@@ -290,7 +290,7 @@ def edit_indexed_text(page: Page, text: str) -> None:
 def test_the_owner_edits_and_saves_the_indexed_text(page_for, curator):
     knowledge_id = create_base(curator)
     files = add_files(curator, knowledge_id, {"tides.txt": "High tide at noon."})
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     open_file(page, "tides.txt")
 
     edit_indexed_text(page, "High tide at one.")
@@ -308,7 +308,7 @@ def test_a_save_while_embedding_fails_shows_the_error_and_keeps_the_edit(
     knowledge_id = create_base(curator)
     add_files(curator, knowledge_id, {"tides.txt": "High tide at noon."})
     request.getfixturevalue("failing_embeddings")
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     open_file(page, "tides.txt")
     edit_indexed_text(page, "High tide at one.")
 
@@ -324,7 +324,7 @@ def test_leaving_an_unsaved_edit_for_another_file_asks_first(page_for, curator):
     add_files(
         curator, knowledge_id, {"tides.txt": "High tide at noon.", "fees.txt": "Ten a night."}
     )
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
     open_file(page, "tides.txt")
     edit_indexed_text(page, "High tide at one.")
 
@@ -363,7 +363,7 @@ def upload_through_menu(page: Page, name: str, text: bytes) -> None:
 
 def test_a_file_removed_from_the_base_can_be_uploaded_again(page_for, curator):
     knowledge_id = create_base(curator)
-    page = open_base(page_for(curator), knowledge_id)
+    page = open_base(page_for, curator, knowledge_id)
 
     upload_through_menu(page, "tides.txt", b"High tide at noon.\n")
     expect(entry(page, "tides.txt")).to_be_visible()
@@ -389,7 +389,7 @@ def test_a_reader_opens_files_but_is_offered_no_changes(page_for, curator, admin
     make_group(admin, [reader], KNOWLEDGE_USER)
     knowledge_id = create_base(curator, [grant("user", reader.id, "read")])
     add_files(curator, knowledge_id, {"tides.txt": "High tide at noon."})
-    page = open_base(page_for(reader), knowledge_id)
+    page = open_base(page_for, reader, knowledge_id)
 
     open_file(page, "tides.txt")
     expect(page.get_by_text("High tide at noon.")).to_be_visible()

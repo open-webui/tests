@@ -56,9 +56,11 @@ def searcher(instance_with, duckduckgo):
         yield searching
 
 
-def _tool_results(searcher) -> list[str]:
-    follow_up = reply.conversation(searcher.upstream.chat_requests()[-1])
-    return [entry["content"] for entry in follow_up if entry["role"] == "tool"]
+def _tool_results(searcher, question: str) -> list[str]:
+    follow_up = [
+        body for body in searcher.upstream.chat_requests() if reply.answering(question)(body)
+    ][-1]
+    return [entry["content"] for entry in reply.conversation(follow_up) if entry["role"] == "tool"]
 
 
 def test_the_model_searches_duckduckgo_and_the_chat_shows_what_it_found(
@@ -73,7 +75,7 @@ def test_the_model_searches_duckduckgo_and_the_chat_shows_what_it_found(
     send(page, QUESTION)
     expect_reply(page, "By the water.")
 
-    [found] = _tool_results(searcher)
+    [found] = _tool_results(searcher, QUESTION)
     assert json.loads(found) == [
         {"title": result.title, "link": result.link, "snippet": result.snippet}
         for result in (HERONS, EGRETS)

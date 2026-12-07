@@ -18,10 +18,12 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 
 def test_the_wheel_reaches_the_end_of_the_analytics_dashboard(page_for, make_user):
-    page = page_for(make_user(role="admin"))
     # a short window overflows the dashboard even on an instance with little data
-    page.set_viewport_size({"width": 1280, "height": 420})
-    page.goto("/admin/settings/analytics")
+    page = page_for(
+        make_user(role="admin"),
+        path="/admin/settings/analytics",
+        viewport={"width": 1280, "height": 420},
+    )
     settings = page.get_by_role("dialog")
     leaderboard = settings.get_by_role("button", name="Models", exact=True, pressed=True)
     expect(leaderboard).to_be_visible()

@@ -70,10 +70,11 @@ def session_length(admin, preserve) -> SessionLength:
 def chat_owner(make_user, upstream) -> tuple[Actor, str, str]:
     """An account with one chat of its own: (account, chat path, the reply in that chat)."""
     account = make_user()
+    question = "When is high tide?"
     answer = f"Tide tables for berth {uuid.uuid4().hex[:6]}"
-    upstream.queue(reply.text(answer))
+    upstream.queue(reply.text(answer, match=reply.answering(question)))
     with account.client() as client:
-        turn, _ = ask(client, "When is high tide?")
+        turn, _ = ask(client, question)
     return account, f"/c/{turn.chat_id}", answer
 
 

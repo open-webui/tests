@@ -26,7 +26,6 @@ def _stored_jwt_expiry(admin: Actor) -> str:
 
 
 def _save_jwt_expiry(page: Page, value: str) -> Locator:
-    page.goto("/admin/settings/authentication")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_text("JWT Expiration", exact=True)).to_be_visible()
     # the field's label is not tied to it, so find it by its example text
@@ -43,7 +42,9 @@ def test_a_refused_jwt_expiration_is_replaced_by_the_stored_one(
     stored = _stored_jwt_expiry(admin)
     assert stored != "10"
 
-    field = _save_jwt_expiry(page_for(make_user(role="admin")), "10")
+    field = _save_jwt_expiry(
+        page_for(make_user(role="admin"), path="/admin/settings/authentication"), "10"
+    )
 
     expect(field).to_have_value(stored)
     assert _stored_jwt_expiry(admin) == stored
@@ -55,7 +56,9 @@ def test_a_refused_jwt_expiration_is_replaced_by_the_stored_one(
 def test_an_accepted_jwt_expiration_is_saved_and_shown(page_for, make_user, admin, preserve):
     preserve("admin_config")
 
-    field = _save_jwt_expiry(page_for(make_user(role="admin")), "12h")
+    field = _save_jwt_expiry(
+        page_for(make_user(role="admin"), path="/admin/settings/authentication"), "12h"
+    )
 
     expect(field).to_have_value("12h")
     assert _stored_jwt_expiry(admin) == "12h"
