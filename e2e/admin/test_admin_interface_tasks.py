@@ -19,7 +19,9 @@ compacted and sends the model the summary in place of the older turns; switched 
 chat is sent. Tool Permissions switched on there offers Ask for approval in the chat input menu,
 switched off takes it away. Tool Search set to Structured Outputs requires a model before saving,
 hides the Decisions API endpoint fields and persists its selected model, threshold and prompt across
-a reload. System Model choices, parameters and Voice Mode Prompt also survive a reload cleanly.
+a reload. System Model choices, parameters, per-task model overrides and Voice Mode Prompt also
+survive a reload cleanly, and picking a per-task Title Generation Model overrides the External
+System Model for live chat titles and resets back to Default.
 Web Search Query Generation and the image and tool calling prompts only act under legacy function
 calling, which this suite leaves out.
 
@@ -35,7 +37,9 @@ the generated queries thrown away the switched on retrieval test fails (no queri
 retrieval switch ignored the switched off one fails (the model's queries show) and with the
 admin's compaction prompt ignored the switched on compaction test fails. On dev c4588285f, dropping
 `SYSTEM_MODEL`, `VOICE_MODE_PROMPT_TEMPLATE` or `TOOL_SEARCH_STRUCTURED_OUTPUTS_MODEL` from the
-saved config turns the reload persistence tests red.
+saved config turns the reload persistence tests red. The per-task model override test passes on
+dev 9b97a5ae8 and fails on 9b97a5ae8^ (no per-task model dropdowns exist and titles use the
+External System Model).
 """
 
 from __future__ import annotations
@@ -50,7 +54,7 @@ from harness import upstream as reply
 from harness.actors import Actor
 from harness.backends import wait_until
 from harness.chat_history import seed_chat
-from utils.admin_settings import PENDING_CHANGES, save, submit
+from utils.admin_settings import PENDING_CHANGES, SAVED, review_dialog, save, submit
 from utils.cached_chat import attach
 from utils.chat_ui import chat_input, conversation, expect_reply, open_input_menu, send
 from utils.model_params import set_number
@@ -540,6 +544,84 @@ def test_system_model_settings_save_and_persist_across_reload(
     expect(reloaded.get_by_role("switch", name="Voice Mode Prompt")).to_be_checked()
     expect(prompt_field(reloaded, "Prompt Template")).to_have_value(voice_prompt)
     expect(reloaded.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
+
+
+def test_per_task_model_override_saves_reloads_routes_titles_and_resets_to_default(
+    page_for, admin, make_user, upstream, tasks_restored, scribe
+):
+    settings = open_task_settings(page_for, admin)
+    expect(settings.get_by_label("Query Generation Model", exact=True)).to_have_value("")
+
+    for switch_name, model_label in (
+        ("Title Generation", "Title Generation Model"),
+        ("Follow Up Generation", "Follow Up Generation Model"),
+        ("Tags Generation", "Tags Generation Model"),
+        ("Autocomplete Generation", "Autocomplete Generation Model"),
+    ):
+        set_switch(settings, switch_name, turn_on=True)
+        expect(settings.get_by_label(model_label, exact=True)).to_have_value("")
+
+    for switch_name in ("Follow Up Generation", "Tags Generation", "Autocomplete Generation"):
+        set_switch(settings, switch_name, turn_on=False)
+
+    settings.get_by_label("External System Model", exact=True).select_option(value="mock-model")
+    settings.get_by_label("Title Generation Model", exact=True).select_option(label=scribe["name"])
+    settings.get_by_label("Query Generation Model", exact=True).select_option(label=scribe["name"])
+
+    expect(settings.get_by_role("button", name=PENDING_CHANGES)).to_be_visible()
+    settings.get_by_role("button", name="Save", exact=True).click()
+    dialog = review_dialog(settings.page)
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("Title Generation Model")).to_be_visible()
+    expect(dialog.get_by_text("Query Generation Model")).to_be_visible()
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect(settings.page.get_by_text(SAVED).first).to_be_visible()
+    expect(settings.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
+
+    with admin.client() as client:
+        stored = client.get("/api/v1/system_model/config").json()
+    assert stored["TITLE_GENERATION_MODEL"] == scribe["id"], stored
+    assert stored["QUERY_GENERATION_MODEL"] == scribe["id"], stored
+
+    settings.page.reload()
+    reloaded = settings.page.get_by_role("dialog")
+    expect(reloaded.get_by_role("switch", name="Title Generation")).to_be_checked()
+    expect(reloaded.get_by_label("Title Generation Model", exact=True)).to_have_value(scribe["id"])
+    expect(reloaded.get_by_label("Query Generation Model", exact=True)).to_have_value(scribe["id"])
+    expect(reloaded.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
+
+    user_page = page_for(make_user())
+    upstream.queue(
+        reply.text(
+            '{"title": "Per-Task Scribe Title"}', match=reply.answering("Generate a concise")
+        ),
+        reply.text(ANSWER, match=reply.answering(QUESTION)),
+    )
+    send(user_page, QUESTION)
+    expect_reply(user_page, ANSWER)
+    expect(sidebar(user_page).get_by_text("Per-Task Scribe Title")).to_be_visible()
+
+    [title_request] = requests_with(upstream, "Generate a concise")
+    assert "You are the harbour scribe." in str(title_request["messages"]), title_request
+    [chat_request] = streamed_requests(upstream)
+    assert "harbour scribe" not in str(chat_request["messages"]), chat_request
+
+    reloaded.get_by_label("Title Generation Model", exact=True).select_option(label="Default")
+    reloaded.get_by_label("Query Generation Model", exact=True).select_option(label="Default")
+    save(reloaded)
+
+    with admin.client() as client:
+        reset_stored = client.get("/api/v1/system_model/config").json()
+    assert reset_stored["TITLE_GENERATION_MODEL"] == "", reset_stored
+    assert reset_stored["QUERY_GENERATION_MODEL"] == "", reset_stored
+
+    reloaded.page.reload()
+    after_reset = reloaded.page.get_by_role("dialog")
+    expect(after_reset.get_by_role("switch", name="Title Generation")).to_be_checked()
+    expect(after_reset.get_by_label("Title Generation Model", exact=True)).to_have_value("")
+    expect(after_reset.get_by_label("Query Generation Model", exact=True)).to_have_value("")
+    expect(after_reset.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
 
 
 def test_tool_search_structured_outputs_requires_a_model_then_saves_and_persists_across_reload(

@@ -4,17 +4,20 @@ Title, follow-up, tag, image prompt, query, autocompletion, emoji and mixture-of
 generation each take the chat's model and call it. A user naming a provider model with no
 workspace entry, or one whose entry is shared with nobody, is refused and the provider never
 sees the task; once the entry is shared with them the same request is answered by that model.
-Saving the task settings is refused to a user and leaves them as they were. Since 0.13.1 (#33857)
-autocompletion while a coding agent is the chat's model (`agent:<terminal>:<agent>:<model>`, a
-model the instance does not list) runs on the admin's task model, and with no task model it is
-skipped with a 200 and no completion, where it used to fail with "Model not found".
+The same access check holds when an admin points a per-task model override at a model the
+caller cannot read. Saving the task settings is refused to a user and leaves them as they were.
+Since 0.13.1 (#33857) autocompletion while a coding agent is the chat's model
+(`agent:<terminal>:<agent>:<model>`, a model the instance does not list) runs on the admin's
+task model, and with no task model it is skipped with a 200 and no completion, where it used to
+fail with "Model not found".
 
 Discriminates: in a backend copy, skipping the model check both in `generate_chat_completion`
 of `utils/chat.py` and in the OpenAI route it hands the task to (`bypass_filter` forced on)
-turns all 16 refusal rows red (the provider runs the task for the user); either one alone stays
+turns all refusal rows red (the provider runs the task for the user); either one alone stays
 green, as the other still refuses. Switching `update_task_config` to `get_verified_user` turns
 the settings test red. The agent autocompletion tests pass on dev e8c0ad85e and fail on
-e1aa2e30f^ in a backend copy (both answer 404).
+e1aa2e30f^ in a backend copy (both answer 404). The per-task override access test passes on
+dev 9b97a5ae8 and fails on 9b97a5ae8^ (ignores `TITLE_GENERATION_MODEL` and runs on `mock-model`).
 """
 
 from __future__ import annotations
@@ -212,3 +215,43 @@ def test_autocompletion_in_an_agent_chat_without_a_task_model_is_skipped(
     assert [body for body in upstream.chat_requests() if reply.answering("herons")(body)] == [], (
         "the agent model was asked to autocomplete"
     )
+
+
+def test_a_task_override_model_the_user_cannot_read_is_refused_until_shared(
+    tasks_on, admin, make_user, upstream
+):
+    gated_model = tasks_on
+    reader = make_user()
+    with admin.client() as client:
+        read = client.get(TASK_CONFIG[0])
+        assert read.status_code == 200, read.text
+        saved = client.post(
+            TASK_CONFIG[1],
+            json={**read.json(), "TITLE_GENERATION_MODEL": gated_model},
+        )
+    assert saved.status_code == 200, saved.text
+
+    with _workspace_entry(admin, gated_model, []):
+        refused = _run_task(reader, "title", "mock-model")
+
+    assert refused.status_code >= 400, (
+        f"a user ran title generation via unshared override {gated_model}: {refused.text[:200]}"
+    )
+    assert [body for body in upstream.chat_requests() if body.get("model") == gated_model] == [], (
+        f"unshared override {gated_model} was called for a user without access"
+    )
+
+    upstream.queue(
+        reply.text(
+            '{"title": "Heron fishing"}', match=lambda body: body.get("model") == gated_model
+        )
+    )
+    grant = {"principal_type": "user", "principal_id": reader.id, "permission": "read"}
+    with _workspace_entry(admin, gated_model, [grant]):
+        answered = _run_task(reader, "title", "mock-model")
+
+    assert answered.status_code == 200, answered.text
+    models = [
+        body["model"] for body in upstream.chat_requests() if body.get("model") == gated_model
+    ]
+    assert models == [gated_model], f"expected one call to {gated_model}, got {models}"
