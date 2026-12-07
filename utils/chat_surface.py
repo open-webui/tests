@@ -76,7 +76,7 @@ class ChatSurface:
     @property
     def messages(self) -> Locator:
         """The chat's messages, a question or a reply each, with the buttons under them."""
-        return self.panel.get_by_role("log").get_by_role("listitem")
+        return self.panel.get_by_role("region", name="Chat Conversation").get_by_role("listitem")
 
     @property
     def stop_button(self) -> Locator:

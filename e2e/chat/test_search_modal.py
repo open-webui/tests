@@ -634,7 +634,7 @@ def test_a_message_opened_from_search_stays_in_the_address_through_a_reload(page
     expect(results(dialog)).to_have_count(1)
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
-    conversation = page.get_by_role("log")
+    conversation = page.get_by_role("region", name="Chat Conversation")
 
     expect(conversation.get_by_text(match, exact=True)).to_be_in_viewport()
     expect(conversation.get_by_text(newest)).not_to_be_in_viewport()

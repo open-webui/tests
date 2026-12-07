@@ -160,7 +160,9 @@ def _back_to_the_chat(page: Page, chat_id: str, title: str) -> None:
     expect(chat_tab, "the chat's tab is gone once a page opened").to_be_visible()
     chat_tab.click()
     _expect_selected(page, title, f"/c/{chat_id}")
-    expect(page.get_by_role("log").get_by_text(CHAT[1]["content"])).to_be_visible()
+    expect(
+        page.get_by_role("region", name="Chat Conversation").get_by_text(CHAT[1]["content"])
+    ).to_be_visible()
 
 
 def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat(
@@ -258,7 +260,7 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
         expect(_tab(page, title)).to_have_attribute("aria-selected", "true")
         _expect_page_content(page, label, content)
         expect(
-            page.get_by_role("log").get_by_text(CHAT[1]["content"]),
+            page.get_by_role("region", name="Chat Conversation").get_by_text(CHAT[1]["content"]),
             "the chat is no longer shown beside the dropped page",
         ).to_be_visible()
 
@@ -282,12 +284,16 @@ def test_a_note_or_the_home_page_linked_in_a_reply_opens_in_a_tab_beside_the_cha
     send(page, question)
     expect_reply(page, "It is in your note")
 
-    page.get_by_role("log").get_by_role("button", name=re.compile(re.escape(note_title))).click()
+    page.get_by_role("region", name="Chat Conversation").get_by_role(
+        "button", name=re.compile(re.escape(note_title))
+    ).click()
 
     _expect_selected(page, note_title, f"/notes/{note_id}")
     _back_to_the_chat(page, chat_id, title)
 
-    page.get_by_role("log").get_by_role("link", name="home page", exact=True).click()
+    page.get_by_role("region", name="Chat Conversation").get_by_role(
+        "link", name="home page", exact=True
+    ).click()
     _expect_selected(page, "Home", "/home")
     _back_to_the_chat(page, chat_id, title)
 
@@ -310,7 +316,9 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
         "aria-expanded", "false"
     )
     expect(drawer, "an empty tabs panel covers the chat").to_have_count(0)
-    expect(page.get_by_role("log").get_by_text(CHAT[1]["content"])).to_be_in_viewport()
+    expect(
+        page.get_by_role("region", name="Chat Conversation").get_by_text(CHAT[1]["content"])
+    ).to_be_in_viewport()
 
     # the panel still opens when asked for
     tabs_button.click()

@@ -169,7 +169,7 @@ def side_ask(panel: Locator, upstream, question: str, *replies: reply.Reply) -> 
 
 def side_messages(panel: Locator) -> Locator:
     """The side chat's messages, a question or a reply each, with the buttons under them."""
-    return panel.get_by_role("log").get_by_role("listitem")
+    return panel.get_by_role("region", name="Chat Conversation").get_by_role("listitem")
 
 
 def side_reply(panel: Locator) -> Locator:
