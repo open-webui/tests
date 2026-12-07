@@ -41,7 +41,8 @@ buttons (open-webui/open-webui#34014), a side chat showed one answer of several 
 (open-webui/open-webui#34030) and went blank on switching between regenerated answers
 (open-webui/open-webui#34036); fix PR open-webui/open-webui#34064. On dev c15f28649 those side
 chat variants are red. A temporary side chat is left out of the tests that reload, as the chat is
-gone after the reload.
+gone after the reload. Editing a first question within the same second as the original can flip
+root version order on reload (open-webui/open-webui#35915).
 
 A reply edited in a stored long chat (`fat_chat`, the 10 MB one) keeps the edit after a reload
 and the chat keeps every message. It passes on dev f8a518648. On the 130 MB chat it is red on that
