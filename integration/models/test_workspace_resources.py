@@ -20,7 +20,7 @@ no-op, the folder check back on `ilike`, the skill id check removed, the public 
 from the read-only filter, the ORDER BY removed from either folder query): the note body comes
 back a dict, "Notes_" is refused, "my/skill" is stored, the public note is not listed and the
 renamed folder is not listed first. Retargeted for b34885efc, where a note's data holds its
-body on each page and its versions on the page they belong to.
+body on each page, and for e230a7c09, where notes dropped page versions.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def test_an_update_with_a_dict_body_is_rendered_too(make_user):
             f"/api/v1/notes/{note_id}/update",
             json={
                 "title": "shape",
-                "data": {"versions": [1], "content": {"html": "<p>x</p>", "md": {"a": "über"}}},
+                "data": {"extra": [1], "content": {"html": "<p>x</p>", "md": {"a": "über"}}},
             },
         )
         assert updated.status_code == 200, updated.text
@@ -97,7 +97,11 @@ def test_an_update_with_a_dict_body_is_rendered_too(make_user):
     [page] = data["pages"]
     assert data["content"]["md"] == '```json\n{\n  "a": "über"\n}\n```'
     assert page["content"]["md"] == data["content"]["md"]
-    assert (page["versions"], data["content"]["html"]) == ([1], "<p>x</p>")
+    assert (data["extra"], data["content"]["html"], page["content"]["html"]) == (
+        [1],
+        "<p>x</p>",
+        "<p>x</p>",
+    )
 
 
 @pytest.mark.parametrize(
