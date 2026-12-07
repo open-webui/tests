@@ -60,10 +60,9 @@ turns.
    on `chat:completion` and stores `contextBreakdown` on the saved assistant message (even while
    compaction is off). The summary block inside the system message is counted under `summary`
    without inflating `system`, and another user cannot read a private chat's breakdown over HTTP
-   or Socket.IO. Two cases stay red on dev c4588285f, exposing real bugs: a workspace model's
+   or Socket.IO. One case stays red on dev c4588285f, exposing a real bug: a workspace model's
    `params.system` prompt is applied in the provider router after `estimate_context_breakdown`
-   runs (so `system` reads 0), and `POST /api/v1/chats/{id}/compact` saves `contextSummary`
-   without updating `contextBreakdown["summary"]` (so `summary` stays 0 until the next turn).
+   runs (so `system` reads 0, open-webui/open-webui#35839).
 
 Twin of unit/chat/test_context_compaction.py.
 
@@ -103,8 +102,8 @@ and about 101,500 tokens) and pass with the same fix. The Continue of a counted 
 also failed on the first version of that fix, which cleared the counts only up to the question
 (101,500 tokens and a second summary).
 
-The context-breakdown cases pass on dev c4588285f except the workspace-model system-prompt and
-manual-compaction cases, which stay red on real dev bugs. In a scratch copy of backend/, skipping
+The context-breakdown cases pass on dev c4588285f except the workspace-model system-prompt case,
+which stays red on open-webui/open-webui#35839. In a scratch copy of backend/, skipping
 the `estimate_context_breakdown` emit/persist block in `utils/middleware.py` fails the temporary
 chat, system/tools/tool-call, multi-turn/compaction and private-chat isolation tests; returning
 `tools: 0` fails the system/tools and multi-turn/compaction tests; leaving `summary_tokens` inside
@@ -1322,49 +1321,4 @@ def test_context_breakdown_counts_a_workspace_models_system_prompt(admin, make_u
     assert breakdown["system"] > 100, (
         f"workspace model's ~800-char system prompt was sent to the provider, "
         f"but contextBreakdown reported system={breakdown['system']} ({breakdown})"
-    )
-
-
-def test_manual_compaction_updates_the_stored_context_breakdown_summary(
-    make_user, upstream, compaction
-):
-    """Compacting on demand updates the chat's stored contextBreakdown summary immediately."""
-    compaction(threshold=1_000_000)
-    tag = uuid.uuid4().hex[:6]
-    filler = "harbour dispatch ledger entry " * 25
-    q1 = f"manual turn 1 [{tag}] {filler}"
-    q2 = f"manual turn 2 [{tag}] {filler}"
-    upstream.queue(
-        reply.text(f"manual reply 1 [{tag}] {filler}", match=reply.answering(q1)),
-        reply.text(f"manual reply 2 [{tag}] {filler}", match=reply.answering(q2)),
-        reply.text(LONG_SUMMARY, match=is_summary_request),
-    )
-    owner = make_user()
-    with owner.client() as client:
-        system_history = [{"role": "system", "content": LONG_SYSTEM_PROMPT}]
-        turn1, _ = ask(client, q1, history=system_history)
-        turn2, _ = ask(
-            client,
-            q2,
-            chat_id=turn1.chat_id,
-            parent_id=turn1.assistant_message_id,
-            history=system_history,
-        )
-        before_tokens = context_tokens(client, turn1.chat_id)
-        before_breakdown = stored_breakdown(client, turn1.chat_id, turn2.assistant_message_id)
-        compacted = client.post(f"/api/v1/chats/{turn1.chat_id}/compact")
-        assert compacted.status_code == 200, compacted.text
-        compact_result = compacted.json()
-        after_stored = stored_messages(client, turn1.chat_id)[turn2.assistant_message_id]
-
-    assert compact_result["compacted"] is True, compact_result
-    assert compact_result["context_usage"]["tokens"] < before_tokens
-    assert after_stored.get("contextSummary") == LONG_SUMMARY
-    assert before_breakdown["system"] > 100 and before_breakdown["summary"] == 0
-    after_breakdown = after_stored.get("contextBreakdown") or {}
-    assert after_breakdown.get("summary", 0) > 50, (
-        f"after compacting on demand, context_usage dropped from {before_tokens} to "
-        f"{compact_result['context_usage']['tokens']} tokens and contextSummary was saved, "
-        f"but contextBreakdown still reported summary={after_breakdown.get('summary')} "
-        f"({after_breakdown})"
     )

@@ -34,10 +34,12 @@ the check the failure after some text fails (110%).
 
 A manual /compact stores the summary on the last reply, which kept the provider's count of the
 whole history the summary replaced, so the gauge still showed that size, 60% where a few dozen
-tokens were left (open-webui/open-webui#35678).
+tokens were left (open-webui/open-webui#35678), and the Status breakdown left `summary` at 0 until
+the next turn, hiding its Summary row (open-webui/open-webui#35840).
 Discriminates: on dev f1bcf9369 the /compact test fails (60% after the /compact, live and after a
-reload) and passes with the page's own count fixed; the next reply's count over the threshold
-shows on both.
+reload) and on dev c4588285f it fails on the missing Summary row right after /compact; both pass
+with the page's own count and breakdown fixed; the next reply's count over the threshold shows on
+all.
 
 When a message compacted the chat before its reply and that reply failed with a 429 or was
 stopped, the gauge kept the count of an earlier reply kept after the summary, which still counted
@@ -67,6 +69,7 @@ from utils.cached_chat import turn_on_tool
 from utils.chat_surface import MAIN_CHAT
 from utils.chat_ui import (
     chat_input,
+    close_menu,
     conversation,
     expect_reply,
     last_reply,
@@ -82,6 +85,13 @@ THRESHOLD = 2_400
 ROUNDS = 6
 ANSWER = "The harbour log is clean."
 SUMMARIES = ("SUMMARY OF ROUNDS ONE TO THREE", "SUMMARY OF ROUNDS THREE TO FIVE")
+LONG_SUMMARY = (
+    (
+        "The user asked for a full berth inspection across the northern and southern piers, "
+        "confirmed tidal windows for three cargo vessels and recorded pilot handoff times. "
+    )
+    * 3
+).strip()
 # the run estimates at a few thousand tokens, far under it
 COUNTED_THRESHOLD = 100_000
 # the provider's count per request: the third passes it, as a long reasoning trace does
@@ -270,9 +280,40 @@ def assert_gauge(chat, expected: int, moment: str) -> None:
     )
 
 
-def compact_by_hand(chat, account, upstream) -> None:
+def open_status_menu(chat):
+    chat.page.get_by_role("button", name="Status", exact=True).first.click()
+    menu = chat.page.get_by_role("menu")
+    expect(menu.get_by_text("Chat ID", exact=True)).to_be_visible()
+    return menu
+
+
+def assert_status_summary_row(chat, *, visible: bool, moment: str) -> None:
+    """Check whether the Status popup's context breakdown shows the Summary row."""
+    menu = open_status_menu(chat)
+    try:
+        summary_label = menu.get_by_text("Summary", exact=True)
+        if visible:
+            expect(summary_label, f"{moment}: Status breakdown hid the Summary row").to_be_visible()
+            summary_row = summary_label.locator("xpath=..")
+            expect(
+                summary_row,
+                f"{moment}: Status breakdown Summary row did not show a positive token count",
+            ).to_have_text(re.compile(r"^\s*Summary\s+[1-9]\d*(?:\.\d)?[km]?\s*$"))
+        else:
+            expect(
+                menu.get_by_text("Conversation", exact=True),
+                f"{moment}: Status breakdown did not show Conversation",
+            ).to_be_visible()
+            expect(
+                summary_label, f"{moment}: Status breakdown showed Summary before compaction"
+            ).to_have_count(0)
+    finally:
+        close_menu(chat)
+
+
+def compact_by_hand(chat, account, upstream, summary: str = SUMMARIES[1]) -> None:
     """/compact, then wait until the summary is stored."""
-    upstream.queue(reply.text(SUMMARIES[1], match=is_summary_request))
+    upstream.queue(reply.text(summary, match=is_summary_request))
     chat_input(chat).click()
     chat.page.keyboard.type("/compact")
     chat.page.keyboard.press("Enter")
@@ -376,8 +417,9 @@ def test_the_context_gauge_counts_only_what_is_left_when_the_call_after_a_compac
 def test_the_context_gauge_shows_what_is_left_after_a_manual_compact(
     chat_for, make_user, upstream, compaction
 ):
-    """open-webui/open-webui#35678: after /compact of a reply the gauge kept the count of the
-    history the summary replaced. A later reply over the threshold still shows its own count."""
+    """open-webui/open-webui#35678 and #35840: after /compact of a reply the gauge kept the count
+    of the history the summary replaced and the Status breakdown hid the Summary row until the next
+    turn. A later reply over the threshold still shows its own count."""
     compaction(threshold=COUNTED_THRESHOLD)
     account = make_user()
     chat = chat_for(account)
@@ -386,14 +428,17 @@ def test_the_context_gauge_shows_what_is_left_after_a_manual_compact(
     send(chat, prompt)
     expect_reply(chat, ANSWER)
     assert_gauge(chat, 60, "before /compact")
+    assert_status_summary_row(chat, visible=False, moment="before /compact")
 
-    compact_by_hand(chat, account, upstream)
-    # the summary and the reply after it are a few dozen tokens
+    compact_by_hand(chat, account, upstream, summary=LONG_SUMMARY)
+    # the summary and the reply after it are a couple hundred tokens
     used = chat.panel.get_by_text(re.compile(r"^Context\s*\d+% used"))
     expect(used).to_have_text(re.compile(r"^Context\s*0% used"))
+    assert_status_summary_row(chat, visible=True, moment="right after /compact")
     chat = chat.reload()
     expect_reply(chat, ANSWER)
     assert_gauge(chat, 0, "after /compact")
+    assert_status_summary_row(chat, visible=True, moment="after /compact and reload")
 
     follow_up = f"and the lighthouse? [{uuid.uuid4().hex[:6]}]"
     upstream.queue(counted(reply.text("It is lit.", match=answering(follow_up)), 120_000))
@@ -403,6 +448,7 @@ def test_the_context_gauge_shows_what_is_left_after_a_manual_compact(
     assert shown == (100, 120), (
         f"a reply counted over the threshold after /compact shows {shown}% of the context"
     )
+    assert_status_summary_row(chat, visible=True, moment="after follow-up")
 
 
 @pytest.mark.chat_surfaces(MAIN_CHAT)
