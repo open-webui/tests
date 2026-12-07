@@ -66,6 +66,8 @@ KNOWN = {
     "app.state.FUNCTIONS": "utils/plugin.py, installed functions, popped on delete",
     "app.state.TOOL_CONTENTS": "utils/plugin.py, installed tool sources, popped on delete",
     "app.state.FUNCTION_CONTENTS": "utils/plugin.py, installed function sources, popped on delete",
+    "tunnels": "utils/machines/tunnel.py, live machine tunnels per instance, popped when task ends",
+    "turns": "routers/mcp.py, in-flight agent turns, popped in finally by utils/agents/runner.py",
 }
 
 
