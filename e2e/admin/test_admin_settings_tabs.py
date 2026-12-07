@@ -54,6 +54,7 @@ from utils.chat_ui import (
     conversation,
     expect_reply,
     last_reply,
+    open_input_menu,
     send,
     turn_on_integration,
 )
@@ -91,10 +92,9 @@ def test_a_saved_rag_template_wraps_an_uploaded_file(admin_page, preserve, upstr
     question = "which shelf holds the atlas?"
     upstream.queue(reply.text("The top shelf.", match=reply.answering(question)))
     admin_page.goto("/")
-    expect(chat_input(admin_page)).to_be_visible()
-    admin_page.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(admin_page)
     with admin_page.expect_file_chooser() as chooser:
-        admin_page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files(
         {
             "name": "shelves.txt",

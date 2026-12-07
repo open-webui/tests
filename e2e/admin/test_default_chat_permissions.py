@@ -56,6 +56,7 @@ from utils.chat_ui import (
     chat_input,
     close_menu,
     last_reply,
+    open_input_menu,
     replies,
     send,
     side_chat_panel,
@@ -405,10 +406,10 @@ def test_with_file_upload_off_upload_files_opens_no_file_picker(
     choosers = []
     page.on("filechooser", lambda chooser: choosers.append(chooser))
 
-    page.get_by_role("button", name="More", exact=True).last.click()
-    page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+    menu = open_input_menu(page)
+    menu.get_by_role("menuitem", name="Upload Files").click()
 
-    expect(page.get_by_role("menu")).to_be_visible()
+    expect(menu).to_be_visible()
     page.wait_for_timeout(1000)  # a picker would open at once
     assert choosers == []
 
@@ -416,9 +417,9 @@ def test_with_file_upload_off_upload_files_opens_no_file_picker(
 def test_with_file_upload_on_upload_files_attaches_the_file(page_for, make_user, upstream):
     page = open_answered_chat(page_for, make_user(), upstream)
 
-    page.get_by_role("button", name="More", exact=True).last.click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files(
         files=[{"name": "route.txt", "mimeType": "text/plain", "buffer": b"Heiligenblut"}]
     )

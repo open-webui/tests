@@ -52,8 +52,8 @@ def _message(page: Page, text: str) -> Locator:
     return posted.filter(has_text=text).first
 
 
-def _attach(page: Page, name: str, mime_type: str, content: bytes) -> None:
-    page.get_by_role("button", name="More", exact=True).last.click()
+def _attach(page: Page, box: Locator, name: str, mime_type: str, content: bytes) -> None:
+    box.locator("xpath=ancestor::form[1]").get_by_role("button", name="More", exact=True).click()
     with page.expect_file_chooser() as chooser:
         page.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": name, "mimeType": mime_type, "buffer": content})
@@ -70,7 +70,7 @@ def test_a_shared_image_shows_to_the_other_member_who_opens_and_downloads_it(peo
     page = _open_channel(page_for, sender, channel_id)
     member_page = _open_channel(page_for, member, channel_id)
 
-    _attach(page, "summit.png", "image/png", PNG)
+    _attach(page, chat_input(page), "summit.png", "image/png", PNG)
     _send(page, chat_input(page), "the view from the summit")
 
     on_member = _message(member_page, "the view from the summit")
@@ -90,7 +90,7 @@ def test_a_shared_text_file_opens_for_the_other_member(people, page_for):
     page = _open_channel(page_for, sender, channel_id)
     member_page = _open_channel(page_for, member, channel_id)
 
-    _attach(page, "packing-list.txt", "text/plain", b"rope, lamp and two flasks")
+    _attach(page, chat_input(page), "packing-list.txt", "text/plain", b"rope, lamp and two flasks")
     expect(page.locator("#message-input-container").get_by_text("packing-list.txt")).to_be_visible()
     _send(page, chat_input(page), "what to pack")
 
@@ -109,7 +109,7 @@ def test_a_picture_shared_in_a_thread_reaches_a_model_asked_there(people, page_f
     message_action(parent, "Reply in Thread").click()
     thread_box = page.get_by_label("Reply to thread...")
 
-    _attach(page, "trail.png", "image/png", PNG)
+    _attach(page, thread_box, "trail.png", "image/png", PNG)
     _send(page, thread_box, "here is the photo")
     expect(page.locator(f"[id^='message-{parent_id}-']").get_by_role("img")).to_be_visible()
     thread_box.click()

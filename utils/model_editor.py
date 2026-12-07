@@ -151,7 +151,11 @@ def open_chat_on(chat: Chat, model: dict) -> None:
 
 
 def open_menu(page: Page, button_name: str) -> Locator:
-    page.get_by_role("button", name=button_name, exact=True).last.click()
+    box = chat_input(page)
+    expect(box).to_be_visible()
+    box.locator("xpath=ancestor::form[1]").get_by_role(
+        "button", name=button_name, exact=True
+    ).click()
     menu = page.get_by_role("menu")
     expect(menu).to_be_visible()
     return menu

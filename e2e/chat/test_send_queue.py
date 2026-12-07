@@ -59,6 +59,7 @@ from utils.chat_ui import (
     conversation,
     expect_reply,
     last_reply,
+    open_input_menu,
     send,
     stop_button,
     tool_step,
@@ -125,9 +126,9 @@ def failed_upload_ahead(chat: ChatSurface, upstream) -> ChatSurface:
     held: list[Route] = []
     page.route("**/api/v1/files/**", lambda route: held.append(route))
 
-    chat.button("More").last.click()
+    menu = open_input_menu(chat)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"notes"})
     send(chat, FIRST)
     expect(queued_item(chat, FIRST)).to_be_visible()

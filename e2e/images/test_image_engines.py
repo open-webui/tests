@@ -73,6 +73,7 @@ from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
     chat_input,
     expect_reply,
+    open_input_menu,
     replies,
     send,
     turn_on_integration,
@@ -156,11 +157,10 @@ def draw(page: Page, upstream, prompt: str) -> str:
 
 def attach_picture(page: Page) -> str:
     """Attach `ATTACHED_PNG` through Upload Files; returns the stored file's id."""
-    expect(chat_input(page)).to_be_visible()
-    page.get_by_role("button", name="More", exact=True).last.click()
+    menu = open_input_menu(page)
     with page.expect_response(_is_file_upload) as uploaded:
         with page.expect_file_chooser() as chooser:
-            page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+            menu.get_by_role("menuitem", name="Upload Files").click()
         chooser.value.set_files(
             {"name": "harbour.png", "mimeType": "image/png", "buffer": ATTACHED_PNG}
         )

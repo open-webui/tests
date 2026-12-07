@@ -35,7 +35,7 @@ from harness.docling_server import CONVERT, serve_docling
 from harness.listener import ReceivedRequest, json_answer
 from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.admin_settings import save
-from utils.chat_ui import chat_input, expect_reply, send
+from utils.chat_ui import expect_reply, open_input_menu, send
 
 pytestmark = [
     pytest.mark.journey,
@@ -81,10 +81,9 @@ def save_tika(page: Page, url: str, version: str) -> None:
 
 def ask_about(page: Page, upstream, name: str, mime_type: str, content: bytes) -> str:
     page.goto("/")
-    expect(chat_input(page)).to_be_visible()
-    page.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": name, "mimeType": mime_type, "buffer": content})
     expect(page.get_by_role("button", name=name)).to_be_visible()
     upstream.queue(reply.text("At 06:42.", match=reply.answering(QUESTION)))

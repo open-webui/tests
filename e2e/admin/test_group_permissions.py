@@ -49,7 +49,7 @@ from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from utils import admin_areas
 from utils.chat_controls import controls_entry
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, open_input_menu
 from utils.model_selector import model_options, select_model
 from utils.page_tabs import expect_no_permission
 from utils.user_menu import settings_item
@@ -264,9 +264,9 @@ def test_a_group_switching_file_upload_off_leaves_the_default_in_place(
     save_group(admin_page, editing)
 
     member_page = ready(page_for(member))
-    member_page.get_by_role("button", name="More", exact=True).last.click()
+    menu = open_input_menu(member_page)
     with member_page.expect_file_chooser() as chooser:
-        member_page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files(
         files=[{"name": "manifest.txt", "mimeType": "text/plain", "buffer": b"Berth 4"}]
     )

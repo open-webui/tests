@@ -41,7 +41,7 @@ from harness import upstream as reply
 from harness.python_tools import EVERYONE_READS
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, serving_terminal
 from harness.upstream import MOCK_MODEL_ID
-from utils.chat_ui import chat_input, expect_picked, expect_reply, send
+from utils.chat_ui import expect_picked, expect_reply, open_input_menu, send
 from utils.model_editor import (
     choose_model_default_terminal,
     expect_model_default_terminal,
@@ -143,10 +143,9 @@ def test_a_default_capability_switched_off_refuses_an_image(
     page_for, admin, make_user, defaults_restored
 ):
     allowed = page_for(make_user())
-    expect(chat_input(allowed)).to_be_visible()
-    allowed.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(allowed)
     with allowed.expect_file_chooser() as chooser:
-        allowed.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     with allowed.expect_response(is_file_upload) as uploaded:
         chooser.value.set_files({"name": "pier.png", "mimeType": "image/png", "buffer": PIXEL_PNG})
     file_id = uploaded.value.json()["id"]
@@ -166,10 +165,9 @@ def test_a_default_capability_switched_off_refuses_an_image(
     save(admin_page, settings)
 
     page = page_for(make_user())
-    expect(chat_input(page)).to_be_visible()
-    page.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": "pier.png", "mimeType": "image/png", "buffer": PIXEL_PNG})
 
     expect(page.get_by_text("Selected model(s) do not support image inputs")).to_be_visible()

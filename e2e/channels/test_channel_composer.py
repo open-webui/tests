@@ -69,7 +69,7 @@ from harness.channel_chat import enable_channels as enable_channels_with_reply_m
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from harness.upstream import MOCK_MODEL_ID
 from utils.channel_messages import message_action
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, open_input_menu
 from utils.sidebar_channels import channels_section
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -241,9 +241,9 @@ def test_in_channel_reply_mode_the_model_answers_in_the_channel_for_everyone(
 
 
 def _attach(page: Page, name: str, text: str) -> None:
-    page.get_by_role("button", name="More", exact=True).last.click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": name, "mimeType": "text/plain", "buffer": text.encode()})
     expect(page.locator("#message-input-container").get_by_text(name)).to_be_visible()
 

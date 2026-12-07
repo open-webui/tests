@@ -34,7 +34,7 @@ from playwright.sync_api import Locator, expect
 
 from harness import upstream as reply
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface, main_chat
-from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
+from utils.chat_ui import conversation, expect_reply, last_reply, open_input_menu, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -216,10 +216,9 @@ def test_a_picture_removed_while_editing_a_question_is_not_sent_again(
     """In a side chat: open-webui/open-webui#34014."""
     chat = chat_for(make_user())
     page = chat.page
-    expect(chat_input(chat)).to_be_visible()
-    chat.button("More").last.click()
+    menu = open_input_menu(chat)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": "buoy.png", "mimeType": "image/png", "buffer": RED_PNG})
     expect(chat.button("Show image preview")).to_be_visible()
     upstream.queue(
@@ -249,10 +248,9 @@ def test_a_document_removed_while_editing_a_question_stays_off_it_after_a_save(
     """In a side chat: open-webui/open-webui#34014."""
     chat = chat_for(make_user())
     page = chat.page
-    expect(chat_input(chat)).to_be_visible()
-    chat.button("More").last.click()
+    menu = open_input_menu(chat)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files(
         {"name": "packing-list.txt", "mimeType": "text/plain", "buffer": b"rope, lamp, oilskin"}
     )

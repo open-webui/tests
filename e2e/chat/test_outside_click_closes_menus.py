@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from utils.chat_ui import chat_input, conversation
+from utils.chat_ui import chat_input, conversation, open_input_menu
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -72,9 +72,7 @@ def test_a_click_that_closes_the_model_selector_leaves_the_suggestion_alone(page
 
 
 def test_a_click_that_closes_the_attachment_menu_leaves_the_suggestion_alone(page, upstream):
-    page.get_by_role("button", name="More", exact=True).last.click()
-    menu = page.get_by_role("menu")
-    expect(menu).to_be_visible()
+    menu = open_input_menu(page)
 
     click_uncovered(first_suggestion(page))
 

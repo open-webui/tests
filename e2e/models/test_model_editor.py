@@ -70,7 +70,7 @@ from harness.realtime_provider import (
 )
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
-from utils.chat_ui import chat_input, expect_reply, open_integrations_menu, send
+from utils.chat_ui import chat_input, expect_reply, open_input_menu, open_integrations_menu, send
 from utils.member_picker import pick_member
 from utils.model_editor import pick, section, selector_row, set_checkbox, set_default_feature
 from utils.model_params import set_number
@@ -162,13 +162,6 @@ def open_chat_on(page: Page, model: dict) -> None:
     expect(chat_input(page)).to_be_visible()
 
 
-def open_menu(page: Page, button_name: str) -> Locator:
-    page.get_by_role("button", name=button_name, exact=True).last.click()
-    menu = page.get_by_role("menu")
-    expect(menu).to_be_visible()
-    return menu
-
-
 def web_search_toggle(page: Page) -> Locator:
     return page.get_by_role("menu").get_by_role("menuitemcheckbox", name="Web Search")
 
@@ -191,14 +184,14 @@ def test_unticking_file_upload_leaves_the_upload_unsupported(page_for, builder, 
     page = page_for(builder)
     open_chat_on(page, preset)
     with page.expect_file_chooser():
-        open_menu(page, "More").get_by_role("menuitem", name="Upload Files").click()
+        open_input_menu(page).get_by_role("menuitem", name="Upload Files").click()
 
     editor = open_editor(page, preset)
     set_checkbox(editor, "Features", "File Upload", False)
     save(editor)
 
     open_chat_on(page, preset)
-    menu = open_menu(page, "More")
+    menu = open_input_menu(page)
     unsupported = tooltip_button(menu, "Model(s) do not support file upload", "menuitem")
     expect(unsupported).to_have_text("Upload Files")
 

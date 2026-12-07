@@ -122,7 +122,8 @@ def request_answering(upstream, question: str) -> dict:
 
 
 def open_plus_menu(page: Page) -> Locator:
-    tap_on_screen(page.get_by_role("button", name="More", exact=True).last)
+    composer = chat_input(page).locator("xpath=ancestor::form[1]")
+    tap_on_screen(composer.get_by_role("button", name="More", exact=True))
     menu = page.get_by_role("menu")
     expect_on_screen(menu.get_by_role("menuitem", name="Upload Files"))
     return menu
@@ -149,9 +150,11 @@ def test_signing_in_on_a_phone_opens_the_chat_with_the_composer_on_screen(
     page.keyboard.type(account.password)
     sign_in.tap()
 
-    expect_on_screen(chat_input(page))
+    box = chat_input(page)
+    expect_on_screen(box)
+    composer = box.locator("xpath=ancestor::form[1]")
     for button in ("More", "Voice mode"):
-        expect_on_screen(page.get_by_role("button", name=button, exact=True).last)
+        expect_on_screen(composer.get_by_role("button", name=button, exact=True))
     expect_on_screen(page.get_by_role("button", name=f"Selected model: {MOCK_MODEL_ID}"))
     expect_on_screen(open_sidebar_button(page))
     scroll_width = page.evaluate("document.documentElement.scrollWidth")

@@ -185,8 +185,9 @@ def action(message: Locator, name: str) -> Locator:
 
 
 def side_composer_menu(panel: Locator, button: str) -> Locator:
-    expect(side_input(panel)).to_be_visible()
-    panel.get_by_role("button", name=button, exact=True).click()
+    box = side_input(panel)
+    expect(box).to_be_visible()
+    box.locator("xpath=ancestor::form[1]").get_by_role("button", name=button, exact=True).click()
     menu = panel.page.get_by_role("menu")
     expect(menu_entries(menu).first).to_be_visible()
     return menu
@@ -691,7 +692,8 @@ def follow_up_generation_on(admin, preserve) -> None:
     with admin.client() as client:
         current = client.get("/api/v1/system_model/config").json()
         saved = client.post(
-            "/api/v1/system_model/config/update", json={**current, "ENABLE_FOLLOW_UP_GENERATION": True}
+            "/api/v1/system_model/config/update",
+            json={**current, "ENABLE_FOLLOW_UP_GENERATION": True},
         )
     assert saved.status_code == 200, saved.text
 

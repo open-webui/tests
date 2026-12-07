@@ -26,7 +26,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.admin_settings import save
-from utils.chat_ui import chat_input, expect_reply, send
+from utils.chat_ui import expect_reply, open_input_menu, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -60,10 +60,9 @@ def set_switch(settings: Locator, name: str, turn_on: bool) -> None:
 
 def choose_files(page: Page, *files: dict) -> None:
     page.goto("/")
-    expect(chat_input(page)).to_be_visible()
-    page.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files(list(files))
 
 

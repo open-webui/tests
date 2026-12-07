@@ -53,6 +53,7 @@ from utils.chat_ui import (
     chat_input,
     close_menu,
     expect_reply,
+    open_input_menu,
     open_integrations_menu,
     replies,
     send,
@@ -282,10 +283,10 @@ def test_video_is_offered_only_with_the_permission_and_the_admin_switch(
 
 def attach_picture(page: Page) -> str:
     """Attach `PICTURE` through Upload Files; returns the stored file's id."""
-    page.get_by_role("button", name="More", exact=True).last.click()
+    menu = open_input_menu(page)
     with page.expect_response(_is_file_upload) as uploaded:
         with page.expect_file_chooser() as chooser:
-            page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+            menu.get_by_role("menuitem", name="Upload Files").click()
         chooser.value.set_files({"name": "harbour.png", "mimeType": "image/png", "buffer": PICTURE})
     expect(page.get_by_role("button", name="Show image preview")).to_be_visible()
     return uploaded.value.json()["id"]

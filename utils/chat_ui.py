@@ -187,11 +187,9 @@ def menu_entries(menu: Locator) -> Locator:
 
 def _open_composer_menu(chat: Chat, button: str) -> Locator:
     page = _page(chat)
-    expect(chat_input(chat)).to_be_visible()
-    if isinstance(chat, ChatSurface):
-        chat.button(button).last.click()
-    else:
-        page.get_by_role("button", name=button, exact=True).last.click()
+    box = chat_input(chat)
+    expect(box).to_be_visible()
+    box.locator("xpath=ancestor::form[1]").get_by_role("button", name=button, exact=True).click()
     menu = page.get_by_role("menu")
     expect(menu_entries(menu).first).to_be_visible()
     return menu

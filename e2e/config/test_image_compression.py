@@ -23,7 +23,7 @@ from playwright.sync_api import Page, expect
 from harness import upstream as reply
 from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.admin_settings import save
-from utils.chat_ui import chat_input, expect_reply, send
+from utils.chat_ui import expect_reply, open_input_menu, send
 from utils.user_settings import open_interface_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -41,10 +41,9 @@ def buoy_png(width: int = 96, height: int = 64) -> bytes:
 def attach_and_ask(page: Page, upstream, question: str = QUESTION) -> tuple[int, int]:
     """The size of the image the model was sent with the question."""
     page.goto("/")
-    expect(chat_input(page)).to_be_visible()
-    page.get_by_role("main").get_by_label("More").click()
+    menu = open_input_menu(page)
     with page.expect_file_chooser() as chooser:
-        page.get_by_role("menu").get_by_role("menuitem", name="Upload Files").click()
+        menu.get_by_role("menuitem", name="Upload Files").click()
     chooser.value.set_files({"name": "buoy.png", "mimeType": "image/png", "buffer": buoy_png()})
     # an attached image shows as a chip or a thumbnail, both with a remove button
     expect(page.get_by_label("Remove file").first).to_be_attached()
