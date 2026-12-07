@@ -102,24 +102,19 @@ def _add_access(page: Page, dialog: Locator, name: str) -> None:
     expect(dialog.get_by_text(name)).to_be_visible()
 
 
-def _dollar_menu(page: Page, typed: str, *, reload: bool = True) -> Locator:
-    if reload:
-        page.goto("/")
+def _dollar_menu(page: Page, typed: str) -> Locator:
     expect(chat_input(page)).to_be_visible()
     chat_input(page).click()
-    # the composer keeps a draft across reloads
-    page.keyboard.press("ControlOrMeta+a")
-    page.keyboard.press("Backspace")
     with page.expect_response(lambda response: f"/skills/list?query={typed}" in response.url):
         page.keyboard.type(f"${typed}")
     return page.get_by_role("button")
 
 
-def _mention_and_ask(page: Page, upstream, skill: dict, *, reload: bool = True) -> str:
+def _mention_and_ask(page: Page, upstream, skill: dict) -> str:
     """Mention the skill from the `$` menu, ask, and return the skill the model was given."""
     question = f"which knot? {uuid.uuid4().hex[:6]}"
     upstream.queue(reply.text("A bowline.", match=reply.answering(question)))
-    _dollar_menu(page, _suffix(skill), reload=reload).filter(has_text=skill["name"]).click()
+    _dollar_menu(page, _suffix(skill)).filter(has_text=skill["name"]).click()
     page.keyboard.type(question)
     page.keyboard.press("Enter")
     expect_reply(page, "A bowline.")
@@ -137,11 +132,8 @@ def test_a_skill_shared_with_a_group_reaches_its_member_and_not_an_outsider(
 
     _add_access(page, dialog, group_name)
 
-    member_page = page_for(member)
-    assert "Tie a bowline for a fixed loop." in _mention_and_ask(
-        member_page, upstream, skill, reload=False
-    )
-    outsider_menu = _dollar_menu(page_for(outsider), _suffix(skill), reload=False)
+    assert "Tie a bowline for a fixed loop." in _mention_and_ask(page_for(member), upstream, skill)
+    outsider_menu = _dollar_menu(page_for(outsider), _suffix(skill))
     expect(outsider_menu.filter(has_text=skill["name"])).to_have_count(0)
 
 
@@ -153,18 +145,18 @@ def test_taking_the_group_off_the_access_list_withdraws_the_skill(
     skill = _skill(owner, "Tie a clove hitch to a post.")
     page, dialog = _access_dialog(page_for, owner, skill)
     _add_access(page, dialog, group_name)
-    member_page = page_for(member)
     expect(
-        _dollar_menu(member_page, _suffix(skill), reload=False).filter(has_text=skill["name"])
+        _dollar_menu(page_for(member), _suffix(skill)).filter(has_text=skill["name"])
     ).to_be_visible()
 
     remove_access(dialog, group_name)
     expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
     expect(dialog.get_by_text("No access grants. Private to you.")).to_be_visible()
 
-    expect(_dollar_menu(member_page, _suffix(skill)).filter(has_text=skill["name"])).to_have_count(
-        0
-    )
+    # a page of its own: the first one left an unsent draft that restores over what is typed next
+    expect(
+        _dollar_menu(page_for(member), _suffix(skill)).filter(has_text=skill["name"])
+    ).to_have_count(0)
 
 
 def test_a_writer_changes_the_instructions_and_a_reader_meets_a_read_only_editor(
@@ -191,6 +183,6 @@ def test_a_writer_changes_the_instructions_and_a_reader_meets_a_read_only_editor
     expect(code_editor(reader_page)).to_have_attribute("contenteditable", "false")
     expect(reader_page.get_by_role("main").get_by_role("button", name="Save")).to_have_count(0)
 
-    given = _mention_and_ask(page, upstream, skill)
+    given = _mention_and_ask(page_for(owner), upstream, skill)
     assert "Tie a sheet bend." in given
     assert "Tie a reef knot." not in given
