@@ -213,13 +213,15 @@ def default_suggestion_title(actor) -> str:
     return configured[0]["title"][0] if configured else "Help me study"
 
 
-def test_the_prompt_suggestion_shows_only_on_its_models_new_chat(page_for, harbour):
-    builder, models = harbour
-    page = page_for(builder)
+def test_the_prompt_suggestion_shows_only_on_its_models_new_chat(page_for, make_user, harbour):
+    # a regular user has no workspace activity hiding the instance's default suggestions
+    _, models = harbour
+    reader = make_user()
+    page = page_for(reader)
     open_chat_on(page, models.master)
     expect(page.get_by_role("listitem").filter(has_text="Lockers")).to_be_visible()
 
     open_chat_on(page, models.clerk)
-    default_title = default_suggestion_title(builder)
+    default_title = default_suggestion_title(reader)
     expect(page.get_by_role("listitem").filter(has_text=default_title)).to_be_visible()
     expect(page.get_by_role("listitem").filter(has_text="Lockers")).to_have_count(0)

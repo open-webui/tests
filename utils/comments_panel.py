@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import re
-
 from playwright.sync_api import Locator, Page, expect
 
 
 def comments_panel(page: Page) -> Locator:
-    heading = page.get_by_role("heading", name=re.compile(r"^Comments"))
-    return page.get_by_role("menu").filter(has=heading)
+    return page.get_by_role("dialog", name="Comments", exact=True)
 
 
 def open_comments(page: Page, count: int = 0) -> Locator:
@@ -23,7 +20,4 @@ def open_comments(page: Page, count: int = 0) -> Locator:
 
 def panel_control(scope: Locator, name: str) -> Locator:
     """A button in the popover such as Reply, More or Save."""
-    # the popover is a menu that marks every button in it as a menu item
-    return scope.get_by_role("button", name=name, exact=True).or_(
-        scope.get_by_role("menuitem", name=name, exact=True)
-    )
+    return scope.get_by_role("button", name=name, exact=True)

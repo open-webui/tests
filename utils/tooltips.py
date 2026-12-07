@@ -10,12 +10,11 @@ from playwright.sync_api import Locator
 TOOLTIP_WAIT_SECONDS = 5.0
 
 
-# the page sets a tooltip up on the first pointerenter or focus of its wrapper, so a reader of
-# `_tippy` wakes the wrappers first, as a pointer moving over them would (pointerenter does not
-# bubble, so it goes to each element and its parent)
-WAKE_TOOLTIPS = """async (elements) => {
+# wake lazy Tooltip wrappers; skip elements themselves when include_self=False to avoid hover cards
+WAKE_TOOLTIPS = """async (elements, includeSelf) => {
     for (const element of elements) {
-        for (const target of [element, element.parentElement]) {
+        const targets = includeSelf ? [element, element.parentElement] : [element.parentElement];
+        for (const target of targets) {
             target?.dispatchEvent(new Event('pointerenter'));
         }
     }
@@ -23,9 +22,9 @@ WAKE_TOOLTIPS = """async (elements) => {
 }"""
 
 
-def wake_tooltips(elements: Locator) -> None:
-    """Set up the tooltips of `elements` (and of their parent wrappers) so `_tippy` can be read."""
-    elements.evaluate_all(WAKE_TOOLTIPS)
+def wake_tooltips(elements: Locator, *, include_self: bool = True) -> None:
+    """Set up the tooltips of `elements` (or only their parent wrappers) so `_tippy` can be read."""
+    elements.evaluate_all(WAKE_TOOLTIPS, include_self)
 
 
 def tooltip_button(scope: Locator, tooltip: str, role: str = "button") -> Locator:
@@ -35,7 +34,7 @@ def tooltip_button(scope: Locator, tooltip: str, role: str = "button") -> Locato
     buttons = scope.get_by_role(role)
     deadline = time.monotonic() + TOOLTIP_WAIT_SECONDS
     while True:
-        wake_tooltips(buttons)
+        wake_tooltips(buttons, include_self=False)
         index = buttons.evaluate_all(
             "(buttons, tooltip) => buttons.findIndex("
             "(button) => button.parentElement?._tippy?.props.content === tooltip)",
