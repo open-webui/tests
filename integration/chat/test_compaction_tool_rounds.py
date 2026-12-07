@@ -607,7 +607,7 @@ DUMP_TOOL_SOURCE = '''
 class Tools:
     async def dump_table(self, name: str) -> str:
         """Dump a whole table."""
-        return "row " * 125_000
+        return "row " * 20_000
 '''
 
 
@@ -622,7 +622,7 @@ def test_the_next_message_compacts_a_reply_whose_tool_result_hit_the_context_lim
     upstream.queue(
         counted(
             reply.tool_call("dump_table", {"name": "orders"}, match=answering(prompt)),
-            8_000,
+            85_000,
             "usage",
         ),
         reply.error(400, "maximum context length exceeded", match=answering(prompt)),

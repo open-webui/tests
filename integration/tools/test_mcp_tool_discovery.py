@@ -232,6 +232,13 @@ def test_a_streamed_tool_result_over_one_mib_reaches_the_model(
 ):
     person = make_user()
     text = "harbour wall " * (OVER_ONE_MIB // 13 + 1)
+    preserve("admin_config")
+    with admin.client() as admin_client:
+        current = admin_client.get("/api/v1/auths/admin/config").json()
+        saved = admin_client.post(
+            "/api/v1/auths/admin/config", json={**current, "TOOL_OUTPUT_MAX_CHARS": None}
+        )
+        assert saved.status_code == 200, saved.text
     upstream.queue(
         reply.tool_call(f"{server_id}_echo", {"text": text}),
         reply.text("It said harbour wall many times."),
