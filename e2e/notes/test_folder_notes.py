@@ -93,6 +93,8 @@ def note_links(page: Page) -> Locator:
 
 def row_menu(page: Page, title: str, scope: Locator | None = None) -> Locator:
     """Open the Note Menu of the note row titled `title`, in the folder page or in `scope`."""
+    # wait for any closing menu outro to unmount so only the new menu matches
+    expect(page.get_by_role("menu")).to_have_count(0)
     link = page.get_by_role("link", name=title, exact=True)
     row = (scope or folder_region(page)).get_by_role("listitem").filter(has=link)
     # the button takes the date's place only while the pointer is on the row
