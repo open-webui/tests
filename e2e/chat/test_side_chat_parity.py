@@ -742,6 +742,7 @@ def test_a_chat_renamed_in_the_sidebar_shows_its_new_name_on_its_tab(chat_for, m
     renamed = tagged("Tunnel length")
 
     chat_menu(sidebar, title).get_by_role("menuitem", name="Rename").click()
+    expect(sidebar.get_by_role("textbox", name="Rename")).to_be_focused()
     page.keyboard.press("Control+A")
     page.keyboard.type(renamed)
     page.keyboard.press("Enter")

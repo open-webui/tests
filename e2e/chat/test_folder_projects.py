@@ -681,6 +681,7 @@ def test_the_folder_lists_follow_a_rename_an_archive_and_a_delete_at_once(page_f
         expect(sidebar_chat_row(in_folder, title)).to_be_visible()
 
     chat_menu(sidebar, kept).get_by_role("menuitem", name="Rename").click()
+    expect(sidebar.get_by_role("textbox", name="Rename")).to_be_focused()
     page.keyboard.press("Control+A")
     page.keyboard.type(renamed)
     # wait for the sidebar's folder refresh so equal-timestamp chats stop shifting rows
@@ -735,6 +736,7 @@ def test_the_folder_overview_lists_its_chats_and_follows_a_rename_an_archive_and
     in_folder = folder_content(sidebar, folder_id)
 
     chat_menu(sidebar, kept).get_by_role("menuitem", name="Rename").click()
+    expect(sidebar.get_by_role("textbox", name="Rename")).to_be_focused()
     page.keyboard.press("Control+A")
     page.keyboard.type(renamed)
     # wait for the sidebar's folder refresh so equal-timestamp chats stop shifting rows
