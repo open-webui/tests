@@ -265,16 +265,19 @@ def test_a_command_to_a_terminal_that_went_away_is_handed_to_the_model_as_an_err
         reply.tool_call("run_command", {"command": "ls"}, match=answering, hold=release),
         reply.text("the folder is tidy", match=answering),
     )
-    with ExitStack() as running, member.client() as client:
-        server = running.enter_context(serving_terminal())
-        _serve(server)
-        terminal_id = _connect(admin, server, member)
-        turn = send_message(client, prompt, machine_id=terminal_id)
-        _wait_until(lambda: _requests_answering(upstream, prompt), "the model was never asked")
-        # the model has its tools; the terminal stops before the model's call arrives
-        running.close()
+    try:
+        with ExitStack() as running, member.client() as client:
+            server = running.enter_context(serving_terminal())
+            _serve(server)
+            terminal_id = _connect(admin, server, member)
+            turn = send_message(client, prompt, machine_id=terminal_id)
+            _wait_until(lambda: _requests_answering(upstream, prompt), "the model was never asked")
+            # the model has its tools; the terminal stops before the model's call arrives
+            running.close()
+            release.set()
+            message = wait_for_reply(client, turn)
+    finally:
         release.set()
-        message = wait_for_reply(client, turn)
 
     assert "run_command" in _offered(upstream, prompt)
     _went_on(message, _command_result(upstream, prompt))

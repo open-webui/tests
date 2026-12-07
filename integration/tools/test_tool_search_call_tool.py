@@ -205,10 +205,17 @@ def dispatch_call(call_id: str, arguments: dict | str) -> dict:
     }
 
 
-def dispatch(tool_name: str, params: dict | str, call_id: str = "call_1") -> Reply:
+def dispatch(tool_name: str, params: dict | str, call_id: str = "call_1", match=None) -> Reply:
     """The model calling `call_tool`, with `params` encoded the way the definition asks."""
     encoded = params if isinstance(params, str) else json.dumps(params)
-    return Reply(tool_calls=[dispatch_call(call_id, {"tool_name": tool_name, "params": encoded})])
+    return Reply(
+        tool_calls=[dispatch_call(call_id, {"tool_name": tool_name, "params": encoded})],
+        match=match,
+    )
+
+
+def requests_for(upstream, match) -> list[dict]:
+    return [request for request in upstream.chat_requests() if match(request)]
 
 
 def offered(request: dict) -> list[str]:
@@ -331,14 +338,16 @@ def test_a_deferred_tool_runs_through_call_tool_and_later_turns_replay_the_dispa
     tool_search, admin, make_user, upstream
 ):
     sent_arguments = '{"tool_name":"harbour_lights",  "params":"{\\"harbour\\": \\"Pula\\"}"}'
+    prompt = f"are the lights on in Pula? ({uuid.uuid4().hex[:8]})"
+    in_chat = reply.mentioning(prompt)
     upstream.queue(
-        reply.tool_call("search_tools", {"query": "harbour_lights"}),
-        Reply(tool_calls=[dispatch_call("call_2", sent_arguments)]),
-        reply.text("The lights are on."),
-        reply.text("Still on."),
+        reply.tool_call("search_tools", {"query": "harbour_lights"}, match=in_chat),
+        Reply(tool_calls=[dispatch_call("call_2", sent_arguments)], match=in_chat),
+        reply.text("The lights are on.", match=in_chat),
+        reply.text("Still on.", match=in_chat),
     )
     with python_tool(admin, HARBOUR_TOOLS) as tool_id, make_user().client() as client:
-        turn, message = ask(client, "are the lights on in Pula?", tool_ids=[tool_id])
+        turn, message = ask(client, prompt, tool_ids=[tool_id])
         ask(
             client,
             "and now?",
@@ -347,7 +356,8 @@ def test_a_deferred_tool_runs_through_call_tool_and_later_turns_replay_the_dispa
             parent_id=turn.assistant_message_id,
         )
 
-    first, after_search, after_call, next_turn = upstream.chat_requests()
+    sent = requests_for(upstream, in_chat)
+    first, after_search, after_call, next_turn = sent
     assert set(offered(first)) == DISPATCH_NAMES
     found = json.loads(tool_messages(after_search)["call_1"])["tools"]
     assert [tool["name"] for tool in found] == ["harbour_lights"]
@@ -355,8 +365,8 @@ def test_a_deferred_tool_runs_through_call_tool_and_later_turns_replay_the_dispa
     assert message["content"] == "The lights are on."
 
     # the tools and the manifest stay byte for byte the same, so a prompt cache holds
-    assert len({json.dumps(request["tools"]) for request in upstream.chat_requests()}) == 1
-    manifests = {request["messages"][0]["content"] for request in upstream.chat_requests()}
+    assert len({json.dumps(request["tools"]) for request in sent}) == 1
+    manifests = {request["messages"][0]["content"] for request in sent}
     assert len(manifests) == 1 and "<available_tools>" in manifests.pop()
 
     shown = items(message, "function_call")["call_2"]
@@ -458,13 +468,18 @@ REFUSED_DISPATCHES = [
 
 @pytest.mark.parametrize(("arguments", "expected"), REFUSED_DISPATCHES)
 def test_a_refused_dispatch_reaches_the_model_as_a_failed_result(
-    tool_search, user, upstream, arguments, expected
+    tool_search, make_user, upstream, arguments, expected
 ):
-    upstream.queue(Reply(tool_calls=[dispatch_call("call_1", arguments)]), reply.text("retrying"))
-    with user.client() as client:
-        _, message = ask(client, "use a tool")
+    prompt = f"use a tool ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        Reply(tool_calls=[dispatch_call("call_1", arguments)], match=answering),
+        reply.text("retrying", match=answering),
+    )
+    with make_user().client() as client:
+        _, message = ask(client, prompt)
 
-    first, follow_up = upstream.chat_requests()
+    first, follow_up = requests_for(upstream, answering)
     sent_back = tool_messages(follow_up)["call_1"]
     if expected == "Error: ":
         assert sent_back.startswith(expected) and len(sent_back) > len(expected), sent_back
@@ -525,9 +540,15 @@ def test_one_call_tool_batch_runs_each_tool_and_is_sent_back_as_one_call(
         ("launch_rockets", {}),
         (TIME_TOOL, {}),
     )
-    upstream.queue(Reply(tool_calls=[batch]), reply.text("Checked."), reply.text("Still lit."))
+    prompt = f"lights and time? ({uuid.uuid4().hex[:8]})"
+    in_chat = reply.mentioning(prompt)
+    upstream.queue(
+        Reply(tool_calls=[batch], match=in_chat),
+        reply.text("Checked.", match=in_chat),
+        reply.text("Still lit.", match=in_chat),
+    )
     with python_tool(admin, HARBOUR_TOOLS) as tool_id, make_user().client() as client:
-        turn, message = ask(client, "lights and time?", tool_ids=[tool_id])
+        turn, message = ask(client, prompt, tool_ids=[tool_id])
         ask(
             client,
             "and now?",
@@ -551,7 +572,7 @@ def test_one_call_tool_batch_runs_each_tool_and_is_sent_back_as_one_call(
     assert "current_timestamp" in outputs[shown[1]["call_id"]]["output"][0]["text"]
     assert message["content"] == "Checked."
 
-    _, after_batch, next_turn = upstream.chat_requests()
+    _, after_batch, next_turn = requests_for(upstream, in_chat)
     for request in (after_batch, next_turn):
         assert calls_and_results(request) == (["call_1"], ["call_1"]), request["messages"]
         assert replayed_calls(request)["call_1"] == batch["function"]
@@ -709,29 +730,40 @@ def test_a_batch_paused_for_approval_is_never_sent_half_done(
     assert message["content"].endswith("Both checked.")
 
 
-def test_params_sent_as_an_object_run_the_tool(tool_search, user, upstream):
+def test_params_sent_as_an_object_run_the_tool(tool_search, make_user, upstream):
     called = {"tool_name": "get_current_timestamp", "params": {}}
-    upstream.queue(Reply(tool_calls=[dispatch_call("call_1", called)]), reply.text("It is late."))
-    with user.client() as client:
-        _, message = ask(client, "what time is it?")
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        Reply(tool_calls=[dispatch_call("call_1", called)], match=answering),
+        reply.text("It is late.", match=answering),
+    )
+    with make_user().client() as client:
+        _, message = ask(client, prompt)
 
-    _, follow_up = upstream.chat_requests()
+    _, follow_up = requests_for(upstream, answering)
     assert "current_timestamp" in tool_messages(follow_up)["call_1"], follow_up["messages"]
     assert items(message, "function_call")["call_1"]["status"] == "completed"
     assert message["content"] == "It is late."
 
 
 def test_a_refused_dispatch_does_not_stop_the_other_and_both_replay_as_sent(
-    tool_search, user, upstream
+    tool_search, make_user, upstream
 ):
     bad = dispatch_call("call_bad", {"tool_name": "nope", "params": "{}"})
     good = dispatch_call("call_good", {"tool_name": "get_current_timestamp", "params": "{}"})
-    upstream.queue(Reply(tool_calls=[bad, good]), reply.text("one of two"), reply.text("ok"))
-    with user.client() as client:
-        turn, message = ask(client, "what time is it?")
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    in_chat = reply.mentioning(prompt)
+    upstream.queue(
+        Reply(tool_calls=[bad, good], match=in_chat),
+        reply.text("one of two", match=in_chat),
+        reply.text("ok", match=in_chat),
+    )
+    with make_user().client() as client:
+        turn, message = ask(client, prompt)
         ask(client, "thanks", chat_id=turn.chat_id, parent_id=turn.assistant_message_id)
 
-    _, follow_up, next_turn = upstream.chat_requests()
+    _, follow_up, next_turn = requests_for(upstream, in_chat)
     results = tool_messages(follow_up)
     assert (
         results["call_bad"] == 'Error: Tool "nope" is not available. Search for an available tool.'
@@ -800,17 +832,22 @@ def test_the_responses_api_replays_the_dispatch_as_the_model_sent_it(
 
 def test_a_dispatched_tool_still_asks_for_approval(tool_search, make_user, upstream):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
-    upstream.queue(dispatch("get_current_timestamp", {}), reply.text("It is late."))
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        dispatch("get_current_timestamp", {}, match=answering),
+        reply.text("It is late.", match=answering),
+    )
     with make_user().client() as client:
-        turn = send_message(client, "what time is it?", params={"tool_approval_mode": "ask"})
+        turn = send_message(client, prompt, params={"tool_approval_mode": "ask"})
         pending = wait_for_status(client, turn, "call_1", "pending")
         assert pending["name"] == "get_current_timestamp"
         time.sleep(0.5)  # nothing runs while the approval is open
-        assert len(upstream.chat_requests()) == 1
+        assert len(requests_for(upstream, answering)) == 1
         resolve(client, turn, "call_1", "approve")
         message = wait_for_reply(client, turn)
 
-    follow_up = upstream.chat_requests()[-1]
+    follow_up = requests_for(upstream, answering)[-1]
     assert "current_timestamp" in tool_messages(follow_up)["call_1"]
     assert replayed_calls(follow_up)["call_1"]["name"] == "call_tool"
     assert message["content"].endswith("It is late.")
@@ -1016,18 +1053,20 @@ def test_an_approved_dispatch_leads_to_a_second_dispatch_that_asks_again(
     tool_search, admin, make_user, upstream
 ):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
+    prompt = f"check two harbours ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
     upstream.queue(
-        dispatch("harbour_lights", {"harbour": "Pula"}),
-        dispatch("harbour_lights", {"harbour": "Rovinj"}, call_id="call_2"),
-        reply.text("Both lit."),
+        dispatch("harbour_lights", {"harbour": "Pula"}, match=answering),
+        dispatch("harbour_lights", {"harbour": "Rovinj"}, call_id="call_2", match=answering),
+        reply.text("Both lit.", match=answering),
     )
     with python_tool(admin, HARBOUR_TOOLS) as tool_id, make_user().client() as client:
-        turn = send_message(client, "check two harbours", tool_ids=[tool_id], params=ASK)
+        turn = send_message(client, prompt, tool_ids=[tool_id], params=ASK)
         wait_for_status(client, turn, "call_1", "pending")
         resolve(client, turn, "call_1", "approve")
         second = wait_for_status(client, turn, "call_2", "pending")
         time.sleep(0.5)  # nothing runs while the second approval is open
-        requests_while_open = len(upstream.chat_requests())
+        requests_while_open = len(requests_for(upstream, answering))
         resolve(client, turn, "call_2", "approve")
         message = wait_for_reply(client, turn)
 
@@ -1036,7 +1075,7 @@ def test_an_approved_dispatch_leads_to_a_second_dispatch_that_asks_again(
         {"harbour": "Rovinj"},
     )
     assert requests_while_open == 2
-    final = upstream.chat_requests()[-1]
+    final = requests_for(upstream, answering)[-1]
     assert tool_messages(final) == {"call_1": "lit at Pula", "call_2": "lit at Rovinj"}
     assert {call["name"] for call in replayed_calls(final).values()} == {"call_tool"}
     assert message["content"].endswith("Both lit.")
@@ -1111,21 +1150,25 @@ def test_continuing_a_pending_dispatch_runs_nothing_until_it_is_allowed(
     tool_search, make_user, upstream
 ):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
-    upstream.queue(dispatch(TIME_TOOL, {}), reply.text("It is late."))
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        dispatch(TIME_TOOL, {}, match=answering), reply.text("It is late.", match=answering)
+    )
     with make_user().client() as client:
-        turn = send_message(client, "what time is it?", params=ASK)
+        turn = send_message(client, prompt, params=ASK)
         wait_for_status(client, turn, "call_1", "pending")
         resend(client, turn, turn.assistant_message_id, continuing=True)
         time.sleep(1)  # a continue must not run the call or call the model
         after_continue = stored_message(client, turn)
-        requests_after_continue = len(upstream.chat_requests())
+        requests_after_continue = len(requests_for(upstream, answering))
         resolve(client, turn, "call_1", "approve")
         message = wait_for_reply(client, turn)
 
     assert requests_after_continue == 1
     assert items(after_continue, "function_call")["call_1"]["status"] == "pending"
     assert not items(after_continue, "function_call_output")
-    assert "current_timestamp" in tool_messages(upstream.chat_requests()[-1])["call_1"]
+    assert "current_timestamp" in tool_messages(requests_for(upstream, answering)[-1])["call_1"]
     assert message["content"].endswith("It is late.")
 
 
@@ -1133,20 +1176,27 @@ def test_continuing_a_rejected_dispatch_replays_the_rejection_and_runs_nothing(
     tool_search, make_user, upstream
 ):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
-    upstream.queue(dispatch(TIME_TOOL, {}), reply.text("Fine."), reply.text(" Still fine."))
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        dispatch(TIME_TOOL, {}, match=answering),
+        reply.text("Fine.", match=answering),
+        reply.text(" Still fine.", match=answering),
+    )
     with make_user().client() as client:
-        turn = send_message(client, "what time is it?", params=ASK)
+        turn = send_message(client, prompt, params=ASK)
         wait_for_status(client, turn, "call_1", "pending")
         resolve(client, turn, "call_1", "reject")
         wait_for_reply(client, turn)
         resend(client, turn, turn.assistant_message_id, continuing=True)
         deadline = time.monotonic() + WAIT
-        while len(upstream.chat_requests()) < 3 and time.monotonic() < deadline:
+        while len(requests_for(upstream, answering)) < 3 and time.monotonic() < deadline:
             time.sleep(0.1)
         message = wait_for_reply(client, turn)
 
-    continued = upstream.chat_requests()[-1]
-    assert len(upstream.chat_requests()) == 3
+    sent = requests_for(upstream, answering)
+    assert len(sent) == 3, f"expected 3 requests for the continued turn, got {len(sent)}"
+    continued = sent[-1]
     assert replayed_calls(continued)["call_1"]["name"] == "call_tool"
     assert tool_messages(continued) == {"call_1": REJECTED}
     assert [item["status"] for item in items(message, "function_call_output").values()] == [
@@ -1158,9 +1208,15 @@ def test_regenerating_a_pending_dispatch_asks_again_and_leaves_the_old_call_unru
     tool_search, make_user, upstream
 ):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
-    upstream.queue(dispatch(TIME_TOOL, {}), dispatch(TIME_TOOL, {}), reply.text("Regenerated."))
+    prompt = f"what time is it? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        dispatch(TIME_TOOL, {}, match=answering),
+        dispatch(TIME_TOOL, {}, match=answering),
+        reply.text("Regenerated.", match=answering),
+    )
     with make_user().client() as client:
-        turn = send_message(client, "what time is it?", params=ASK)
+        turn = send_message(client, prompt, params=ASK)
         wait_for_status(client, turn, "call_1", "pending")
         regenerated = resend(client, turn, str(uuid.uuid4()), continuing=False)
         assert asked_or_ran(client, regenerated) == "asked"
@@ -1171,7 +1227,7 @@ def test_regenerating_a_pending_dispatch_asks_again_and_leaves_the_old_call_unru
     assert message["content"].endswith("Regenerated.")
     assert items(old, "function_call")["call_1"]["status"] == "pending"
     assert not items(old, "function_call_output")
-    assert len(upstream.chat_requests()) == 3
+    assert len(requests_for(upstream, answering)) == 3
 
 
 def test_a_temporary_chat_asks_over_the_socket_for_the_dispatched_tool(
@@ -1181,11 +1237,11 @@ def test_a_temporary_chat_asks_over_the_socket_for_the_dispatched_tool(
     account = make_user()
     asked: list[dict] = []
     decisions = [False, False, True]
-    turns = [
-        dispatch("harbour_lights", {"harbour": "Pula"}),
-        reply.tool_call("harbour_lights", {"harbour": "Pula"}),
-        dispatch("harbour_lights", {"harbour": "Rovinj"}),
-        dispatch("launch_rockets", {}),
+    turn_specs = [
+        lambda match: dispatch("harbour_lights", {"harbour": "Pula"}, match=match),
+        lambda match: reply.tool_call("harbour_lights", {"harbour": "Pula"}, match=match),
+        lambda match: dispatch("harbour_lights", {"harbour": "Rovinj"}, match=match),
+        lambda match: dispatch("launch_rockets", {}, match=match),
     ]
     results = []
     with (
@@ -1204,20 +1260,24 @@ def test_a_temporary_chat_asks_over_the_socket_for_the_dispatched_tool(
 
         socket.client.on("events", answer)
         chat_id = f"temporary:{socket.client.get_sid()}"
-        for count, call in enumerate(turns, start=1):
-            upstream.queue(call, reply.text("ok"))
+        for number, build_call in enumerate(turn_specs, start=1):
+            prompt = f"are the lights on? ({number}-{uuid.uuid4().hex[:8]})"
+            answering = reply.answering(prompt)
+            upstream.queue(build_call(answering), reply.text("ok", match=answering))
             send_message(
                 client,
-                "are the lights on?",
+                prompt,
                 chat_id=chat_id,
                 session_id=socket.client.get_sid(),
                 tool_ids=[tool_id],
                 params=ASK,
             )
             deadline = time.monotonic() + WAIT
-            while len(upstream.chat_requests()) < 2 * count and time.monotonic() < deadline:
+            while len(requests_for(upstream, answering)) < 2 and time.monotonic() < deadline:
                 time.sleep(0.1)
-            results.append(tool_messages(upstream.chat_requests()[-1])["call_1"])
+            sent = requests_for(upstream, answering)
+            assert len(sent) == 2, f"turn {number} did not send its follow-up: got {len(sent)}"
+            results.append(tool_messages(sent[-1])["call_1"])
         assert client.get("/api/v1/chats/").json() == []
 
     assert [(entry["name"], entry["arguments"]) for entry in asked] == [
@@ -1241,14 +1301,17 @@ def ask_user_question() -> dict:
 
 def test_ask_user_through_call_tool_waits_for_the_answer(tool_search, make_user, upstream):
     tool_search(ENABLE_TOOL_PERMISSIONS=True)
+    prompt = f"ask me something ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
     upstream.queue(
-        dispatch("ask_user", {"questions": [ask_user_question()]}), reply.text("A it is.")
+        dispatch("ask_user", {"questions": [ask_user_question()]}, match=answering),
+        reply.text("A it is.", match=answering),
     )
     with make_user().client() as client:
-        turn = send_message(client, "ask me something", params={"tool_approval_mode": "ask"})
+        turn = send_message(client, prompt, params={"tool_approval_mode": "ask"})
         pending = wait_for_status(client, turn, "call_1", "pending")
         time.sleep(1)  # nothing more should reach the model while the question is open
-        assert len(upstream.chat_requests()) == 1
+        assert len(requests_for(upstream, answering)) == 1
         approved = client.post(
             f"/api/v1/chats/{turn.chat_id}/messages/{turn.assistant_message_id}/resolve",
             json={"call_id": "call_1", "action": "approve"},
@@ -1266,23 +1329,27 @@ def test_ask_user_through_call_tool_waits_for_the_answer(tool_search, make_user,
     assert pending["name"] == "ask_user"
     assert arguments["timeout_ms"] == 120_000
     assert arguments["questions"][0]["options"][0] == {"label": "A", "description": "first"}
-    follow_up = upstream.chat_requests()[-1]
+    follow_up = requests_for(upstream, answering)[-1]
     assert json.loads(tool_messages(follow_up)["call_1"])["answers"] == {"q1": ["A"]}
     assert replayed_calls(follow_up)["call_1"]["name"] == "call_tool"
     assert message["content"].endswith("A it is.")
 
 
-def test_a_refused_ask_user_through_call_tool_matches_a_direct_call(tool_search, user, upstream):
+def test_a_refused_ask_user_through_call_tool_matches_a_direct_call(
+    tool_search, make_user, upstream
+):
     no_questions = {"questions": []}
+    first_prompt = f"ask me directly ({uuid.uuid4().hex[:8]})"
+    second_prompt = f"ask me via call_tool ({uuid.uuid4().hex[:8]})"
     upstream.queue(
-        reply.tool_call("ask_user", no_questions),
-        reply.text("first"),
-        dispatch("ask_user", no_questions),
-        reply.text("second"),
+        reply.tool_call("ask_user", no_questions, match=reply.answering(first_prompt)),
+        reply.text("first", match=reply.answering(first_prompt)),
+        dispatch("ask_user", no_questions, match=reply.answering(second_prompt)),
+        reply.text("second", match=reply.answering(second_prompt)),
     )
-    with user.client() as client:
-        _, direct = ask(client, "ask me something")
-        _, dispatched = ask(client, "ask me something")
+    with make_user().client() as client:
+        _, direct = ask(client, first_prompt)
+        _, dispatched = ask(client, second_prompt)
 
     direct_result = result_text(direct, "call_1")
     assert direct_result.startswith("Error:")
@@ -1322,14 +1389,16 @@ class Filter:
 
 @pytest.mark.parametrize("name", ["call_tool", "search_tools"])
 def test_a_filter_tool_with_a_dispatch_name_turns_tool_search_off(
-    tool_search, admin, user, upstream, name
+    tool_search, admin, make_user, upstream, name
 ):
+    prompt = f"hello ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
     with installed_function(admin, FILTER_ADDS_TOOL.format(name=name), is_global=True):
-        upstream.queue(reply.text("ok"))
-        with user.client() as client:
-            ask(client, "hello")
+        upstream.queue(reply.text("ok", match=answering))
+        with make_user().client() as client:
+            ask(client, prompt)
 
-    request = upstream.chat_requests()[-1]
+    request = requests_for(upstream, answering)[-1]
     names = offered(request)
     assert names.count(name) == 1
     assert not DISPATCH_NAMES - {name} & set(names)
@@ -1337,13 +1406,19 @@ def test_a_filter_tool_with_a_dispatch_name_turns_tool_search_off(
     assert "<available_tools>" not in json.dumps(request["messages"])
 
 
-def test_a_filter_tool_with_another_name_keeps_tool_search_on(tool_search, admin, user, upstream):
+def test_a_filter_tool_with_another_name_keeps_tool_search_on(
+    tool_search, admin, make_user, upstream
+):
+    prompt = f"hello ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
     with installed_function(admin, FILTER_ADDS_TOOL.format(name="harbour_beacon"), is_global=True):
-        upstream.queue(reply.text("ok"))
-        with user.client() as client:
-            ask(client, "hello")
+        upstream.queue(reply.text("ok", match=answering))
+        with make_user().client() as client:
+            ask(client, prompt)
 
-    assert set(offered(upstream.chat_requests()[-1])) == DISPATCH_NAMES | {"harbour_beacon"}
+    assert set(offered(requests_for(upstream, answering)[-1])) == DISPATCH_NAMES | {
+        "harbour_beacon"
+    }
 
 
 TIDE_DESCRIPTION = (
@@ -1661,7 +1736,7 @@ TOOL_SEARCH_SETTINGS = [
 ]
 
 
-def test_the_admin_chat_settings_store_the_tool_search_settings(admin, user, preserve):
+def test_the_admin_chat_settings_store_the_tool_search_settings(admin, make_user, preserve):
     preserve(CHAT_CONFIG)
     saves = [
         (
@@ -1692,7 +1767,7 @@ def test_the_admin_chat_settings_store_the_tool_search_settings(admin, user, pre
             assert [stored[key] for key in TOOL_SEARCH_SETTINGS] == expected, stored
             assert [saved.json()[key] for key in TOOL_SEARCH_SETTINGS] == expected
 
-    with user.client() as client:
+    with make_user().client() as client:
         assert client.get(CHAT_CONFIG[0]).status_code == 401
         refused = client.post(CHAT_CONFIG[1], json={"ENABLE_TOOL_SEARCH": True})
         assert refused.status_code == 401, refused.text
@@ -2052,13 +2127,16 @@ def test_an_mcp_tool_runs_through_call_tool(tool_search, admin, preserve, make_u
                 },
             )
             assert saved.status_code == 200, saved.text
+        prompt = f"echo it ({uuid.uuid4().hex[:8]})"
+        answering = reply.answering(prompt)
         upstream.queue(
-            dispatch(f"{server_id}_echo", {"text": "the lamp is lit"}), reply.text("Echoed.")
+            dispatch(f"{server_id}_echo", {"text": "the lamp is lit"}, match=answering),
+            reply.text("Echoed.", match=answering),
         )
         with person.client() as client:
-            _, message = ask(client, "echo it", tool_ids=[f"server:mcp:{server_id}"])
+            _, message = ask(client, prompt, tool_ids=[f"server:mcp:{server_id}"])
 
-    first, follow_up = upstream.chat_requests()
+    first, follow_up = requests_for(upstream, answering)
     assert set(offered(first)) == DISPATCH_NAMES
     assert tool_messages(follow_up)["call_1"] == "the lamp is lit"
     assert items(message, "function_call")["call_1"]["name"] == f"{server_id}_echo"

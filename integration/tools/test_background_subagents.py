@@ -85,8 +85,6 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
-SLOW_SECONDS = 3.0
-HELD_SECONDS = 8.0
 CONCURRENT_ENV = {"ENABLE_SUBAGENTS": "true", "SUBAGENTS_MAX_CONCURRENT": "1"}
 # a limit of 0 was valid up to v0.12.5 and meant the default
 ZERO_LIMITS_ENV = {
@@ -139,13 +137,36 @@ def wait_for_message(client, chat_id: str, condition, timeout: float = 60.0) -> 
     raise AssertionError(f"no stored message of chat {chat_id} ever satisfied the condition")
 
 
-def wait_for_request(upstream, condition, timeout: float = 30.0) -> None:
+def wait_for_request(upstream, condition, timeout: float = 30.0) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if any(condition(body) for body in upstream.chat_requests()):
-            return
+        for body in upstream.chat_requests():
+            if condition(body):
+                return body
         time.sleep(0.1)
     raise AssertionError("the model never got the request")
+
+
+def wait_for_subagent_finish(client, upstream, prompt: str, answer: str) -> None:
+    """Wait until the delegated sub-agent's own chat has finished while the lead is still held."""
+    follow_up = wait_for_request(
+        upstream,
+        lambda body: (
+            reply.answering(prompt)(body)
+            and any(entry.get("role") == "tool" for entry in reply.conversation(body))
+        ),
+    )
+    tool_results = [
+        entry["content"] for entry in reply.conversation(follow_up) if entry.get("role") == "tool"
+    ]
+    sub_id = json.loads(tool_results[-1])["subagent_chat_id"]
+    wait_for_message(client, sub_id, finished_reply(answer))
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if not client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"sub-agent {sub_id} run never cleared")
 
 
 def finished_reply(text: str):
@@ -191,29 +212,34 @@ def test_the_reply_ends_with_a_dispatch_handle_while_the_subagent_runs_on(
 ):
     background_on()
     prompt, task = unique("hand this over"), unique("audit the archive")
+    checked = threading.Event()
     upstream.queue(
         dispatch(task, prompt),
-        reply.text("done auditing", delay=SLOW_SECONDS, match=reply.answering(task)),
+        reply.text("done auditing", hold=checked, match=delegated(task)),
         reply.text("Handed over.", match=reply.answering(prompt)),
         reply.text("The audit is in.", match=report_of(task)),
     )
-    with make_user().client() as client:
-        turn, stored = ask(client, prompt)
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
 
-        [handle] = dispatch_handles(stored)
-        assert (handle["status"], handle["mode"], handle["task"]) == (
-            "dispatched",
-            "background",
-            task,
-        )
-        assert stored["content"] == "Handed over."
-        sub_id = handle["subagent_chat_id"]
-        assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] != []
-        assert reports_in(client, turn.chat_id) == []
-        assert [chat["id"] for chat in client.get("/api/v1/chats/").json()] == [turn.chat_id]
+            [handle] = dispatch_handles(stored)
+            assert (handle["status"], handle["mode"], handle["task"]) == (
+                "dispatched",
+                "background",
+                task,
+            )
+            assert stored["content"] == "Handed over."
+            sub_id = handle["subagent_chat_id"]
+            assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] != []
+            assert reports_in(client, turn.chat_id) == []
+            assert [chat["id"] for chat in client.get("/api/v1/chats/").json()] == [turn.chat_id]
 
-        wait_for_message(client, turn.chat_id, finished_reply("The audit is in."))
-        assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] == []
+            checked.set()
+            wait_for_message(client, turn.chat_id, finished_reply("The audit is in."))
+            assert client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"] == []
+    finally:
+        checked.set()
 
 
 def test_the_finished_report_follows_the_reply_that_dispatched_it_and_the_model_continues(
@@ -262,16 +288,23 @@ def test_a_report_that_arrives_while_the_reply_is_written_waits_for_it(
 ):
     background_on()
     prompt, task = unique("hand this over"), unique("look it up")
+    parent_held = threading.Event()
     upstream.queue(
         dispatch(task, prompt),
-        reply.text("found it", match=reply.answering(task)),
-        reply.text("Handed over.", delay=SLOW_SECONDS, match=reply.answering(prompt)),
+        reply.text("found it", match=delegated(task)),
+        reply.text("Handed over.", hold=parent_held, match=reply.answering(prompt)),
         reply.text("Looked up.", match=report_of(task)),
     )
-    with make_user().client() as client:
-        turn, stored = ask(client, prompt)
-        wait_for_message(client, turn.chat_id, finished_reply("Looked up."))
-        [report] = reports_in(client, turn.chat_id)
+    try:
+        with make_user().client() as client:
+            turn = send_message(client, prompt)
+            wait_for_subagent_finish(client, upstream, prompt, "found it")
+            parent_held.set()
+            stored = wait_for_reply(client, turn)
+            wait_for_message(client, turn.chat_id, finished_reply("Looked up."))
+            [report] = reports_in(client, turn.chat_id)
+    finally:
+        parent_held.set()
 
     assert stored["content"] == "Handed over."
     assert report["parentId"] == turn.assistant_message_id
@@ -285,7 +318,7 @@ def _create_preset(client) -> str:
         json={
             "id": model_id,
             "base_model_id": MOCK_MODEL_ID,
-            "name": "Report model",
+            "name": model_id,
             "meta": {},
             "params": {},
         },
@@ -302,27 +335,32 @@ def test_the_stored_chat_points_at_the_follow_up_once_the_report_is_stored(
     own first save and nothing but the storing of the report can set the current message."""
     background_on()
     prompt, task = unique("hand this over"), unique("look it up")
+    model_deleted = threading.Event()
     upstream.queue(
         dispatch(task, prompt),
-        reply.text("found it", delay=SLOW_SECONDS, match=reply.answering(task)),
+        reply.text("found it", hold=model_deleted, match=delegated(task)),
         reply.text("Handed over.", match=reply.answering(prompt)),
     )
-    with make_user(role="admin").client() as client:
-        model_id = _create_preset(client)
-        turn, _ = ask(client, prompt, model=model_id)
-        wait_for_request(upstream, lambda body: reply.answering(task)(body))
-        deleted = client.post("/api/v1/models/model/delete", json={"id": model_id})
-        assert deleted.status_code == 200, deleted.text
-        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
-        wait_for_message(
-            client,
-            turn.chat_id,
-            lambda message: (
-                (message.get("meta") or {}).get("type") == "subagent"
-                and bool(message["childrenIds"])
-            ),
-        )
-        stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()
+    try:
+        with make_user(role="admin").client() as client:
+            model_id = _create_preset(client)
+            turn, _ = ask(client, prompt, model=model_id)
+            wait_for_request(upstream, delegated(task))
+            deleted = client.post("/api/v1/models/model/delete", json={"id": model_id})
+            assert deleted.status_code == 200, deleted.text
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+            model_deleted.set()
+            wait_for_message(
+                client,
+                turn.chat_id,
+                lambda message: (
+                    (message.get("meta") or {}).get("type") == "subagent"
+                    and bool(message["childrenIds"])
+                ),
+            )
+            stored = client.get(f"/api/v1/chats/{turn.chat_id}").json()
+    finally:
+        model_deleted.set()
 
     history = stored["chat"]["history"]
     assert history["messages"][history["currentId"]]["role"] == "assistant"
@@ -338,28 +376,34 @@ def test_a_report_that_arrives_before_a_later_answer_ends_follows_the_answer_tha
     """open-webui/open-webui#31507: the report hung under the earlier answer and hid the turn."""
     background_on()
     first, prompt, task = unique("first question"), unique("hand this over"), unique("look it up")
+    parent_held = threading.Event()
     upstream.queue(
         reply.text("First answer.", match=reply.answering(first)),
         dispatch(task, prompt),
-        reply.text("found it", match=reply.answering(task)),
-        reply.text("Handed over.", delay=SLOW_SECONDS, match=reply.answering(prompt)),
+        reply.text("found it", match=delegated(task)),
+        reply.text("Handed over.", hold=parent_held, match=reply.answering(prompt)),
         reply.text("Looked up.", match=report_of(task)),
     )
-    with make_user().client() as client:
-        opened, _ = ask(client, first)
-        second = send_message(
-            client,
-            prompt,
-            chat_id=opened.chat_id,
-            parent_id=opened.assistant_message_id,
-            history=[
-                {"role": "user", "content": first},
-                {"role": "assistant", "content": "First answer."},
-            ],
-        )
-        wait_for_reply(client, second)
-        wait_for_message(client, opened.chat_id, finished_reply("Looked up."))
-        history = history_of(client, opened.chat_id)
+    try:
+        with make_user().client() as client:
+            opened, _ = ask(client, first)
+            second = send_message(
+                client,
+                prompt,
+                chat_id=opened.chat_id,
+                parent_id=opened.assistant_message_id,
+                history=[
+                    {"role": "user", "content": first},
+                    {"role": "assistant", "content": "First answer."},
+                ],
+            )
+            wait_for_subagent_finish(client, upstream, prompt, "found it")
+            parent_held.set()
+            wait_for_reply(client, second)
+            wait_for_message(client, opened.chat_id, finished_reply("Looked up."))
+            history = history_of(client, opened.chat_id)
+    finally:
+        parent_held.set()
 
     [report] = [
         m for m in history["messages"].values() if (m.get("meta") or {}).get("type") == "subagent"
@@ -390,37 +434,43 @@ def test_a_background_limit_of_one_refuses_the_next_delegation_and_frees_the_slo
     background_on(SUBAGENTS_MAX_ASYNC=1)
     prompt, later = unique("split this up"), unique("one more thing")
     tasks = [unique("first errand"), unique("second errand"), unique("third errand")]
+    checked = threading.Event()
     upstream.queue(
         two_dispatches(tasks[:2], prompt),
-        *[reply.text("done", match=reply.answering(task)) for task in tasks],
+        *[reply.text("done", hold=checked, match=delegated(task)) for task in tasks[:2]],
+        reply.text("done", match=delegated(tasks[2])),
         reply.text("Two were asked for.", match=reply.answering(prompt)),
         reply.text("One came back.", match=lambda body: any(report_of(t)(body) for t in tasks[:2])),
         dispatch(tasks[2], later),
         reply.text("Third sent off.", match=reply.answering(later)),
         reply.text("Third came back.", match=report_of(tasks[2])),
     )
-    with make_user().client() as client:
-        turn, stored = ask(client, prompt)
-        outputs = tool_outputs(stored)
-        assert len(outputs) == 2
-        refused = [text for text in outputs if text.startswith("Error:")]
-        assert refused == [
-            "Error: Async subagent capacity reached (1 running). "
-            "Wait for one to finish or increase subagents.max_async."
-        ]
-        dispatched = [json.loads(text) for text in outputs if not text.startswith("Error:")]
-        assert [handle["status"] for handle in dispatched] == ["dispatched"]
-        wait_for_message(client, turn.chat_id, finished_reply("One came back."))
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
+            outputs = tool_outputs(stored)
+            assert len(outputs) == 2
+            refused = [text for text in outputs if text.startswith("Error:")]
+            assert refused == [
+                "Error: Async subagent capacity reached (1 running). "
+                "Wait for one to finish or increase subagents.max_async."
+            ]
+            dispatched = [json.loads(text) for text in outputs if not text.startswith("Error:")]
+            assert [handle["status"] for handle in dispatched] == ["dispatched"]
+            checked.set()
+            wait_for_message(client, turn.chat_id, finished_reply("One came back."))
 
-        again = send_message(
-            client,
-            later,
-            chat_id=turn.chat_id,
-            parent_id=history_of(client, turn.chat_id)["currentId"],
-        )
-        [handle] = dispatch_handles(wait_for_reply(client, again))
-        assert handle["status"] == "dispatched"
-        wait_for_message(client, turn.chat_id, finished_reply("Third came back."))
+            again = send_message(
+                client,
+                later,
+                chat_id=turn.chat_id,
+                parent_id=history_of(client, turn.chat_id)["currentId"],
+            )
+            [handle] = dispatch_handles(wait_for_reply(client, again))
+            assert handle["status"] == "dispatched"
+            wait_for_message(client, turn.chat_id, finished_reply("Third came back."))
+    finally:
+        checked.set()
 
 
 def delete_the_chat(client, chat_id: str):
@@ -554,13 +604,18 @@ def test_an_unlimited_background_setting_lets_every_delegation_through(
         }
         for number, task in enumerate(tasks)
     ]
+    checked = threading.Event()
     upstream.queue(
         reply.Reply(tool_calls=calls, match=reply.answering(prompt)),
-        *[reply.text("done", delay=SLOW_SECONDS, match=reply.answering(task)) for task in tasks],
+        *[reply.text("done", hold=checked, match=delegated(task)) for task in tasks],
         reply.text("Three sent off.", match=reply.answering(prompt)),
     )
-    with make_user().client() as client:
-        _, stored = ask(client, prompt)
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
+            delete_the_chat(client, turn.chat_id)
+    finally:
+        checked.set()
 
     assert [handle["status"] for handle in dispatch_handles(stored)] == ["dispatched"] * 3
 
@@ -571,13 +626,18 @@ def test_a_background_limit_of_zero_means_the_default_and_refuses_nothing(
     background_on(SUBAGENTS_MAX_ASYNC=0)
     prompt = unique("split this up")
     tasks = [unique("first errand"), unique("second errand")]
+    checked = threading.Event()
     upstream.queue(
         two_dispatches(tasks, prompt),
-        *[reply.text("done", delay=SLOW_SECONDS, match=reply.answering(task)) for task in tasks],
+        *[reply.text("done", hold=checked, match=delegated(task)) for task in tasks],
         reply.text("Two sent off.", match=reply.answering(prompt)),
     )
-    with make_user().client() as client:
-        _, stored = ask(client, prompt)
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
+            delete_the_chat(client, turn.chat_id)
+    finally:
+        checked.set()
 
     handles = dispatch_handles(stored)
     assert [handle["status"] for handle in handles] == ["dispatched"] * 2, handles
@@ -595,13 +655,18 @@ def test_a_limit_of_zero_kept_from_an_older_release_still_loads_and_refuses_noth
 
     prompt = unique("split this up")
     tasks = [unique("first errand"), unique("second errand")]
+    checked = threading.Event()
     launched.upstream.queue(
         two_dispatches(tasks, prompt),
-        *[reply.text("done", delay=SLOW_SECONDS, match=reply.answering(task)) for task in tasks],
+        *[reply.text("done", hold=checked, match=delegated(task)) for task in tasks],
         reply.text("Two sent off.", match=reply.answering(prompt)),
     )
-    with create_user(launched).client() as client:
-        _, stored = ask(client, prompt)
+    try:
+        with create_user(launched).client() as client:
+            turn, stored = ask(client, prompt)
+            delete_the_chat(client, turn.chat_id)
+    finally:
+        checked.set()
 
     handles = dispatch_handles(stored)
     assert [handle["status"] for handle in handles] == ["dispatched"] * 2, handles
@@ -612,24 +677,29 @@ def test_a_stopped_background_subagent_is_reported_as_interrupted_and_the_chat_c
 ):
     background_on()
     prompt, task = unique("hand this over"), unique("watch the queue")
+    cancelled = threading.Event()
     upstream.queue(
         dispatch(task, prompt),
-        reply.text("never used", delay=SLOW_SECONDS * 2, match=reply.answering(task)),
+        reply.text("never used", hold=cancelled, match=delegated(task)),
         reply.text("Handed over.", match=reply.answering(prompt)),
         reply.text("It was stopped.", match=report_of(task)),
     )
-    with make_user().client() as client:
-        turn, stored = ask(client, prompt)
-        [handle] = dispatch_handles(stored)
-        sub_id = handle["subagent_chat_id"]
-        # stopped earlier, the parent's report (which names the task) would take the helper's reply
-        wait_for_request(upstream, reply.answering(task))
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
+            [handle] = dispatch_handles(stored)
+            sub_id = handle["subagent_chat_id"]
+            # stopped earlier, the report (which names the task) would take the helper's reply
+            wait_for_request(upstream, delegated(task))
 
-        stopped = client.post(f"/api/v1/chats/{sub_id}/runs/cancel")
-        assert stopped.status_code == 200, stopped.text
-        wait_for_message(client, turn.chat_id, finished_reply("It was stopped."))
-        [report] = reports_in(client, turn.chat_id)
-        sub_reply = wait_for_message(client, sub_id, lambda m: m["role"] == "assistant")
+            stopped = client.post(f"/api/v1/chats/{sub_id}/runs/cancel")
+            assert stopped.status_code == 200, stopped.text
+            cancelled.set()
+            wait_for_message(client, turn.chat_id, finished_reply("It was stopped."))
+            [report] = reports_in(client, turn.chat_id)
+            sub_reply = wait_for_message(client, sub_id, lambda m: m["role"] == "assistant")
+    finally:
+        cancelled.set()
 
     assert "Status: interrupted" in report["content"]
     assert "The subagent was interrupted before completing." in report["content"]
@@ -666,27 +736,32 @@ def test_two_chats_of_one_account_each_get_only_their_own_report(
     prompts = [unique("hand over the north"), unique("hand over the south")]
     tasks = [unique("count north doors"), unique("count south doors")]
     answers = [unique("north has three"), unique("south has nine")]
+    dispatched = threading.Event()
     upstream.queue(
         *[dispatch(task, prompt) for task, prompt in zip(tasks, prompts)],
         *[
-            reply.text(answer, delay=SLOW_SECONDS, match=reply.answering(task))
+            reply.text(answer, hold=dispatched, match=delegated(task))
             for task, answer in zip(tasks, answers)
         ],
         *[reply.text("Sent off.", match=reply.answering(prompt)) for prompt in prompts],
         *[reply.text(f"Read {task}.", match=report_of(task)) for task in tasks],
     )
-    with make_user().client() as client:
-        turns = [send_message(client, prompt) for prompt in prompts]
-        for turn in turns:
-            wait_for_reply(client, turn)
-        for turn, task in zip(turns, tasks):
-            wait_for_message(client, turn.chat_id, finished_reply(f"Read {task}."))
+    try:
+        with make_user().client() as client:
+            turns = [send_message(client, prompt) for prompt in prompts]
+            for turn in turns:
+                wait_for_reply(client, turn)
+            dispatched.set()
+            for turn, task in zip(turns, tasks):
+                wait_for_message(client, turn.chat_id, finished_reply(f"Read {task}."))
 
-        for turn, task, answer in zip(turns, tasks, answers):
-            [report] = reports_in(client, turn.chat_id)
-            other = [a for a in answers if a != answer][0]
-            assert task in report["content"] and answer in report["content"]
-            assert other not in report["content"]
+            for turn, task, answer in zip(turns, tasks, answers):
+                [report] = reports_in(client, turn.chat_id)
+                other = [a for a in answers if a != answer][0]
+                assert task in report["content"] and answer in report["content"]
+                assert other not in report["content"]
+    finally:
+        dispatched.set()
 
 
 @pytest.mark.slow
@@ -697,24 +772,27 @@ def test_a_concurrent_limit_of_one_does_not_hold_background_subagents_back(insta
     upstream = launched.upstream
     prompt = unique("split the work")
     tasks = [unique("first errand"), unique("second errand")]
+    both_started = threading.Event()
     upstream.queue(
         two_dispatches(tasks, prompt),
-        *[reply.text("Done.", delay=HELD_SECONDS, match=reply.answering(t)) for t in tasks],
+        *[reply.text("Done.", hold=both_started, match=delegated(t)) for t in tasks],
         reply.text("Both sent off.", match=reply.answering(prompt)),
     )
-    with create_user(launched).client() as client:
-        turn = send_message(client, prompt)
-        # under a limit of one the second would only start once the first had ended
-        deadline = time.monotonic() + HELD_SECONDS / 2
-        started: list[dict] = []
-        while time.monotonic() < deadline and len(started) < 2:
-            started = [
-                r
-                for r in upstream.chat_requests()
-                if any(reply.answering(t)(r) and not report_of(t)(r) for t in tasks)
-            ]
-            time.sleep(0.05)
-        wait_for_reply(client, turn)
+    try:
+        with create_user(launched).client() as client:
+            turn = send_message(client, prompt)
+            # each waits on its answer, so a second start shows the limit did not hold it back
+            deadline = time.monotonic() + 15.0
+            started: list[dict] = []
+            while time.monotonic() < deadline and len(started) < 2:
+                started = [
+                    r for r in upstream.chat_requests() if any(delegated(t)(r) for t in tasks)
+                ]
+                time.sleep(0.05)
+            wait_for_reply(client, turn)
+            delete_the_chat(client, turn.chat_id)
+    finally:
+        both_started.set()
 
     assert len(started) == 2
 

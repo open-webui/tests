@@ -111,10 +111,14 @@ def provider_request(
     admin, upstream, model: str, content: str = "what is at the dock?", **extra
 ) -> Sent:
     """What the provider got for one web chat on `model` about skills, and the tools offered."""
-    upstream.queue(reply.text("done"))
+    tag = uuid.uuid4().hex[:8]
+    prompt = f"{content} ({tag})"
+    # match the tag, not the whole prompt, since a `$`-mention prefix is stripped before sending
+    answering = reply.answering(tag)
+    upstream.queue(reply.text("done", match=answering))
     with admin.client() as client:
-        ask(client, content, model=model, **extra)
-    request = upstream.chat_requests()[-1]
+        ask(client, prompt, model=model, **extra)
+    request = [body for body in upstream.chat_requests() if answering(body)][-1]
     system = "\n".join(
         str(entry["content"]) for entry in request["messages"] if entry["role"] == "system"
     )

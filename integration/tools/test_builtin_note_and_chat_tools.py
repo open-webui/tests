@@ -407,14 +407,17 @@ def test_an_edit_of_a_page_changed_after_it_was_read_is_refused(two_page_note, u
         reply.text("done", match=answering),
     )
 
-    with owner.client() as client:
-        turn = send_message(client, prompt)
-        # the second request carries the view_note result, so the page has been read
-        read = wait_until(lambda: len(requests_answering(upstream, answering)) >= 2, 30.0)
-        assert read, "the model was never asked again after view_note"
-        write_page(owner, note_id, gulls, "edited by hand meanwhile")
+    try:
+        with owner.client() as client:
+            turn = send_message(client, prompt)
+            # the second request carries the view_note result, so the page has been read
+            read = wait_until(lambda: len(requests_answering(upstream, answering)) >= 2, 30.0)
+            assert read, "the model was never asked again after view_note"
+            write_page(owner, note_id, gulls, "edited by hand meanwhile")
+            page_changed.set()
+            wait_for_reply(client, turn)
+    finally:
         page_changed.set()
-        wait_for_reply(client, turn)
 
     final = requests_answering(upstream, answering)[-1]
     [*_, result] = [
@@ -451,7 +454,7 @@ def test_the_notes_tools_follow_the_notes_permission(make_user, upstream, admin,
 
 
 def earlier_chat(actor, upstream, prompt: str, answer: str) -> str:
-    upstream.queue(reply.text(answer))
+    upstream.queue(reply.text(answer, match=reply.answering(prompt)))
     with actor.client() as client:
         turn, _ = ask(client, prompt)
     return turn.chat_id

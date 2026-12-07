@@ -102,7 +102,7 @@ def test_moving_and_deleting_change_the_terminals_disk(granted, open_terminal):
     home = open_terminal.home
     folder = home / f"archive-{uuid.uuid4().hex[:6]}"
     folder.mkdir()
-    letter = home / "moved-letter.txt"
+    letter = home / f"moved-letter-{uuid.uuid4().hex[:6]}.txt"
     letter.write_text("Dear harbour master,\n")
     receipt = home / f"receipt-{uuid.uuid4().hex[:6]}.txt"
     receipt.write_text("two ropes\n")

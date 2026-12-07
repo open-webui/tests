@@ -74,7 +74,9 @@ DEAD_URL = "http://127.0.0.1:9"
 
 DOCUMENTED_TOOL = '''
 class Tools:
-    async def search(self, query: str, mode: str = "fast", topic: str = "", __user__: dict = None) -> str:
+    async def search(
+        self, query: str, mode: str = "fast", topic: str = "", __user__: dict = None
+    ) -> str:
         """
         Search something.
 
@@ -347,11 +349,10 @@ def test_an_mcp_server_that_fails_in_a_chat_is_logged_with_the_reason(
         assert saved.status_code == 200, saved.text
 
         offset = instance.log_size()
-        upstream.queue(
-            reply.text("answered without the tools", match=reply.answering("light the lamp"))
-        )
+        prompt = f"light the lamp {secrets.token_hex(4)}"
+        upstream.queue(reply.text("answered without the tools", match=reply.answering(prompt)))
         with person.client() as client:
-            _, message = ask(client, "light the lamp", tool_ids=[f"server:mcp:{server_id}"])
+            _, message = ask(client, prompt, tool_ids=[f"server:mcp:{server_id}"])
 
     assert message["content"] == "answered without the tools", message
     log = instance.log_since(offset)
@@ -369,9 +370,12 @@ def test_an_mcp_server_that_fails_in_a_chat_is_logged_with_the_reason(
 # --- issue 34170: an MCP server that comes back during a reply is called again -------------
 
 
-def _wait_for_chat_requests(upstream, count: int) -> None:
+def _wait_for_chat_requests(upstream, match, count: int) -> list[dict]:
     deadline = time.monotonic() + 30
-    while len(upstream.chat_requests()) < count:
+    while True:
+        matched = [body for body in upstream.chat_requests() if match(body)]
+        if len(matched) >= count:
+            return matched
         assert time.monotonic() < deadline, f"the model was not asked {count} times"
         time.sleep(0.05)
 
@@ -385,12 +389,17 @@ def test_an_mcp_server_that_restarts_mid_reply_is_called_again(
     port = free_port()
     stopped, restarted = threading.Event(), threading.Event()
     preserve(TOOL_SERVERS_CONFIG)
-    asked = len(upstream.chat_requests())
+    prompt = f"light the beacon {secrets.token_hex(4)}"
+    answering = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call(echo, {"text": "lit"}, call_id="call_1"),
-        reply.tool_call(echo, {"text": "while down"}, call_id="call_2", hold=stopped),
-        reply.tool_call(echo, {"text": "lit again"}, call_id="call_3", hold=restarted),
-        reply.text("the beacon is lit"),
+        reply.tool_call(echo, {"text": "lit"}, call_id="call_1", match=answering),
+        reply.tool_call(
+            echo, {"text": "while down"}, call_id="call_2", hold=stopped, match=answering
+        ),
+        reply.tool_call(
+            echo, {"text": "lit again"}, call_id="call_3", hold=restarted, match=answering
+        ),
+        reply.text("the beacon is lit", match=answering),
     )
     try:
         with serving_mcp(port=port) as url:
@@ -401,12 +410,10 @@ def test_an_mcp_server_that_restarts_mid_reply_is_called_again(
                 )
             assert saved.status_code == 200, saved.text
             with person.client() as client:
-                turn = send_message(
-                    client, "light the beacon", tool_ids=[f"server:mcp:{server_id}"]
-                )
-            _wait_for_chat_requests(upstream, asked + 2)
+                turn = send_message(client, prompt, tool_ids=[f"server:mcp:{server_id}"])
+            _wait_for_chat_requests(upstream, answering, 2)
         stopped.set()
-        _wait_for_chat_requests(upstream, asked + 3)
+        _wait_for_chat_requests(upstream, answering, 3)
         with serving_mcp(port=port):
             restarted.set()
             with person.client() as client:
@@ -416,9 +423,10 @@ def test_an_mcp_server_that_restarts_mid_reply_is_called_again(
         restarted.set()
 
     assert message["content"] == "the beacon is lit", message
+    matched = [body for body in upstream.chat_requests() if answering(body)]
     results = {
         entry["tool_call_id"]: entry["content"]
-        for entry in reply.conversation(upstream.chat_requests()[-1])
+        for entry in reply.conversation(matched[-1])
         if entry["role"] == "tool"
     }
     assert results["call_1"] == "lit", results

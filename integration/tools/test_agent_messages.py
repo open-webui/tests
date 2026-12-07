@@ -140,44 +140,47 @@ def test_a_message_wakes_an_idle_chat_and_its_answer_comes_back_to_the_asking_ch
     ask_prompt, open_prompt = unique("ask the calendar chat"), unique("keep the calendar")
     question, answer = unique("When is the review?"), unique("The review is on Friday.")
     helper_turn_held = threading.Event()
-    with make_user().client() as client:
-        upstream.queue(reply.text("Calendar ready.", match=reply.answering(open_prompt)))
-        helper, _ = ask(client, open_prompt)
-        rename(client, helper.chat_id, helper_title)
-        upstream.queue(reply.text("Planning ready.", match=reply.answering(asker_title)))
-        asker, _ = ask(client, asker_title)
-        rename(client, asker.chat_id, asker_title)
+    try:
+        with make_user().client() as client:
+            upstream.queue(reply.text("Calendar ready.", match=reply.answering(open_prompt)))
+            helper, _ = ask(client, open_prompt)
+            rename(client, helper.chat_id, helper_title)
+            upstream.queue(reply.text("Planning ready.", match=reply.answering(asker_title)))
+            asker, _ = ask(client, asker_title)
+            rename(client, asker.chat_id, asker_title)
 
-        upstream.queue(
-            message_to(helper.chat_id, question, ask_prompt),
-            reply.text("Asked the calendar.", match=reply.answering(ask_prompt)),
-            # held so the asking chat is idle again when the answer comes back
-            message_to(asker.chat_id, answer, question, hold=helper_turn_held),
-            reply.text("Answered.", match=reply.answering(question)),
-            reply.text("Friday it is.", match=reply.answering(answer)),
-        )
-        turn = send_message(
-            client, ask_prompt, chat_id=asker.chat_id, parent_id=asker.assistant_message_id
-        )
-        asked = wait_for_reply(client, turn)
-        assert [o for o in tool_outputs(asked) if o.startswith("Error")] == []
-        assert asked["content"] == "Asked the calendar."
+            upstream.queue(
+                message_to(helper.chat_id, question, ask_prompt),
+                reply.text("Asked the calendar.", match=reply.answering(ask_prompt)),
+                # held so the asking chat is idle again when the answer comes back
+                message_to(asker.chat_id, answer, question, hold=helper_turn_held),
+                reply.text("Answered.", match=reply.answering(question)),
+                reply.text("Friday it is.", match=reply.answering(answer)),
+            )
+            turn = send_message(
+                client, ask_prompt, chat_id=asker.chat_id, parent_id=asker.assistant_message_id
+            )
+            asked = wait_for_reply(client, turn)
+            assert [o for o in tool_outputs(asked) if o.startswith("Error")] == []
+            assert asked["content"] == "Asked the calendar."
 
-        question_row = wait_for_message(client, helper.chat_id, received(question))
-        assert_shows_sender(question_row, question, asker.chat_id, asker_title)
-        assert question_row["parentId"] == helper.assistant_message_id
-        woken = wait_for_request(upstream, reply.answering(question))
-        assert asker.chat_id in reply.conversation(woken)[-1]["content"]
+            question_row = wait_for_message(client, helper.chat_id, received(question))
+            assert_shows_sender(question_row, question, asker.chat_id, asker_title)
+            assert question_row["parentId"] == helper.assistant_message_id
+            woken = wait_for_request(upstream, reply.answering(question))
+            assert asker.chat_id in reply.conversation(woken)[-1]["content"]
+            helper_turn_held.set()
+
+            wait_for_message(client, helper.chat_id, finished_reply("Answered."))
+            answer_row = wait_for_message(client, asker.chat_id, received(answer))
+            assert_shows_sender(answer_row, answer, helper.chat_id, helper_title)
+            assert answer_row["parentId"] == turn.assistant_message_id, (
+                "the answer did not come back after the asking chat's latest reply"
+            )
+            wait_for_message(client, asker.chat_id, finished_reply("Friday it is."))
+            shown = shown_branch(history_of(client, asker.chat_id))
+    finally:
         helper_turn_held.set()
-
-        wait_for_message(client, helper.chat_id, finished_reply("Answered."))
-        answer_row = wait_for_message(client, asker.chat_id, received(answer))
-        assert_shows_sender(answer_row, answer, helper.chat_id, helper_title)
-        assert answer_row["parentId"] == turn.assistant_message_id, (
-            "the answer did not come back after the asking chat's latest reply"
-        )
-        wait_for_message(client, asker.chat_id, finished_reply("Friday it is."))
-        shown = shown_branch(history_of(client, asker.chat_id))
 
     assert [m["content"] for m in shown[-2:]] == [answer_row["content"], "Friday it is."], (
         "the asking chat does not show the answer and its reply as its latest messages"
@@ -190,35 +193,41 @@ def test_a_working_chat_reads_a_message_right_after_its_current_tool_call(
     sender_title, work_prompt = unique("Demo sender"), unique("check the time and report")
     send_prompt, note = unique("tell the worker"), unique("Use the Berlin time zone.")
     worker_held = threading.Event()
-    with make_user().client() as client:
-        upstream.queue(reply.text("Sender ready.", match=reply.answering(sender_title)))
-        sender, _ = ask(client, sender_title)
-        rename(client, sender.chat_id, sender_title)
+    try:
+        with make_user().client() as client:
+            upstream.queue(reply.text("Sender ready.", match=reply.answering(sender_title)))
+            sender, _ = ask(client, sender_title)
+            rename(client, sender.chat_id, sender_title)
 
-        upstream.queue(
-            reply.tool_call(
-                "get_current_timestamp", {}, match=reply.answering(work_prompt), hold=worker_held
-            ),
-            reply.text("Read the note.", match=reply.answering(note)),
-            reply.text("Finished without the note.", match=reply.answering(work_prompt)),
-        )
-        worker = send_message(client, work_prompt)
-        wait_for_request(upstream, reply.answering(work_prompt))
-        # the worker's chat id is known only now, so the sender's call is queued with it here
-        upstream.queue(
-            message_to(worker.chat_id, note, send_prompt),
-            reply.text("Told the worker.", match=reply.answering(send_prompt)),
-        )
-        turn = send_message(
-            client, send_prompt, chat_id=sender.chat_id, parent_id=sender.assistant_message_id
-        )
-        sent = wait_for_reply(client, turn)
-        assert [o for o in tool_outputs(sent) if o.startswith("Error")] == []
+            upstream.queue(
+                reply.tool_call(
+                    "get_current_timestamp",
+                    {},
+                    match=reply.answering(work_prompt),
+                    hold=worker_held,
+                ),
+                reply.text("Read the note.", match=reply.answering(note)),
+                reply.text("Finished without the note.", match=reply.answering(work_prompt)),
+            )
+            worker = send_message(client, work_prompt)
+            wait_for_request(upstream, reply.answering(work_prompt))
+            # the worker's chat id is known only now, so the sender's call is queued with it here
+            upstream.queue(
+                message_to(worker.chat_id, note, send_prompt),
+                reply.text("Told the worker.", match=reply.answering(send_prompt)),
+            )
+            turn = send_message(
+                client, send_prompt, chat_id=sender.chat_id, parent_id=sender.assistant_message_id
+            )
+            sent = wait_for_reply(client, turn)
+            assert [o for o in tool_outputs(sent) if o.startswith("Error")] == []
+            worker_held.set()
+
+            wait_for_message(client, worker.chat_id, finished_reply("Read the note."))
+            note_row = wait_for_message(client, worker.chat_id, received(note))
+            history = history_of(client, worker.chat_id)
+    finally:
         worker_held.set()
-
-        wait_for_message(client, worker.chat_id, finished_reply("Read the note."))
-        note_row = wait_for_message(client, worker.chat_id, received(note))
-        history = history_of(client, worker.chat_id)
 
     assert_shows_sender(note_row, note, sender.chat_id, sender_title)
     after_tool = [
@@ -255,28 +264,31 @@ def test_the_lead_messages_its_working_subagent_and_the_report_carries_the_answe
         reply.text("Handed over.", match=reply.answering(prompt)),
         reply.text("Seven invoices.", match=report_of(task)),
     )
-    with make_user().client() as client:
-        lead, stored = ask(client, prompt)
-        sub_id = dispatch_handle(stored)["subagent_chat_id"]
-        upstream.queue(
-            message_to(sub_id, note, forward),
-            reply.text("Passed on.", match=reply.answering(forward)),
-        )
-        turn = send_message(
-            client, forward, chat_id=lead.chat_id, parent_id=lead.assistant_message_id
-        )
-        sent = wait_for_reply(client, turn)
-        assert [o for o in tool_outputs(sent) if o.startswith("Error")] == []
-        lead_title = client.get(f"/api/v1/chats/{lead.chat_id}").json()["title"]
-        sub_held.set()
+    try:
+        with make_user().client() as client:
+            lead, stored = ask(client, prompt)
+            sub_id = dispatch_handle(stored)["subagent_chat_id"]
+            upstream.queue(
+                message_to(sub_id, note, forward),
+                reply.text("Passed on.", match=reply.answering(forward)),
+            )
+            turn = send_message(
+                client, forward, chat_id=lead.chat_id, parent_id=lead.assistant_message_id
+            )
+            sent = wait_for_reply(client, turn)
+            assert [o for o in tool_outputs(sent) if o.startswith("Error")] == []
+            lead_title = client.get(f"/api/v1/chats/{lead.chat_id}").json()["title"]
+            sub_held.set()
 
-        note_row = wait_for_message(client, sub_id, received(note))
-        wait_for_message(client, lead.chat_id, finished_reply("Seven invoices."))
-        [report] = [
-            m
-            for m in history_of(client, lead.chat_id)["messages"].values()
-            if m["role"] == "user" and "[ASYNC SUBAGENT COMPLETE" in str(m["content"])
-        ]
+            note_row = wait_for_message(client, sub_id, received(note))
+            wait_for_message(client, lead.chat_id, finished_reply("Seven invoices."))
+            [report] = [
+                m
+                for m in history_of(client, lead.chat_id)["messages"].values()
+                if m["role"] == "user" and "[ASYNC SUBAGENT COMPLETE" in str(m["content"])
+            ]
+    finally:
+        sub_held.set()
 
     assert_shows_sender(note_row, note, lead.chat_id, lead_title)
     read = wait_for_request(upstream, reply.answering(note))
@@ -297,31 +309,36 @@ def test_a_subagent_asks_the_idle_lead_and_its_report_still_follows(
     sub_title = unique("Demo agenda")
     sub_answer = unique("The agenda is drafted.")
     lead_idle = threading.Event()
-    with make_user().client() as client:
-        upstream.queue(reply.text("Ready.", match=reply.answering(start)))
-        lead, _ = ask(client, start)
-        upstream.queue(
-            reply.tool_call(
-                "delegate_task", {"task": task, "title": sub_title}, match=reply.answering(prompt)
-            ),
-            message_to(lead.chat_id, question, task, hold=lead_idle),
-            reply.text(sub_answer, match=reply.answering(task)),
-            reply.text("Handed over.", match=reply.answering(prompt)),
-            reply.text("Yes, include the budget.", match=reply.answering(question)),
-            reply.text("The agenda is in.", match=report_of(task)),
-        )
-        turn = send_message(
-            client, prompt, chat_id=lead.chat_id, parent_id=lead.assistant_message_id
-        )
-        stored = wait_for_reply(client, turn)
-        sub_id = dispatch_handle(stored)["subagent_chat_id"]
-        briefed = wait_for_request(upstream, reply.answering(task))
-        lead_idle.set()
+    try:
+        with make_user().client() as client:
+            upstream.queue(reply.text("Ready.", match=reply.answering(start)))
+            lead, _ = ask(client, start)
+            upstream.queue(
+                reply.tool_call(
+                    "delegate_task",
+                    {"task": task, "title": sub_title},
+                    match=reply.answering(prompt),
+                ),
+                message_to(lead.chat_id, question, task, hold=lead_idle),
+                reply.text(sub_answer, match=reply.answering(task)),
+                reply.text("Handed over.", match=reply.answering(prompt)),
+                reply.text("Yes, include the budget.", match=reply.answering(question)),
+                reply.text("The agenda is in.", match=report_of(task)),
+            )
+            turn = send_message(
+                client, prompt, chat_id=lead.chat_id, parent_id=lead.assistant_message_id
+            )
+            stored = wait_for_reply(client, turn)
+            sub_id = dispatch_handle(stored)["subagent_chat_id"]
+            briefed = wait_for_request(upstream, reply.answering(task))
+            lead_idle.set()
 
-        question_row = wait_for_message(client, lead.chat_id, received(question))
-        wait_for_message(client, lead.chat_id, finished_reply("Yes, include the budget."))
-        wait_for_message(client, lead.chat_id, finished_reply("The agenda is in."))
-        sub_reply = wait_for_message(client, sub_id, finished_reply(sub_answer))
+            question_row = wait_for_message(client, lead.chat_id, received(question))
+            wait_for_message(client, lead.chat_id, finished_reply("Yes, include the budget."))
+            wait_for_message(client, lead.chat_id, finished_reply("The agenda is in."))
+            sub_reply = wait_for_message(client, sub_id, finished_reply(sub_answer))
+    finally:
+        lead_idle.set()
 
     system = " ".join(
         str(entry["content"]) for entry in briefed["messages"] if entry["role"] == "system"

@@ -55,6 +55,7 @@ from __future__ import annotations
 import contextlib
 import json
 import secrets
+import threading
 import time
 import uuid
 
@@ -201,7 +202,8 @@ def test_an_mcp_tool_server_the_chat_uses_runs_in_the_subagent(
     delegating(upstream, prompt, task, *sub_calls(task, f"{server_id}_echo", {"text": "ahoy"}))
     with serving_mcp() as url, admin.client() as client:
         connection = mcp_connection(url, server_id, [read_grant(person.id)])
-        client.post(TOOL_SERVERS[1], json={"TOOL_SERVER_CONNECTIONS": [connection]})
+        saved = client.post(TOOL_SERVERS[1], json={"TOOL_SERVER_CONNECTIONS": [connection]})
+        assert saved.status_code == 200, saved.text
         with person.client() as chat:
             delegate_and_wait(chat, upstream, prompt, task, tool_ids=[f"server:mcp:{server_id}"])
 
@@ -620,23 +622,28 @@ def test_a_second_account_can_neither_open_nor_stop_the_subagent_of_another(
 ):
     owner, other = make_user(), make_user()
     prompt, task = unique("hand this over"), unique("watch the tide")
+    checked = threading.Event()
     upstream.queue(
         reply.tool_call("delegate_task", {"task": task}, match=reply.answering(prompt)),
-        reply.text("Tide watched.", delay=3.0, match=delegated(task)),
+        reply.text("Tide watched.", hold=checked, match=delegated(task)),
         reply.text("Handed over.", match=reply.answering(prompt)),
         reply.text("Report read.", match=report_of(task)),
     )
-    with owner.client() as mine, other.client() as theirs:
-        _, stored = ask(mine, prompt)
-        sub_id = _dispatch_handle(stored)["subagent_chat_id"]
+    try:
+        with owner.client() as mine, other.client() as theirs:
+            _, stored = ask(mine, prompt)
+            sub_id = _dispatch_handle(stored)["subagent_chat_id"]
 
-        opened = theirs.get(f"/api/v1/chats/{sub_id}")
-        stopped = theirs.post(f"/api/v1/chats/{sub_id}/runs/cancel")
-        listed = theirs.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
-        still_running = mine.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
-        owners_view = mine.get(f"/api/v1/chats/{sub_id}")
+            opened = theirs.get(f"/api/v1/chats/{sub_id}")
+            stopped = theirs.post(f"/api/v1/chats/{sub_id}/runs/cancel")
+            listed = theirs.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
+            still_running = mine.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"]
+            owners_view = mine.get(f"/api/v1/chats/{sub_id}")
+            checked.set()
 
-        finished = wait_for_sub_answer(mine, sub_id)
+            finished = wait_for_sub_answer(mine, sub_id)
+    finally:
+        checked.set()
 
     assert opened.status_code in (401, 404)
     assert stopped.status_code == 404

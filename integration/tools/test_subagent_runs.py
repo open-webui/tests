@@ -55,7 +55,6 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
 DEFAULT_PROMPT_START = "You are a sub-agent working on a specific task"
 CONCURRENT_ENV = {"ENABLE_SUBAGENTS": "true", "SUBAGENTS_MAX_CONCURRENT": "1"}
-SLOW_ANSWER_SECONDS = 3.0
 SCHEDULE = "DTSTART:20990101T090000\nRRULE:FREQ=DAILY"
 
 
@@ -221,7 +220,8 @@ def test_a_file_the_chat_does_not_hold_is_refused_before_the_subagent_starts(
     with make_user().client() as client:
         ask(client, prompt)
 
-    assert tool_result(upstream.chat_requests()[-1]) == (
+    prompt_requests = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)]
+    assert tool_result(prompt_requests[-1]) == (
         "Error: file_ids not attached or unavailable: no-such-file"
     )
     assert [r for r in upstream.chat_requests() if reply.answering(task)(r)] == []
@@ -237,8 +237,9 @@ def test_an_empty_task_is_refused_before_the_subagent_starts(subagents_on, make_
     with make_user().client() as client:
         ask(client, prompt)
 
-    assert tool_result(upstream.chat_requests()[-1]) == "Error: task must not be empty."
-    assert len(upstream.chat_requests()) == 2
+    prompt_requests = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)]
+    assert tool_result(prompt_requests[-1]) == "Error: task must not be empty."
+    assert len(prompt_requests) == 2
 
 
 def _started(upstream, tasks: list[str]) -> list[dict]:
@@ -314,9 +315,10 @@ def test_a_concurrent_limit_of_one_runs_an_automations_subagents_one_after_the_o
     upstream = launched.upstream
     prompt = unique("split the nightly work")
     tasks = [unique("first errand"), unique("second errand")]
+    release = threading.Event()
     upstream.queue(
         two_delegations(tasks, prompt),
-        *_slow_answers(tasks, delay=SLOW_ANSWER_SECONDS),
+        *_slow_answers(tasks, hold=release),
         reply.text("Both are back.", match=reply.answering(prompt)),
     )
     owner = create_user(launched, role="admin")
@@ -328,8 +330,10 @@ def test_a_concurrent_limit_of_one_runs_an_automations_subagents_one_after_the_o
             _wait_for_the_first_start(upstream, tasks)
             time.sleep(1.0)  # shows the second does not start while the first one works
             at_once = len(_started(upstream, tasks))
+            release.set()
             final = _automation_reply(client, automation_id)
         finally:
+            release.set()
             client.delete(f"/api/v1/automations/{automation_id}/delete")
 
     assert at_once == 1, f"{at_once} sub-agents ran at once under a limit of one"

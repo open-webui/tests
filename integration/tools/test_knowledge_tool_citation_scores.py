@@ -77,10 +77,15 @@ def file_reader(admin):
 
 def cited_by_tool(actor, upstream, tool: str, arguments: dict, **chat) -> tuple[list, list]:
     """The sources stored on the reply, and the chunks the tool handed the model."""
-    upstream.queue(reply.tool_call(tool, arguments), reply.text("done"))
+    prompt = f"use {tool} {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(tool, arguments, match=answering), reply.text("done", match=answering)
+    )
     with actor.client() as client:
-        _, message = ask(client, f"use {tool}", **chat)
-    sent_back = reply.conversation(upstream.chat_requests()[-1])
+        _, message = ask(client, prompt, **chat)
+    sent = [request for request in upstream.chat_requests() if answering(request)]
+    sent_back = reply.conversation(sent[-1])
     [tool_result] = [entry["content"] for entry in sent_back if entry["role"] == "tool"]
     return message.get("sources") or [], json.loads(without_citation_context(tool_result))
 
@@ -174,7 +179,7 @@ def test_an_empty_search_cites_nothing(admin, make_user, upstream):
     reader = make_user()
     with (
         admin.client() as client,
-        knowledge_base(client, "Empty", read_grant(reader)) as knowledge_id,
+        knowledge_base(client, f"Empty {uuid.uuid4().hex[:8]}", read_grant(reader)) as knowledge_id,
     ):
         sources, chunks = cited_by_tool(
             reader,

@@ -24,8 +24,6 @@ import secrets
 
 import pytest
 
-from harness import upstream as reply
-from harness.chat import ask
 from harness.mcp_server import TOOL_SERVERS, mcp_connection, serving_mcp
 from harness.terminal_server import read_grant
 from harness.tool_calls import offered_tools, run_tool
@@ -97,14 +95,10 @@ def test_two_long_names_that_start_alike_stay_apart(upstream, person, serve):
         offered = mcp_tools(client, upstream, first, second)
         assert len(offered) == 2, offered
         for name in offered:
-            upstream.queue(reply.tool_call(name, {"text": name}), reply.text("done"))
-            ask(client, f"use {name}", tool_ids=tool_ids(first, second))
-            results = [
-                entry["content"]
-                for entry in upstream.chat_requests()[-1]["messages"]
-                if entry["role"] == "tool"
-            ]
-            assert results[-1] == name
+            result = run_tool(
+                client, upstream, name, {"text": name}, tool_ids=tool_ids(first, second)
+            )
+            assert result == name
 
 
 def test_a_tool_name_within_the_limit_is_unchanged(upstream, person, serve):

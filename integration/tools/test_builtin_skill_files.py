@@ -51,6 +51,7 @@ import base64
 import contextlib
 import json
 import re
+import threading
 import time
 import uuid
 from typing import Iterator
@@ -195,31 +196,47 @@ def test_reading_a_missing_file_says_so(owner, upstream):
 
 def test_a_file_read_after_view_skill_comes_from_the_version_it_loaded(owner, upstream):
     skill = _knots(owner)
+    prompt = f"how do I tie a hitch? ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    resaved_event = threading.Event()
     upstream.queue(
-        reply.tool_call("view_skill", {"id": skill["id"]}, call_id="call_view"),
-        # held back so the skill can be saved again between the two tool calls
+        reply.tool_call("view_skill", {"id": skill["id"]}, call_id="call_view", match=answering),
+        # held so the skill is saved again between view_skill and read_skill_file
         reply.tool_call(
             "read_skill_file",
             {"id": skill["id"], "path": "references/hitch.md"},
             call_id="call_read",
-            delay=4,
+            match=answering,
+            hold=resaved_event,
         ),
-        reply.text("done"),
+        reply.text("done", match=answering),
     )
 
-    with owner.client() as client:
-        turn = send_message(client, "how do I tie a hitch?")
-        deadline = time.monotonic() + 30
-        while len(upstream.chat_requests()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert len(upstream.chat_requests()) >= 2, "view_skill never ran"
-        resaved = save(
-            owner, skill, [{"op": "put", "path": "references/hitch.md", "content": "Changed.\n"}]
-        )
-        assert resaved.status_code == 200, resaved.text
-        wait_for_reply(client, turn)
+    try:
+        with owner.client() as client:
+            turn = send_message(client, prompt)
+            deadline = time.monotonic() + 30
+            while (
+                len([r for r in upstream.chat_requests() if answering(r)]) < 2
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.1)
+            assert len([r for r in upstream.chat_requests() if answering(r)]) >= 2, (
+                "view_skill never ran"
+            )
+            resaved = save(
+                owner,
+                skill,
+                [{"op": "put", "path": "references/hitch.md", "content": "Changed.\n"}],
+            )
+            assert resaved.status_code == 200, resaved.text
+            resaved_event.set()
+            wait_for_reply(client, turn)
+    finally:
+        resaved_event.set()
 
-    sent_back = reply.conversation(upstream.chat_requests()[-1])
+    requests = [r for r in upstream.chat_requests() if answering(r)]
+    sent_back = reply.conversation(requests[-1])
     results = {
         entry["tool_call_id"]: json.loads(entry["content"])
         for entry in sent_back

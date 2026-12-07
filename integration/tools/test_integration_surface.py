@@ -270,13 +270,16 @@ def graph_server(admin, preserve, listener) -> str:
 
 
 def test_a_tool_server_with_circular_refs_offers_its_tool(admin, upstream, graph_server):
-    upstream.queue(reply.text("noted"))
+    prompt = f"make a node {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(reply.text("noted", match=answering))
     with admin.client() as client:
-        ask(client, "make a node", tool_ids=[graph_server])
+        ask(client, prompt, tool_ids=[graph_server])
 
+    sent = [request for request in upstream.chat_requests() if answering(request)]
     offered = {
         tool["function"]["name"]: tool["function"]["parameters"]
-        for tool in upstream.chat_requests()[0].get("tools", [])
+        for tool in sent[0].get("tools", [])
     }
     assert "create_node" in offered, (
         f"the tool server with circular $refs offered no tool (#27239): {sorted(offered)}"
@@ -285,13 +288,15 @@ def test_a_tool_server_with_circular_refs_offers_its_tool(admin, upstream, graph
 
 
 def test_ordinary_refs_and_empty_schemas_still_resolve(admin, upstream, graph_server):
-    upstream.queue(reply.text("noted"))
+    prompt = f"make a node {uuid.uuid4().hex[:8]}"
+    answering = reply.answering(prompt)
+    upstream.queue(reply.text("noted", match=answering))
     with admin.client() as client:
-        ask(client, "make a node", tool_ids=[graph_server])
+        ask(client, prompt, tool_ids=[graph_server])
 
+    sent = [request for request in upstream.chat_requests() if answering(request)]
     offered = {
-        tool["function"]["name"]: tool["function"]["parameters"]
-        for tool in upstream.chat_requests()[0]["tools"]
+        tool["function"]["name"]: tool["function"]["parameters"] for tool in sent[0]["tools"]
     }
     inner = offered["create_outer"]["properties"]["inner"]
     assert inner["properties"]["name"]["type"] == "string"
@@ -316,14 +321,15 @@ def owner_items(make_user):
     with owner.client() as client:
         model_id = _create_model(client)
         inactive_model_id = _create_model(client, is_active=False)
+        tag = uuid.uuid4().hex[:8]
         knowledge = client.post(
-            "/api/v1/knowledge/create", json={"name": "Owned", "description": ""}
+            "/api/v1/knowledge/create", json={"name": f"Owned {tag}", "description": ""}
         )
         tool = client.post(
             "/api/v1/tools/create",
             json={
                 "id": tool_id,
-                "name": "Owned",
+                "name": f"Owned {tag}",
                 "content": "class Tools:\n    pass\n",
                 "meta": {},
             },

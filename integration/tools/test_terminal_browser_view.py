@@ -201,6 +201,9 @@ def test_the_page_gets_a_token_of_open_webui_for_a_tab_and_never_the_terminals_o
         read = client.get(f"{sessions}/{tab.id}", headers=chat)
         changed = client.patch(f"{sessions}/{tab.id}", headers=chat, json={"mode": "chrome"})
         listed = client.get(sessions, headers=chat)
+    assert read.status_code == 200, read.text
+    assert changed.status_code == 200, changed.text
+    assert listed.status_code == 200, listed.text
     answers = {"opening": tab.answer, "reading": read.json(), "changing": changed.json()}
 
     assert listed.json() == {"tabs": 1}, f"an answer that names no tab was changed: {listed.text}"

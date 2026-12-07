@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 import time
 
 import pytest
@@ -49,7 +50,7 @@ def _save_tool_servers(instance, preserve, *connections: dict) -> None:
 def _timed_tool_result(instance, tool_id: str, tool: str, arguments: dict) -> tuple[str, float]:
     """Have the model call `tool`; returns what the model was told and how long the chat took."""
     person = create_user(instance)
-    prompt = f"use {tool}"
+    prompt = f"use {tool} {secrets.token_hex(4)}"
     this_test = reply.answering(prompt)
     instance.upstream.queue(
         reply.tool_call(tool, arguments, match=this_test), reply.text("Noted.", match=this_test)
@@ -115,14 +116,15 @@ def test_without_a_timeout_a_slow_mcp_tool_call_is_left_to_finish(instance, upst
     assert elapsed >= LIMIT_SECONDS + 2
 
 
-def _hung_operation(request):
-    time.sleep(HUNG_SECONDS)
-    return json_answer({"thought": PONDERED})(request)
-
-
 @pytest.mark.slow
 def test_a_hung_openapi_tool_call_stops_at_the_same_limit(instance_with, preserve, listener):
     limited = instance_with(TOOL_SERVER_LIMIT)
+    release = threading.Event()
+
+    def hung_operation(request):
+        release.wait(HUNG_SECONDS)
+        return json_answer({"thought": PONDERED})(request)
+
     spec = {
         "openapi": "3.0.0",
         "info": {"title": "Slow", "version": "1"},
@@ -133,7 +135,7 @@ def test_a_hung_openapi_tool_call_stops_at_the_same_limit(instance_with, preserv
         },
     }
     listener.route("GET", f"{OPENAPI_PREFIX}/openapi.json", json_answer(spec))
-    listener.route("GET", f"{OPENAPI_PREFIX}/ponder", _hung_operation)
+    listener.route("GET", f"{OPENAPI_PREFIX}/ponder", hung_operation)
     connection = {
         "url": f"{listener.base_url}{OPENAPI_PREFIX}",
         "path": "openapi.json",
@@ -144,6 +146,9 @@ def test_a_hung_openapi_tool_call_stops_at_the_same_limit(instance_with, preserv
     }
     _save_tool_servers(limited, preserve, connection)
 
-    answered, elapsed = _timed_tool_result(limited, "server:slow", "ponder", {})
+    try:
+        answered, elapsed = _timed_tool_result(limited, "server:slow", "ponder", {})
+    finally:
+        release.set()
 
     _assert_cut_off(answered, elapsed)

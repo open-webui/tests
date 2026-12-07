@@ -62,12 +62,13 @@ def harbour(admin, make_user, preserve):
 def apps_shown(person, upstream, calls: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
     """Have the model run each (server id, tool) in one chat; the app each result stored."""
     prompt = f"show the harbour apps {secrets.token_hex(4)}"
+    answering = reply.answering(prompt)
     upstream.queue(
         *[
-            reply.tool_call(f"{server_id}_{tool}", {}, call_id=f"call_{index}")
+            reply.tool_call(f"{server_id}_{tool}", {}, call_id=f"call_{index}", match=answering)
             for index, (server_id, tool) in enumerate(calls)
         ],
-        reply.text("Here they are."),
+        reply.text("Here they are.", match=answering),
     )
     tool_ids = sorted({f"server:mcp:{server_id}" for server_id, _ in calls})
     with person.client() as client:
