@@ -547,15 +547,14 @@ jobs:
 
   # Built once for the browser shards, which restore it from the cache.
   e2e-build:
-    needs: timeouts
     if: ${{ !inputs.select || contains(inputs.select, 'e2e/') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).e2e-build || 60 }}
+    timeout-minutes: 20
     continue-on-error: true
     outputs:
       cache-key: ${{ steps.key.outputs.cache-key }}
     steps:
-      # For the fallbacks in scripts/fallback.sh.
+      # For the fallbacks in scripts/fallback.sh and the e2e Vite wrapper config.
       - name: Check out the test suite
         uses: actions/checkout@v5
         with:
@@ -574,7 +573,26 @@ jobs:
 
       - name: Name the build
         id: key
-        run: echo "cache-key=e2e-frontend-build-${{ steps.open-webui.outputs.commit }}" >> "$GITHUB_OUTPUT"
+        run: |
+          branch=$(git -C open-webui branch --show-current)
+          version=$(jq -r '.version // empty' open-webui/package.json)
+          tags=$(git -C open-webui tag --points-at HEAD)
+          if [ "$branch" = "main" ] || { [ -z "$branch" ] && [ -n "$version" ] && printf '%s\n' "$tags" | grep -Fxq "v$version"; }; then
+            channel=main
+          else
+            channel=non-main
+          fi
+          tree_hash=$(
+            {
+              git -C open-webui ls-tree HEAD -- \
+                src static scripts crypto/encryption \
+                package.json package-lock.json vite.config.ts svelte.config.js \
+                tsconfig.json tailwind.config.js postcss.config.js .npmrc \
+                backend/requirements-licenses.json
+              sha256sum tests/scripts/vite-e2e.config.mjs
+            } | sha256sum | awk '{print $1}'
+          )
+          echo "cache-key=e2e-frontend-build-${channel}-${tree_hash}" >> "$GITHUB_OUTPUT"
 
       - name: Look up the frontend build
         id: build-cache
@@ -588,20 +606,46 @@ jobs:
         if: steps.build-cache.outputs.cache-hit != 'true'
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: open-webui/package-lock.json
+
+      - name: Cache Open WebUI node_modules
+        id: node-modules-cache
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: open-webui/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('open-webui/package-lock.json') }}
 
       # The build needs neither onnxruntime's CUDA binaries, fetched from GitHub releases, nor Cypress.
+      - name: Install Open WebUI dependencies
+        if: steps.build-cache.outputs.cache-hit != 'true' && steps.node-modules-cache.outputs.cache-hit != 'true'
+        working-directory: open-webui
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+          CYPRESS_INSTALL_BINARY: '0'
+        run: bash ../tests/scripts/fallback.sh retry 15 npm ci --force --no-audit --no-fund
+
+      - name: Cache Pyodide assets
+        id: pyodide-cache
+        if: steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: open-webui/static/pyodide
+          key: pyodide-v1-${{ hashFiles('open-webui/scripts/prepare-pyodide.js', 'open-webui/package-lock.json') }}
+
+      - name: Fetch Pyodide assets
+        if: steps.build-cache.outputs.cache-hit != 'true' && steps.pyodide-cache.outputs.cache-hit != 'true'
+        working-directory: open-webui
+        run: bash ../tests/scripts/fallback.sh retry 10 npm run pyodide:fetch
+
       - name: Build the frontend
         if: steps.build-cache.outputs.cache-hit != 'true'
         working-directory: open-webui
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
-          CYPRESS_INSTALL_BINARY: '0'
         run: |
-          bash ../tests/scripts/fallback.sh retry 15 npm ci --force
-          npm run build
+          npm run --if-present crypto:verify
+          export npm_package_version=$(node -p "require('./package.json').version")
+          node --max-old-space-size=12288 node_modules/vite/bin/vite.js build -c ../tests/scripts/vite-e2e.config.mjs
 
       - name: Save the frontend build
         if: steps.build-cache.outputs.cache-hit != 'true'
@@ -803,25 +847,31 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: |
-            open-webui/package-lock.json
-            tests/frontend/package-lock.json
 
-      # The checkout's tsconfig extends the one svelte-kit sync generates. The suite needs neither
-      # onnxruntime's CUDA binaries, fetched from GitHub releases, nor Cypress.
+      - name: Cache Open WebUI node_modules
+        id: node-modules-cache
+        uses: actions/cache@v4
+        with:
+          path: open-webui/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('open-webui/package-lock.json') }}
+
+      # The suite needs neither onnxruntime's CUDA binaries, fetched from GitHub releases, nor Cypress.
       - name: Install Open WebUI dependencies
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
         working-directory: open-webui
         env:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
           CYPRESS_INSTALL_BINARY: '0'
-        run: |
-          bash ../tests/scripts/fallback.sh retry 15 npm ci --force
-          npx svelte-kit sync
+        run: bash ../tests/scripts/fallback.sh retry 15 npm ci --force --no-audit --no-fund
+
+      # The checkout's tsconfig extends the one svelte-kit sync generates.
+      - name: Sync SvelteKit
+        working-directory: open-webui
+        run: npx svelte-kit sync
 
       - name: Install the suite
         working-directory: tests/frontend
-        run: bash ../../tests/scripts/fallback.sh retry 10 npm ci
+        run: bash ../../tests/scripts/fallback.sh retry 10 npm ci --no-audit --no-fund
 
       - name: Run the frontend suite
         working-directory: tests/frontend

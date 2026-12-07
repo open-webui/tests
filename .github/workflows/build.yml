@@ -45,19 +45,43 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: open-webui/package-lock.json
+
+      - name: Cache Open WebUI node_modules
+        id: node-modules-cache
+        uses: actions/cache@v4
+        with:
+          path: open-webui/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node22-${{ hashFiles('open-webui/package-lock.json') }}
 
       # The build needs neither onnxruntime's CUDA binaries, fetched from GitHub releases, nor Cypress.
+      - name: Install Open WebUI dependencies
+        if: steps.node-modules-cache.outputs.cache-hit != 'true'
+        working-directory: open-webui
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+          CYPRESS_INSTALL_BINARY: '0'
+        run: bash ../tests/scripts/fallback.sh retry 15 npm ci --force --no-audit --no-fund
+
+      - name: Cache Pyodide assets
+        id: pyodide-cache
+        uses: actions/cache@v4
+        with:
+          path: open-webui/static/pyodide
+          key: pyodide-v1-${{ hashFiles('open-webui/scripts/prepare-pyodide.js', 'open-webui/package-lock.json') }}
+
+      - name: Fetch Pyodide assets
+        if: steps.pyodide-cache.outputs.cache-hit != 'true'
+        working-directory: open-webui
+        run: bash ../tests/scripts/fallback.sh retry 10 npm run pyodide:fetch
+
       - name: Build the frontend
         working-directory: open-webui
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
-          CYPRESS_INSTALL_BINARY: '0'
         run: |
-          bash ../tests/scripts/fallback.sh retry 15 npm ci --force
-          npm run build
+          npm run --if-present crypto:verify
+          export npm_package_version=$(node -p "require('./package.json').version")
+          node --max-old-space-size=12288 node_modules/vite/bin/vite.js build
           git rev-parse HEAD > build/COMMIT
 
       - name: Keep the build
