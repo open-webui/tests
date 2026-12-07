@@ -170,6 +170,7 @@ def test_a_new_connection_needs_a_name_and_an_address_and_is_offered_in_the_chat
     dialog = add_terminal(section)
     save = dialog.get_by_role("button", name="Save", exact=True)
     check = dialog.get_by_role("button", name="Verify Connection", exact=True)
+    show_advanced(dialog)
     expect(dialog.get_by_label("Chat Uploads", exact=True).locator("option:checked")).to_have_text(
         "Filesystem"
     )
@@ -362,6 +363,7 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
     expect(dialog.get_by_label("ID", exact=False)).to_be_disabled()
     expect(dialog.get_by_label("URL", exact=True)).to_have_value(terminal.base_url)
     expect(dialog.get_by_placeholder("API Key")).to_have_value(KEY)
+    show_advanced(dialog)
     expect(dialog.get_by_label("Chat Uploads", exact=True).locator("option:checked")).to_have_text(
         "Default"
     )
@@ -376,6 +378,7 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
 
     dialog = edit_terminal(section, name)
     expect(dialog.get_by_label("Name", exact=True)).to_have_value(name)
+    show_advanced(dialog)
     expect(dialog.get_by_label("Chat Uploads", exact=True).locator("option:checked")).to_have_text(
         "Default"
     )
@@ -453,14 +456,14 @@ def _named_group(admin, name: str, member) -> str:
     return group_id
 
 
-def _give_access(page: Page, dialog: Locator, name: str) -> None:
-    dialog.get_by_role("button", name="Add Access").click()
+def _give_access(page: Page, access: Locator, name: str) -> None:
+    access.get_by_role("button", name="Add Access").click()
     picker = page.get_by_role("dialog").filter(has_text="Add Access").last
     # the picker lists one page of users; searching reaches any account
     picker.get_by_placeholder("Search").fill(name)
     pick_member(picker, re.compile(re.escape(name)))
     picker.get_by_role("button", name="Add", exact=True).click()
-    expect(access_row(dialog, name)).to_be_visible()
+    expect(access_row(access, name)).to_be_visible()
 
 
 def test_people_and_groups_given_access_in_the_dialog_are_offered_the_terminal(
@@ -475,12 +478,15 @@ def test_people_and_groups_given_access_in_the_dialog_are_offered_the_terminal(
     fill_terminal(dialog, name, terminal.base_url, key=KEY)
 
     dialog.get_by_role("button", name="Access", exact=True).click()
-    expect(dialog.get_by_text("No access grants. Private to you.")).to_be_visible()
-    _give_access(page, dialog, reader.name)
-    _give_access(page, dialog, group_name)
-    level = access_row(dialog, group_name).get_by_role("combobox", name="Access level")
+    access = page.get_by_role("dialog", name="Access Control")
+    expect(access.get_by_text("No access grants. Private to you.")).to_be_visible()
+    _give_access(page, access, reader.name)
+    _give_access(page, access, group_name)
+    level = access_row(access, group_name).get_by_role("combobox", name="Access level")
     expect(level.locator("option")).to_have_text(["Read", "Write"])
     level.select_option(label="Write")
+    access.get_by_role("button", name="Close", exact=True).click()
+    expect(access).to_be_hidden()
     save_terminal(page, dialog)
 
     granted = sorted(
