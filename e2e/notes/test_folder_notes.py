@@ -32,6 +32,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.access import grant, make_group
 from harness.actors import Actor
+from harness.backends import wait_until
 from utils.folder_page import folder_tab, show_folder_section
 from utils.notes_page import NOTE_URL, note_row
 from utils.phone import PHONE, expect_on_screen
@@ -131,6 +132,29 @@ def wait_stored_title(actor: Actor, note_id: str, title: str) -> None:
     assert stored == title, f"the note's title was saved as {stored!r}, not {title!r}"
 
 
+def _stored_active_tab(actor: Actor, folder_id: str) -> str | None:
+    with actor.client() as client:
+        view = _ok(client.get(f"/api/v1/folders/{folder_id}/view"))
+    state = view.get("state")
+    if not state:
+        return None
+    panels = state.get("panels") or {}
+    active_id = panels.get("activeId")
+    for tab in panels.get("tabs") or []:
+        if tab.get("id") == active_id:
+            return tab.get("label")
+    return None
+
+
+def wait_stored_active_tab(actor: Actor, folder_id: str, label: str) -> None:
+    # the folder view debounces saving the active tab, so a reload before that reopens the note
+    saved = wait_until(lambda: _stored_active_tab(actor, folder_id) == label, timeout=10)
+    assert saved, (
+        f"the folder's active tab was saved as {_stored_active_tab(actor, folder_id)!r}, "
+        f"not {label!r}"
+    )
+
+
 def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_for, make_user):
     """Reopening the folder saved every note open in its tabs again, so the order followed the
     order they loaded in (open-webui/open-webui#35003). Red on dev b9e9857b1, green with the fix
@@ -171,6 +195,7 @@ def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_f
     show_notes(page)
     expect(note_links(page)).to_have_text([f"Tide table, spring {tag}", f"Berth list {tag}"])
 
+    wait_stored_active_tab(owner, folder_id, folder_name)
     page.reload()
     show_notes(page)
     expect(note_links(page)).to_have_text([f"Tide table, spring {tag}", f"Berth list {tag}"])

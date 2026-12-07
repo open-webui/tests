@@ -683,8 +683,15 @@ def test_the_folder_lists_follow_a_rename_an_archive_and_a_delete_at_once(page_f
     chat_menu(sidebar, kept).get_by_role("menuitem", name="Rename").click()
     page.keyboard.press("Control+A")
     page.keyboard.type(renamed)
-    page.keyboard.press("Enter")
+    # wait for the sidebar's folder refresh so equal-timestamp chats stop shifting rows
+    with page.expect_response(
+        re.compile(rf"/api/v1/folders/{folder_id}/shared/chats\?page=1$")
+    ) as refreshed:
+        page.keyboard.press("Enter")
+    assert refreshed.value.ok, refreshed.value.text()
+    expect(sidebar_chat_row(in_folder, renamed)).to_be_visible()
     chat_menu(sidebar, archived).get_by_role("menuitem", name="Archive").click()
+    expect(sidebar_chat_row(in_folder, archived)).to_have_count(0)
     chat_menu(sidebar, deleted).get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete chat?").get_by_role("button", name="Confirm").click()
 
@@ -730,8 +737,15 @@ def test_the_folder_overview_lists_its_chats_and_follows_a_rename_an_archive_and
     chat_menu(sidebar, kept).get_by_role("menuitem", name="Rename").click()
     page.keyboard.press("Control+A")
     page.keyboard.type(renamed)
-    page.keyboard.press("Enter")
+    # wait for the sidebar's folder refresh so equal-timestamp chats stop shifting rows
+    with page.expect_response(
+        re.compile(rf"/api/v1/folders/{folder_id}/shared/chats\?page=1$")
+    ) as refreshed:
+        page.keyboard.press("Enter")
+    assert refreshed.value.ok, refreshed.value.text()
+    expect(sidebar_chat_row(in_folder, renamed)).to_be_visible()
     chat_menu(sidebar, archived).get_by_role("menuitem", name="Archive").click()
+    expect(sidebar_chat_row(in_folder, archived)).to_have_count(0)
     chat_menu(sidebar, deleted).get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Delete chat?").get_by_role("button", name="Confirm").click()
     for title in (kept, archived, deleted):

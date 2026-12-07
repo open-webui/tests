@@ -46,9 +46,6 @@ def chat_input(chat: Chat) -> Locator:
     the box of the chat tab in view."""
     if isinstance(chat, ChatSurface):
         return chat.input
-    # while a channel page mounts, Home's #chat-input shows briefly before the channel tab activates
-    if "/channels/" in chat.url and not chat.url.rstrip("/").endswith("/encrypted"):
-        return chat.locator(CHANNEL_MESSAGE_BOX).filter(visible=True).first
     shown = chat.locator(PAGE_MESSAGE_BOX).filter(visible=True)
     return shown.or_(chat.locator(TAB_MESSAGE_BOX).filter(visible=True)).first
 

@@ -28,7 +28,6 @@ from harness import upstream as reply
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface
 from utils.chat_ui import conversation, send, start_on_default_models
-from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -70,7 +69,7 @@ def _merged(chat: ChatSurface, upstream) -> None:
     expect(_replies_to_the_last_question(chat)).to_have_count(2)
     for answer in ANSWERS:
         expect(conversation(chat).get_by_text(answer)).to_be_visible()
-    tooltip_button(conversation(chat), "Merge Responses").click()
+    conversation(chat).get_by_role("button", name="Merge Responses", exact=True).click()
     expect(conversation(chat).get_by_text(MERGED)).to_be_visible()
 
 
