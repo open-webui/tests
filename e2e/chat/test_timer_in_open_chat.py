@@ -19,7 +19,9 @@ Discriminates: passes on dev a5bc78300; both tests fail on dev 176d31d1d for the
 Both tests run in the main chat and in a side chat. In a side chat both are red on dev c15f28649
 and green on the side chat rework build (fix PR open-webui/open-webui#34064), with no issue
 filed: a side chat ignores the server's tell-to-reload message, so the fired timer and the
-follow-up never show in it.
+follow-up never show in it. Every test here is red again on dev b7642df4e because `chat:reload`
+fires before `create_run`, leaving the follow-up bubble blank until reload
+(open-webui/open-webui#35919).
 """
 
 from __future__ import annotations
