@@ -17,12 +17,15 @@ shows /settings/admin/<tab> (or the group or function it opened), a refresh keep
 a tab switch moves the address along and Back or closing Settings returns to the chat. On dev
 22fbeabe5 the chat's tab view rewrote the address to / once it finished loading under a Settings
 opened that way, so a refresh dropped back to the plain chat (open-webui/open-webui#35728).
+Leaving an admin settings tab with unsaved edits (0.14.0) asks to discard changes; cancelling
+stays on the tab with the edit intact, confirming discards it and navigates cleanly, and saving
+clears the dirty state so switching tabs does not prompt.
 
 Discriminates: in a frontend build with the group map back to the earlier grouping (Interface,
 Audio and Images under an Experience heading, Integrations and Documents among the system tabs),
 the admin test goes red on the headings and their order. Retargeted for 0481ad7c2 and passes on
 dev 22fbeabe5. The address tests fail on dev 22fbeabe5 (the address reads / after the load) and
-pass with the #35728 fix.
+pass with the #35728 fix. The unsaved-changes guard test passes on dev c4588285f.
 """
 
 from __future__ import annotations
@@ -35,10 +38,14 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.plugins import installed_function
 from utils import admin_areas
+from utils.admin_settings import save
 from utils.chat_ui import chat_input
 from utils.user_menu import open_settings
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
+
+ADMIN_CONFIG = "/api/v1/auths/admin/config"
+WATERMARK_PLACEHOLDER = "Enter a watermark for the response. Leave empty for none."
 
 ADMIN_NAVIGATION = [
     "System",
@@ -217,3 +224,85 @@ def test_a_group_and_a_function_address_keep_their_tab_through_refreshes(
             page.reload()
             admin_areas.admin_tab(page, "Functions")
             expect_address(page, rf"{admin_areas.FUNCTIONS}(/{function_id})?")
+
+
+def _stored_watermark(admin) -> str:
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG)
+    assert current.status_code == 200, current.text
+    return current.json().get("RESPONSE_WATERMARK") or ""
+
+
+def test_leaving_an_admin_settings_tab_with_unsaved_changes_asks_before_discarding(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG)
+        assert current.status_code == 200, current.text
+        reset = client.post(ADMIN_CONFIG, json={**current.json(), "RESPONSE_WATERMARK": ""})
+        assert reset.status_code == 200, reset.text
+
+    page = page_for(make_user(role="admin"), path="/admin/settings/features")
+    dialog = settings_dialog(page)
+    watermark = dialog.get_by_placeholder(WATERMARK_PLACEHOLDER)
+    expect(watermark).to_have_value("")
+
+    unsaved = f"Draft watermark {uuid.uuid4().hex[:6]}"
+    watermark.fill(unsaved)
+    asked: list[str] = []
+
+    def answer(accept: bool):
+        def handle(prompt):
+            asked.append(prompt.message)
+            prompt.accept() if accept else prompt.dismiss()
+
+        return handle
+
+    general_tab = dialog.get_by_role("group", name="Admin", exact=True).get_by_role(
+        "tab", name="General", exact=True
+    )
+    features_tab = dialog.get_by_role("group", name="Admin", exact=True).get_by_role(
+        "tab", name="Features", exact=True
+    )
+
+    page.once("dialog", answer(False))
+    general_tab.click()
+    assert asked == ["Discard unsaved changes?"], asked
+    expect(features_tab).to_have_attribute("aria-selected", "true")
+    expect(watermark).to_have_value(unsaved)
+    assert _stored_watermark(admin) == ""
+
+    page.once("dialog", answer(True))
+    general_tab.click()
+    assert asked == ["Discard unsaved changes?"] * 2, asked
+    expect(general_tab).to_have_attribute("aria-selected", "true")
+    expect_address(page, "/settings/admin/general")
+    assert _stored_watermark(admin) == ""
+
+    features_tab.click()
+    expect(features_tab).to_have_attribute("aria-selected", "true")
+    expect(watermark).to_have_value("")
+
+    saved_value = f"Saved watermark {uuid.uuid4().hex[:6]}"
+    watermark.fill(saved_value)
+    save(dialog)
+    assert _stored_watermark(admin) == saved_value
+
+    unexpected_prompts: list[str] = []
+
+    def record_unexpected(prompt):
+        unexpected_prompts.append(prompt.message)
+        prompt.accept()
+
+    page.on("dialog", record_unexpected)
+    try:
+        general_tab.click()
+        expect(general_tab).to_have_attribute("aria-selected", "true")
+        expect_address(page, "/settings/admin/general")
+    finally:
+        page.remove_listener("dialog", record_unexpected)
+
+    assert not unexpected_prompts, (
+        f"saving did not clear the dirty state before leaving the tab: {unexpected_prompts}"
+    )

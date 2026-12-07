@@ -7,28 +7,43 @@ calling leaves off since bd6fc15be, and the full text threshold of 98f7a6146 at 
 Embedding and Retrieval gives it the whole file. The Full Text Threshold (98f7a6146) sends a
 file of up to that many characters whole and searches one a character longer; it is kept after a
 reload, and Always Use Full Text (renamed from Full Context Mode in c5f24f588) is kept with it and
-greys the threshold out.
+greys the threshold out. Reindex Vectors (0.14.0) asks to confirm before rebuilding vectors in the
+background, shows live progress and Stop while running, reports completion and keeps seeded
+knowledge searchable.
 
 Discriminates: passes on dev 30f3f6a8f; in a backend copy whose retrieval settings update ignores
 Top K, Bypass Embedding and Retrieval, Max Upload Size, Max Upload Count and Allowed File
 Extensions, every test but the default upload fails. On dev f659c0d12, in a backend copy whose
 file threshold is ignored the at-the-threshold case fails, and in one whose settings answer leaves
-the threshold out the reload test fails (the field comes back empty).
+the threshold out the reload test fails (the field comes back empty). The Reindex Vectors UI test
+passes on dev c4588285f and fails when reindex skips embedding knowledge files or does not finish.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import threading
+import time
+import uuid
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
+from harness.knowledge_bases import add_text_file, knowledge_base
+from harness.listener import Answer, ReceivedRequest, json_answer
 from harness.web_retrieval import RETRIEVAL_CONFIG
 from utils.admin_settings import save
 from utils.chat_ui import expect_reply, open_input_menu, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
+
+EMBEDDING_CONFIG = ("/api/v1/retrieval/embedding", "/api/v1/retrieval/embedding/update")
+REINDEX = "/api/v1/retrieval/reindex"
+IDLE_REINDEX_DESCRIPTION = (
+    "Rebuild memory, knowledge, and file vectors with the current embedding model."
+)
 
 LANDMARKS = ["Hochosterwitz", "Landskron", "Griffen", "Taggenbrunn", "Glanegg", "Liebenfels"]
 QUESTION = "Which castles does the guide list?"
@@ -230,3 +245,114 @@ def test_a_file_up_to_the_full_text_threshold_reaches_the_model_whole(
         assert sent == LANDMARKS, f"a file at the threshold was not sent whole: {sent}"
     else:
         assert len(sent) == expected, f"a file over the threshold was not searched: {sent}"
+
+
+def _wait_until_reindex_idle(client, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        polled = client.get(REINDEX)
+        assert polled.status_code == 200, f"checking reindex status failed: {polled.text}"
+        last = polled.json()
+        if last == {"running": False}:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"reindex was still running after {timeout}s: {last}")
+
+
+def test_reindexing_vectors_from_documents_settings_rebuilds_knowledge_and_keeps_it_searchable(
+    admin, admin_page, preserve, listener
+):
+    preserve(EMBEDDING_CONFIG)
+    tag = uuid.uuid4().hex[:8]
+    kb_name = f"Harbour log {tag}"
+    doc_text = f"Beacons along the outer mole were painted red {tag}."
+    hold_reindex = False
+    reindex_hit = threading.Event()
+    release_reindex = threading.Event()
+    embedded_after_start: list[str] = []
+
+    def serve_embeddings(request: ReceivedRequest) -> Answer:
+        inputs = request.json()["input"]
+        texts = inputs if isinstance(inputs, list) else [inputs]
+        if hold_reindex:
+            embedded_after_start.extend(texts)
+            reindex_hit.set()
+            release_reindex.wait(timeout=30.0)
+        # 3-dim vectors match the shared instance's mock upstream so existing collections stay valid
+        vectors = [
+            {"object": "embedding", "index": idx, "embedding": [0.1, 0.2, 0.3]}
+            for idx in range(len(texts))
+        ]
+        return json_answer({"object": "list", "data": vectors})
+
+    listener.route("POST", "/embeddings", serve_embeddings)
+
+    with admin.client() as client:
+        updated = client.post(
+            EMBEDDING_CONFIG[1],
+            json={
+                "RAG_EMBEDDING_ENGINE": "openai",
+                "RAG_EMBEDDING_MODEL": f"reindex-ui-{tag}",
+                "openai_config": {"url": listener.base_url, "key": "sk-reindex"},
+            },
+        )
+        assert updated.status_code == 200, f"updating embedding config failed: {updated.text}"
+
+        try:
+            with knowledge_base(client, kb_name) as knowledge_id:
+                file_id = add_text_file(client, knowledge_id, f"beacons-{tag}.txt", doc_text)
+                calls_before = len(listener.requests_to("/embeddings"))
+
+                settings = open_documents(admin_page)
+                reindex_button = settings.get_by_role("button", name="Reindex Vectors", exact=True)
+                expect(reindex_button).to_be_visible()
+                expect(reindex_button).to_have_text("Reindex")
+                expect(settings.get_by_text(IDLE_REINDEX_DESCRIPTION, exact=True)).to_be_visible()
+
+                reindex_button.click()
+                confirm = admin_page.get_by_role("dialog", name="Reindex Embedding Data")
+                expect(confirm).to_be_visible()
+                confirm.get_by_role("button", name="Cancel", exact=True).click()
+                expect(confirm).to_be_hidden()
+                expect(reindex_button).to_have_text("Reindex")
+                assert len(listener.requests_to("/embeddings")) == calls_before, (
+                    "cancelling reindex still called the embedding provider"
+                )
+
+                hold_reindex = True
+                reindex_button.click()
+                expect(confirm).to_be_visible()
+                confirm.get_by_role("button", name="Confirm", exact=True).click()
+                expect(confirm).to_be_hidden()
+
+                assert reindex_hit.wait(timeout=15.0), (
+                    "confirming reindex never called the embedding provider"
+                )
+                expect(reindex_button).to_have_text("Stop")
+                expect(settings.get_by_text(re.compile(r"^Reindexing "))).to_be_visible()
+
+                release_reindex.set()
+                expect(admin_page.get_by_text("Reindex complete")).to_be_visible()
+                expect(reindex_button).to_have_text("Reindex")
+                expect(settings.get_by_text(IDLE_REINDEX_DESCRIPTION, exact=True)).to_be_visible()
+
+                _wait_until_reindex_idle(client)
+                assert any(doc_text in text for text in embedded_after_start), (
+                    f"reindex did not re-embed the seeded document: {embedded_after_start!r}"
+                )
+
+                found = client.post(
+                    "/api/v1/retrieval/query/collection",
+                    json={"collection_names": [knowledge_id], "query": "outer mole", "k": 5},
+                )
+                assert found.status_code == 200, f"querying knowledge base failed: {found.text}"
+                hits = found.json()
+                hit_files = {entry["file_id"] for entry in hits["metadatas"][0]}
+                assert file_id in hit_files, (
+                    f"knowledge base document was not searchable after reindex: {hits}"
+                )
+                assert any(doc_text in chunk for chunk in hits["documents"][0]), hits
+        finally:
+            release_reindex.set()
+            _wait_until_reindex_idle(client)

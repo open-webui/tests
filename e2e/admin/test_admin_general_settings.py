@@ -10,7 +10,8 @@ Model Response Mode picked for channels decides whether a model mentioned there 
 or in the channel itself. A Folder Max File Count refuses, in a folder's edit dialog, a folder given
 more files than it allows, with the limit named, while a folder within it saves its files. A Chat
 Read Limit (0.13.1, #33695) typed there is saved and shown again after a reload, and clearing it
-saves no limit.
+saves no limit. Tool Sandbox (0.14.0) toggles on with its Sandbox Engine dropdown and off again,
+and persists across reloads on both the UI and the server.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose General form sends the stored
 settings back in place of the edited ones, every test but the "own setting" one fails; in a backend
@@ -20,6 +21,7 @@ folder refusal test fails. The folder tests were retargeted for 8d0ff76f2, whose
 dialog uploads files from its Knowledge picker: they pass on dev 76ad6f97c (3 of 3), and the
 refusal test fails in a build of it whose folder dialog skips the file count check. The Chat
 Read Limit test passes on dev e8c0ad85e and fails in a backend copy that never saves the limit.
+The Tool Sandbox test passes on dev c4588285f and fails when `ENABLE_TOOL_SANDBOX` is not saved.
 All were retargeted for 3572930d3, which splits General into General, Features and Interface.
 The interface default tests were retargeted for 2406ae70b, which folds the defaults into groups
 and shows their count only once a default is set.
@@ -382,3 +384,48 @@ def test_a_chat_read_limit_is_saved_kept_after_a_reload_and_cleared(page_for, ad
     with admin.client() as client:
         cleared = client.get(ADMIN_CONFIG).json()["VIEW_CHAT_MAX_CHARS"]
     assert cleared is None, f"clearing the field saved {cleared!r} in place of no limit"
+
+
+def test_tool_sandbox_toggles_on_and_off_and_persists_across_reloads(page_for, admin, preserve):
+    preserve("admin_config")
+    set_features(admin, ENABLE_TOOL_SANDBOX=False, TOOL_SANDBOX_ENGINE="monty")
+    admin_page = page_for(admin)
+    settings = open_feature_settings(admin_page)
+    sandbox_switch = settings.get_by_role("switch", name="Tool Sandbox", exact=True)
+    engine_select = settings.get_by_role("combobox", name="Sandbox Engine", exact=True)
+    expect(sandbox_switch).to_have_attribute("aria-checked", "false")
+    expect(engine_select).to_have_count(0)
+
+    set_switch(settings, "Tool Sandbox", turn_on=True)
+    expect(engine_select).to_be_visible()
+    expect(engine_select).to_have_value("monty")
+    save(settings)
+
+    with admin.client() as client:
+        enabled_config = client.get(ADMIN_CONFIG).json()
+    assert enabled_config["ENABLE_TOOL_SANDBOX"] is True, enabled_config
+    assert enabled_config["TOOL_SANDBOX_ENGINE"] == "monty", enabled_config
+
+    reopened = open_feature_settings(admin_page)
+    expect(
+        reopened.get_by_role("switch", name="Tool Sandbox", exact=True),
+        "Tool Sandbox did not stay on after reload",
+    ).to_have_attribute("aria-checked", "true")
+    expect(reopened.get_by_role("combobox", name="Sandbox Engine", exact=True)).to_have_value(
+        "monty"
+    )
+
+    set_switch(reopened, "Tool Sandbox", turn_on=False)
+    expect(reopened.get_by_role("combobox", name="Sandbox Engine", exact=True)).to_have_count(0)
+    save(reopened)
+
+    with admin.client() as client:
+        disabled_config = client.get(ADMIN_CONFIG).json()
+    assert disabled_config["ENABLE_TOOL_SANDBOX"] is False, disabled_config
+
+    reloaded = open_feature_settings(admin_page)
+    expect(
+        reloaded.get_by_role("switch", name="Tool Sandbox", exact=True),
+        "Tool Sandbox did not stay off after reload",
+    ).to_have_attribute("aria-checked", "false")
+    expect(reloaded.get_by_role("combobox", name="Sandbox Engine", exact=True)).to_have_count(0)

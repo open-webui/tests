@@ -7,7 +7,8 @@ same names, and another one from the built-in defaults. The switch decides what 
 limits appear only while sub-agents are on, and a switch turned off stays off after a reload.
 Turning sub-agents off withdraws the delegation tool (and the timer that comes with it) from what
 the model is offered. Unticking Sub-agents in a model's editor withdraws the tool from that model
-alone.
+alone. The global Models picker (`SUBAGENTS_MODEL_IDS`, 0.14.0) selects, removes and clears
+allowed sub-agent models and persists across reloads.
 
 Since dev 8522af2d6 every sub-agent of a chat works on after the reply ends, so the tab has no
 switch for background sub-agents any more and the Max background limit shows with the others. The
@@ -32,6 +33,7 @@ tools as loaded.
 
 from __future__ import annotations
 
+import re
 import uuid
 
 import pytest
@@ -44,6 +46,7 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.admin_settings import save
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_editor import section
+from utils.model_selector import model_search
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -305,3 +308,92 @@ def test_unticking_sub_agents_in_a_models_editor_withdraws_delegation_from_that_
     assert not {"delegate_task", "timer"} & set(_offered(without))
     assert _offered(without), "the model was offered no tools at all, so this shows nothing"
     assert "delegate_task" in _offered(plain)
+
+
+@pytest.fixture
+def two_subagent_models(upstream, admin):
+    """Two provider models refreshed on the instance so they appear in the sub-agent picker."""
+    tag = uuid.uuid4().hex[:6]
+    first = f"sub-alpha-{tag}"
+    second = f"sub-beta-{tag}"
+    upstream.models.extend([first, second])
+    with admin.client() as client:
+        client.get("/api/models", params={"refresh": "true"}).raise_for_status()
+    try:
+        yield first, second
+    finally:
+        for model_id in (first, second):
+            if model_id in upstream.models:
+                upstream.models.remove(model_id)
+        with admin.client() as client:
+            client.get("/api/models", params={"refresh": "true"})
+
+
+def _subagent_models_trigger(settings: Locator) -> Locator:
+    return settings.get_by_role("button", name=re.compile(r"^(Current Model|Selected model:)"))
+
+
+def _toggle_subagent_model(page: Page, trigger: Locator, model_id: str) -> None:
+    if trigger.get_attribute("aria-expanded") != "true":
+        trigger.click()
+    search = model_search(page)
+    expect(search).to_be_visible()
+    search.fill(model_id)
+    option = page.get_by_role("listbox", name="Available models").get_by_role(
+        "option", name=f"Select {model_id} model"
+    )
+    expect(option).to_have_count(1)
+    option.click()
+
+
+def test_global_subagent_allowed_models_save_remove_clear_and_survive_reloads(
+    page_for, make_user, admin, preserve, two_subagent_models
+):
+    preserve(SUBAGENTS)
+    first, second = two_subagent_models
+    _start_with(admin, ENABLE_SUBAGENTS=True, SUBAGENTS_MODEL_IDS=[])
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/subagents")
+    settings = _tab(admin_page)
+    trigger = _subagent_models_trigger(settings)
+    clear_button = settings.get_by_role("button", name="Clear", exact=True)
+    expect(trigger).to_have_text("Current Model")
+    expect(clear_button).to_have_count(0)
+
+    _toggle_subagent_model(admin_page, trigger, first)
+    _toggle_subagent_model(admin_page, trigger, second)
+    admin_page.keyboard.press("Escape")
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(trigger).to_have_text(f"{first} +1")
+    expect(clear_button).to_be_visible()
+    save(settings)
+
+    assert _stored(admin)["SUBAGENTS_MODEL_IDS"] == [first, second]
+
+    settings = _open_tab(admin_page)
+    trigger = _subagent_models_trigger(settings)
+    clear_button = settings.get_by_role("button", name="Clear", exact=True)
+    expect(trigger, "saved allowed models did not reload").to_have_text(f"{first} +1")
+    expect(clear_button).to_be_visible()
+
+    _toggle_subagent_model(admin_page, trigger, first)
+    admin_page.keyboard.press("Escape")
+    expect(trigger).to_have_attribute("aria-expanded", "false")
+    expect(trigger).to_have_text(second)
+    save(settings)
+
+    assert _stored(admin)["SUBAGENTS_MODEL_IDS"] == [second]
+
+    settings = _open_tab(admin_page)
+    trigger = _subagent_models_trigger(settings)
+    clear_button = settings.get_by_role("button", name="Clear", exact=True)
+    expect(trigger, "remaining allowed model did not reload").to_have_text(second)
+
+    clear_button.click()
+    expect(trigger).to_have_text("Current Model")
+    expect(clear_button).to_have_count(0)
+    save(settings)
+
+    assert _stored(admin)["SUBAGENTS_MODEL_IDS"] == []
+    settings = _open_tab(admin_page)
+    expect(_subagent_models_trigger(settings)).to_have_text("Current Model")
+    expect(settings.get_by_role("button", name="Clear", exact=True)).to_have_count(0)

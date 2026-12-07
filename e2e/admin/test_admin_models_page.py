@@ -23,6 +23,9 @@ Make Public on a provider model with no settings saved yet stored the model, but
 on treating it as unsaved, so the next Hide or enable switch tried to create it again and was
 refused, Hide still showing "is now hidden" (open-webui/open-webui#32655, issue #32654, fix
 d8bef1ef9). That test fails in the pre-fix build of the 0.12.4 changes, which has it reverted.
+Searching by model ID (open-webui/open-webui#35297, issue #35296, commit fcfdc472a) matches a
+model whose display name does not contain its ID, hides unrelated models and restores the list
+on Clear search; passes on dev c4588285f.
 """
 
 from __future__ import annotations
@@ -354,3 +357,47 @@ def test_hide_all_takes_the_searched_model_out_of_the_selector(
     expect(admin_page.get_by_text("All models are now hidden")).to_be_visible()
 
     expect_not_offered(page_for(make_user()), preset["name"], present=second_preset["name"])
+
+
+@pytest.mark.regression
+def test_searching_models_by_id_filters_to_that_model_and_clearing_restores_all(
+    page_for, admin, second_preset
+):
+    suffix = uuid.uuid4().hex[:8]
+    model_id = f"zz-unique-id-{suffix}"
+    display_name = f"Friendly Helper {suffix}"
+    form = {
+        "id": model_id,
+        "name": display_name,
+        "base_model_id": MOCK_MODEL_ID,
+        "meta": {"description": "Model whose display name does not contain its ID"},
+        "params": {},
+        "access_grants": [EVERYONE_READS],
+    }
+    with admin.client() as client:
+        created = client.post("/api/v1/models/create", json=form)
+    assert created.status_code == 200, created.text
+
+    try:
+        admin_page = open_models(page_for, admin)
+        settings = admin_page.get_by_role("dialog")
+        rows = settings.locator("#model-list > div")
+        expect(rows.filter(has_text=display_name)).to_have_count(1)
+        expect(rows.filter(has_text=second_preset["name"])).to_have_count(1)
+
+        search = settings.get_by_role("textbox", name="Search Models")
+        search.fill(model_id)
+
+        expect(rows, "searching by model ID did not narrow to that model alone").to_have_count(1)
+        expect(rows.first).to_contain_text(display_name)
+        expect(rows.filter(has_text=second_preset["name"])).to_have_count(0)
+
+        clear = settings.get_by_role("button", name="Clear search", exact=True)
+        expect(clear).to_be_visible()
+        clear.click()
+
+        expect(search).to_have_value("")
+        expect(rows.filter(has_text=display_name)).to_have_count(1)
+        expect(rows.filter(has_text=second_preset["name"])).to_have_count(1)
+    finally:
+        delete_preset(admin, form)
