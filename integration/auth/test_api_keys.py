@@ -1,32 +1,38 @@
 """Journey: personal API keys, from generation to the switches that take them away.
 
 With API keys switched on and the `features.api_keys` permission granted, an account generates a
-key, reads it back and signs requests with it as itself; generating again replaces the key and
-deleting it ends it. Switching API keys off, or withdrawing the permission, refuses generation
-and stops existing keys working, though an admin keeps the permission regardless. With endpoint
-restrictions on, a key only reaches the paths on the allowed list, while a session token of the
-same account goes everywhere as before. An entry covers the paths under it by whole segments
-only, a key restricted to the routes a chat client needs still runs that client and nothing
-else, and a key sent in the `x-api-key` header (for a proxy that keeps `Authorization` for
-itself) acts as its owner under the same restrictions. A key acts on the account's status route:
-since 24e30d1cb the session route `/api/v1/auths/` answers a signed-in session only.
+key (returned in full once), reads back only its masked hint (`sk-…<last4>`) and signs requests
+with the key as itself; the database stores only the SHA-256 hex digest (which is refused as a
+Bearer or `x-api-key` credential). Generating again replaces the key and deleting it ends it.
+Switching API keys off, or withdrawing the permission, refuses generation and stops existing keys
+working, though an admin keeps the permission regardless. With endpoint restrictions on, a key only
+reaches the paths on the allowed list, while a session token of the same account goes everywhere as
+before. An entry covers the paths under it by whole segments only, a key restricted to the routes a
+chat client needs still runs that client and nothing else, and a key sent in the `x-api-key` header
+(for a proxy that keeps `Authorization` for itself) acts as its owner under the same restrictions.
+A key acts on the account's status route: since 24e30d1cb the session route `/api/v1/auths/`
+answers a signed-in session only.
 
 Since 360d81dfe and fdaa240d4 (v0.12.5) an admin rotates or deletes an account's key from the
-Edit User dialog. A rotation hands back a new working key once, uncached, and ends the old one; it
-is refused while API keys are off or the account lacks the permission (admins exempt) and stores
-nothing then. Deleting works even with API keys off. Only the first admin manages the first
-admin's key, and an unknown account is not found.
+Edit User dialog. A rotation hands back a new working key once, uncached, stores only its SHA-256
+digest with its hint and ends the old one; it is refused while API keys are off or the account
+lacks the permission (admins exempt) and stores nothing then. Deleting works even with API keys off.
+Only the first admin manages the first admin's key, and an unknown account is not found.
 
 Discriminates: fails with the endpoint-restriction check in `get_current_user_by_api_key`
 removed (the key reaches a path outside the allowed list); matching an entry as a plain string
 prefix fails the segment test, and dropping the custom header from the ASGI middleware fails the
 `x-api-key` test. In a backend copy on dev 05e115366, dropping the `no-store` header, the
 first-user guard, the switch and permission gate on rotation or the unknown-user check each turns
-its admin test red, as does gating the admin delete on the API keys switch.
+its admin test red, as does gating the admin delete on the API keys switch. On dev d1de80a59,
+storing the plaintext key in `update_user_api_key_by_id` or returning the raw key from
+`GET /api/v1/auths/api_key` turns the generation and rotation tests red.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 
 import httpx
@@ -34,6 +40,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
+from harness.backends import read_rows
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -78,18 +85,49 @@ def api_keys_on(admin, preserve):
     allow_api_keys_for_users(admin, True)
 
 
+def _sha256(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _hint(api_key: str) -> str:
+    return f"{api_key[:3]}…{api_key[-4:]}"
+
+
+def _stored_api_key_row(instance, user_id: str) -> dict:
+    rows = read_rows(
+        instance,
+        "SELECT key, data FROM api_key WHERE user_id = :user_id",
+        {"user_id": user_id},
+    )
+    assert len(rows) == 1, f"expected one api_key row for {user_id}, got {rows}"
+    data = rows[0]["data"]
+    return {
+        "key": rows[0]["key"],
+        "data": json.loads(data) if isinstance(data, str) else data,
+    }
+
+
 def test_a_key_is_generated_read_back_and_acts_as_its_owner(instance, make_user, api_keys_on):
     account = make_user()
 
     api_key = generate_key(account)
+    digest = _sha256(api_key)
+    expected_hint = _hint(api_key)
+    stored = _stored_api_key_row(instance, account.id)
+
     with account.client() as client:
         read_back = client.get("/api/v1/auths/api_key")
     with instance.client(api_key) as client:
         session = client.get(OWN_ACCOUNT)
 
     assert api_key.startswith("sk-")
+    assert stored["key"] == digest and stored["key"] != api_key, (
+        f"api_key.key did not store sha256 digest: {stored['key']!r}"
+    )
+    assert stored["data"] == {"hint": expected_hint}
+    assert status_with_key(instance, digest) == 401
     assert read_back.status_code == 200, read_back.text
-    assert read_back.json()["api_key"] == api_key
+    assert read_back.json()["api_key"] == expected_hint
     assert session.status_code == 200, session.text
     assert session.json()["id"] == account.id
 
@@ -255,13 +293,21 @@ def test_an_admin_rotates_an_accounts_key_and_only_the_new_one_works(
     assert rotated.headers.get("cache-control") == "no-store", rotated.headers
     new_key = rotated.json()["api_key"]
     assert new_key.startswith("sk-") and new_key != old_key
+    new_digest = _sha256(new_key)
+    expected_hint = _hint(new_key)
+    stored = _stored_api_key_row(instance, account.id)
+    assert stored["key"] == new_digest and stored["key"] != new_key, (
+        f"rotated api_key.key did not store sha256 digest: {stored['key']!r}"
+    )
+    assert stored["data"] == {"hint": expected_hint}
+    assert status_with_key(instance, new_digest) == 401
     with instance.client(new_key) as client:
         session = client.get(OWN_ACCOUNT)
     assert session.status_code == 200, session.text
     assert session.json()["id"] == account.id
     assert status_with_key(instance, old_key) == 401
     with account.client() as client:
-        assert client.get("/api/v1/auths/api_key").json()["api_key"] == new_key
+        assert client.get("/api/v1/auths/api_key").json()["api_key"] == expected_hint
     with admin.client() as client:
         listed = client.get(f"/api/v1/users/{account.id}")
     assert listed.status_code == 200, listed.text
@@ -284,7 +330,9 @@ def test_an_admin_deletes_an_accounts_key_even_with_api_keys_switched_off(
     assert status_with_key(instance, api_key) == 401
 
 
-def test_an_admin_cannot_rotate_a_key_the_account_could_not_generate(admin, make_user, api_keys_on):
+def test_an_admin_cannot_rotate_a_key_the_account_could_not_generate(
+    instance, admin, make_user, api_keys_on
+):
     account, other_admin = make_user(), make_user(role="admin")
 
     allow_api_keys_for_users(admin, False)
@@ -301,9 +349,11 @@ def test_an_admin_cannot_rotate_a_key_the_account_could_not_generate(admin, make
     assert own_key_status(account) == 404, "a refused rotation still stored a key"
     assert allowed_for_an_admin.status_code == 200, allowed_for_an_admin.text
     assert refused_while_off.status_code == 403, refused_while_off.text
+    allowed_key = allowed_for_an_admin.json()["api_key"]
     with other_admin.client() as client:
         stored = client.get("/api/v1/auths/api_key").json()["api_key"]
-    assert stored == allowed_for_an_admin.json()["api_key"], "a refused rotation replaced the key"
+    assert stored == _hint(allowed_key), "a refused rotation replaced the key"
+    assert status_with_key(instance, allowed_key) == 200, "a refused rotation replaced the key"
 
 
 def test_only_the_first_admin_manages_the_first_admins_key(instance, admin, make_user, api_keys_on):

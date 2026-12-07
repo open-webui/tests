@@ -27,17 +27,13 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 
 @pytest.fixture
 def account_owner(admin, make_user, preserve) -> Actor:
-    """An admin with an API key, so the account page offers both copy buttons."""
+    """An admin with API keys enabled, so the account page offers both copy buttons."""
     preserve("admin_config")
     with admin.client() as client:
         current = client.get(ADMIN_CONFIG).json()
         saved = client.post(ADMIN_CONFIG, json={**current, "ENABLE_API_KEYS": True})
         assert saved.status_code == 200, saved.text
-    owner = make_user(role="admin")
-    with owner.client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return owner
+    return make_user(role="admin")
 
 
 def _account_settings(page: Page) -> Locator:
@@ -56,9 +52,13 @@ def test_a_copy_button_does_not_save_an_edited_name(page_for, account_owner, cop
     page = page_for(account_owner)
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     settings = _account_settings(page)
-    settings.get_by_role("textbox", name="Name").fill(f"Unsaved {uuid.uuid4().hex[:6]}")
     secrets = settings.locator("section").filter(has_text="API keys")
     setting_button(secrets, "Secrets").click()
+    if copy_button == "Copy API Key":
+        # Since d1de80a59 Copy API Key appears only while a newly created key is revealed.
+        secrets.get_by_role("button", name="Create new secret key").click()
+        expect(secrets.get_by_role("button", name="Copy API Key")).to_be_visible()
+    settings.get_by_role("textbox", name="Name").fill(f"Unsaved {uuid.uuid4().hex[:6]}")
 
     profile_saves = []
     page.on(

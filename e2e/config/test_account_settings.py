@@ -4,8 +4,9 @@ A name and a Bio saved in the account tab show where people see them after a rel
 the user menu and in Settings > Users, the Bio on the profile card that opens from the avatar
 in that list. With the admin's API Keys switch on and the default permission for API Keys on, the
 tab offers a key: one created there answers `/api/models` over HTTP, and once it is deleted in
-the tab the same key is refused. Copy API Key puts exactly the key shown on the clipboard, and
-Create new key in the key's menu replaces it: the new key works and the old one is refused. With
+the tab the same key is refused. Copy API Key puts the newly revealed key on the clipboard; after
+reloading and reopening the tab only the masked hint (`sk-…<last4>`) is shown and Copy API Key is
+hidden until Create new key reveals a replacement key, whose old predecessor is refused. With
 the admin switch off, or the permission off, the tab offers no API keys section at all. A photo
 uploaded there is the profile picture everybody is served, and Remove puts the default picture
 back. A picture of the initials is redrawn when the name changes later. A profile banner uploaded
@@ -169,12 +170,39 @@ def test_copy_api_key_puts_the_shown_key_on_the_clipboard(page_for, keys_allowed
     settings = _account_settings(page)
     secrets = settings.locator("section").filter(has_text="API keys")
     key = _created_key(page, secrets)
+    expected_hint = f"{key[:3]}…{key[-4:]}"
 
+    assert key.startswith("sk-") and "…" not in key
     secrets.get_by_role("button", name="Copy API Key").click()
 
     copied = read_text(page)
     assert copied == key
     assert _models_status(copied, keys_allowed.base_url) == 200
+
+    # After a reload only the hint is served and Copy API Key stays hidden until a new key is made.
+    page.reload()
+    settings = page.get_by_role("dialog")
+    expect(settings.get_by_role("textbox", name="Name")).not_to_have_value("")
+    secrets = settings.locator("section").filter(has_text="API keys")
+    setting_button(secrets, "Secrets").click()
+
+    key_field = secrets.get_by_role("textbox")
+    expect(key_field).to_have_value(expected_hint)
+    expect(secrets.get_by_role("button", name="Copy API Key")).to_have_count(0)
+
+    secrets.get_by_role("button", name="More").last.click()
+    page.get_by_role("menuitem", name="Create new key").click()
+
+    expect(key_field).not_to_have_value(expected_hint)
+    expect(secrets.get_by_role("button", name="Copy API Key")).to_be_visible()
+    new_key = key_field.input_value()
+    assert new_key.startswith("sk-") and "…" not in new_key and new_key != key
+
+    secrets.get_by_role("button", name="Copy API Key").click()
+    copied_new = read_text(page)
+    assert copied_new == new_key
+    assert _models_status(copied_new, keys_allowed.base_url) == 200
+    assert _models_status(key, keys_allowed.base_url) == 401
 
 
 def test_create_new_key_replaces_the_key_and_the_old_one_stops_working(page_for, keys_allowed):
