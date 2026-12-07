@@ -100,13 +100,19 @@ def test_saving_an_unconfigured_external_engine_is_accepted(admin, embedding_set
     assert _save_embedding(admin, embedding_settings, engine=engine, model="").status_code == 200
 
 
-def test_an_unknown_engine_is_still_refused(instance, admin, embedding_settings):
-    offset = instance.log_size()
+def test_an_unknown_engine_is_still_refused(admin, embedding_settings):
+    before = embedding_settings["RAG_EMBEDDING_ENGINE"]
 
     refused = _save_embedding(admin, embedding_settings, engine="not-a-real-engine", model="")
 
-    assert refused.status_code == 500, refused.text
-    assert "Unknown embedding engine" in instance.log_since(offset)
+    assert refused.status_code == 400, (
+        "saving an unknown embedding engine must be refused with HTTP 400 "
+        f"(open-webui/open-webui#35810, PR #35813): {refused.status_code} {refused.text}"
+    )
+    assert "Unknown embedding engine" in refused.text, refused.text
+    with admin.client() as client:
+        after = client.get(EMBEDDING_SETTINGS).json()["RAG_EMBEDDING_ENGINE"]
+    assert after == before, f"unknown engine overwrote saved setting: {after!r}"
 
 
 # ---------------------------------------------------------------- nearby: a loaded local model
