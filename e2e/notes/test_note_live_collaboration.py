@@ -42,14 +42,16 @@ from utils.note_pages import create_page
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 
-def _create_shared_note(owner: Actor, other: Actor, permissions: list[str]) -> str:
+def _create_shared_note(
+    owner: Actor, other: Actor, permissions: list[str], markdown: str = ""
+) -> str:
     grants = [grant("user", other.id, permission) for permission in permissions]
     with owner.client() as client:
         created = client.post(
             "/api/v1/notes/create",
             json={
                 "title": f"Live {uuid.uuid4().hex[:6]}",
-                "data": {"content": {"md": ""}},
+                "data": {"content": {"md": markdown}},
                 "access_grants": grants,
             },
         )
@@ -116,9 +118,9 @@ def _type_line(page: Page, editor: Locator, text: str) -> None:
     page.keyboard.type(text)
 
 
-def _two_writers(page_for, make_user) -> tuple[Actor, Actor, str, Page, Page]:
+def _two_writers(page_for, make_user, markdown: str = "") -> tuple[Actor, Actor, str, Page, Page]:
     owner, writer = make_user(), make_user()
-    note_id = _create_shared_note(owner, writer, ["read", "write"])
+    note_id = _create_shared_note(owner, writer, ["read", "write"], markdown=markdown)
     note_path = f"/notes/{note_id}"
     owner_page, writer_page = page_for(owner, path=note_path), page_for(writer, path=note_path)
     _open_note(owner_page)
@@ -148,13 +150,19 @@ def test_both_edits_survive_a_reload_and_are_stored(page_for, make_user):
     owner_page.reload()
     writer_page.reload()
 
-    expect(_note_editor(owner_page)).to_have_text("owner line writer line")
-    expect(_note_editor(writer_page)).to_have_text("owner line writer line")
+    for page in (owner_page, writer_page):
+        editor = _note_editor(page)
+        expect(editor).to_contain_text("owner line writer line")
+        assert _document_text(editor) == "owner line writer line"
 
 
 def test_typing_in_both_pages_at_once_ends_with_the_same_text(page_for, make_user):
-    owner, _, note_id, owner_page, writer_page = _two_writers(page_for, make_user)
+    # Seed one text node so both pages edit the same Y.XmlText (avoids y-prosemirror#161).
+    seed = "0"
+    owner, _, note_id, owner_page, writer_page = _two_writers(page_for, make_user, markdown=seed)
     owner_editor, writer_editor = _note_editor(owner_page), _note_editor(writer_page)
+    expect(owner_editor).to_contain_text(seed)
+    expect(writer_editor).to_contain_text(seed)
     owner_editor.click()
     writer_editor.click()
     # Each page types its own alphabet, since the merge may interleave the two at character level.
@@ -178,9 +186,10 @@ def test_typing_in_both_pages_at_once_ends_with_the_same_text(page_for, make_use
     _wait_until_holds_all_keys(writer_editor, owner_typed, writer_typed)
     final_owner, final_writer = _document_text(owner_editor), _document_text(writer_editor)
     assert final_owner == final_writer, f"the pages differ: {final_owner!r} and {final_writer!r}"
+    assert _keys_of(final_owner, seed) == seed, final_owner
     assert _keys_of(final_owner, owner_typed) == owner_typed, final_owner
     assert _keys_of(final_owner, writer_typed) == writer_typed, final_owner
-    assert len(final_owner) == len(owner_typed) + len(writer_typed), final_owner
+    assert len(final_owner) == len(seed) + len(owner_typed) + len(writer_typed), final_owner
 
 
 def test_a_reader_with_the_note_open_sees_the_writing_after_a_reload(page_for, make_user):
