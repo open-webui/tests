@@ -267,6 +267,8 @@ def test_a_tag_added_on_a_row_is_stored_and_filters_the_list(page_for, make_user
         stored = client.get(f"/api/v1/chats/{chat_id}/tags").json()
     assert [entry["name"] for entry in stored] == [tag], stored
     page.keyboard.press("Escape")
+    # wait for the tag picker's fade-out so Filter's Tags submenu is the only menu
+    expect(page.get_by_role("menu")).to_have_count(0)
 
     folder_page(page).get_by_role("button", name="Filter").click()
     page.get_by_role("menu").get_by_role("menuitem", name="Tags", exact=True).hover()
@@ -945,6 +947,7 @@ def _archive_from_menu(page: Page, scope: Locator, chat_id: str) -> None:
     ) as archived:
         page.get_by_role("menuitem", name="Archive", exact=True).click()
     assert archived.value.status == 200, archived.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
 
 
 def test_the_sidebars_chat_menu_archives_from_a_row_and_archives_and_renames_from_a_board_card(
