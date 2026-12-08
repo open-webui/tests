@@ -266,6 +266,7 @@ def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[Launch
 
     try:
         start()
+        joined_existing = False
         if env["WEBUI_AUTH"].lower() == "false":
             # the web client's empty sign-in, which makes the first visitor the admin
             signup = httpx.post(
@@ -281,6 +282,7 @@ def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[Launch
             )
             if signup.status_code != 200 and "DATABASE_URL" in extra_env:
                 # an instance joining a database another instance seeded
+                joined_existing = True
                 signup = httpx.post(
                     f"{base_url}/api/v1/auths/signin",
                     json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
@@ -288,6 +290,8 @@ def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[Launch
                 )
         if signup.status_code != 200:
             pytest.fail(f"admin signup failed: HTTP {signup.status_code} {signup.text}")
+        if not joined_existing:
+            _wait_past_second(int(time.time()))
         yield LaunchedInstance(
             base_url=base_url,
             pid=processes[-1].pid,
@@ -329,6 +333,13 @@ def _stop_process(process: subprocess.Popen | preload.ForkedProcess) -> None:
         process.wait(timeout=30)
     except subprocess.TimeoutExpired:
         process.kill()
+
+
+def _wait_past_second(second: int) -> None:
+    # user.created_at uses whole seconds, so a later admin in the same second can win the id tie
+    deadline = time.monotonic() + 2.0
+    while int(time.time()) <= second and time.monotonic() < deadline:
+        time.sleep(min(1.0, max(0.01, second + 1 - time.time())))
 
 
 def _wait_for_health(
