@@ -35,6 +35,10 @@ always answers False. The Share entry test passes on the dev 485103cde build and
 frontend copy of it whose folder menu never shows the Share entry, where the test of the writing
 member's sidebar editor stays green as a control. The admin and plain owner test passes on dev
 485103cde and fails on a frontend build whose folder menus show Share to everyone.
+
+Since 0.14.0 the folder Access dialog warns when a folder bound to a machine is shared with a
+group or user who cannot use that machine, and clears the warning once machine access is granted
+or the principal is removed. Passes on dev d740c114f.
 """
 
 from __future__ import annotations
@@ -47,8 +51,14 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
-from harness.access import make_group
+from harness.access import grant, make_group
 from harness.chat_history import seed_chat
+from harness.terminal_server import (
+    TERMINAL_SERVERS_CONFIG,
+    configure_terminals,
+    read_grant,
+    serving_terminal,
+)
 from utils.chat_ui import chat_input, conversation, expect_reply, send
 from utils.folder_page import folder_chat
 from utils.sidebar_chats import chat_menu, chat_row
@@ -503,3 +513,114 @@ def test_the_owner_drags_a_members_chat_within_the_shared_folder_but_not_out(pag
         drag(owner_page, row, folder_row(sidebar, inner_name))
     assert moved.value.status == 200, f"the move within got {moved.value.status}"
     assert stored_folder_id(member, chat_id) == inner_id
+
+
+def open_share_menu_dialog(page: Page, name: str) -> Locator:
+    open_row_menu(page, name).get_by_role("menuitem", name="Share").click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    dialog = page.get_by_role("dialog", name=f"Access: {name}")
+    expect(dialog.get_by_role("button", name="Add Access")).to_be_visible()
+    expect(dialog.locator("[aria-busy=true]")).to_have_count(0)
+    return dialog
+
+
+def test_sharing_a_machine_folder_warns_when_principals_lack_machine_access(
+    page_for, make_user, admin, preserve
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    owner, member, stranger = make_user(), make_user(), make_user()
+    permissions = {
+        "sharing": {"folders": True},
+        "access_grants": {"allow_users": True, "allow_groups": True},
+    }
+    group_id = make_group(admin, [owner, member], permissions)
+    with admin.client() as client:
+        group_name = client.get(f"/api/v1/groups/id/{group_id}").json()["name"]
+
+    machine_name = "Workbench"
+    warning = (
+        f"Some people you've shared with can't use {machine_name}. "
+        "They'll see this folder's chats, not its files."
+    )
+    name = folder_name()
+
+    with serving_terminal() as server:
+        connection = server.connection(
+            name=machine_name, config={"access_grants": [read_grant(owner.id)]}
+        )
+        with admin.client() as client:
+            configure_terminals(client, connection)
+
+        with owner.client() as client:
+            created = client.post(
+                "/api/v1/folders/",
+                json={
+                    "name": name,
+                    "data": {
+                        "machine_id": connection["id"],
+                        "working_directory": "/workspace/project",
+                    },
+                },
+            )
+        assert created.status_code == 200, created.text
+        folder_id = created.json()["id"]
+
+        owner_page = page_for(owner)
+        dialog = open_share_menu_dialog(owner_page, name)
+        expect(dialog.get_by_text(warning)).to_have_count(0)
+
+        with owner_page.expect_response(re.compile(r"/api/v1/machines/access/check$")) as checked:
+            add_group(owner_page, dialog, group_name)
+        assert checked.value.ok, checked.value.text()
+        expect(dialog.get_by_text(warning)).to_be_visible()
+
+        dialog.get_by_role("button", name="Close").click()
+        expect(dialog).to_have_count(0)
+
+        # Reopening the dialog while the group still lacks machine access keeps the warning.
+        with owner_page.expect_response(re.compile(r"/api/v1/machines/access/check$")) as rechecked:
+            dialog = open_share_menu_dialog(owner_page, name)
+        assert rechecked.value.ok, rechecked.value.text()
+        expect(dialog.get_by_text(group_name)).to_be_visible()
+        expect(dialog.get_by_text(warning)).to_be_visible()
+
+        dialog.get_by_role("button", name="Close").click()
+        expect(dialog).to_have_count(0)
+
+        # Granting the group machine access clears the warning when the dialog opens again.
+        updated_connection = {
+            **connection,
+            "config": {"access_grants": [read_grant(owner.id), grant("group", group_id, "read")]},
+        }
+        with admin.client() as client:
+            configure_terminals(client, updated_connection)
+
+        with owner_page.expect_response(re.compile(r"/api/v1/machines/access/check$")) as cleared:
+            dialog = open_share_menu_dialog(owner_page, name)
+        assert cleared.value.ok, cleared.value.text()
+        expect(dialog.get_by_text(group_name)).to_be_visible()
+        expect(dialog.get_by_text(warning)).to_have_count(0)
+
+        # Adding a user without machine access shows the warning again, and removing clears it.
+        with owner_page.expect_response(
+            re.compile(r"/api/v1/machines/access/check$")
+        ) as added_user:
+            add_group(owner_page, dialog, stranger.name)
+        assert added_user.value.ok, added_user.value.text()
+        expect(dialog.get_by_text(warning)).to_be_visible()
+
+        stranger_entry = dialog.get_by_text(stranger.name).locator(
+            "xpath=ancestor::div[.//select][1]"
+        )
+        with owner_page.expect_response(
+            re.compile(r"/api/v1/machines/access/check$")
+        ) as after_remove:
+            stranger_entry.get_by_role("button").last.click()
+        assert after_remove.value.ok, after_remove.value.text()
+        expect(dialog.get_by_text(stranger.name)).to_have_count(0)
+        expect(dialog.get_by_text(warning)).to_have_count(0)
+        eventually_grants(
+            owner,
+            folder_id,
+            {("group", group_id, "read"), ("group", group_id, "write")},
+        )

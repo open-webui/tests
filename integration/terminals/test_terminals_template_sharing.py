@@ -23,6 +23,13 @@ permissions test. Group shares dropped before they are stored fails the group te
 person who made the change told fails the push test at the first share, and the people who just
 lost the terminal left out fails it at the unshare. The push kept on the worker that made the
 change fails the two-worker test and leaves the push test green.
+
+Since 0.14.0 `POST /api/v1/machines/access/check` reports only the users and groups that cannot
+use a machine the caller can use, and answers 404 when the caller cannot use the machine. The
+connection check runs without Docker (direct, admin-only, disabled, unknown and public wildcard
+connections, plus clearing after a group grant), and the template check adds orchestrator template
+grants. Both pass on dev d740c114f. Dropping the caller's machine-list check in a backend copy
+turns the connection test red (200 instead of 404 for inaccessible machines).
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     configure_terminals,
     read_grant,
+    serving_terminal,
     write_grant,
 )
 from harness.terminals import create_template, execute, output_of, share_template
@@ -90,6 +98,28 @@ def _share(actor: Actor, terminal_id: str, *grants: dict) -> tuple[int, str | No
         return _answer(
             client.post(f"{TEMPLATES}/{terminal_id}/access", json={"access_grants": list(grants)})
         )
+
+
+def _check_machine_access(
+    actor: Actor, machine_id: str, *principals: tuple[str, str]
+) -> httpx.Response:
+    body = {
+        "machine_id": machine_id,
+        "principals": [
+            {"principal_type": principal_type, "principal_id": principal_id}
+            for principal_type, principal_id in principals
+        ],
+    }
+    with actor.client() as client:
+        return client.post("/api/v1/machines/access/check", json=body)
+
+
+def _missing_principals(answer: httpx.Response) -> set[tuple[str, str]]:
+    assert answer.status_code == 200, f"access check failed: {answer.status_code} {answer.text}"
+    return {
+        (entry["principal_type"], entry["principal_id"])
+        for entry in answer.json()["principals_without_access"]
+    }
 
 
 def test_sharing_replaces_who_sees_and_uses_a_terminal(make_user, connect_terminals):
@@ -398,3 +428,177 @@ def test_a_change_made_on_one_worker_reaches_a_tab_on_another(workers, terminals
         finally:
             restored = admin_client.post(TERMINAL_SERVERS_CONFIG[1], json=before.json())
             assert restored.status_code == 200, restored.text
+
+
+def test_machine_access_check_reports_principals_without_access_to_a_connection(
+    admin, make_user, preserve
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    owner = make_user()
+    allowed_user, group_member = make_user(), make_user()
+    blocked_user, blocked_member = make_user(), make_user()
+    other_admin = make_user(role="admin")
+    allowed_group = make_group(admin, [group_member])
+    blocked_group = make_group(admin, [blocked_member])
+    missing_user_id = f"missing-{uuid.uuid4().hex[:8]}"
+
+    with serving_terminal() as server:
+        shared_conn = server.connection(
+            name="Shared box",
+            config={
+                "access_grants": [
+                    read_grant(owner.id),
+                    read_grant(allowed_user.id),
+                    grant("group", allowed_group, "read"),
+                ]
+            },
+        )
+        admin_only_conn = server.connection(name="Admin box", config={"access_grants": []})
+        disabled_conn = server.connection(
+            name="Disabled box",
+            enabled=False,
+            config={"access_grants": [read_grant(owner.id)]},
+        )
+        public_conn = server.connection(
+            name="Public box",
+            config={"access_grants": [grant("user", "*", "read")]},
+        )
+        with admin.client() as client:
+            configure_terminals(client, shared_conn, admin_only_conn, disabled_conn, public_conn)
+
+        checked = (
+            ("user", allowed_user.id),
+            ("user", group_member.id),
+            ("group", allowed_group),
+            ("user", other_admin.id),
+            ("user", blocked_user.id),
+            ("user", blocked_member.id),
+            ("group", blocked_group),
+            ("user", missing_user_id),
+        )
+        missing = _missing_principals(_check_machine_access(owner, shared_conn["id"], *checked))
+        assert missing == {
+            ("user", blocked_user.id),
+            ("user", blocked_member.id),
+            ("group", blocked_group),
+            ("user", missing_user_id),
+        }, f"access check reported unexpected principals without access: {missing}"
+        assert _missing_principals(_check_machine_access(owner, shared_conn["id"])) == set(), (
+            "an empty principal list reported missing access"
+        )
+
+        # Callers who cannot use the machine get 404 without leaking who can.
+        refused = {
+            "inaccessible connection": _answer(
+                _check_machine_access(blocked_user, shared_conn["id"], ("user", owner.id))
+            ),
+            "admin-only as non-admin": _answer(
+                _check_machine_access(owner, admin_only_conn["id"], ("user", other_admin.id))
+            ),
+            "disabled connection as admin": _answer(
+                _check_machine_access(admin, disabled_conn["id"], ("user", owner.id))
+            ),
+            "unknown machine id": _answer(
+                _check_machine_access(admin, f"unknown-{uuid.uuid4().hex[:8]}", ("user", owner.id))
+            ),
+        }
+        assert refused == {case: (404, "Machine not found") for case in refused}, (
+            f"inaccessible machines were not refused with 404: {refused}"
+        )
+
+        # Admin-only connections allow admins and report non-admins and groups as missing access.
+        admin_only_missing = _missing_principals(
+            _check_machine_access(
+                admin,
+                admin_only_conn["id"],
+                ("user", other_admin.id),
+                ("user", owner.id),
+                ("group", allowed_group),
+            )
+        )
+        assert admin_only_missing == {("user", owner.id), ("group", allowed_group)}, (
+            f"admin-only connection reported {admin_only_missing}"
+        )
+
+        # Public wildcard connections allow every real user and group, not nonexistent users.
+        public_missing = _missing_principals(
+            _check_machine_access(
+                owner,
+                public_conn["id"],
+                ("user", blocked_user.id),
+                ("group", blocked_group),
+                ("user", missing_user_id),
+            )
+        )
+        assert public_missing == {("user", missing_user_id)}, (
+            f"wildcard connection reported {public_missing}"
+        )
+
+        # Granting a group access to the connection clears the group and its members.
+        updated_shared = {
+            **shared_conn,
+            "config": {
+                "access_grants": [
+                    *shared_conn["config"]["access_grants"],
+                    grant("group", blocked_group, "read"),
+                ]
+            },
+        }
+        with admin.client() as client:
+            configure_terminals(client, updated_shared)
+        after_grant = _missing_principals(_check_machine_access(owner, shared_conn["id"], *checked))
+        assert after_grant == {("user", blocked_user.id), ("user", missing_user_id)}, (
+            f"granting the group access left unexpected principals without access: {after_grant}"
+        )
+
+
+def test_machine_access_check_reports_principals_without_access_to_a_shared_template(
+    admin, make_user, connect_terminals
+):
+    writer = make_user()
+    shared_reader, conn_only_reader = make_user(), make_user()
+    group_member, outsider = make_user(), make_user()
+    shared_group = make_group(admin, [group_member])
+    template_only_group = make_group(admin, [outsider])
+    connection = connect_terminals(
+        write_grant(writer.id),
+        read_grant(shared_reader.id),
+        read_grant(conn_only_reader.id),
+        grant("group", shared_group, "read"),
+    )
+    with writer.client() as client:
+        template_id = create_template(client, connection)["machine_id"]
+        share_template(
+            client,
+            template_id,
+            read_grant(shared_reader.id),
+            grant("group", shared_group, "read"),
+            grant("group", template_only_group, "read"),
+        )
+
+    checked = (
+        ("user", writer.id),
+        ("user", shared_reader.id),
+        ("group", shared_group),
+        ("user", group_member.id),
+        ("user", conn_only_reader.id),
+        ("group", template_only_group),
+        ("user", outsider.id),
+    )
+    expected_missing = {
+        ("user", conn_only_reader.id),
+        ("group", template_only_group),
+        ("user", outsider.id),
+    }
+    assert _missing_principals(_check_machine_access(writer, template_id, *checked)) == (
+        expected_missing
+    ), "writer got wrong principals without access for the shared template"
+    assert _missing_principals(_check_machine_access(shared_reader, template_id, *checked)) == (
+        expected_missing
+    ), "shared reader got wrong principals without access for the shared template"
+
+    for label, caller in (("connection-only reader", conn_only_reader), ("outsider", outsider)):
+        denied = _answer(_check_machine_access(caller, template_id, ("user", writer.id)))
+        assert denied == (404, "Machine not found"), (
+            f"{label} checking an unshared template got {denied}"
+        )

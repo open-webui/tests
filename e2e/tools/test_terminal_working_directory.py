@@ -102,6 +102,11 @@ c26c928ce, where the chat is set up before the message is posted (the message wa
 creation); the picked-folder test, run as a control on that build, passes.
 Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
 tests follow it and pass on the dev 5d2539555 build.
+
+Since 0.14.0 the sidebar's Folders menu offers Open directory when a non-chat, non-model machine is
+connected. Picking a machine and directory in the Open directory modal creates a project folder
+bound to that working directory, opens it and returns to the same folder without duplicating it
+when the directory is opened again. Passes on dev d740c114f.
 """
 
 from __future__ import annotations
@@ -125,6 +130,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 from harness import upstream as reply
 from harness.access import grant
 from harness.backends import wait_until
+from harness.listener import json_answer
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, serving_terminal
 from harness.upstream import MOCK_MODEL_ID, conversation
 from utils.cached_chat import ask, calling, choose_terminal
@@ -935,3 +941,101 @@ def test_cloning_is_called_off_with_cancel_and_not_offered_in_a_folder_that_cann
         expect(clone).to_be_disabled()
     finally:
         sealed.chmod(0o755)
+
+
+def open_directory_modal(page: Page) -> Locator:
+    """Open the sidebar's Folders + menu and choose Open directory, returning the modal."""
+    opener = page.get_by_role("button", name="Open Sidebar", exact=True)
+    if opener.is_visible():
+        opener.click()
+    sidebar = page.get_by_role("navigation", name="Chat history")
+    folders = sidebar.get_by_role("button", name="Folders", exact=True)
+    expect(folders).to_be_visible()
+    if folders.get_attribute("aria-expanded") != "true":
+        folders.click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    sidebar.get_by_role("button", name="New Folder", exact=True).click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="New Folder", exact=True)).to_be_visible()
+    menu.get_by_role("menuitem", name="Open directory", exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    dialog = page.get_by_role("dialog", name="Open directory")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def test_opening_a_directory_from_the_sidebar_creates_a_project_folder_and_reopening_returns_to_it(
+    page_for, make_user, admin, terminal, open_terminal, upstream
+):
+    person = make_user()
+    project = _directory(open_terminal, "shipyard")
+    (project / "manifest.txt").write_text("oak planks\n")
+
+    with serving_terminal() as spare_server:
+        spare_server.route(
+            "GET",
+            "/files/list",
+            json_answer(
+                {
+                    "dir": "/spare",
+                    "writable": True,
+                    "entries": [
+                        {"name": "spare-dock", "type": "directory", "size": 0, "modified": 0}
+                    ],
+                }
+            ),
+        )
+        spare_server.route("GET", "/files/cwd", json_answer({"cwd": "/spare"}))
+        spare_connection = spare_server.connection(
+            name=SPARE, config={"access_grants": [EVERYONE_READS]}
+        )
+        # Put the spare machine first so the modal opens on it and the user switches to Workbench.
+        with admin.client() as client:
+            configure_terminals(client, spare_connection, terminal)
+
+        page = page_for(person)
+        expect(chat_input(page)).to_be_visible()
+
+        dialog = open_directory_modal(page)
+        expect(dialog.get_by_text("spare-dock", exact=True)).to_be_visible()
+        dialog.get_by_role("combobox", name="Machine").select_option(label=TERMINAL)
+        pick_in_picker(dialog, project)
+
+        expect(page).to_have_url(re.compile(r"/folders/[\w-]+$"))
+        folder_id = urlparse(page.url).path.removeprefix("/folders/")
+
+        with person.client() as client:
+            stored = client.get(f"/api/v1/folders/{folder_id}")
+        assert stored.status_code == 200, stored.text
+        folder = stored.json()
+        assert folder["name"] == project.name, f"unexpected project folder name: {folder}"
+        data = folder.get("data") or {}
+        assert data.get("machine_id") == terminal["id"], f"unexpected machine_id: {data}"
+        assert (data.get("working_directory") or "").rstrip("/") == str(project), (
+            f"unexpected working_directory: {data}"
+        )
+
+        sidebar = page.get_by_role("navigation", name="Chat history")
+        expect(folder_row(sidebar, project.name)).to_be_visible()
+        show_the_folders_chat(page, project.name, str(project))
+        expect(
+            page.get_by_role("main").get_by_role("button", name=TERMINAL, exact=True)
+        ).to_be_visible()
+        expect(directory_button(page)).to_contain_text(project.name)
+        assert where_pwd_ran(page, upstream) == str(project), (
+            "commands in the opened project folder ran outside its working directory"
+        )
+
+        # Leave the project folder and reopen the same directory to confirm no duplicate is made.
+        page.goto("/")
+        expect(chat_input(page)).to_be_visible()
+        reopened = open_directory_modal(page)
+        reopened.get_by_role("combobox", name="Machine").select_option(label=TERMINAL)
+        pick_in_picker(reopened, project)
+
+        expect(page).to_have_url(re.compile(rf"/folders/{re.escape(folder_id)}$"))
+        with person.client() as client:
+            all_folders = client.get("/api/v1/folders/").json()
+        assert [entry["id"] for entry in all_folders] == [folder_id], (
+            f"reopening the same directory created duplicate folders: {all_folders}"
+        )
