@@ -75,7 +75,12 @@ def _entries_for(instance, path_suffix: str, user_email: str) -> list[dict]:
     audit_log = instance.data_dir / "audit.log"
     if not audit_log.exists():
         return []
-    lines = [line for line in audit_log.read_text().splitlines() if line.strip()]
+    # skip a trailing line still being flushed across OS pages
+    lines = [
+        line
+        for line in audit_log.read_text().splitlines(keepends=True)
+        if line.endswith("\n") and line.strip()
+    ]
     entries = [json.loads(line) for line in lines]
     return [
         entry
@@ -229,7 +234,7 @@ def test_a_yacy_password_in_capitals_is_masked_in_the_retrieval_settings_save(au
         )
     assert saved.status_code == 200, saved.text
 
-    logged = _logged_request(audited, "/retrieval/config/update", ADMIN_EMAIL)
+    logged = _logged_request(audited, "/retrieval/config/update", ADMIN_EMAIL, yacy_user)
     assert yacy_password not in logged, (
         f"the YaCy password reached the audit log (#31622): {logged}"
     )
