@@ -9,10 +9,10 @@ changes no other tool, and switching it back on offers the exact original tool s
 shared between Files and Knowledge Base (`view_file`, `display_file`) stay offered while either
 category is on and drop once both are off. Visualizations, off by default since 0.13.4, works the
 other way, offering `render_visualization` alone once switched on and dropping it again when
-switched off. Integration twin of the 15-family matrix in
-e2e/models/test_model_builtin_tool_families.py.
+switched off. Integration twin of the family matrix in
+e2e/models/test_model_builtin_tool_families.py, plus the Models family added in v0.14.0 (9421624f4).
 
-Discriminates: passes on dev a5f6748ce. In a backend copy whose builtin tools ignore the model's
+Discriminates: passes on dev d740c114f. In a backend copy whose builtin tools ignore the model's
 `meta.builtinTools` switches every category case fails (the category's tools stay offered when
 switched off, or `render_visualization` is offered before it is switched on).
 """
@@ -74,6 +74,7 @@ FAMILIES = {
         "search_calendar_events",
         "manage_calendar_event",
     },
+    "models": {"manage_model"},
 }
 SHARED_FILE_TOOLS = {"view_file", "display_file"}
 HARBOUR_NOTES = ("harbour.txt", "Berth 3 is reserved for the pilot boat.")
