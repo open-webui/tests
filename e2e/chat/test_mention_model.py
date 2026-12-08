@@ -91,7 +91,11 @@ def _system_text(request: dict) -> str:
 
 
 def test_the_picked_model_becomes_the_chats_model_once_sent(chat_for, harbour_master, upstream):
-    """In a side chat: red on dev, no issue filed (fix PR open-webui/open-webui#34064)."""
+    """In a side chat: red on dev, no issue filed (fix PR open-webui/open-webui#34064).
+
+    Also caught open-webui/open-webui#35927 (fix PR open-webui/open-webui#35934) when the
+    first send lands before Socket.IO connects.
+    """
     account, name, _ = harbour_master
     chat = chat_for(account)
     _pick(chat, name)
