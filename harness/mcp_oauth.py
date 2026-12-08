@@ -23,7 +23,10 @@ limit. `refresh_delay` holds each refresh answer back that many seconds after th
 spent, so concurrent refreshes overlap. `id_token_signature` adds an ID token to a code grant
 that asked for `openid`, signed with the server's published RSA key (`provider`) or, HS256, with
 the client secret (`client-secret`), as Readwise's does. With `large_headers` every answer
-carries an 11 KB `Content-Security-Policy` header, as monday.com's does.
+carries an 11 KB `Content-Security-Policy` header, as monday.com's does. With `cimd_supported`
+the server advertises Client ID Metadata Document support and resolves HTTPS URL client ids by
+fetching their metadata document (rewriting `cimd_origin_map` from public origin to loopback);
+`registration_supported = False` omits dynamic registration from its metadata.
 `revoke_refresh_tokens()` withdraws the live refresh tokens, `forget_clients()` drops every
 registered client so the authorize answers `invalid_client`, and `ProtectedMcp.presented` lists
 every bearer token the MCP server was shown.
@@ -44,6 +47,7 @@ import secrets
 import threading
 import time
 import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -139,6 +143,10 @@ class McpAuthorizationServer:
     refresh_delay: float = 0.0  # seconds a refresh answer waits after spending the token
     large_headers: bool = False
     id_token_signature: str | None = None  # `provider` or `client-secret`; None issues no ID token
+    cimd_supported: bool = False
+    registration_supported: bool = True
+    cimd_origin_map: tuple[str, str] | None = None  # (public, local) map for metadata fetches
+    fetched_metadata: dict[str, dict] = field(default_factory=dict)
     key: rsa.RSAPrivateKey = field(
         default_factory=lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048)
     )
@@ -148,21 +156,28 @@ class McpAuthorizationServer:
         return self.base_url
 
     def metadata(self) -> dict:
-        return {
+        auth_methods = ["client_secret_post", "client_secret_basic"]
+        if self.cimd_supported:
+            auth_methods.append("none")
+        data: dict = {
             "issuer": self.issuer,
             "authorization_endpoint": f"{self.authorize_base or self.base_url}/authorize",
             "token_endpoint": f"{self.token_base or self.base_url}/token",
-            "registration_endpoint": f"{self.base_url}/register",
             "scopes_supported": [SCOPE],
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
-            "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
+            "token_endpoint_auth_methods_supported": auth_methods,
             "code_challenge_methods_supported": ["S256"],
             "jwks_uri": f"{self.base_url}/jwks",
             "id_token_signing_alg_values_supported": [
                 "HS256" if self.id_token_signature == "client-secret" else "RS256"
             ],
         }
+        if self.registration_supported:
+            data["registration_endpoint"] = f"{self.base_url}/register"
+        if self.cimd_supported:
+            data["client_id_metadata_document_supported"] = True
+        return data
 
     def jwks(self) -> dict:
         public = RSAAlgorithm.to_jwk(self.key.public_key(), as_dict=True)
@@ -212,10 +227,41 @@ class McpAuthorizationServer:
             self.clients[client["client_id"]] = client
         return 201, client
 
+    def _resolve_client(self, client_id: str) -> dict | None:
+        with self.lock:
+            client = self.clients.get(client_id)
+        if client is not None or not self.cimd_supported or not client_id.startswith("https://"):
+            return client
+        target = client_id
+        if self.cimd_origin_map:
+            public_origin, local_origin = self.cimd_origin_map
+            if target.startswith(public_origin):
+                target = local_origin + target.removeprefix(public_origin)
+        # Never reach past loopback when fetching a test client's metadata document.
+        if not target.startswith(("http://127.0.0.1", "http://[::1]")):
+            return None
+        try:
+            with urllib.request.urlopen(target, timeout=10) as response:
+                if response.status != 200:
+                    return None
+                document = json.loads(response.read().decode())
+        except Exception:
+            return None
+        if document.get("client_id") != client_id or not document.get("redirect_uris"):
+            return None
+        resolved = {
+            **document,
+            "client_secret": None,
+            "token_endpoint_auth_method": document.get("token_endpoint_auth_method", "none"),
+        }
+        with self.lock:
+            self.fetched_metadata[client_id] = document
+            self.clients[client_id] = resolved
+        return resolved
+
     def _authorize(self, query: dict[str, str]) -> tuple[int, dict, str | None]:
         """(status, error body, redirect): a registered client and an S256 challenge get a code."""
-        with self.lock:
-            client = self.clients.get(query.get("client_id", ""))
+        client = self._resolve_client(query.get("client_id", ""))
         if client is None:
             return 400, {"error": "invalid_client"}, None
         if query.get("redirect_uri") not in client["redirect_uris"]:
@@ -242,9 +288,13 @@ class McpAuthorizationServer:
 
     def _token(self, request: AuthorizationRequest) -> tuple[int, dict]:
         client_id, secret = _client_credentials(request)
-        with self.lock:
-            client = self.clients.get(client_id)
-        if client is None or client["client_secret"] != secret:
+        client = self._resolve_client(client_id)
+        if client is None:
+            return 401, {"error": "invalid_client"}
+        if client.get("token_endpoint_auth_method") == "none":
+            if secret:
+                return 401, {"error": "invalid_client"}
+        elif client["client_secret"] != secret:
             return 401, {"error": "invalid_client"}
         form = request.form
         if form.get("grant_type") == "authorization_code":
@@ -391,7 +441,7 @@ def serve_authorization_server(
 
         def do_POST(self) -> None:
             entry = self._record()
-            if entry.path == "/register":
+            if entry.path == "/register" and server.registration_supported:
                 self._send(*server._register(json.loads(entry.body or "{}")))
             elif entry.path == "/token":
                 self._send(*server._token(entry))
