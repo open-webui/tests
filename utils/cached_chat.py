@@ -78,6 +78,7 @@ def calling_together(*calls: tuple[str, dict]) -> Reply:
 def choose_terminal(page: Page, name: str) -> None:
     """Pick the terminal in the Machine menu; the composer's machine button then shows it."""
     expect(chat_input(page)).to_be_visible()
+    expect(page.get_by_role("menu")).to_have_count(0)
     tooltip_button(page.get_by_role("main"), "Machine").click()
     page.get_by_role("menu").get_by_role("menuitemradio", name=name).click()
     expect(page.get_by_role("main").get_by_role("button", name=name, exact=True)).to_be_visible()
@@ -89,6 +90,8 @@ def open_terminal_options(page: Page, name: str) -> Locator:
     """Open the Machine menu and the More options of the terminal `name` in it; returns the
     options menu."""
     expect(chat_input(page)).to_be_visible()
+    # a menu just used stays in the page while it fades out, beside the one opened next
+    expect(page.get_by_role("menu")).to_have_count(0)
     tooltip_button(page.get_by_role("main"), "Machine").click()
     menu = page.get_by_role("menu")
     # the button shows once the pointer is on the terminal's row

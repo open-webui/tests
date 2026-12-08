@@ -23,6 +23,8 @@ def open_terminal_menu(page: Page, picked: str | None = None) -> Locator:
     """Open the chat input's Machine menu; returns it. Its button reads the machine `picked`
     for the chat, if one is."""
     expect(chat_input(page)).to_be_visible()
+    # a menu just used stays in the page while it fades out, beside the one opened next
+    expect(page.get_by_role("menu")).to_have_count(0)
     tooltip_button(page.get_by_role("main"), picked or "Machine").click()
     menu = page.get_by_role("menu")
     expect(menu).to_be_visible()
@@ -138,6 +140,7 @@ def instance_row(dialog: Locator, name: str) -> Locator:
 
 def open_instance_menu(dialog: Locator, name: str) -> Locator:
     """Open the menu of the instance `name`; returns it."""
+    expect(dialog.page.get_by_role("menu")).to_have_count(0)
     more = dialog.get_by_role("button", name=f"More options for {name}", exact=True)
     more.click()
     menu = dialog.page.get_by_role("menu")

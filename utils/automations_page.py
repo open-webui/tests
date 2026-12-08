@@ -275,6 +275,7 @@ def terminal_button(scope: Locator, shown: str = "Machine") -> Locator:
 
 
 def open_terminal_menu(page: Page, scope: Locator, shown: str = "Machine") -> Locator:
+    expect(page.get_by_role("menu")).to_have_count(0)
     terminal_button(scope, shown).click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_text("Machine", exact=True)).to_be_visible()
