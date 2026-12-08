@@ -36,10 +36,18 @@ Since dev da850248d a note opens as a tab beside the chat tab, so the enhance te
 note's chat through the shared helper and reads the answer in that chat. It passes five runs in
 a row on dev c15f28649 and fails in a copy of that build whose note editor ignores the model's
 edit.
+
+Since cbc3ea7fa the Note Menu includes a Markdown switch that edits the page's raw Markdown in a
+textarea (read-only for a reader), hides the rich-text Undo/Redo header buttons while active,
+renders formatted rich text when switched off and persists across reloads. The Markdown source
+mode test and the read-only Markdown assertions pass on dev d740c114f (build a5f6748ce) and fail
+in a copy of that build where the source textarea drops input updates or leaves read-only notes
+editable.
 """
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from pathlib import Path
@@ -54,6 +62,7 @@ from utils.cached_chat import this_turns_tool_results
 from utils.chat_ui import chat_input, expect_reply, open_add_context, send
 from utils.menus import late_menu_entry
 from utils.note_chat import expand_note_chat
+from utils.note_menu import open_note_menu
 from utils.notes_page import note_row, open_row_menu
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -96,6 +105,21 @@ def _wait_until_stored(owner: Actor, note_id: str, text: str, timeout: float = 1
 
 def _note_editor(page: Page) -> Locator:
     return page.get_by_role("main").get_by_label("Write something...")
+
+
+def _markdown_source(page: Page) -> Locator:
+    return page.get_by_role("main").get_by_role("textbox", name="Markdown", exact=True)
+
+
+def _set_markdown_mode(page: Page, on: bool) -> None:
+    menu = open_note_menu(page)
+    switch = menu.get_by_role("switch", name="Markdown", exact=True)
+    expect(switch).to_be_visible()
+    if (switch.get_attribute("aria-checked") == "true") != on:
+        switch.click()
+    expect(switch).to_have_attribute("aria-checked", "true" if on else "false")
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
 
 
 def _open_note(page: Page, text: str) -> Locator:
@@ -161,6 +185,76 @@ def test_a_note_with_a_footnote_reference_opens_with_its_text(page_for, make_use
     expect(editor, "the footnote marker was dropped").to_contain_text("daily.1 Ask at the office.")
 
 
+# ---------------------------------------------------------------- Markdown source mode
+
+
+def test_editing_a_note_in_markdown_source_mode_renders_and_persists(page_for, make_user):
+    author = make_user()
+    initial = "# Draft\n\nold **text**"
+    note_id = _create_note(author, _unique("Source"), initial)
+    page = page_for(author, path=f"/notes/{note_id}")
+    main = page.get_by_role("main")
+
+    editor = _open_note(page, "Draft")
+    expect(editor.locator("h1")).to_have_text("Draft")
+    expect(editor.locator("strong")).to_have_text("text")
+    expect(_markdown_source(page)).to_have_count(0)
+    expect(main.get_by_role("button", name="Undo", exact=True)).to_be_visible()
+
+    _set_markdown_mode(page, on=True)
+    source = _markdown_source(page)
+    expect(source).to_be_visible()
+    expect(editor).to_be_hidden()
+    expect(main.get_by_role("button", name="Undo", exact=True)).to_have_count(0)
+    expect(source).to_have_value(initial)
+
+    edited = "# Trip Plan\n\nBring **water** and *snacks*.\n\n- Map\n- Compass"
+    source.fill(edited)
+
+    _set_markdown_mode(page, on=False)
+    expect(source).to_have_count(0)
+    expect(editor).to_be_visible()
+    expect(main.get_by_role("button", name="Undo", exact=True)).to_be_visible()
+    expect(editor.locator("h1"), "the Markdown heading did not render").to_have_text("Trip Plan")
+    expect(editor.locator("strong"), "the Markdown bold text did not render").to_have_text("water")
+    expect(editor.locator("em"), "the Markdown emphasis did not render").to_have_text("snacks")
+    expect(editor.locator("ul li p"), "the Markdown list did not render").to_have_text(
+        ["Map", "Compass"]
+    )
+
+    _wait_until_stored(author, note_id, "Compass")
+    stored = _stored_markdown(author, note_id)
+    assert "# Trip Plan" in stored, stored
+    assert "**water**" in stored, stored
+    assert "_snacks_" in stored or "*snacks*" in stored, stored
+    assert "Map" in stored and "Compass" in stored, stored
+
+    page.reload()
+    editor = _open_note(page, "Trip Plan")
+    expect(_markdown_source(page)).to_have_count(0)
+    expect(editor.locator("h1")).to_have_text("Trip Plan")
+    expect(editor.locator("strong")).to_have_text("water")
+    expect(editor.locator("em")).to_have_text("snacks")
+    expect(editor.locator("ul li p")).to_have_text(["Map", "Compass"])
+
+    _set_markdown_mode(page, on=True)
+    source = _markdown_source(page)
+    expect(source).to_be_visible()
+    expect(source).to_have_value(
+        re.compile(r"# Trip Plan[\s\S]*\*\*water\*\*[\s\S]*[_*]snacks[_*][\s\S]*Map[\s\S]*Compass")
+    )
+    reloaded_source = source.input_value()
+
+    source.fill(f"{reloaded_source}\n- Lantern")
+    _wait_until_stored(author, note_id, "Lantern")
+
+    page.reload()
+    editor = _open_note(page, "Trip Plan")
+    expect(_markdown_source(page)).to_have_count(0)
+    expect(editor.locator("ul li p")).to_have_text(["Map", "Compass", "Lantern"])
+    assert "Lantern" in _stored_markdown(author, note_id)
+
+
 # ---------------------------------------------------------------- shared notes
 
 
@@ -183,6 +277,14 @@ def test_a_reader_sees_the_note_read_only(page_for, make_user):
     editor.click()
     page.keyboard.type(" and nothing more")
     expect(editor).to_have_text(text)
+    _set_markdown_mode(page, on=True)
+    source = _markdown_source(page)
+    expect(source).to_be_visible()
+    expect(source).to_have_value(text)
+    expect(source).not_to_be_editable()
+    source.click()
+    page.keyboard.type(" and nothing more")
+    expect(source).to_have_value(text)
     assert _stored_markdown(owner, note_id) == text
 
 
