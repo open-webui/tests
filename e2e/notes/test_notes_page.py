@@ -41,7 +41,9 @@ import uuid
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from harness import slow_machine
 from harness.access import grant
 from harness.actors import Actor
 from utils.notes_page import (
@@ -342,6 +344,20 @@ def test_holding_shift_keeps_the_menu_a_keyboard_user_tabbed_onto(page_for, make
 # ---------------------------------------------------------------- pinning
 
 
+def _click_hover_button(target: Locator, button: Locator) -> None:
+    """Hover `target` to reveal `button` and click it, re-hovering if the row shifts."""
+    # a sidebar or collapsible transition can move the row from under the mouse, hiding the button
+    for _ in range(3):
+        target.hover()
+        try:
+            button.click(timeout=slow_machine.scaled(3_000))
+            return
+        except PlaywrightTimeoutError:
+            continue
+    target.hover()
+    button.click()
+
+
 def _pinned_note_entry(page: Page, title: str) -> Locator:
     """The note's entry in the sidebar's pinned Notes section, opening the sidebar if needed."""
     open_sidebar = page.get_by_role("button", name="Open Sidebar", exact=True)
@@ -352,6 +368,7 @@ def _pinned_note_entry(page: Page, title: str) -> Locator:
     expect(section).to_be_visible()
     if section.get_attribute("aria-expanded") != "true":
         section.click()
+    expect(section).to_have_attribute("aria-expanded", "true")
     return sidebar.locator("#pinned-notes-list > div").filter(has_text=title)
 
 
@@ -361,8 +378,7 @@ def _only_notes_menu(page: Page, title: str) -> Locator:
     button = notes.get_by_label("Note Menu")
     expect(button).to_have_count(1)
     # the list shows the button only while the pointer is on the note
-    notes.get_by_role("link", name=title).hover()
-    button.click()
+    _click_hover_button(notes.get_by_role("link", name=title), button)
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Delete")).to_be_visible()
     return menu
@@ -387,8 +403,7 @@ def test_a_note_unpinned_from_the_sidebar_offers_pin_again_in_the_list(page_for,
     expect(menu).to_have_count(0)
 
     entry = _pinned_note_entry(page, title)
-    entry.hover()
-    entry.get_by_role("button", name="Unpin").click()
+    _click_hover_button(entry, entry.get_by_role("button", name="Unpin"))
     expect(entry).to_have_count(0)
     with author.client() as client:
         remaining = client.get("/api/v1/notes/pinned")
