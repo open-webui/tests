@@ -80,9 +80,9 @@ def _open_chat(page_for, account) -> tuple[Page, str, str]:
 
 
 def _expect_selected(page: Page, name: str, path: str) -> None:
-    """The tab `name` is selected and the address shows its page (the workspace opens a section)."""
+    """The tab `name` is selected and the address shows its page."""
     expect(_tab(page, name)).to_have_attribute("aria-selected", "true")
-    expect(page).to_have_url(re.compile(rf"{re.escape(path)}(?:/[a-z]+)?$"))
+    expect(page).to_have_url(re.compile(rf"{re.escape(path)}$"))
 
 
 @contextmanager
@@ -178,7 +178,8 @@ def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat
 
     user_menu_trigger(page).click()
     page.get_by_role("menu").get_by_role("menuitem", name="Workspace").click()
-    _expect_selected(page, "Workspace", "/workspace")
+    # /workspace redirects an admin to /workspace/models, renaming the tab to Models
+    _expect_selected(page, "Models", "/workspace/models")
     _back_to_the_chat(page, chat_id, title)
 
     # a page already in a tab is selected again, not opened twice
