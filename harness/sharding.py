@@ -42,11 +42,11 @@ def _wanted(specs: list[str]) -> dict[str, tuple[set[int], int]]:
 SHARED_SCOPES = frozenset({"module", "package", "session"})
 
 
-def _shared_fixture_key(test: pytest.Item) -> tuple[tuple[str, int], ...] | None:
-    """Identity of the parametrized module/package/session fixture instances a test shares."""
+def _shared_fixture_entries(test: pytest.Item) -> tuple[tuple[str, int], ...]:
+    """Parametrized module/package/session fixture instances a test depends on."""
     callspec = getattr(test, "callspec", None)
     if callspec is None:
-        return None
+        return ()
     arg2scope = getattr(callspec, "_arg2scope", {})
     fixtureinfo = getattr(test, "_fixtureinfo", None)
     name2defs = getattr(fixtureinfo, "name2fixturedefs", {}) if fixtureinfo else {}
@@ -58,7 +58,7 @@ def _shared_fixture_key(test: pytest.Item) -> tuple[tuple[str, int], ...] | None
             scope_name = name2defs[name][-1].scope
         if scope_name in SHARED_SCOPES:
             shared.append((name, callspec.indices[name]))
-    return tuple(shared) if shared else None
+    return tuple(shared)
 
 
 def _part_of_each(tests: list[pytest.Item], count: int, durations: dict[str, float]) -> list[int]:
@@ -67,11 +67,20 @@ def _part_of_each(tests: list[pytest.Item], count: int, durations: dict[str, flo
     weights = [durations.get(test.nodeid, average) for test in tests]
     total = sum(weights) or 1.0
 
-    # keep tests that share a parametrized module/package/session fixture in one atomic block
+    # keep tests that share a varying parametrized module/package/session fixture in one block;
+    # a single-value session fixture (such as Playwright's browser_name="chromium") is identical
+    # on every test and would otherwise collapse the whole module into one unbreakable chunk
+    entries_by_test = [_shared_fixture_entries(test) for test in tests]
+    values_by_fixture: dict[str, set[int]] = {}
+    for entries in entries_by_test:
+        for name, value in entries:
+            values_by_fixture.setdefault(name, set()).add(value)
+    varying = {name for name, values in values_by_fixture.items() if len(values) > 1}
+
     blocks: list[list[int]] = []
     block_by_key: dict[tuple[tuple[str, int], ...], int] = {}
-    for index, test in enumerate(tests):
-        key = _shared_fixture_key(test)
+    for index, entries in enumerate(entries_by_test):
+        key = tuple(pair for pair in entries if pair[0] in varying) or None
         if key is not None and key in block_by_key:
             blocks[block_by_key[key]].append(index)
         else:
