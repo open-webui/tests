@@ -305,7 +305,7 @@ def test_an_api_client_gets_a_non_streamed_reply_in_openai_shape(ollama):
     [call] = message["tool_calls"]
     arguments = call["function"]["arguments"]
     assert call["function"]["name"] == "lookup"
-    # a JSON string, spaced as the server's codec writes it (compact under orjson, #31616)
+    # a JSON string, formatted as the server's codec writes it
     assert isinstance(arguments, str) and json.loads(arguments) == {"city": "Graz"}, arguments
     assert (body["usage"]["prompt_tokens"], body["usage"]["completion_tokens"]) == (12, 5)
     sent = server.chat_requests()[-1]

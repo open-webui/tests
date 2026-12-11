@@ -5,7 +5,7 @@ The streaming handler builds a reply by appending each piece to the text it alre
 runs on an instance with the toggle off and one with it on, and asserts the same literal outcome
 for both: the stored reply, the `response:completion` deltas a browser tab receives and what the
 provider is sent on the next turn of the same chat. Tool call arguments are compared as JSON: the
-server re-encodes them with its own codec, compact under orjson (the default since #31616). The
+server re-encodes them with its own codec. The
 pieces arrive from an Ollama connection (text, thinking and a tool call in lines), a Responses API
 connection (its own events are reduced elsewhere, so only the deltas coalesced into fewer socket
 events reach the append), and tool calls whose arguments are split across deltas for a workspace

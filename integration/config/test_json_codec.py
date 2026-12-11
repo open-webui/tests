@@ -1,17 +1,17 @@
-"""Regression: streamed replies and stored JSON under the orjson codec, and oversized stream lines.
+"""Regression: streamed replies and stored JSON under the jiter codec, and oversized stream lines.
 
-Three open-webui v0.11.1 fixes:
+Three open-webui v0.11.1 fixes (later retargeted when commit 2ce6e6c8f replaced `ENABLE_ORJSON`
+with `ENABLE_JITER` and kept stdlib `json.dumps`):
 
-* PR #27819 (commit 1d6735ff0): stdlib json escapes U+2028, U+2029 and U+0085, orjson writes them
-  raw. Python reads all three as line breaks, so under `ENABLE_ORJSON` a chunk the server
-  re-serialized (every chunk, once a stream filter is installed) split into lines that no longer
-  parse for a consumer reading the stream with `splitlines()`. `dumps` now escapes them.
-* Commit 78ed5a0235: the orjson codec swallowed `dumps` and `loads` options. A note stored with
-  structured markdown came back as one compact line instead of the indented JSON block the note
-  sanitizer asks for, and a tag search stopped matching the ASCII-escaped spelling stdlib json
-  had stored, so switching `ENABLE_ORJSON` on hid every model tagged with a non-ASCII name. Since
-  #31615 every codec stores non-ASCII raw, so the escaped spelling is in rows saved before an
-  upgrade; the test rewrites its row that way.
+* PR #27819 (commit 1d6735ff0): Python reads U+2028, U+2029 and U+0085 as line breaks, so if a
+  re-serialized stream chunk writes them raw (every chunk, once a stream filter is installed) it
+  splits into lines that no longer parse for a consumer reading the stream with `splitlines()`.
+  `dumps` escapes them.
+* Commit 78ed5a0235: a codec that swallows `dumps` options turns a note's structured markdown into
+  one compact line instead of the indented JSON block the note sanitizer asks for, and makes a tag
+  search miss the ASCII-escaped spelling stored by older releases. Since #31615 every codec stores
+  non-ASCII raw, so the escaped spelling is in rows saved before an upgrade; the test rewrites its
+  row that way.
 * Commit a33fa05adc: when `CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE` meant "no limit" (unset, 0
   or negative) the provider stream was read through aiohttp's own line reader, which aborted any
   reply that arrived as one line over its limit (512 KiB on aiohttp 3.14). A configured limit
@@ -21,11 +21,6 @@ The codec options no route passes (`sort_keys`, other `separators`, `object_hook
 unit/config/test_json_codec.py.
 
 Twin of unit/config/test_json_codec.py.
-
-Discriminates: passes on bbfa876af; dropping the separator escaping from `ORJSONCodec.dumps` fails
-the separator test, dropping its option fallback fails the note and tag search tests, and handing
-back the raw reader for a disabled limit fails the oversized line tests. The plain-text, configured
-limit and empty stream tests pass on both.
 """
 
 from __future__ import annotations
@@ -52,7 +47,7 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
-ORJSON = {"ENABLE_ORJSON": "true"}
+JITER = {"ENABLE_JITER": "true"}
 BUFFER_SIZE = "CHAT_STREAM_RESPONSE_CHUNK_MAX_BUFFER_SIZE"
 OVERSIZED_LINE = 1_000_000  # characters, past any aiohttp line limit
 LINE_SEPARATORS = ("\u2028", "\u2029", "\x85")
@@ -66,8 +61,8 @@ class Filter:
 
 
 @pytest.fixture
-def orjson_instance(instance_with):
-    return instance_with(ORJSON)
+def jiter_instance(instance_with):
+    return instance_with(JITER)
 
 
 def _streamed_frames(instance, pieces: list[str]) -> list[str]:
@@ -98,10 +93,10 @@ def _content(frames: list[str]) -> str:
     )
 
 
-def test_line_separators_in_a_reply_keep_every_frame_parseable(orjson_instance):
+def test_line_separators_in_a_reply_keep_every_frame_parseable(jiter_instance):
     pieces = [f"before{separator}after " for separator in LINE_SEPARATORS]
 
-    frames = _streamed_frames(orjson_instance, pieces)
+    frames = _streamed_frames(jiter_instance, pieces)
 
     unparseable = []
     for frame in frames:
@@ -116,16 +111,16 @@ def test_line_separators_in_a_reply_keep_every_frame_parseable(orjson_instance):
     assert _content(frames) == "".join(pieces)
 
 
-def test_plain_text_streams_through_the_codec_unchanged(orjson_instance):
+def test_plain_text_streams_through_the_codec_unchanged(jiter_instance):
     pieces = ["héllo ", "wörld\n", "done"]
 
-    assert _content(_streamed_frames(orjson_instance, pieces)) == "".join(pieces)
+    assert _content(_streamed_frames(jiter_instance, pieces)) == "".join(pieces)
 
 
-def test_a_note_with_structured_markdown_is_stored_as_indented_json(orjson_instance):
+def test_a_note_with_structured_markdown_is_stored_as_indented_json(jiter_instance):
     structured = {"steps": ["mix", "bake"], "serves": 4}
 
-    with admin_of(orjson_instance).client() as client:
+    with admin_of(jiter_instance).client() as client:
         created = client.post(
             "/api/v1/notes/create",
             json={"title": "Recipe", "data": {"content": {"md": structured}}},
@@ -136,7 +131,7 @@ def test_a_note_with_structured_markdown_is_stored_as_indented_json(orjson_insta
     body = stored.removeprefix("```json\n").removesuffix("\n```")
     assert json.loads(body) == structured
     assert len(body.splitlines()) > 1, (
-        "the note's JSON was stored on one line: the orjson codec dropped the indent option "
+        "the note's JSON was stored on one line: the codec dropped the indent option "
         f"the sanitizer passed: {stored!r}"
     )
 
@@ -196,11 +191,11 @@ def test_an_empty_provider_stream_ends_the_reply_quietly(admin, listener, preser
     assert not message.get("error"), message
 
 
-def test_a_non_ascii_tag_stored_escaped_is_still_found_under_orjson(orjson_instance):
+def test_a_non_ascii_tag_stored_escaped_is_still_found_under_jiter(jiter_instance):
     tag = f"Café {uuid.uuid4().hex[:6]}"
     model_id = f"tagged-{uuid.uuid4().hex[:8]}"
 
-    with admin_of(orjson_instance).client() as client:
+    with admin_of(jiter_instance).client() as client:
         created = client.post(
             "/api/v1/models/create",
             json={
@@ -212,17 +207,17 @@ def test_a_non_ascii_tag_stored_escaped_is_still_found_under_orjson(orjson_insta
             },
         )
         assert created.status_code == 200, created.text
-        meta = json.loads(stored_text(orjson_instance, "model", "meta", model_id))
+        meta = json.loads(stored_text(jiter_instance, "model", "meta", model_id))
         backends.write_rows(
-            orjson_instance,
+            jiter_instance,
             "UPDATE model SET meta = :meta WHERE id = :model_id",
             [{"meta": json.dumps(meta), "model_id": model_id}],
         )
-        assert "\\u00e9" in stored_text(orjson_instance, "model", "meta", model_id)
+        assert "\\u00e9" in stored_text(jiter_instance, "model", "meta", model_id)
         found = client.get("/api/v1/models/list", params={"tag": tag})
 
     assert found.status_code == 200, found.text
     assert [item["id"] for item in found.json()["items"]] == [model_id], (
-        "with ENABLE_ORJSON on, the tag search only looked for the raw spelling: the codec "
+        "with ENABLE_JITER on, the tag search only looked for the raw spelling: the codec "
         "ignored ensure_ascii=True, so a tag stored escaped by stdlib json was never found"
     )

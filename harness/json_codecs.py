@@ -1,18 +1,18 @@
 """Two instances on one database, one per JSON codec, and the text people really put into them.
 
-`ENABLE_ORJSON` swaps the codec behind request bodies, JSON responses, stored JSON columns,
-socket payloads and provider traffic from stdlib `json` to orjson. `codec_pair(instance_with)`
-boots an instance with it off and one with it on, joined on one database (SQLite by default,
-Postgres under `OWUI_TEST_DATABASE=postgres`), so a test writes through either and reads through
-either, the way a deployment flipping the switch or rolling it out worker by worker does.
-Both share the signing key, so an account's token works on both, and both answer from one
-scripted provider (the stdlib instance's), since the shared database holds one connection list.
+`ENABLE_JITER` swaps the JSON parser behind request bodies, stored JSON columns, socket payloads
+and provider traffic from stdlib `json` to jiter (serialization stays stdlib `json` either way).
+`codec_pair(instance_with)` boots an instance with it off and one with it on, joined on one
+database (SQLite by default, Postgres under `OWUI_TEST_DATABASE=postgres`), so a test writes
+through either and reads through either, the way a deployment flipping the switch or rolling it
+out worker by worker does. Both share the signing key, so an account's token works on both, and
+both answer from one scripted provider (the stdlib instance's), since the shared database holds
+one connection list.
 
 `MIXED_TEXT` is what users, providers and tools write: accents, CJK, right-to-left scripts,
 emoji sequences, a line separator pasted from a PDF, Windows paths, markdown and HTML. `nested()`
 is metadata-shaped: numbers, booleans, nulls, empty values and timestamps at several depths.
-`stored_text` reads a JSON column the way the database holds it, which is where the two codecs
-visibly differ (stdlib escapes non-ASCII and spaces its separators, orjson writes raw UTF-8).
+`stored_text` reads a JSON column the way the database holds it.
 """
 
 from __future__ import annotations
@@ -23,10 +23,10 @@ from typing import Callable
 from harness import backends
 from harness.instance import LaunchedInstance
 
-CODECS = ("stdlib", "orjson")
+CODECS = ("stdlib", "jiter")
 CODEC_ENV = {
-    "stdlib": {"ENABLE_ORJSON": "false"},
-    "orjson": {"ENABLE_ORJSON": "true"},
+    "stdlib": {"ENABLE_JITER": "false"},
+    "jiter": {"ENABLE_JITER": "true"},
 }
 # (writer, reader): every way data can cross the switch
 CROSSINGS = [(writer, reader) for writer in CODECS for reader in CODECS]
@@ -88,14 +88,14 @@ def codec_pair(
     provider = stdlib.upstream.base_url
     joined = {
         **extra,
-        **CODEC_ENV["orjson"],
+        **CODEC_ENV["jiter"],
         "DATABASE_URL": stdlib.database_url,
         "OPENAI_API_BASE_URL": provider,
         "OPENAI_API_BASE_URLS": provider,
         "RAG_OPENAI_API_BASE_URL": provider,
     }
-    orjson = dataclasses.replace(instance_with(joined), upstream=stdlib.upstream)
-    return {"stdlib": stdlib, "orjson": orjson}
+    jiter = dataclasses.replace(instance_with(joined), upstream=stdlib.upstream)
+    return {"stdlib": stdlib, "jiter": jiter}
 
 
 def stored_text(instance: LaunchedInstance, table: str, column: str, row_id: str) -> str:

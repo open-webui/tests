@@ -274,7 +274,7 @@ def test_an_api_client_gets_a_non_streamed_result_in_chat_completions_shape(resp
     [call] = choice["message"]["tool_calls"]
     arguments = call["function"].pop("arguments")
     assert call == {"id": "c1", "type": "function", "function": {"name": "lookup"}}
-    # a JSON string, spaced as the server's codec writes it (compact under orjson, #31616)
+    # a JSON string, formatted as the server's codec writes it
     assert isinstance(arguments, str) and json.loads(arguments) == {"id": 7}, arguments
     # Chat Completions token names since dev e789513ea (#33389)
     usage = {key: body["usage"].get(key) for key in ("prompt_tokens", "completion_tokens")}

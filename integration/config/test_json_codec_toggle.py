@@ -1,43 +1,29 @@
-"""Journey: `ENABLE_ORJSON` on and off, where the switch is live and where the two values differ.
+"""Journey: `ENABLE_JITER` on and off, and parity between the two JSON parsers.
 
-The switch moves request parsing, JSON responses, every stored JSON column, socket payloads and
-provider traffic from stdlib `json` to orjson (`72fdf238a`, #27583; native JSON columns since
-`8d6a7c830`, #28396), and has been on by default since #31616 (`f98ca224c`). Two instances share
-one database, one per value set explicitly, so every test writes through either and reads through
-either, as a deployment flipping the switch or rolling it out worker by worker does.
+The switch moves request parsing, DB JSON column loading, socket payload loading and provider JSON
+parsing from stdlib `json` to jiter (commit `2ce6e6c8f`, replacing `ENABLE_ORJSON`, and on by
+default). Serialization stays stdlib `json` either way. Two instances share one database, one per
+value set explicitly, so every test writes through either and reads through either, as a
+deployment flipping the switch or rolling it out worker by worker does.
 
-* The stored text of a JSON column shows which codec wrote it: stdlib spaces its separators and
-  orjson writes compact. Both write non-ASCII raw since #31615 (`321a24dfe`); stdlib escaped it
-  before. So the "on" path really runs, and it is the one the shared instance runs unset.
+* Stored JSON columns are spaced raw UTF-8 on both values and on the shared instance with the
+  switch unset, since both serialize through stdlib `json.dumps(..., ensure_ascii=False)` (#31615,
+  `2ce6e6c8f`).
 * JSON response bodies are byte for byte the same on both values, and a request body is read
   the same whether the client wrote it compact, escaped or pretty-printed; a broken one is
   refused with the same 422.
 * The size limit on user and chat variables counts the characters of their JSON text, which
-  stdlib wrote six per non-ASCII character until #31615. Long non-ASCII variables were refused
-  (user variables, HTTP 400) or silently left out of the system prompt (chat variables) with the
-  switch off, and accepted with it on.
+  stdlib wrote six per non-ASCII character until #31615. Long non-ASCII variables are accepted on
+  both values.
 * Searching automation prompts, and on Postgres filtering models by a tag, match the stored JSON
-  text case-insensitively. Folding case turns a raw `Ü` into `ü` but leaves its escape `\\u00dc`
-  alone, so while stdlib escaped (until #31615) a lower-case query for capitalised non-ASCII
-  prompt text, or a capitalised non-ASCII tag on Postgres, found rows written with the switch on
-  and missed rows written with it off. SQLite matches a non-ASCII tag exact-case, so the tag
-  filter behaved the same there.
+  text case-insensitively. Both values store raw UTF-8 so lower-case queries find rows written on
+  either.
 * The Anthropic-compatible stream carries the same text and tool arguments on both values, with
   every frame parsing when split the way the Anthropic SDK splits lines.
 
 The variable and search tests pin the differences #31615 removed. The CJK tag and automation
 search (#28399, #31422), the line separators and the codec options are pinned by
 integration/models/test_automations_and_calendar.py and integration/config/test_json_codec.py.
-
-Discriminates: on dev a5bc78300 every test passes. On dev 176d31d1d the
-variable and search tests fail too (the tag test only on Postgres), and so does the stdlib side of
-the stored-spelling test, which finds the old escapes, and the default test, the switch being off
-there. In backend copies of dev 176d31d1d, the orjson codec decoding its output as Latin-1 turns
-the orjson side of the stored-spelling and Anthropic stream tests red; orjson request parsing that
-mangles non-ASCII (with indented responses) turns the byte-identity and the compact and pretty
-request tests red; the orjson request parser answering an unparseable body with an empty object
-turns the broken-body test red; the stdlib codec writing mojibake turns the stdlib sides red; and
-the stdlib codec writing compact raw UTF-8 like orjson turns all four difference tests green.
 """
 
 from __future__ import annotations
@@ -117,26 +103,21 @@ def _stored_rows(client: httpx.Client) -> dict[tuple[str, str], str]:
 
 
 @pytest.mark.parametrize("codec", CODECS)
-def test_the_stored_json_shows_which_codec_wrote_it(pair, admin_client, codec):
+def test_the_stored_json_is_spaced_raw_utf8_on_both_codecs(pair, admin_client, codec):
     rows = _stored_rows(admin_client[codec])
+    flag = "true" if codec == "jiter" else "false"
 
     for (table, column), row_id in rows.items():
         stored = stored_text(pair[codec], table, column, row_id)
-        if codec == "orjson":
-            assert "Grüße" in stored and '": ' not in stored, (
-                f"with ENABLE_ORJSON=true {table}.{column} was not written by orjson: "
-                f"{stored[:200]}"
-            )
-        else:
-            assert "Grüße" in stored and '": ' in stored, (
-                f"with ENABLE_ORJSON=false {table}.{column} was not written by stdlib json: "
-                f"{stored[:200]}"
-            )
+        assert "Grüße" in stored and '": ' in stored, (
+            f"with ENABLE_JITER={flag} {table}.{column} was not stored as spaced raw UTF-8: "
+            f"{stored[:200]}"
+        )
         assert json.loads(stored)["extra"] == nested()
 
 
-def test_the_shared_instance_writes_with_orjson_by_default(instance, admin):
-    """#31616: with `ENABLE_ORJSON` unset every test on the shared instance runs orjson."""
+def test_the_shared_instance_writes_spaced_raw_utf8_by_default(instance, admin):
+    """With `ENABLE_JITER` unset the shared instance writes spaced raw UTF-8 via stdlib dumps."""
     with admin.client() as client:
         note = client.post(
             "/api/v1/notes/create",
@@ -145,9 +126,10 @@ def test_the_shared_instance_writes_with_orjson_by_default(instance, admin):
     assert note.status_code == 200, note.text
 
     stored = stored_text(instance, "note", "meta", note.json()["id"])
-    assert "Grüße" in stored and '": ' not in stored, (
-        f"with ENABLE_ORJSON unset note.meta was not written by orjson: {stored[:200]}"
+    assert "Grüße" in stored and '": ' in stored, (
+        f"with ENABLE_JITER unset note.meta was not stored as spaced raw UTF-8: {stored[:200]}"
     )
+    assert json.loads(stored)["extra"] == nested()
 
 
 # ---------------------------------------------------------------- the same bytes and bodies
@@ -175,8 +157,8 @@ def test_json_response_bodies_are_byte_identical(admin_client):
         bodies[codec] = (listed.content, missing.status_code, missing.content)
 
     assert model_id in bodies["stdlib"][0].decode()
-    assert bodies["stdlib"] == bodies["orjson"], (
-        "the same data served different JSON bytes with ENABLE_ORJSON on and off"
+    assert bodies["stdlib"] == bodies["jiter"], (
+        "the same data served different JSON bytes with ENABLE_JITER on and off"
     )
 
 
@@ -231,7 +213,7 @@ def test_long_non_ascii_user_variables_are_saved_on_both(pair):
             )
         statuses[codec] = (saved.status_code, saved.json().get("detail"))
 
-    assert statuses["stdlib"] == statuses["orjson"], (
+    assert statuses["stdlib"] == statuses["jiter"], (
         f"two user variables of {len(LONG_RUSSIAN)} Cyrillic characters: {statuses}. The limit "
         "counts JSON characters, which stdlib json writes as six-character escapes"
     )
@@ -280,7 +262,7 @@ def test_long_non_ascii_chat_variables_reach_the_model_on_both(pair, admin_clien
         system = _system_prompt_sent(pair[codec], admin_client[codec], model_id)
         has_document[codec] = LONG_RUSSIAN.strip() in system
 
-    assert has_document == {"stdlib": True, "orjson": True}, (
+    assert has_document == {"stdlib": True, "jiter": True}, (
         f"two {len(LONG_RUSSIAN)}-character Cyrillic chat variables reached the model: "
         f"{has_document}. "
         "Over the JSON-character limit every chat variable renders empty, and stdlib json "
@@ -320,7 +302,7 @@ def test_a_capitalised_non_ascii_tag_finds_models_whichever_codec_wrote_them(adm
     everywhere = {writer: True for writer in CODECS}
     assert found == {reader: everywhere for reader in CODECS}, (
         f"filtering by the tag {CAPITALISED_TAG!r} found (reader: {{writer: found}}) {found}: "
-        "LOWER() folds the raw tag orjson stores, not the \\u00dc escape stdlib json stores"
+        "LOWER() folds raw non-ASCII tags, not the \\u00dc escape stdlib json used to store"
     )
 
 
@@ -356,7 +338,7 @@ def test_a_lower_case_query_finds_capitalised_non_ascii_prompts_the_same_way(pai
     database = "Postgres" if backends.on_postgres(pair["stdlib"]) else "SQLite"
     assert len(by_writer) == 1, (
         f"on {database}, searching {query!r} found (reader: {{writer: found}}) {found}: a "
-        "case-insensitive match folds the raw text orjson stores, not the escapes stdlib stores"
+        "case-insensitive match folds raw non-ASCII text, not the escapes stdlib json used to store"
     )
     assert by_writer == {True}, (
         f"on {database}, the lower-case query {query!r} found none of the automations whose "

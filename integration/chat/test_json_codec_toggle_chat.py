@@ -1,24 +1,19 @@
 """Journey: chats, completions, tool calls and sources read the same with the JSON codec on or off.
 
-`ENABLE_ORJSON` swaps the codec behind request bodies, stored chat JSON, provider payloads, tool
-results and socket packets. Two instances share one database, one per value. A chat sent the way
-the web client sends it, with accents, CJK, right-to-left text, emoji and a PDF line separator in
-the prompt and in a streamed reply with reasoning and usage, is stored and sent to the provider
-identically, and a long pasted reply is stored whole. The OpenAI-compatible completions route
-answers the same JSON and the same SSE frames, and `/api/models` lists the same presets. A chat
-saved through one instance (history with metadata, files, sources) is read, updated, pinned,
-archived, tagged, cloned, shared, exported and imported through the other and comes back equal
-whichever value wrote it. A workspace tool returning mixed text, numbers, booleans and nulls, a
-builtin tool and a tool emitting a citation leave the same tool messages and sources, a file
-attached to the chat is cited the same, and a tab receives the same final message over the socket.
-Since d1776b18a (#32872) creating, updating or importing a chat records every message under the
-signed-in user, naming the author on each user message, so the expected history carries them.
-
-Discriminates: passes on dev 62f70a844. In backend copies of dev 176d31d1d, the orjson codec
-decoding its output as Latin-1 turns the orjson side of every test red except the completions
-stream, which orjson request parsing that mangles non-ASCII turns red; the stdlib codec writing
-mojibake turns the stdlib side red. No mutation of one value turns a case red that runs only on the
-other.
+`ENABLE_JITER` swaps the JSON parser behind request bodies, stored chat JSON, provider payloads,
+tool results and socket packets (commit 2ce6e6c8f, replacing `ENABLE_ORJSON`). Two instances share
+one database, one per value. A chat sent the way the web client sends it, with accents, CJK,
+right-to-left text, emoji and a PDF line separator in the prompt and in a streamed reply with
+reasoning and usage, is stored and sent to the provider identically, and a long pasted reply is
+stored whole. The OpenAI-compatible completions route answers the same JSON and the same SSE
+frames, and `/api/models` lists the same presets. A chat saved through one instance (history with
+metadata, files, sources) is read, updated, pinned, archived, tagged, cloned, shared, exported and
+imported through the other and comes back equal whichever value wrote it. A workspace tool
+returning mixed text, numbers, booleans and nulls, a builtin tool and a tool emitting a citation
+leave the same tool messages and sources, a file attached to the chat is cited the same, and a tab
+receives the same final message over the socket. Since d1776b18a (#32872) creating, updating or
+importing a chat records every message under the signed-in user, naming the author on each user
+message, so the expected history carries them.
 """
 
 from __future__ import annotations
@@ -149,13 +144,13 @@ def brief(value) -> str:
 
 def assert_same(outcomes: dict, expected=None):
     # compared as booleans: pytest's diff of a long reply takes minutes
-    same = outcomes["stdlib"] == outcomes["orjson"]
+    same = outcomes["stdlib"] == outcomes["jiter"]
     assert same, (
-        f"ENABLE_ORJSON off gave {brief(outcomes['stdlib'])}, on gave {brief(outcomes['orjson'])}"
+        f"ENABLE_JITER off gave {brief(outcomes['stdlib'])}, on gave {brief(outcomes['jiter'])}"
     )
     if expected is not None:
-        as_expected = outcomes["orjson"] == expected
-        assert as_expected, f"both gave {brief(outcomes['orjson'])}, expected {brief(expected)}"
+        as_expected = outcomes["jiter"] == expected
+        assert as_expected, f"both gave {brief(outcomes['jiter'])}, expected {brief(expected)}"
 
 
 def message_text(message: dict) -> str:
@@ -269,7 +264,7 @@ def test_a_mixed_text_chat_is_stored_and_sent_to_the_provider_the_same(pair, own
 
     expected_text = "".join(PIECES).strip()
     assert_same(outcomes)
-    outcome = outcomes["orjson"]
+    outcome = outcomes["jiter"]
     assert outcome["reply"] == expected_text
     assert outcome["content"] == expected_text
     assert outcome["reasoning"] == [REASONING]
@@ -308,7 +303,7 @@ def test_the_completions_route_answers_the_same_json(pair, owner):
     outcomes = on_both(pair, owner, complete)
 
     assert_same(outcomes)
-    completion, sent = outcomes["orjson"]
+    completion, sent = outcomes["jiter"]
     assert completion["choices"][0]["message"]["content"] == "".join(PIECES)
     assert completion["usage"]["total_tokens"] == USAGE["total_tokens"]
     assert sent == [ALL_MIXED]
@@ -567,7 +562,7 @@ def test_a_workspace_tool_result_reaches_the_provider_and_the_chat_the_same(pair
         outcomes = on_both(pair, owner, call)
 
     assert_same(outcomes)
-    outcome = outcomes["orjson"]
+    outcome = outcomes["jiter"]
     assert "quarterly_report" in outcome["offered"]
     assert outcome["sent_arguments"] == TOOL_ARGUMENTS
     assert outcome["sent_result"] == TOOL_RESULT
@@ -607,8 +602,8 @@ def test_a_builtin_tool_returns_the_same_mixed_text_result(pair, owner):
     outcomes = on_both(pair, owner, search)
 
     assert_same(outcomes)
-    assert outcomes["orjson"]["title"] == MIXED_TEXT["german"]
-    assert "WORD" in outcomes["orjson"]["snippet"]
+    assert outcomes["jiter"]["title"] == MIXED_TEXT["german"]
+    assert "WORD" in outcomes["jiter"]["snippet"]
 
 
 # --- sources --------------------------------------------------------------------------------------
@@ -628,7 +623,7 @@ def test_a_citation_from_a_tool_is_stored_the_same(pair, admin, owner):
         outcomes = on_both(pair, owner, cite)
 
     assert_same(outcomes)
-    sources, reloaded = outcomes["orjson"]
+    sources, reloaded = outcomes["jiter"]
     assert reloaded == sources
     [cited] = [entry for entry in sources if entry["source"].get("name") == MIXED_TEXT["german"]]
     assert cited["document"] == [ALL_MIXED]
@@ -667,12 +662,12 @@ def test_a_file_attached_to_the_chat_is_cited_the_same(pair, owner):
     # without File Context a model in native function calling reads the file through its tools
     with (
         file_context_ticked(admin_of(pair["stdlib"])),
-        file_context_ticked(admin_of(pair["orjson"])),
+        file_context_ticked(admin_of(pair["jiter"])),
     ):
         outcomes = on_both(pair, owner, cite)
 
     assert_same(outcomes)
-    outcome = outcomes["orjson"]
+    outcome = outcomes["jiter"]
     assert outcome["cited_file"] and outcome["text_sent"]
     assert outcome["names"] == [ATTACHED_NAME]
     assert all(MIXED_TEXT[key] in outcome["document"] for key in ATTACHED_KEYS)

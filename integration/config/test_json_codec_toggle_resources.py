@@ -1,6 +1,6 @@
 """Journey: workspace and admin data written under one JSON codec reads the same under the other.
 
-Two instances share one database, one with `ENABLE_ORJSON` off and one with it on. Each family the
+Two instances share one database, one with `ENABLE_JITER` off and one with it on. Each family the
 workspace and the admin panel keep in JSON columns (models, tools, functions, prompts, skills,
 notes, folders, channels, groups, calendar events, automations, memories, feedback) is created
 with accents, CJK, right-to-left text, emoji and nested metadata through one instance, read back
@@ -11,13 +11,8 @@ knowledge, channel messages with reactions and threads, users, configs with bann
 the leaderboard and the analytics summary. The same values must come back on both codec values and
 across the switch.
 
-Discriminates: passes on dev 176d31d1d. In backend copies of dev 176d31d1d, the orjson codec
-writing mojibake or orjson request parsing that mangles non-ASCII turns every crossing with an
-orjson side red and the stdlib codec writing mojibake every crossing with a stdlib side, leaving
-the stdlib-only and orjson-only crossings green respectively; the analytics summary counting one
-extra message with the switch on turns the analytics test red. Retargeted for 9bbb95048, where a
-skill's export holds its instructions as the file SKILL.md, for b34885efc, where a note keeps
-its versions on its page, and for e230a7c09, where notes dropped page versions.
+Retargeted for 9bbb95048 (a skill's export holds its instructions as the file SKILL.md), b34885efc
+and e230a7c09 (note pages), and 2ce6e6c8f (`ENABLE_JITER` replacing `ENABLE_ORJSON`).
 """
 
 from __future__ import annotations
@@ -1021,8 +1016,8 @@ def test_the_leaderboard_is_the_same_on_both_codecs_after_feedback_from_each(adm
         codec: _ok(admins[codec].get("/api/v1/evaluations/leaderboard"), "leaderboard").json()
         for codec in CODECS
     }
-    assert boards["stdlib"] == boards["orjson"]
-    ranked = {entry["model_id"]: entry for entry in boards["orjson"]["entries"]}
+    assert boards["stdlib"] == boards["jiter"]
+    ranked = {entry["model_id"]: entry for entry in boards["jiter"]["entries"]}
     assert (ranked[winner]["won"], ranked[loser]["lost"]) == (2, 2)
     assert ranked[winner]["rating"] > ranked[loser]["rating"]
     history = {
@@ -1031,11 +1026,9 @@ def test_the_leaderboard_is_the_same_on_both_codecs_after_feedback_from_each(adm
         ).json()
         for codec in CODECS
     }
-    assert history["stdlib"] == history["orjson"]
+    assert history["stdlib"] == history["jiter"]
 
-    exported = _ok(
-        admins["orjson"].get("/api/v1/evaluations/feedbacks/all/export"), "export"
-    ).json()
+    exported = _ok(admins["jiter"].get("/api/v1/evaluations/feedbacks/all/export"), "export").json()
     ours = [item for item in exported if item["data"].get("model_id") == winner]
     assert sorted(item["data"]["comment"] for item in ours) == sorted(
         [MIXED_TEXT["chinese"], MIXED_TEXT["arabic"]]
@@ -1062,6 +1055,6 @@ def test_the_analytics_routes_agree_on_both_codecs_after_a_chat_on_each(pair, ad
         ask(admins[codec], f"{MIXED_TEXT['chinese']} {_tag()}")
 
         seen = {name: numbers(name) for name in CODECS}
-        assert seen["stdlib"] == seen["orjson"], f"after the chat on {codec}"
-        assert seen["orjson"]["summary"]["total_messages"] == before + turn
-        assert MOCK_MODEL_ID in [entry["model_id"] for entry in seen["orjson"]["models"]["models"]]
+        assert seen["stdlib"] == seen["jiter"], f"after the chat on {codec}"
+        assert seen["jiter"]["summary"]["total_messages"] == before + turn
+        assert MOCK_MODEL_ID in [entry["model_id"] for entry in seen["jiter"]["models"]["models"]]

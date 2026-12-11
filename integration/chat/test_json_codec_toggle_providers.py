@@ -1,18 +1,14 @@
-"""Journey: provider wire formats and compatible APIs under `ENABLE_ORJSON` on and off.
+"""Journey: provider wire formats and compatible APIs under `ENABLE_JITER` on and off.
 
-The switch moves the JSON Open WebUI writes to Ollama and OpenAI connections, the conversion of
-Ollama's NDJSON into OpenAI event streams (tool call arguments arrive as objects and are dumped
-to strings), the Responses API events, the Ollama passthrough routes, the embeddings routes and
-the re-serialization of every chunk once a stream filter is installed. Real providers write raw
-UTF-8 on one line; the scripted one escapes it, so the connections here answer with raw bytes.
-Two instances share one database and one scripted provider, one per value, and each test runs on
-both with the same expected values: the stored reply, the tool call arguments, what the provider
-was sent and every frame a client splits with `str.splitlines()`.
-
-Discriminates: passes on dev 176d31d1d. In backend copies of dev 176d31d1d, the orjson codec
-writing mojibake, orjson request parsing that mangles non-ASCII and orjson response rendering that
-replaces non-ASCII between them turn the orjson case of every test red, and the stdlib codec
-writing mojibake turns the stdlib cases red.
+The switch moves the JSON parsing for Ollama and OpenAI connections, the conversion of Ollama's
+NDJSON into OpenAI event streams (tool call arguments arrive as objects and are dumped to
+strings), the Responses API events, the Ollama passthrough routes, the embeddings routes and the
+re-serialization of every chunk once a stream filter is installed (commit 2ce6e6c8f, replacing
+`ENABLE_ORJSON`). Real providers write raw UTF-8 on one line; the scripted one escapes it, so the
+connections here answer with raw bytes. Two instances share one database and one scripted
+provider, one per value, and each test runs on both with the same expected values: the stored
+reply, the tool call arguments, what the provider was sent and every frame a client splits with
+`str.splitlines()`.
 """
 
 from __future__ import annotations

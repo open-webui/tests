@@ -1,20 +1,14 @@
 """Journey: workers with the JSON codec switch off and on share one Redis and one database.
 
-Flipping `ENABLE_ORJSON` across a deployment leaves workers of both values next to each other
-for a while. They share the socket.io Redis manager's messages, the task command channel, the
-response stream snapshots, the base model list and the tool server list, all of which the
-switch writes in its own codec. One instance of each value boots on one real Redis and one
-database, and every path runs both ways: written on the switched-off instance and read on the
-switched-on one, and the reverse. A chat with mixed-script text streams through one and reaches
-a tab signed in on the other, a stop sent to the other ends the reply, the other's read of the
-chat shows the reply in flight, the model and tool server lists cached by one are served by the
-other, and a note edited live on one reaches a tab on the other and is saved.
-
-Discriminates: passes on dev 176d31d1d. In backend copies of dev 176d31d1d, the orjson codec
-writing mojibake or orjson request parsing that mangles non-ASCII turns the crossings with an
-orjson side red, the stdlib codec writing mojibake the ones with a stdlib side, and the orjson
-writer for Redis task payloads truncating its output turns the stop test (every crossing with an
-orjson side) and the in-flight test (an orjson writer) red.
+Flipping `ENABLE_JITER` across a deployment leaves workers of both values next to each other
+for a while (commit 2ce6e6c8f, replacing `ENABLE_ORJSON`). They share the socket.io Redis
+manager's messages, the task command channel, the response stream snapshots, the base model list
+and the tool server list. One instance of each value boots on one real Redis and one database,
+and every path runs both ways: written on the switched-off instance and read on the switched-on
+one, and the reverse. A chat with mixed-script text streams through one and reaches a tab signed
+in on the other, a stop sent to the other ends the reply, the other's read of the chat shows the
+reply in flight, the model and tool server lists cached by one are served by the other, and a note
+edited live on one reaches a tab on the other and is saved.
 """
 
 from __future__ import annotations

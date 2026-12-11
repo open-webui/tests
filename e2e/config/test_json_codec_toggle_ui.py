@@ -1,11 +1,12 @@
 """Journey: mixed-language text is typed, streamed, stored and shown alike under either JSON codec.
 
-`ENABLE_ORJSON` swaps the codec behind request bodies, stored JSON columns and the streamed chat
-frames. Two instances share one database, one per value, so text written through one instance
-is read and shown through the other. A person types a German, Arabic, Chinese and emoji line and
-gets a streamed mixed reply that shows again after a reload; a chat stored through the API opens
-from the sidebar; a tool returning a dict of mixed text shows its values when expanded; a note,
-a model preset with a tag and a prompt written under one value show under the other.
+`ENABLE_JITER` swaps the JSON parser behind request bodies, stored JSON columns and the streamed
+chat frames (commit 2ce6e6c8f, replacing `ENABLE_ORJSON`). Two instances share one database, one
+per value, so text written through one instance is read and shown through the other. A person
+types a German, Arabic, Chinese and emoji line and gets a streamed mixed reply that shows again
+after a reload; a chat stored through the API opens from the sidebar; a tool returning a dict of
+mixed text shows its values when expanded; a note, a model preset with a tag and a prompt written
+under one value show under the other.
 
 Two differences between the values showed here as they do over HTTP until #31615 had stdlib json
 store non-ASCII raw: on Postgres the tag filter hid a preset whose capitalised non-ASCII tag was
@@ -17,11 +18,6 @@ Data that crosses the switch is checked in the two crossing directions only (wri
 switch off and read with it on, and the other way round); the same-codec pairs and the CJK tag
 spelling are left to integration/config/test_json_codec_toggle.py, which runs every pairing. The
 tag case runs once, written with the switch off and with the capitalised spelling.
-
-Discriminates: passes on dev a5bc78300; on dev 176d31d1d the two differences named above fail (the
-tag case only on Postgres). In backend copies of dev 176d31d1d, the orjson codec writing mojibake
-or orjson request parsing that mangles non-ASCII turns the cases with an orjson side red, and the
-stdlib codec writing mojibake the ones with a stdlib side.
 """
 
 from __future__ import annotations
@@ -214,7 +210,7 @@ def test_a_note_with_mixed_text_opens_and_shows_it(page_for, pair, writer, reade
 CAPITALISED_TAG = "Überblick"
 
 
-@pytest.mark.parametrize(("writer", "reader"), [("stdlib", "orjson")], ids=["stdlib-then-orjson"])
+@pytest.mark.parametrize(("writer", "reader"), [("stdlib", "jiter")], ids=["stdlib-then-jiter"])
 def test_a_preset_with_a_non_ascii_name_and_tag_is_listed_and_found_by_its_tag(
     page_for, pair, writer, reader
 ):
@@ -294,8 +290,7 @@ def test_long_non_ascii_user_variables_save_from_the_account_settings(page_for, 
     assert saved.value.status == 200, (
         f"saving two {len(LONG_RUSSIAN)}-character Cyrillic user variables through the {codec} "
         f"instance answered {saved.value.status}: {saved.value.text()}. The limit counts JSON "
-        "characters, and stdlib json (ENABLE_ORJSON off) wrote six per Cyrillic letter"
-        " until #31615"
+        "characters, and stdlib json wrote six per Cyrillic letter until #31615"
     )
     with person.client() as client:
         stored = client.get("/api/v1/users/user/variables").json()["variables"]
