@@ -17,7 +17,10 @@ engine, Structured Outputs without a model and a threshold outside 0 to 1. A rou
 models fails a message that matches nothing with an error. A router switched off or deleted refuses
 new messages, and a deleted one's chats still open. A user who may use the router but not the model
 a rule picks gets an error, never another model's answer. `ROUTER_MODELS` makes a router at boot
-that routes like a saved one.
+that routes like a saved one. The model a rule picks answers as it would when picked in the chat,
+in a new chat and a saved one: its bound tools are offered as native tools, its default-on and
+always-on filters run on the question, the stream and the stored reply, and its own parameters
+(temperature, Function Calling) win over Model Defaults.
 Behaviour from docs/features/administration/router-models.md and Admin Settings > Models.
 
 Every target is a preset of the scripted model whose system prompt marks the provider requests
@@ -42,6 +45,12 @@ Outputs schema test red; evaluating conditions before patterns turns the Structu
 bypass test red; re-raising scoring errors turns all 13 Structured Outputs failure cases red;
 ignoring `engine="structured_outputs"` turns the Structured Outputs routing, pattern bypass,
 multi-turn and access tests red.
+
+The picked-model test (issue open-webui/open-webui#36297) is red on dev 812bb3864: a routed message
+is offered no tool, gets the temperature of Model Defaults and runs only the always-on filter's
+inlet. It passes with the fix for #36297 applied to 812bb3864. In backend copies of that fix,
+keeping the router's own settings turns it red (Legacy function calling from Model Defaults, so
+the tool is not offered natively), as does leaving out the picked model's default filters.
 """
 
 from __future__ import annotations
@@ -60,6 +69,8 @@ from harness import upstream as reply
 from harness.actors import admin_of
 from harness.chat import ChatTurn, ask, send_message, wait_for_reply
 from harness.listener import ReceivedRequest, json_answer, text_answer
+from harness.plugins import installed_function
+from harness.python_tools import python_tool
 from harness.router_models import (
     DECIDER_KEY,
     DECIDER_MODEL,
@@ -85,12 +96,15 @@ CODE_PATTERN = r"def \w+\("
 
 @pytest.fixture
 def make_target(admin) -> Iterator[Callable[..., Target]]:
-    """`make_target(label)`: a preset of the scripted model everyone may use, unless private."""
+    """`make_target(label)`: a preset of the scripted model everyone may use, unless private.
+
+    `meta` and `params` give the preset its own settings, as the model editor saves them.
+    """
     made: list[str] = []
 
-    def create(label: str, private: bool = False) -> Target:
+    def create(label: str, private: bool = False, **settings) -> Target:
         with admin.client() as client:
-            target = create_target(client, label, private=private)
+            target = create_target(client, label, private=private, **settings)
         made.append(target.id)
         return target
 
@@ -972,6 +986,211 @@ def test_a_router_from_router_models_routes_like_one_saved_in_the_panel(instance
         expect_answered_by(answer, code, targets, "a code block, from ROUTER_MODELS")
         _, answer = route_through(client, booted.upstream, router["id"], f"Hi {tag}", targets)
     expect_answered_by(answer, general, targets, "nothing matched, from ROUTER_MODELS")
+
+
+# ---------------------------------------------------------------- what the picked model brings
+
+MODELS_CONFIG = ("/api/v1/configs/models", "/api/v1/configs/models")
+TIDE_TOOL = '''
+class Tools:
+    async def get_tide(self, harbour: str) -> str:
+        """
+        Today's high tide at a harbour.
+
+        :param harbour: The harbour.
+        """
+        return f"High tide in {harbour} at 14:05"
+'''
+# what the chat page sends for a model with no tools, filters or chat controls of its own
+NOTHING_PICKED = {
+    "tool_ids": [],
+    "params": {"model_controls": {}},
+    "features": {
+        "voice": False,
+        "image_generation": False,
+        "video_generation": False,
+        "code_interpreter": False,
+        "web_search": False,
+    },
+}
+
+
+def marking_filter(mark: str, toggle: bool) -> str:
+    """A filter that marks the question, each streamed piece and the stored reply with `mark`."""
+    toggle_line = "self.toggle = True" if toggle else "pass"
+    return f"""
+class Filter:
+    def __init__(self):
+        {toggle_line}
+
+    async def inlet(self, body):
+        body["messages"][-1]["content"] += " [{mark} inlet]"
+        return body
+
+    async def stream(self, event):
+        for choice in event.get("choices", []):
+            if choice.get("delta", {{}}).get("content"):
+                choice["delta"]["content"] += " [{mark} stream]"
+        return event
+
+    async def outlet(self, body):
+        body["messages"][-1]["content"] += " [{mark} outlet]"
+        return body
+"""
+
+
+def ask_about_the_tide(
+    client: httpx.Client, upstream, model_id: str, target: Target, prompt: str, **send
+) -> tuple[ChatTurn, dict]:
+    """`target` looks the tide up with its tool, then answers; only `target` is scripted."""
+    harbour = f"Harbour {uuid.uuid4().hex[:6]}"
+    asked = reply.answering(prompt)
+
+    def asked_of_target(body: dict) -> bool:
+        return target.was_sent(body) and asked(body)
+
+    upstream.queue(
+        reply.tool_call("get_tide", {"harbour": harbour}, match=asked_of_target),
+        reply.text(target.answer, match=asked_of_target),
+    )
+    turn = send_message(client, prompt, model=model_id, **send)
+    return turn, wait_for_reply(client, turn)
+
+
+def stored_content(client: httpx.Client, turn: ChatTurn, marks: list[str]) -> str:
+    """The stored reply once it carries every mark, or as it stands after ten seconds."""
+    deadline = time.monotonic() + 10
+    while True:
+        stored = client.get(f"/api/v1/chats/{turn.chat_id}")
+        stored.raise_for_status()
+        message = stored.json()["chat"]["history"]["messages"][turn.assistant_message_id]
+        content = str(message.get("content"))
+        if all(mark in content for mark in marks) or time.monotonic() > deadline:
+            return content
+        time.sleep(0.2)
+
+
+def expect_the_targets_own_setup(
+    client: httpx.Client, upstream, turn: ChatTurn, answer: dict, prompt: str, target: Target, how
+) -> None:
+    """What a message to `target` gets when it is picked in the chat, read where a user sees it."""
+    sent = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert sent, f"{how}: the provider never got the message"
+    assert all(target.was_sent(body) for body in sent), (
+        f"{how}: a request for the message did not go to {target.name}"
+    )
+    first = sent[0]
+    offered = sorted(tool["function"]["name"] for tool in first.get("tools") or [])
+    assert "get_tide" in offered, (
+        f"{how}: the tool bound to {target.name} was not offered to the provider as a native "
+        f"tool (#36297), offered {offered}"
+    )
+    assert first.get("temperature") == 0.3, (
+        f"{how}: the provider got temperature {first.get('temperature')}, not the 0.3 of "
+        f"{target.name} over the 0.9 of Model Defaults (#36297)"
+    )
+    questions = [message for message in first["messages"] if message["role"] == "user"]
+    question = str(questions[-1]["content"])
+    for mark in ("[toggled inlet]", "[always inlet]"):
+        assert mark in question, (
+            f"{how}: the filter behind {mark} did not run on the question (#36297): {question!r}"
+        )
+    tool_results = [
+        str(message.get("content")) for message in sent[-1]["messages"] if message["role"] == "tool"
+    ]
+    assert any("High tide in Harbour" in result for result in tool_results), (
+        f"{how}: the tool's answer never reached the model (#36297): {tool_results}"
+    )
+    marks = ["[toggled stream]", "[toggled outlet]", "[always stream]", "[always outlet]"]
+    content = stored_content(client, turn, marks)
+    assert target.answer in content, f"{how}: the reply is not the model's answer: {content!r}"
+    missing = [mark for mark in marks if mark not in content]
+    assert not missing, (
+        f"{how}: the reply went without the filter stages {missing} (#36297): {content!r}"
+    )
+    assert not answer.get("error"), f"{how}: the reply carries an error: {answer.get('error')}"
+
+
+def test_the_picked_model_answers_with_its_own_tools_filters_and_parameters(
+    admin, make_user, preserve, upstream, make_target, make_router
+):
+    """Regression test for #36297."""
+    preserve(MODELS_CONFIG)
+    with admin.client() as client:
+        current = client.get(MODELS_CONFIG[0])
+        assert current.status_code == 200, current.text
+        # Legacy here shows whether the picked model's own Native wins
+        defaults = {"temperature": 0.9, "function_calling": "legacy"}
+        saved = client.post(
+            MODELS_CONFIG[1], json={**current.json(), "DEFAULT_MODEL_PARAMS": defaults}
+        )
+        assert saved.status_code == 200, saved.text
+    tag = uuid.uuid4().hex[:6]
+
+    with (
+        python_tool(admin, TIDE_TOOL, name=f"Tides {tag}") as tool_id,
+        installed_function(admin, marking_filter("toggled", toggle=True)) as toggled_id,
+        installed_function(admin, marking_filter("always", toggle=False)) as always_id,
+    ):
+        tides = make_target(
+            "tides",
+            meta={
+                "toolIds": [tool_id],
+                "filterIds": [toggled_id, always_id],
+                "defaultFilterIds": [toggled_id],
+            },
+            params={"temperature": 0.3, "function_calling": "native"},
+        )
+        router = make_router([{"model_id": tides.id}])
+        with make_user().client() as client:
+            models = client.get("/api/models", params={"refresh": True})
+            assert models.status_code == 200, models.text
+            listed = {model["id"]: model for model in models.json()["data"]}
+            # the chat page turns on what the model list gives the picked model
+            picked = listed[tides.id]["info"]["meta"]
+            direct = {
+                **NOTHING_PICKED,
+                "tool_ids": picked.get("toolIds"),
+                "filter_ids": picked.get("defaultFilterIds"),
+            }
+            assert direct["tool_ids"] == [tool_id], f"the model list lost its tool: {picked}"
+            assert direct["filter_ids"] == [toggled_id], f"the model list lost its filter: {picked}"
+
+            prompt = f"When is high tide today? {tag}"
+            turn, answer = ask_about_the_tide(client, upstream, tides.id, tides, prompt, **direct)
+            expect_the_targets_own_setup(
+                client, upstream, turn, answer, prompt, tides, "picked directly"
+            )
+
+            prompt = f"When is high tide in the new chat? {tag}"
+            first, answer = ask_about_the_tide(
+                client, upstream, router, tides, prompt, **NOTHING_PICKED
+            )
+            expect_the_targets_own_setup(
+                client, upstream, first, answer, prompt, tides, "routed in a new chat"
+            )
+            assert answer.get("selectedModelId") == tides.id, (
+                f"the routed reply names {answer.get('selectedModelId')} as its model"
+            )
+
+            follow_up = f"And when is high tide later? {tag}"
+            turn, answer = ask_about_the_tide(
+                client,
+                upstream,
+                router,
+                tides,
+                follow_up,
+                chat_id=first.chat_id,
+                parent_id=first.assistant_message_id,
+                history=history_of((prompt, answer)),
+                **NOTHING_PICKED,
+            )
+            expect_the_targets_own_setup(
+                client, upstream, turn, answer, follow_up, tides, "routed in a saved chat"
+            )
+            assert answer.get("selectedModelId") == tides.id, (
+                f"the routed follow-up names {answer.get('selectedModelId')} as its model"
+            )
 
 
 # ---------------------------------------------------------------- structured outputs

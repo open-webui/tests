@@ -86,7 +86,12 @@ class Target:
 
 
 def create_target(
-    client: httpx.Client, label: str, model_id: str | None = None, private: bool = False
+    client: httpx.Client,
+    label: str,
+    model_id: str | None = None,
+    private: bool = False,
+    meta: dict | None = None,
+    params: dict | None = None,
 ) -> Target:
     """A preset of the scripted model, readable by everyone unless `private`."""
     tag = uuid.uuid4().hex[:8]
@@ -103,8 +108,8 @@ def create_target(
             "id": target.id,
             "base_model_id": MOCK_MODEL_ID,
             "name": target.name,
-            "meta": {},
-            "params": {"system": target.marker},
+            "meta": meta or {},
+            "params": {**(params or {}), "system": target.marker},
             "access_grants": [] if private else [EVERYONE_READS],
         },
     )
