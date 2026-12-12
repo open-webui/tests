@@ -6,9 +6,10 @@ the instance starts with `ENABLE_COMMENTS`, and while off every comment route re
 comments included. With them on, anyone who can open an item reads its comments and adds their
 own, while a stranger can neither read, post, reply nor react. Only the author edits a comment;
 the author, the item's owner or an admin deletes one, and a deleted comment reads back without
-its text. Replies and reactions read back with their counts, the mention list offers only people
-who can open the item, and deleting the item takes its comments with it, so a new preset that
-takes a deleted one's id starts with an empty thread.
+its text. Replies and reactions read back with their counts, the mention list offers only active
+people who can open the item (61dd13b30, #36241 / PR #36250 hides archived accounts), and deleting
+the item takes its comments with it, so a new preset that takes a deleted one's id starts with an
+empty thread.
 
 Discriminates: fails on v0.12.5 (the admin settings have no Comments switch); in a backend copy of
 v0.13.0, dropping the `comments.enable` check from `comment_resource` fails the switched-off
@@ -17,7 +18,8 @@ dropping the author check from the edit handler or the author-owner-admin check 
 handler fails the edit and delete test, skipping the access check in the mentions candidate loop
 fails the mention test (the stranger is offered), storing a reply without its `parent_id` or
 answering every comment with no reactions fails the replies and reactions test, and
-`delete_resource_comments` keeping the comments fails the deletion test.
+`delete_resource_comments` keeping the comments fails the deletion test. On dev 812bb3864, the
+mention test fails (the archived reader is still offered) and passes with 61dd13b30 applied.
 """
 
 from __future__ import annotations
@@ -227,15 +229,36 @@ def test_the_mention_list_offers_only_people_who_can_open_the_item(admin, make_u
     tag = uuid.uuid4().hex[:8]
     owner = make_user(name=f"Owner {tag}")
     reader = make_user(name=f"Reader {tag}")
+    archived_reader = make_user(name=f"Archived {tag}")
     stranger = make_user(name=f"Stranger {tag}")
-    item_id = shared_item("skill", owner, admin, [reader])
+    item_id = shared_item("skill", owner, admin, [reader, archived_reader])
+
+    before_archive = mentions(owner, "skill", item_id, tag)
+    assert before_archive.status_code == 200, before_archive.text
+    assert sorted(entry["id"] for entry in before_archive.json()) == sorted(
+        [owner.id, reader.id, archived_reader.id]
+    ), f"the mention list before archiving offered {before_archive.json()}"
+
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{archived_reader.id}/archive")
+    assert archived.status_code == 200, archived.text
 
     offered = mentions(owner, "skill", item_id, tag)
     assert offered.status_code == 200, offered.text
     assert sorted(entry["id"] for entry in offered.json()) == sorted([owner.id, reader.id]), (
-        f"the mention list offered {offered.json()}"
+        f"the mention list offered archived or stranger accounts: {offered.json()}"
     )
     assert stranger.id not in {entry["id"] for entry in offered.json()}
+    assert archived_reader.id not in {entry["id"] for entry in offered.json()}
+
+    with admin.client() as client:
+        restored = client.post(f"/api/v1/users/{archived_reader.id}/restore")
+    assert restored.status_code == 200, restored.text
+    after_restore = mentions(owner, "skill", item_id, tag)
+    assert after_restore.status_code == 200, after_restore.text
+    assert archived_reader.id in {entry["id"] for entry in after_restore.json()}, (
+        f"restored reader stayed hidden from comment mentions: {after_restore.json()}"
+    )
 
     text = f"{mention(reader)} could you check this?"
     _posted(comment(owner, "skill", item_id, text), "owner")

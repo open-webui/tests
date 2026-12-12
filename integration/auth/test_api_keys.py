@@ -15,8 +15,9 @@ answers a signed-in session only.
 
 Since 360d81dfe and fdaa240d4 (v0.12.5) an admin rotates or deletes an account's key from the
 Edit User dialog. A rotation hands back a new working key once, uncached, stores only its SHA-256
-digest with its hint and ends the old one; it is refused while API keys are off or the account
-lacks the permission (admins exempt) and stores nothing then. Deleting works even with API keys off.
+digest with its hint and ends the old one; it is refused while API keys are off, the account lacks
+the permission (admins exempt) or the account is archived (9097db95d, #36244 / PR #36252), and
+stores nothing then. Deleting works even with API keys off or while the account is archived.
 Only the first admin manages the first admin's key, and an unknown account is not found.
 
 Discriminates: fails with the endpoint-restriction check in `get_current_user_by_api_key`
@@ -26,7 +27,9 @@ prefix fails the segment test, and dropping the custom header from the ASGI midd
 first-user guard, the switch and permission gate on rotation or the unknown-user check each turns
 its admin test red, as does gating the admin delete on the API keys switch. On dev d1de80a59,
 storing the plaintext key in `update_user_api_key_by_id` or returning the raw key from
-`GET /api/v1/auths/api_key` turns the generation and rotation tests red.
+`GET /api/v1/auths/api_key` turns the generation and rotation tests red. The archived-account
+rotation test fails on dev 812bb3864 (rotating an archived user's key returns HTTP 200 and issues a
+new key) and passes with 9097db95d applied.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
+from harness.actors import sign_in
 from harness.backends import read_rows
 from harness.upstream import MOCK_MODEL_ID
 
@@ -379,3 +383,59 @@ def test_rotating_or_deleting_the_key_of_an_unknown_account_is_not_found(admin, 
 
     assert rotate_for(admin, unknown).status_code == 404
     assert delete_for(admin, unknown).status_code == 404
+
+
+def test_an_admin_cannot_rotate_an_archived_accounts_key_but_can_delete_it(
+    instance, admin, make_user, api_keys_on
+):
+    account = make_user()
+    other_admin = make_user(role="admin")
+    old_key = generate_key(account)
+    assert status_with_key(instance, old_key) == 200
+
+    with admin.client() as client:
+        for target in (account, other_admin):
+            archived = client.post(f"/api/v1/users/{target.id}/archive")
+            assert archived.status_code == 200, archived.text
+
+    refused_user = rotate_for(admin, account.id)
+    refused_admin = rotate_for(admin, other_admin.id)
+    assert refused_user.status_code == 403, (
+        f"rotating an archived user's key answered {refused_user.status_code}: {refused_user.text}"
+    )
+    assert "api_key" not in refused_user.json()
+    assert refused_admin.status_code == 403, (
+        f"rotating an archived admin's key answered {refused_admin.status_code}: "
+        f"{refused_admin.text}"
+    )
+    assert "api_key" not in refused_admin.json()
+    assert (
+        read_rows(
+            instance,
+            "SELECT key FROM api_key WHERE user_id = :user_id",
+            {"user_id": other_admin.id},
+        )
+        == []
+    ), "refused rotation for an archived account still stored an api_key row"
+
+    # Deleting an archived account's key still works and keeps the old key revoked after restore.
+    deleted = delete_for(admin, account.id)
+    assert deleted.status_code == 200 and deleted.json() is True, deleted.text
+
+    with admin.client() as client:
+        for target in (account, other_admin):
+            restored = client.post(f"/api/v1/users/{target.id}/restore")
+            assert restored.status_code == 200, restored.text
+
+    fresh_user_token = sign_in(instance, account.email, account.password)
+    fresh_admin_token = sign_in(instance, other_admin.email, other_admin.password)
+    with instance.client(fresh_user_token) as client:
+        assert client.get("/api/v1/auths/api_key").status_code == 404
+    with instance.client(fresh_admin_token) as client:
+        assert client.get("/api/v1/auths/api_key").status_code == 404
+    assert status_with_key(instance, old_key) == 401
+
+    # Once restored, rotation works again.
+    rotated = rotate_for(admin, account.id)
+    assert rotated.status_code == 200, rotated.text
+    assert status_with_key(instance, rotated.json()["api_key"]) == 200

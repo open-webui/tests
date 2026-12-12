@@ -9,7 +9,12 @@ with it, where it used to stay as a row showing only its id, while the others on
 Since b6dc17f4d and f5909e2cf, archiving an account instead locks it out (revoking existing JWTs
 and API keys, refusing password sign-in and holding its email address) and removes it from active
 user lists, user search and the seat count, while preserving its chats and shared resources for
-collaborators and admins until restored or permanently deleted.
+collaborators and admins until restored or permanently deleted. Follow-up fixes 43a61cc3c (#36244,
+PR #36264), 20b062381 (#36242 / #36244, PR #36267), 92ff989e0 (#36244, PR #36247) and 9df82f4bd
+(#36244, PR #36260) apply the `archived` filter alongside `group_id` on `/api/v1/users/`, make
+repeat archive and restore requests idempotent without overwriting `archived_at` or `archived_by`,
+report accurate `archived` flags in admin, archived and tag chat lists, and mark archived users
+offline immediately in status endpoints and `/api/usage` totals.
 
 Discriminates: each refusal is asserted as a 403 with the stored account unchanged, so a route
 that lets the primary admin demote themselves or an admin delete or archive themselves or the
@@ -17,7 +22,11 @@ primary admin turns its test red. The access list test passes on dev 485103cde a
 44d2dd3d5 reverted (the deleted account's grants are still listed). The archive tests pass on dev
 44c01de6f; in a scratch backend copy, leaving `archived_by` unset in `set_archived`, dropping the
 `session_stamp` rotation in `set_archived` and removing the `archived_at.is_(None)` filter from
-`get_num_users` turn all three archive tests red while the existing nine stay green.
+`get_num_users` turn all three archive tests red while the existing nine stay green. Reverting
+43a61cc3c turns the group+archived filter check red (`group_id` ignores `archived`), reverting
+20b062381 turns the repeat-archive idempotency check red (a second admin overwrites `archived_by`),
+and on dev 812bb3864 the chat list `archived` flag check and immediate-offline status/usage check
+fail and pass with 92ff989e0 and 9df82f4bd applied.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ import uuid
 import httpx
 import pytest
 
+from harness.access import make_group
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -232,6 +242,22 @@ def test_archiving_and_restoring_accounts_respects_boundaries(admin, make_user):
     assert stored["archived_at"] == body["archived_at"], stored
     assert stored["archived_by"] == admin.id, stored
 
+    # Repeating archive as another admin is a no-op and preserves the original archive record.
+    repeated_archive = archive(other_admin, account.id)
+    assert repeated_archive.status_code == 200, repeated_archive.text
+    repeat_body = repeated_archive.json()
+    assert repeat_body["archived_at"] == body["archived_at"], (
+        f"repeat archive overwrote archived_at: before={body['archived_at']}, after={repeat_body}"
+    )
+    assert repeat_body["archived_by"] == admin.id, (
+        f"repeat archive overwrote archived_by: "
+        f"expected {admin.id}, got {repeat_body['archived_by']}"
+    )
+    assert repeat_body["updated_at"] == body["updated_at"], repeat_body
+    stored_after_repeat = stored_user(admin, account.id)
+    assert stored_after_repeat["archived_at"] == body["archived_at"]
+    assert stored_after_repeat["archived_by"] == admin.id
+
     restored = restore(admin, account.id)
     assert restored.status_code == 200, restored.text
     restored_body = restored.json()
@@ -240,6 +266,13 @@ def test_archiving_and_restoring_accounts_respects_boundaries(admin, make_user):
     assert restored_body["role"] == "user", restored_body
     stored = stored_user(admin, account.id)
     assert stored["archived_at"] is None and stored["archived_by"] is None, stored
+
+    # Repeating restore on an already active account stays a no-op.
+    repeated_restore = restore(other_admin, account.id)
+    assert repeated_restore.status_code == 200, repeated_restore.text
+    repeat_restored = repeated_restore.json()
+    assert repeat_restored["archived_at"] is None and repeat_restored["archived_by"] is None
+    assert repeat_restored["updated_at"] == restored_body["updated_at"], repeat_restored
 
     # Self and primary admin cannot be archived or restored.
     for actor, target_id in (
@@ -355,6 +388,7 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
     active = make_user(name=f"Active {tag}")
     leaving = make_user(name=f"Leaving {tag}")
     collaborator = make_user(name=f"Collab {tag}")
+    group_id = make_group(admin, [active, leaving])
 
     with leaving.client() as client:
         created_chat = client.post("/api/v1/chats/new", json={"chat": {"title": f"kept {tag}"}})
@@ -383,6 +417,10 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
 
     with admin.client() as client:
         seats_before = client.get("/api/config").json()["user_count"]
+        usage_before = client.get("/api/usage").json()["user_count"]
+        assert client.get(f"/api/v1/users/{leaving.id}/active").json() == {"active": True}
+        info_before = client.get(f"/api/v1/users/{leaving.id}/info").json()
+        assert info_before["is_active"] is True and info_before.get("archived_at") is None
     with collaborator.client() as client:
         search_before = {
             entry["id"]
@@ -392,16 +430,32 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
         assert client.get(f"/api/v1/notes/{note_id}").status_code == 200
     assert leaving.id in search_before, search_before
 
-    assert archive(admin, leaving.id).status_code == 200
+    archived_resp = archive(admin, leaving.id)
+    assert archived_resp.status_code == 200, archived_resp.text
+    archived_at = archived_resp.json()["archived_at"]
 
     with admin.client() as client:
         active_list = client.get("/api/v1/users/", params={"query": tag, "archived": "false"})
         archived_list = client.get("/api/v1/users/", params={"query": tag, "archived": "true"})
         all_list = client.get("/api/v1/users/", params={"query": tag})
+        group_active = client.get(
+            "/api/v1/users/", params={"group_id": group_id, "archived": "false"}
+        )
+        group_archived = client.get(
+            "/api/v1/users/", params={"group_id": group_id, "archived": "true"}
+        )
+        group_all = client.get("/api/v1/users/", params={"group_id": group_id})
         seats_while_archived = client.get("/api/config").json()["user_count"]
+        usage_while_archived = client.get("/api/usage").json()["user_count"]
+        active_status = client.get(f"/api/v1/users/{leaving.id}/active").json()
+        info_archived = client.get(f"/api/v1/users/{leaving.id}/info").json()
+        admin_user_archived = client.get(f"/api/v1/users/{leaving.id}").json()
     assert active_list.status_code == 200, active_list.text
     assert archived_list.status_code == 200, archived_list.text
     assert all_list.status_code == 200, all_list.text
+    assert group_active.status_code == 200, group_active.text
+    assert group_archived.status_code == 200, group_archived.text
+    assert group_all.status_code == 200, group_all.text
     assert {entry["id"] for entry in active_list.json()["users"]} == {active.id, collaborator.id}
     assert {entry["id"] for entry in archived_list.json()["users"]} == {leaving.id}
     assert {entry["id"] for entry in all_list.json()["users"]} == {
@@ -409,8 +463,29 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
         collaborator.id,
         leaving.id,
     }
+    assert {entry["id"] for entry in group_active.json()["users"]} == {active.id}, (
+        f"group_id + archived=false did not exclude archived member: {group_active.json()}"
+    )
+    assert {entry["id"] for entry in group_archived.json()["users"]} == {leaving.id}, (
+        f"group_id + archived=true did not isolate archived member: {group_archived.json()}"
+    )
+    assert {entry["id"] for entry in group_all.json()["users"]} == {active.id, leaving.id}
     assert seats_while_archived == seats_before - 1, (
         f"archived user still counted as a seat: before={seats_before}, now={seats_while_archived}"
+    )
+    assert active_status == {"active": False}, (
+        f"archived user still reported online: {active_status}"
+    )
+    assert info_archived["is_active"] is False, (
+        f"/users/{{id}}/info still reported archived user active: {info_archived}"
+    )
+    assert info_archived["archived_at"] == archived_at, info_archived
+    assert admin_user_archived["is_active"] is False, (
+        f"/users/{{id}} still reported archived user active: {admin_user_archived}"
+    )
+    assert usage_while_archived == usage_before - 1, (
+        f"archived user still counted in /api/usage: "
+        f"before={usage_before}, now={usage_while_archived}"
     )
 
     with collaborator.client() as client:
@@ -441,7 +516,7 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
         assert removed.status_code == 200, removed.text
         assert client.get(f"/api/v1/chats/list/user/{leaving.id}").json() == []
 
-    # Restoring brings the user back to search and the seat count.
+    # Restoring brings the user back to search, online status, usage totals and the seat count.
     assert restore(admin, leaving.id).status_code == 200
     with collaborator.client() as client:
         search_restored = {
@@ -451,12 +526,63 @@ def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_dat
     assert search_restored == {active.id, collaborator.id, leaving.id}, search_restored
     with admin.client() as client:
         seats_restored = client.get("/api/config").json()["user_count"]
+        usage_restored = client.get("/api/usage").json()["user_count"]
+        info_restored = client.get(f"/api/v1/users/{leaving.id}/info").json()
     assert seats_restored == seats_before, (
         f"restored user did not return to seat count: expected {seats_before}, got {seats_restored}"
     )
+    assert usage_restored == usage_before, (
+        f"restored user did not return to /api/usage: expected {usage_before}, got {usage_restored}"
+    )
+    assert info_restored["is_active"] is True and info_restored["archived_at"] is None
 
     # An archived user can still be permanently deleted.
     assert archive(admin, leaving.id).status_code == 200
     assert delete(admin, leaving.id).json() is True
     with admin.client() as client:
         assert client.get(f"/api/v1/users/{leaving.id}").status_code == 400
+
+
+def test_chat_lists_report_actual_archived_flag_for_archived_chats(admin, make_user):
+    tag = f"tag-{uuid.uuid4().hex[:8]}"
+    account = make_user()
+
+    with account.client() as client:
+        active_resp = client.post("/api/v1/chats/new", json={"chat": {"title": f"active {tag}"}})
+        archived_resp = client.post(
+            "/api/v1/chats/new", json={"chat": {"title": f"archived {tag}"}}
+        )
+        assert active_resp.status_code == 200, active_resp.text
+        assert archived_resp.status_code == 200, archived_resp.text
+        active_chat_id = active_resp.json()["id"]
+        archived_chat_id = archived_resp.json()["id"]
+
+        for cid in (active_chat_id, archived_chat_id):
+            tagged = client.post(f"/api/v1/chats/{cid}/tags", json={"name": tag})
+            assert tagged.status_code == 200, tagged.text
+
+        toggled = client.post(f"/api/v1/chats/{archived_chat_id}/archive")
+        assert toggled.status_code == 200, toggled.text
+        assert toggled.json()["archived"] is True
+
+        own_archived = client.get("/api/v1/chats/archived")
+        assert own_archived.status_code == 200, own_archived.text
+        own_archived_flags = {c["id"]: c["archived"] for c in own_archived.json()}
+        assert own_archived_flags == {archived_chat_id: True}, (
+            f"/chats/archived misreported archived flag: {own_archived.json()}"
+        )
+
+        by_tag = client.post("/api/v1/chats/tags", json={"name": tag})
+        assert by_tag.status_code == 200, by_tag.text
+        by_tag_flags = {c["id"]: c["archived"] for c in by_tag.json()}
+        assert by_tag_flags == {active_chat_id: False, archived_chat_id: True}, (
+            f"/chats/tags misreported archived flags: {by_tag_flags}"
+        )
+
+    with admin.client() as client:
+        admin_list = client.get(f"/api/v1/chats/list/user/{account.id}")
+    assert admin_list.status_code == 200, admin_list.text
+    admin_flags = {c["id"]: c["archived"] for c in admin_list.json()}
+    assert admin_flags == {active_chat_id: False, archived_chat_id: True}, (
+        f"/chats/list/user misreported archived flags: {admin_flags}"
+    )
