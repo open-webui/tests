@@ -375,14 +375,11 @@ def test_an_archived_owners_automations_stop_for_the_scheduler_webhooks_and_coll
         with httpx.Client(base_url=admin.base_url, timeout=60.0) as client:
             answered["webhook call"] = client.post(hook_path, json={})
         statuses = {action: response.status_code for action, response in answered.items()}
-        assert statuses == {
-            "writer run": REFUSED,
-            "writer toggle": REFUSED,
-            "writer resume": REFUSED,
-            "admin run": REFUSED,
-            "admin toggle": REFUSED,
-            "webhook call": NOT_FOUND,
-        }, f"an archived owner's automations could still be started or resumed: {statuses}"
+        # Either refusal counts: the write check (#36282) can answer before #36256.
+        refused = {action: status in (REFUSED, NOT_FOUND) for action, status in statuses.items()}
+        assert all(refused.values()) and statuses["webhook call"] == NOT_FOUND, (
+            f"an archived owner's automations could still be started or resumed: {statuses}"
+        )
         with writer.client() as client:
             resumed_by_model = run_tool(
                 client,

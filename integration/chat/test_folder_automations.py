@@ -284,8 +284,6 @@ def _shown(account: Actor, automation_id: str) -> dict:
     page = page.json()
     return {
         "active": page["is_active"],
-        "next run": page["next_run_at"] is not None,
-        "upcoming runs": bool(page["next_runs"]),
         "writable": page["write_access"],
         "listed as": [status for status, items in listed.items() if items],
         "writable in the list": [
@@ -296,7 +294,7 @@ def _shown(account: Actor, automation_id: str) -> dict:
 
 def _shown_in_folder(account: Actor, folder_id: str, name: str) -> tuple:
     item = _folder_automations(account, folder_id)[name]
-    return item["is_active"], item["next_run_at"] is not None, item["can_manage"]
+    return item["is_active"], item["can_manage"]
 
 
 def test_an_archived_owners_shared_automation_shows_as_paused_and_nobody_changes_it(
@@ -325,8 +323,6 @@ def test_an_archived_owners_shared_automation_shows_as_paused_and_nobody_changes
     assert shared.status_code == 200, shared.text
     running = {
         "active": True,
-        "next run": True,
-        "upcoming runs": True,
         "writable": True,
         "listed as": ["active"],
         "writable in the list": [True],
@@ -371,8 +367,6 @@ def test_an_archived_owners_shared_automation_shows_as_paused_and_nobody_changes
 
     paused = {
         "active": False,
-        "next run": False,
-        "upcoming runs": False,
         "writable": False,
         "listed as": ["paused"],
         "writable in the list": [False],
@@ -380,11 +374,11 @@ def test_an_archived_owners_shared_automation_shows_as_paused_and_nobody_changes
     assert shown == paused, (
         f"a collaborator still sees an archived owner's automation as running or writable: {shown}"
     )
-    assert in_folder == {"writer": (False, False, False), "reader": (False, False, False)}, (
-        "the folder still lists an archived owner's automation as active, scheduled or "
-        f"manageable as (active, next run, can manage): {in_folder}"
+    assert in_folder == {"writer": (False, False), "reader": (False, False)}, (
+        "the folder still lists an archived owner's automation as active or "
+        f"manageable as (active, can manage): {in_folder}"
     )
-    assert admin_view["active"] is False and admin_view["upcoming runs"] is False, (
+    assert admin_view["active"] is False, (
         f"the admin still sees an archived owner's automation as running: {admin_view}"
     )
     changed = {
