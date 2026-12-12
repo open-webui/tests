@@ -68,6 +68,7 @@ KNOWN = {
     "app.state.FUNCTION_CONTENTS": "utils/plugin.py, installed function sources, popped on delete",
     "tunnels": "utils/machines/tunnel.py, live machine tunnels per instance, popped when task ends",
     "turns": "routers/mcp.py, in-flight agent turns, popped in finally by utils/agents/runner.py",
+    "used_assertions": "routers/saml.py, SAML replay guard without Redis, expired swept on add",
 }
 
 
