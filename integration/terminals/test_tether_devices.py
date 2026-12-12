@@ -103,6 +103,13 @@ MCP servers, on dev f80a4f782: the user's Tether MCP servers left out of the too
 the MCP test for both kinds (not listed); a Tether MCP server never connected fails it for both
 (its tools do not load); a local command's relay stream left open after the session fails it for
 the local command (the process still runs after the reply).
+
+Archived people (open-webui/open-webui#36245, fix PR #36270): a reply that finishes after its
+person is archived is not announced to their device, a call the model makes after the archiving
+reaches neither the device's terminal nor its tool server, and the device's next update ends its
+connection at once. Red on dev 812bb3864 (the device is notified, the call reaches it, and it
+stays connected until the session check 15 seconds after it connected) until the fix (fix branch
+fix/archived-tether-access) merges. Passes on the fix branch.
 """
 
 from __future__ import annotations
@@ -114,6 +121,7 @@ import json
 import random
 import re
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
@@ -1071,6 +1079,125 @@ def test_a_channel_message_is_announced_to_the_devices_of_the_other_members(
     assert devices["outsider"].notifications == [], (
         f"the device of someone outside the channel got {devices['outsider'].notifications}"
     )
+
+
+def _archive(admin, account) -> None:
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{account.id}/archive")
+    assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+
+def test_a_reply_that_finishes_after_its_person_is_archived_is_not_announced_to_their_device(
+    admin, make_user, connect_device, upstream
+):
+    """Regression test for #36245, fixed by #36270."""
+    owner = make_user()
+    tag = uuid.uuid4().hex[:8]
+    device = connect_device(owner, notifications=True)
+    prompt = f"question {tag}"
+    archived = threading.Event()
+    upstream.queue(reply.text(f"answer {tag}", match=reply.answering(prompt), hold=archived))
+
+    with owner.client() as client:
+        _set_notifications(client, True)
+        turn = send_message(client, prompt)
+    try:
+        assert wait_until(lambda: _requests_for(upstream, prompt), 30), "the model was never asked"
+        _archive(admin, owner)
+    finally:
+        archived.set()
+    with admin.client() as client:
+        message = wait_for_reply(client, turn)
+    # the notification goes out right after the reply is stored; give it the time it takes
+    time.sleep(3)
+
+    assert message["content"] == f"answer {tag}", f"the reply ended as {message}"
+    assert device.notifications == [], (
+        f"the device of an archived person was notified of the reply (#36245): "
+        f"{device.notifications}"
+    )
+
+
+def _device_with_terminal(connect_device, owner, tag: str) -> tuple[TetherDevice, dict, str]:
+    device = connect_device(owner)
+    _serve_terminal(device, tag)
+    return device, {"machine_id": device.terminal_id}, "/execute"
+
+
+def _device_with_tool_server(connect_device, owner, tag: str) -> tuple[TetherDevice, dict, str]:
+    device = connect_device(
+        owner,
+        services=["home_tools"],
+        connections=[own_connection("openapi", "home_tools", "Weather")],
+    )
+    device.route("GET", "/openapi.json", json_answer(openapi_spec(f"Weather {tag}", ["forecast"])))
+    device.route("GET", "/forecast", json_answer({"sky": f"sunny {tag}"}))
+    return device, {"tool_ids": [f"server:tether:{device.connection_id}:home_tools"]}, "/forecast"
+
+
+@pytest.mark.parametrize(
+    "connect,call",
+    [
+        pytest.param(_device_with_terminal, ("run_command", {"command": "make"}), id="terminal"),
+        pytest.param(_device_with_tool_server, ("forecast", {}), id="tool-server"),
+    ],
+)
+def test_a_device_gets_no_call_once_its_person_is_archived_while_the_model_thinks(
+    admin, make_user, connect_device, upstream, connect, call
+):
+    """Regression test for #36245, fixed by #36270."""
+    owner = make_user()
+    tag = uuid.uuid4().hex[:8]
+    device, options, called_path = connect(connect_device, owner, tag)
+    prompt = f"use the device {tag}"
+    name, arguments = call
+    thinking = threading.Event()
+    upstream.queue(
+        reply.tool_call(name, arguments, match=reply.answering(prompt), hold=thinking),
+        reply.text(f"could not {tag}", match=reply.answering(prompt)),
+    )
+
+    with owner.client() as client:
+        turn = send_message(client, prompt, **options)
+    try:
+        assert wait_until(lambda: _requests_for(upstream, prompt), 30), (
+            "the turn never reached the model"
+        )
+        _archive(admin, owner)
+    finally:
+        thinking.set()
+    with admin.client() as client:
+        message = wait_for_reply(client, turn)
+
+    asked, answered = _requests_for(upstream, prompt)
+    offered = {tool["function"]["name"] for tool in asked.get("tools", [])}
+    assert name in offered, f"the device's tool was never offered: {sorted(offered)}"
+    assert device.requests_to(called_path) == [], (
+        f"the model's call reached the device of an archived person (#36245): "
+        f"{[entry.path for entry in device.requests_to(called_path)]}"
+    )
+    results = _tool_results(answered)
+    assert len(results) == 1 and "error" in results[0], f"the model was told {results}"
+    assert message["content"] == f"could not {tag}", f"the reply ended as {message}"
+
+
+def test_a_device_of_an_archived_person_is_disconnected_at_its_next_update(
+    admin, make_user, connect_device
+):
+    """Regression test for #36245, fixed by #36270: the device stayed connected until the next
+    periodic session check, 15 seconds after it connected."""
+    owner = make_user()
+    device = connect_device(owner)
+    assert _devices(owner), "the device was never listed"
+
+    _archive(admin, owner)
+    device.announce(["open_terminal"])
+
+    closed = device.wait_closed(5)
+    assert closed is not None, (
+        "the device of an archived person stayed connected after its update (#36245)"
+    )
+    assert closed[0] == 4001, f"the device was disconnected with {closed}"
 
 
 def _uploaded_file(request: DeviceRequest) -> tuple[str | None, bytes]:
