@@ -1,14 +1,20 @@
-"""Journey: a directory syncing groups over SCIM, and removing the people it provisioned.
+"""Journey: a directory syncing groups over SCIM and archiving or removing its people.
 
 SCIM answers only the configured bearer token: no header, another token, or an Open WebUI
 session of a user or even an admin is refused before anything is read or written. A group the
 directory creates shows in the admin panel with its members; PATCH adds and removes members, PUT
 replaces the name and the whole member list and DELETE removes the group, each mirrored in
 `/api/v1/groups`. Deleting a provisioned person removes the account and its group memberships,
-and the same address can be provisioned again.
+and the same address can be provisioned again. Since b6dc17f4d and f5909e2cf, SCIM `active: false`
+archives regular accounts (`role == 'user'`, `archived_by == 'scim'`) and revokes their sessions
+without touching admins, `active: true` restores them (leaving pre-archive tokens dead) and
+promotes legacy `pending` accounts back to `user`.
 
 Discriminates: fails with the `hmac.compare_digest` token check in `get_scim_auth` removed (a
-wrong token and any Open WebUI session read and write the directory).
+wrong token and any Open WebUI session read and write the directory). On dev 44c01de6f, a scratch
+backend copy that leaves `archived_by` unset in `set_archived`, drops the `user.role == 'admin'`
+guard in `set_scim_active` and drops the legacy `pending` promotion on `active: true` in PUT and
+PATCH turns all six SCIM archive tests red while the existing fifteen stay green.
 """
 
 from __future__ import annotations
@@ -274,3 +280,178 @@ def test_a_deleted_address_can_be_provisioned_again(directory):
 
 def test_deleting_someone_unknown_is_a_404(directory):
     assert directory.delete(f"/Users/{uuid.uuid4()}").status_code == 404
+
+
+# ---------------------------------------------------------------- archiving and restoring over SCIM
+
+
+def _admin_user(scim_instance, user_id: str) -> dict:
+    with scim_instance.client() as admin:
+        fetched = admin.get(f"/api/v1/users/{user_id}")
+    assert fetched.status_code == 200, fetched.text
+    return fetched.json()
+
+
+def _admin_update_user(scim_instance, user_id: str, **changes) -> None:
+    with scim_instance.client() as admin:
+        saved = admin.post(f"/api/v1/users/{user_id}/update", json=changes)
+    assert saved.status_code == 200, saved.text
+
+
+def _sign_in_raw(scim_instance, email: str, password: str) -> httpx.Response:
+    return httpx.post(
+        f"{scim_instance.base_url}/api/v1/auths/signin",
+        json={"email": email, "password": password},
+        timeout=60.0,
+    )
+
+
+def _scim_set_active(directory, person: dict, method: str, active: bool) -> httpx.Response:
+    if method == "patch":
+        return directory.patch(
+            f"/Users/{person['id']}",
+            json={
+                "schemas": [PATCH_SCHEMA],
+                "Operations": [{"op": "replace", "path": "active", "value": active}],
+            },
+        )
+    return directory.put(
+        f"/Users/{person['id']}",
+        json={
+            "schemas": [USER_SCHEMA],
+            "userName": person["userName"],
+            "externalId": person["externalId"],
+            "displayName": person["displayName"],
+            "emails": [{"value": person["userName"], "primary": True}],
+            "active": active,
+        },
+    )
+
+
+def test_provisioning_an_inactive_person_archives_them_as_a_user(scim_instance, directory):
+    suffix = uuid.uuid4().hex[:8]
+    email = f"inactive-{suffix}@example.com"
+    created = directory.post(
+        "/Users",
+        json={
+            "schemas": [USER_SCHEMA],
+            "userName": email,
+            "externalId": f"ext-inactive-{suffix}",
+            "displayName": "Inactive Person",
+            "emails": [{"value": email, "primary": True}],
+            "active": False,
+        },
+    )
+
+    assert created.status_code == 201, created.text
+    person = created.json()
+    assert person["active"] is False, person
+    assert directory.get(f"/Users/{person['id']}").json()["active"] is False
+
+    stored = _admin_user(scim_instance, person["id"])
+    assert stored["role"] == "user", stored
+    assert isinstance(stored["archived_at"], int) and stored["archived_at"] > 0, stored
+    assert stored["archived_by"] == "scim", stored
+
+    password = "scim-password-123"
+    _admin_update_user(scim_instance, person["id"], password=password)
+    signin = _sign_in_raw(scim_instance, email, password)
+    assert signin.status_code == 403, (
+        f"inactive SCIM user could still sign in: HTTP {signin.status_code} {signin.text}"
+    )
+
+
+@pytest.mark.parametrize("method", ["patch", "put"])
+def test_deactivating_and_reactivating_over_scim_archives_and_restores(
+    scim_instance, directory, method
+):
+    person = provision(directory)
+    password = "scim-password-123"
+    _admin_update_user(scim_instance, person["id"], password=password)
+    initial_signin = _sign_in_raw(scim_instance, person["userName"], password)
+    assert initial_signin.status_code == 200, initial_signin.text
+    old_token = initial_signin.json()["token"]
+    with scim_instance.client(old_token) as client:
+        assert client.get("/api/v1/auths/").status_code == 200
+
+    deactivated = _scim_set_active(directory, person, method, active=False)
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["active"] is False, deactivated.json()
+    assert directory.get(f"/Users/{person['id']}").json()["active"] is False
+
+    stored = _admin_user(scim_instance, person["id"])
+    assert stored["role"] == "user", stored
+    assert isinstance(stored["archived_at"], int) and stored["archived_at"] > 0, stored
+    assert stored["archived_by"] == "scim", stored
+
+    with scim_instance.client(old_token) as client:
+        revoked_status = client.get("/api/v1/auths/").status_code
+    assert revoked_status == 401, (
+        f"SCIM {method.upper()} active=false left existing JWT alive: HTTP {revoked_status}"
+    )
+    assert _sign_in_raw(scim_instance, person["userName"], password).status_code == 403
+
+    reactivated = _scim_set_active(directory, person, method, active=True)
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["active"] is True, reactivated.json()
+    assert directory.get(f"/Users/{person['id']}").json()["active"] is True
+
+    restored = _admin_user(scim_instance, person["id"])
+    assert restored["role"] == "user", restored
+    assert restored["archived_at"] is None, restored
+    assert restored["archived_by"] is None, restored
+
+    with scim_instance.client(old_token) as client:
+        old_after_restore = client.get("/api/v1/auths/").status_code
+    assert old_after_restore == 401, (
+        f"pre-archive JWT came back after SCIM restore: HTTP {old_after_restore}"
+    )
+
+    fresh_signin = _sign_in_raw(scim_instance, person["userName"], password)
+    assert fresh_signin.status_code == 200, fresh_signin.text
+    with scim_instance.client(fresh_signin.json()["token"]) as client:
+        assert client.get("/api/v1/auths/").status_code == 200
+
+
+def test_scim_deactivation_never_archives_an_admin(scim_instance, directory):
+    person = provision(directory)
+    password = "scim-admin-password-123"
+    _admin_update_user(scim_instance, person["id"], role="admin", password=password)
+    signin = _sign_in_raw(scim_instance, person["userName"], password)
+    assert signin.status_code == 200, signin.text
+    token = signin.json()["token"]
+
+    for method in ("patch", "put"):
+        answered = _scim_set_active(directory, person, method, active=False)
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["active"] is True, answered.json()
+        stored = _admin_user(scim_instance, person["id"])
+        assert stored["role"] == "admin", stored
+        assert stored["archived_at"] is None and stored["archived_by"] is None, stored
+        with scim_instance.client(token) as client:
+            assert client.get("/api/v1/auths/").status_code == 200
+
+
+@pytest.mark.parametrize("method", ["patch", "put"])
+def test_scim_reactivation_promotes_a_legacy_pending_account_to_user(
+    scim_instance, directory, method
+):
+    person = provision(directory)
+    password = "scim-pending-password-123"
+    _admin_update_user(scim_instance, person["id"], role="pending", password=password)
+    signin = _sign_in_raw(scim_instance, person["userName"], password)
+    assert signin.status_code == 200, signin.text
+    token = signin.json()["token"]
+    assert directory.get(f"/Users/{person['id']}").json()["active"] is False
+    with scim_instance.client(token) as client:
+        assert client.get("/api/v1/chats/").status_code == 401
+
+    reactivated = _scim_set_active(directory, person, method, active=True)
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["active"] is True, reactivated.json()
+
+    stored = _admin_user(scim_instance, person["id"])
+    assert stored["role"] == "user", stored
+    assert stored["archived_at"] is None and stored["archived_by"] is None, stored
+    with scim_instance.client(token) as client:
+        assert client.get("/api/v1/chats/").status_code == 200
