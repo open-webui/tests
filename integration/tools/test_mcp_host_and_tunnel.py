@@ -21,7 +21,10 @@ the tunneled URL and local token to ACP agents advertising `mcpCapabilities.http
 agents. Calls through the tunnel run as the chat's user with only that chat's selected tools and
 built-ins, obey API key endpoint restrictions, reject other users and expire with -32001 once the
 turn ends. A collaborator replying in a shared agent chat never opens a tunnel as the owner, and
-agents without HTTP MCP support or machines without `/tunnel` still complete their turns.
+agents without HTTP MCP support or machines without `/tunnel` still complete their turns. For
+machine templates, shared, user-scoped and model-scoped templates reuse one `/tunnel` socket across
+separate saved chats targeting the same machine instance (fix `15759fae3`, #36248 / #36249), while
+model-scoped templates isolate different models and chat-scoped templates keep one tunnel per chat.
 
 Discriminates: passes on dev c4588285f. In a backend copy, each edit turned its test red:
 dropping Allow: POST on GET /api/v1/mcp (protocol test); dropping the AGENT_TOOLS filter
@@ -30,7 +33,10 @@ dropping invalid/foreign turn rejection (invalid turn test); dropping X-Folder-I
 machine_headers and turn cleanup in runner.py (reverse tunnel test); ignoring mcpCapabilities.http
 in acp.py (agent without HTTP MCP test); dropping the user_id != user.id check in tunnel.py
 (collaborator shared chat test); dropping the mcp_servers config block in codex.py (Codex test);
-and dropping check_api_key_endpoint in the tunnel auth path (endpoint restrictions test).
+and dropping check_api_key_endpoint in the tunnel auth path (endpoint restrictions test). The
+machine template tunnel reuse regression test (#36248 / #36249) passes on fix 15759fae3 and fails
+on dev 812bb3864 (opening a second `/tunnel` socket for a new saved chat on shared, user-scoped and
+model-scoped templates).
 """
 
 from __future__ import annotations
@@ -75,6 +81,7 @@ from harness.terminal_server import (
     read_grant,
     serving_terminal,
 )
+from harness.terminals import create_template, share_template
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -143,6 +150,12 @@ def _workspace_tool(admin, *readers) -> Iterator[str]:
             client.delete(f"/api/v1/tools/id/{tool_id}/delete")
 
 
+def _new_chat(client: httpx.Client, **chat) -> str:
+    created = client.post("/api/v1/chats/new", json={"chat": {"title": "Tunnel", **chat}})
+    assert created.status_code == 200, f"creating chat failed: {created.text}"
+    return created.json()["id"]
+
+
 def _create_folder(owner, data: dict | None = None) -> str:
     payload = {"name": f"Harbour {uuid.uuid4().hex[:8]}"}
     if data:
@@ -185,11 +198,13 @@ class FakeTunnelBridge:
     tunnel_id: str = field(default_factory=lambda: f"tun-{uuid.uuid4().hex[:8]}")
     port: int = field(default_factory=free_port)
     sessions: list[TerminalSession] = field(default_factory=list)
+    tunnel_ids: list[str] = field(default_factory=list)
     auth_messages: list[dict] = field(default_factory=list)
     local_tokens: list[str] = field(default_factory=list)
-    _active_session: TerminalSession | None = field(default=None, repr=False)
-    _local_token: str = field(default="", repr=False)
-    _pending: dict[str, queue.Queue] = field(default_factory=dict, repr=False)
+    _sessions_by_token: dict[str, TerminalSession] = field(default_factory=dict, repr=False)
+    _pending: dict[str, tuple[TerminalSession, queue.Queue]] = field(
+        default_factory=dict, repr=False
+    )
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _send_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _http_server: ThreadingHTTPServer | None = field(default=None, repr=False)
@@ -209,13 +224,17 @@ class FakeTunnelBridge:
 
             def _forward(self) -> None:
                 body = read_body(self)
+                auth_header = self.headers.get("Authorization") or ""
+                token = (
+                    auth_header.removeprefix("Bearer ") if auth_header.startswith("Bearer ") else ""
+                )
                 with bridge._lock:
-                    session = bridge._active_session
-                    expected_token = bridge._local_token
-                if session is None:
+                    has_sessions = bool(bridge._sessions_by_token)
+                    session = bridge._sessions_by_token.get(token)
+                if not has_sessions:
                     self._send_plain(503, b"no active tunnel")
                     return
-                if self.headers.get("Authorization") != f"Bearer {expected_token}":
+                if session is None:
                     self._send_plain(401, b"invalid local tunnel token")
                     return
                 path, _, query = self.path.partition("?")
@@ -228,7 +247,7 @@ class FakeTunnelBridge:
                 stream_id = uuid.uuid4().hex
                 inbox: queue.Queue = queue.Queue()
                 with bridge._lock:
-                    bridge._pending[stream_id] = inbox
+                    bridge._pending[stream_id] = (session, inbox)
                 try:
                     with bridge._send_lock:
                         session.send(
@@ -309,12 +328,14 @@ class FakeTunnelBridge:
         auth = session.authenticated()
         local_token = auth.get("local_token") or ""
         with self._lock:
+            index = len(self.sessions)
+            tunnel_id = self.tunnel_id if index == 0 else f"{self.tunnel_id}-{index + 1}"
             self.sessions.append(session)
+            self.tunnel_ids.append(tunnel_id)
             self.auth_messages.append(auth)
             self.local_tokens.append(local_token)
-            self._active_session = session
-            self._local_token = local_token
-        session.send(json.dumps({"type": "ready", "id": self.tunnel_id, "url": self.local_url}))
+            self._sessions_by_token[local_token] = session
+        session.send(json.dumps({"type": "ready", "id": tunnel_id, "url": self.local_url}))
         try:
             while True:
                 try:
@@ -325,15 +346,16 @@ class FakeTunnelBridge:
                     continue
                 header, data = _decode_packet(frame)
                 with self._lock:
-                    inbox = self._pending.get(header.get("stream", ""))
-                if inbox is not None:
-                    inbox.put((header, data))
+                    pending = self._pending.get(header.get("stream", ""))
+                if pending is not None:
+                    pending[1].put((header, data))
         finally:
             with self._lock:
-                if self._active_session is session:
-                    self._active_session = None
-                for inbox in self._pending.values():
-                    inbox.put(None)
+                if self._sessions_by_token.get(local_token) is session:
+                    self._sessions_by_token.pop(local_token, None)
+                for owner_session, inbox in self._pending.values():
+                    if owner_session is session:
+                        inbox.put(None)
 
     def close(self) -> None:
         with self._lock:
@@ -370,13 +392,65 @@ def _tunnel_terminal(
         bridge.close()
 
 
+@contextlib.contextmanager
+def _tunnel_orchestrator(
+    admin,
+    preserve,
+    *people,
+    models: tuple[dict, ...] | None = None,
+    mcp_http: bool = True,
+) -> Iterator[tuple[FakeTerminalServer, ScriptedAgents, FakeTunnelBridge, dict]]:
+    preserve(TERMINAL_SERVERS_CONFIG)
+    bridge = FakeTunnelBridge()
+    bridge.start_http()
+    templates: dict[str, dict] = {}
+    try:
+        with serving_terminal() as terminal:
+
+            def save_template(request: TerminalRequest):
+                body = json.loads(request.body)
+                row = {"id": body["id"], "data": body.get("data") or {}}
+                templates[row["id"]] = row
+                terminal.route("GET", f"/api/v1/terminals/templates/{row['id']}", json_answer(row))
+                return json_answer(row, status=201)
+
+            terminal.route("POST", "/api/v1/terminals/templates", save_template)
+            terminal.route(
+                "GET",
+                "/api/v1/terminals/templates",
+                lambda _: json_answer(list(templates.values())),
+            )
+            terminal.script_sessions(bridge.serve_tunnel, "/tunnel")
+            agent_catalog = catalog(agent("opencode", *(models or ())))
+            agents = serving_agents(terminal, "opencode", catalog=agent_catalog, mcp_http=mcp_http)
+            connection = terminal.connection(
+                server_type="orchestrator",
+                key=f"sk-{secrets.token_hex(12)}",
+                auth_type="bearer",
+                config={"access_grants": [read_grant(person.id) for person in people]},
+            )
+            with admin.client() as client:
+                configure_terminals(client, connection)
+            try:
+                yield terminal, agents, bridge, connection
+            finally:
+                bridge.close()
+    finally:
+        bridge.close()
+
+
 def _ask_agent(
-    client: httpx.Client, terminal_id: str, text: str, provider: str = "opencode", **extra
+    client: httpx.Client,
+    terminal_id: str,
+    text: str,
+    provider: str = "opencode",
+    model: str = MODEL,
+    **extra,
 ) -> tuple[ChatTurn, dict]:
     turn = send_message(
         client,
         text,
-        model=model_id(terminal_id, MODEL, provider),
+        model=model_id(terminal_id, model, provider),
         machine_id=terminal_id,
         **extra,
     )
@@ -1269,4 +1343,183 @@ def test_tunneled_requests_respect_api_key_endpoint_restrictions(admin, make_use
     )
     assert observed["notes_status"] == 200, (
         f"allowed endpoint was blocked over the tunnel: {observed}"
+    )
+
+
+@pytest.mark.regression
+def test_non_chat_machine_templates_reuse_one_tunnel_across_chats_while_chat_scope_isolates(
+    admin, make_user, preserve
+):
+    person = make_user()
+    second_model = "scripted-two"
+    catalog_models = (
+        {"id": MODEL, "name": "Scripted One"},
+        {"id": second_model, "name": "Scripted Two"},
+    )
+    turn_checks: dict[str, dict] = {}
+
+    with _tunnel_orchestrator(admin, preserve, person, models=catalog_models, mcp_http=True) as (
+        _terminal,
+        agents,
+        bridge,
+        connection,
+    ):
+        with admin.client() as client:
+            shared_tpl = create_template(client, connection, scope=None)
+            user_tpl = create_template(client, connection, scope="user")
+            model_tpl = create_template(client, connection, scope="model")
+            chat_tpl = create_template(client, connection, scope="chat")
+            for template in (shared_tpl, user_tpl, model_tpl, chat_tpl):
+                share_template(client, template["machine_id"], read_grant(person.id))
+
+        def call_timestamp_over_tunnel(run: AgentRun, params: dict) -> None:
+            prompt_text = [block.get("text", "") for block in params.get("prompt") or []][-1]
+            session_starts = run.requests("session/new") or run.requests("session/load")
+            servers = session_starts[-1].get("mcpServers") or []
+            if not servers:
+                turn_checks[prompt_text] = {"tunnel": run.options.get("tunnel"), "servers": []}
+                run.say("No MCP servers provided")
+                return
+            server = servers[0]
+            headers = {h["name"]: h["value"] for h in server.get("headers") or []}
+            with httpx.Client(timeout=30) as tunneled:
+                call_resp = _rpc(
+                    tunneled,
+                    server["url"],
+                    "tools/call",
+                    {"name": "get_current_timestamp"},
+                    request_id=1,
+                    headers=headers,
+                ).json()
+            result = call_resp.get("result") or {}
+            text = (result.get("content") or [{}])[0].get("text", "")
+            turn_checks[prompt_text] = {
+                "tunnel": run.options.get("tunnel"),
+                "is_error": result.get("isError"),
+                "text": text,
+            }
+            run.say(f"Timestamp: {text}")
+
+        agents.turn = call_timestamp_over_tunnel
+
+        def run_turn(
+            client: httpx.Client,
+            template_machine_id: str,
+            label: str,
+            *,
+            model: str = MODEL,
+            **extra,
+        ) -> tuple[ChatTurn, dict]:
+            turn, reply = _ask_agent(client, template_machine_id, label, model=model, **extra)
+            check = turn_checks.get(label)
+            assert check is not None, f"agent turn {label!r} never recorded a tunneled MCP call"
+            assert check.get("is_error") is False and check.get("text", "").strip(), (
+                f"tunneled MCP call failed on {label!r}: {check}"
+            )
+            assert reply.get("content") == f"Timestamp: {check['text']}", (
+                f"reply on {label!r} did not include tunneled tool output: {reply}"
+            )
+            return turn, check
+
+        def template_sessions(template_id: str) -> list[TerminalSession]:
+            return [
+                session
+                for session in bridge.sessions
+                if session.headers.get("x-terminal-template-id") == template_id
+            ]
+
+        with person.client() as client:
+            shared_a, shared_check_a = run_turn(client, shared_tpl["machine_id"], "shared chat A")
+            shared_b, shared_check_b = run_turn(client, shared_tpl["machine_id"], "shared chat B")
+
+            user_a, user_check_a = run_turn(client, user_tpl["machine_id"], "user chat A")
+            user_b, user_check_b = run_turn(client, user_tpl["machine_id"], "user chat B")
+
+            model_a, model_check_a = run_turn(
+                client, model_tpl["machine_id"], "model chat A", model=MODEL
+            )
+            model_b, model_check_b = run_turn(
+                client, model_tpl["machine_id"], "model chat B", model=MODEL
+            )
+            model_c, model_check_c = run_turn(
+                client, model_tpl["machine_id"], "model chat C", model=second_model
+            )
+
+            chat_a_id = _new_chat(client, machine_id=chat_tpl["machine_id"])
+            chat_b_id = _new_chat(client, machine_id=chat_tpl["machine_id"])
+            chat_a, chat_check_a = run_turn(
+                client, chat_tpl["machine_id"], "chat-scoped A", chat_id=chat_a_id
+            )
+            chat_b, chat_check_b = run_turn(
+                client, chat_tpl["machine_id"], "chat-scoped B", chat_id=chat_b_id
+            )
+            _, chat_check_a2 = run_turn(
+                client,
+                chat_tpl["machine_id"],
+                "chat-scoped A follow-up",
+                chat_id=chat_a.chat_id,
+                parent_id=chat_a.assistant_message_id,
+            )
+
+        shared_sessions = template_sessions(shared_tpl["id"])
+        user_sessions = template_sessions(user_tpl["id"])
+        model_sessions = template_sessions(model_tpl["id"])
+        chat_sessions = template_sessions(chat_tpl["id"])
+
+    assert shared_a.chat_id != shared_b.chat_id
+    assert len(shared_sessions) == 1, (
+        f"shared template opened {len(shared_sessions)} /tunnel sessions across 2 chats"
+    )
+    assert shared_check_a["tunnel"] == shared_check_b["tunnel"], (
+        f"shared template switched tunnels across chats: {shared_check_a} vs {shared_check_b}"
+    )
+
+    assert user_a.chat_id != user_b.chat_id
+    assert len(user_sessions) == 1, (
+        f"user-scoped template opened {len(user_sessions)} /tunnel sessions across 2 chats"
+    )
+    assert user_check_a["tunnel"] == user_check_b["tunnel"], (
+        f"user-scoped template switched tunnels across chats: {user_check_a} vs {user_check_b}"
+    )
+
+    assert len({model_a.chat_id, model_b.chat_id, model_c.chat_id}) == 3
+    assert len(model_sessions) == 2, (
+        f"model-scoped template opened {len(model_sessions)} /tunnel sessions for 2 models "
+        f"across 3 chats (expected 2)"
+    )
+    assert model_check_a["tunnel"] == model_check_b["tunnel"], (
+        f"model-scoped template did not reuse one tunnel across chats on the same model: "
+        f"{model_check_a} vs {model_check_b}"
+    )
+    assert model_check_c["tunnel"] != model_check_a["tunnel"], (
+        f"model-scoped template reused one tunnel across two different models: "
+        f"{model_check_a} vs {model_check_c}"
+    )
+    assert {s.headers.get("x-terminal-model-id") for s in model_sessions} == {
+        model_id(model_tpl["machine_id"], MODEL),
+        model_id(model_tpl["machine_id"], second_model),
+    }, (
+        "model-scoped /tunnel headers did not carry each model id: "
+        f"{[s.headers for s in model_sessions]}"
+    )
+
+    assert chat_a.chat_id != chat_b.chat_id
+    assert len(chat_sessions) == 2, (
+        f"chat-scoped template opened {len(chat_sessions)} /tunnel sessions across 2 chats "
+        f"(expected 2)"
+    )
+    assert chat_check_a["tunnel"] != chat_check_b["tunnel"], (
+        f"chat-scoped template reused one tunnel across two different chats: "
+        f"{chat_check_a} vs {chat_check_b}"
+    )
+    assert chat_check_a2["tunnel"] == chat_check_a["tunnel"], (
+        f"chat-scoped template opened a new tunnel on a follow-up turn in the same chat: "
+        f"{chat_check_a} vs {chat_check_a2}"
+    )
+    assert {s.headers.get("x-terminal-chat-id") for s in chat_sessions} == {
+        chat_a.chat_id,
+        chat_b.chat_id,
+    }, (
+        "chat-scoped /tunnel headers did not carry each chat id: "
+        f"{[s.headers for s in chat_sessions]}"
     )
