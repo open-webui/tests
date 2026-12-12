@@ -8,7 +8,8 @@ on localhost inside that machine loads through it. `POST files/preview` gives a 
 kind to the machine's files: it reads (GET, HEAD, a preflight) the files of the person it was
 made for, never writes, opens no socket, and fits neither another terminal nor a Browser tab's
 path. Both stop answering when the terminal is no longer shared with the person (403) and when
-the account is deleted or set to pending (401).
+the account is deleted, set to pending, has its sessions revoked or is archived, staying expired
+even after the account is restored (401; 139cf5cd4, #36242 / PR #36265).
 
 The Ports list and the port preview follow the same machines: a web server a person starts is
 listed with its process for that person and its pages come through `proxy/<port>/` with their
@@ -27,6 +28,9 @@ dropping the session check of a token fails the fits-nothing-else test and so do
 server check; a token whose account is not checked for its role fails the account test.
 For the ports test: sending every person to one machine shows the neighbour the server, and a
 preview that leaves the page as the terminal sent it fails on the page's link.
+On dev 812bb3864 (before 139cf5cd4), the revoke and archive-restore token test fails (links minted
+before session revocation keep answering 200 and links minted before archiving revive with 200
+after restore) and passes with 139cf5cd4 applied.
 """
 
 from __future__ import annotations
@@ -326,6 +330,79 @@ def test_a_preview_link_stops_once_its_person_is_deleted_or_set_to_pending(
     assert after == {"kept": (200, f"kept {tag}"), "deleted": EXPIRED, "pending": EXPIRED}, (
         f"the links answered {after} after one account was deleted and one set to pending"
     )
+
+
+def _sign_in_fresh(instance, person) -> None:
+    signed_in = httpx.post(
+        f"{instance.base_url}/api/v1/auths/signin",
+        json={"email": person.email, "password": person.password},
+        timeout=60.0,
+    )
+    assert signed_in.status_code == 200, f"fresh sign-in failed: {signed_in.text}"
+    person.token = signed_in.json()["token"]
+
+
+def test_browser_and_preview_links_expire_on_session_revoke_and_stay_dead_after_restore(
+    admin, instance, make_user, shared_terminal
+):
+    kept, revoked_person, archived_person = make_user(), make_user(), make_user()
+    terminal_id = shared_terminal(kept, revoked_person, archived_person)
+    tag = uuid.uuid4().hex[:8]
+    name = f"note-{tag}.txt"
+    links = {}
+    for label, person in (
+        ("kept", kept),
+        ("revoked", revoked_person),
+        ("archived", archived_person),
+    ):
+        _write_note(person, terminal_id, name, f"{label} {tag}")
+        links[f"{label} file"] = f"{_preview_link(person, terminal_id)}home/user/{name}"
+        links[f"{label} tab"] = _open_tab(person, terminal_id, "http://localhost:1/") + "runtime.js"
+
+    with _signed_out(instance) as page:
+        before = {label: page.get(link).status_code for label, link in links.items()}
+        assert before == dict.fromkeys(links, 200), f"links did not load initially: {before}"
+
+        with admin.client() as client:
+            revoked = client.post(f"/api/v1/users/{revoked_person.id}/sessions/revoke")
+            archived = client.post(f"/api/v1/users/{archived_person.id}/archive")
+        assert revoked.status_code == 200 and revoked.json() is True, revoked.text
+        assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+        after_lockout = {label: _answer(page.get(link)) for label, link in links.items()}
+        assert after_lockout["kept file"] == (200, f"kept {tag}"), after_lockout
+        assert after_lockout["kept tab"][0] == 200, after_lockout
+        for label in ("revoked file", "revoked tab", "archived file", "archived tab"):
+            assert after_lockout[label] == EXPIRED, (
+                f"{label} stayed usable after revoke/archive (#36242): {after_lockout[label]}"
+            )
+
+        with admin.client() as client:
+            restored = client.post(f"/api/v1/users/{archived_person.id}/restore")
+        assert restored.status_code == 200 and restored.json()["archived_at"] is None, restored.text
+
+        after_restore = {
+            label: _answer(page.get(links[label])) for label in ("archived file", "archived tab")
+        }
+        assert after_restore == {"archived file": EXPIRED, "archived tab": EXPIRED}, (
+            f"pre-archive machine links revived after restore (#36242): {after_restore}"
+        )
+
+        # Fresh sign-ins mint working links under the new stamp while pre-revoke links stay dead.
+        for label, person in (("revoked", revoked_person), ("archived", archived_person)):
+            _sign_in_fresh(instance, person)
+            fresh_file = page.get(f"{_preview_link(person, terminal_id)}home/user/{name}")
+            fresh_tab = page.get(
+                _open_tab(person, terminal_id, "http://localhost:1/") + "runtime.js"
+            )
+            assert (fresh_file.status_code, fresh_file.text) == (200, f"{label} {tag}"), (
+                f"fresh file link for {label} failed: {_answer(fresh_file)}"
+            )
+            assert fresh_tab.status_code == 200, (
+                f"fresh tab link for {label} failed: {_answer(fresh_tab)}"
+            )
+            assert _answer(page.get(links[f"{label} file"])) == EXPIRED
+            assert _answer(page.get(links[f"{label} tab"])) == EXPIRED
 
 
 def test_a_machines_web_server_is_listed_and_previewed_for_its_own_person_only(

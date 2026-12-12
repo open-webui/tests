@@ -10,8 +10,12 @@ account can generate new recovery codes or replace its authenticator, both with 
 both signing it out everywhere. LDAP and SSO sign-ins take the same second step (the SSO callback
 hands the browser a challenge cookie instead of a session), API keys keep working without a code but
 cannot reach the MFA routes or the switches, an account the admin adds gets no session, a pending
-account waits without a challenge, the admin can sign one account out everywhere, and an operator's
-`open-webui mfa reset` lets a locked-out account set up a new authenticator with a one-time token.
+account waits without a challenge, the admin can sign one account out everywhere, and an
+operator's `open-webui mfa reset` lets a locked-out account set up a new authenticator with a
+one-time token (refused while the account is archived so its authenticator and recovery codes stay
+intact, per 8bf3722ac, #36276 / PR #36279). Revoking sessions, rotating MFA factors or archiving
+an account deletes stored login sessions, and archiving also clears any pending operator MFA
+recovery token so it cannot be redeemed after a restore (47e6d24f9, #36242 / PR #36277).
 
 Discriminates: in a backend copy, making `is_mfa_required` always answer False turns every
 second-step test red (the password alone signs in); dropping the `last_step` check from
@@ -19,6 +23,10 @@ second-step test red (the password alone signs in); dropping the `last_step` che
 `consume_factor` turns the recovery-code test red, the users router's sessions route returning
 without revoking turns the admin sign-out test red, and lifting the per-account and per-address
 limits (`limit_account` and the MFA router's address limiter) turns the two limit tests red.
+On dev 812bb3864 (before 47e6d24f9 and 8bf3722ac), the revoke/archive login-session and pending
+recovery-token tests and the archived operator-reset test fail (revoked and archived login
+sessions stay listed, a pre-archive recovery token revives after restore, and `open-webui mfa
+reset` clears an archived account's MFA); all pass with 47e6d24f9 and 8bf3722ac applied.
 """
 
 from __future__ import annotations
@@ -458,3 +466,176 @@ def test_an_operator_reset_needs_a_reason(secured):
     refused = operator_reset(secured, account.email, "   ")
     assert refused.returncode != 0
     assert session_status(secured, account.token) == 200
+
+
+def _create_login_session(account, name: str) -> dict:
+    with account.client() as client:
+        created = client.post("/api/v1/auths/sessions", json={"name": name})
+    assert created.status_code == 200, created.text
+    return created.json()
+
+
+def _login_session_ids(account) -> list[str]:
+    with account.client() as client:
+        listed = client.get("/api/v1/auths/sessions")
+    assert listed.status_code == 200, listed.text
+    return [entry["id"] for entry in listed.json()]
+
+
+def _refresh_status(secured, refresh_token: str) -> int:
+    with anonymous(secured) as client:
+        return client.post(
+            "/api/v1/auths/sessions/refresh", json={"refresh_token": refresh_token}
+        ).status_code
+
+
+def _set_archived(secured, user_id: str, archived: bool) -> dict:
+    action = "archive" if archived else "restore"
+    with secured.client() as admin:
+        answered = admin.post(f"/api/v1/users/{user_id}/{action}")
+    assert answered.status_code == 200, answered.text
+    return answered.json()
+
+
+def test_revoking_sessions_or_rotating_mfa_deletes_stored_login_sessions(secured):
+    target, bystander = enrolled_account(secured), enrolled_account(secured)
+    bystander_session = _create_login_session(bystander, "bystander-laptop")
+    first_session = _create_login_session(target, "workstation")
+    assert first_session["session_id"] in _login_session_ids(target)
+
+    with secured.client() as admin:
+        revoked = admin.post(f"/api/v1/users/{target.id}/sessions/revoke")
+    assert revoked.status_code == 200 and revoked.json() is True, revoked.text
+    assert session_status(secured, first_session["token"]) == 401
+    assert _refresh_status(secured, first_session["refresh_token"]) == 401
+
+    verified(secured, target)
+    assert _login_session_ids(target) == [], (
+        "revoking a user's sessions left their stored login session in the session list (#36242)"
+    )
+    assert bystander_session["session_id"] in _login_session_ids(bystander)
+
+    second_session = _create_login_session(target, "tablet")
+    assert second_session["session_id"] in _login_session_ids(target)
+    with target.client() as client:
+        regenerated = client.post(
+            f"{MFA}/recovery/codes", json={"code": target.authenticator.code()}
+        )
+    assert regenerated.status_code == 200, regenerated.text
+    assert session_status(secured, second_session["token"]) == 401
+    assert _refresh_status(secured, second_session["refresh_token"]) == 401
+
+    verified(secured, target)
+    assert _login_session_ids(target) == [], (
+        "regenerating MFA recovery codes left a stored login session in the session list (#36242)"
+    )
+
+
+def test_archiving_deletes_stored_login_sessions(secured):
+    session_owner = enrolled_account(secured)
+    stored_session = _create_login_session(session_owner, "pre-archive-device")
+    assert stored_session["session_id"] in _login_session_ids(session_owner)
+
+    archived = _set_archived(secured, session_owner.id, archived=True)
+    assert archived["archived_at"] is not None, archived
+    assert session_status(secured, stored_session["token"]) == 401
+    assert _refresh_status(secured, stored_session["refresh_token"]) == 401
+    blocked = sign_in(secured, session_owner.email, session_owner.password, session_owner.address)
+    assert blocked.status_code == 403, blocked.text
+
+    restored = _set_archived(secured, session_owner.id, archived=False)
+    assert restored["archived_at"] is None, restored
+    assert session_status(secured, stored_session["token"]) == 401
+    assert _refresh_status(secured, stored_session["refresh_token"]) == 401
+
+    verified(secured, session_owner)
+    assert _login_session_ids(session_owner) == [], (
+        "archiving left a stored login session in the session list after restore (#36242)"
+    )
+
+
+def test_archiving_invalidates_pending_mfa_recovery_tokens(secured):
+    reset_owner = enrolled_account(secured)
+    reset = operator_reset(secured, reset_owner.email, "lost phone, identity checked")
+    assert reset.returncode == 0, reset.stderr[-3000:]
+    pre_archive_token = reset.stdout.strip().splitlines()[-1]
+
+    before_archive = sign_in(secured, reset_owner.email, reset_owner.password, reset_owner.address)
+    assert before_archive.status_code == 200 and before_archive.json()["next_step"] == "recover"
+
+    assert _set_archived(secured, reset_owner.id, archived=True)["archived_at"] is not None
+    blocked = sign_in(secured, reset_owner.email, reset_owner.password, reset_owner.address)
+    assert blocked.status_code == 403, blocked.text
+
+    assert _set_archived(secured, reset_owner.id, archived=False)["archived_at"] is None
+    after_restore = sign_in(secured, reset_owner.email, reset_owner.password, reset_owner.address)
+    assert after_restore.status_code == 200, after_restore.text
+    assert after_restore.json()["next_step"] == "recover", after_restore.json()
+
+    stale_recover = mfa_step(
+        secured,
+        "recover",
+        {
+            "challenge_token": after_restore.json()["challenge_token"],
+            "reset_token": pre_archive_token,
+        },
+        reset_owner.address,
+    )
+    assert stale_recover.status_code == 401, (
+        f"a pre-archive MFA recovery token worked after restore: HTTP {stale_recover.status_code} "
+        f"{stale_recover.text}"
+    )
+
+    fresh_reset = operator_reset(secured, reset_owner.email, "re-issued after restore")
+    assert fresh_reset.returncode == 0, fresh_reset.stderr[-3000:]
+    fresh_token = fresh_reset.stdout.strip().splitlines()[-1]
+    fresh_signin = sign_in(secured, reset_owner.email, reset_owner.password, reset_owner.address)
+    assert fresh_signin.status_code == 200 and fresh_signin.json()["next_step"] == "recover"
+    recovered = mfa_step(
+        secured,
+        "recover",
+        {
+            "challenge_token": fresh_signin.json()["challenge_token"],
+            "reset_token": fresh_token,
+        },
+        reset_owner.address,
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["next_step"] == "enroll", recovered.json()
+    _, enrolled = finish_enrollment(
+        secured, recovered.json()["challenge_token"], reset_owner.address
+    )
+    assert session_status(secured, enrolled["token"]) == 200
+
+
+def test_an_operator_reset_is_refused_for_an_archived_account(secured):
+    account = enrolled_account(secured)
+    assert _set_archived(secured, account.id, archived=True)["archived_at"] is not None
+
+    refused = operator_reset(secured, account.email, "lost phone, identity checked")
+    output = f"{refused.stdout}\n{refused.stderr}"
+    assert refused.returncode != 0, (
+        f"operator MFA reset succeeded for an archived user instead of refusing (#36276): {output}"
+    )
+    assert "archived" in output.lower(), f"refusal did not mention archived status: {output}"
+
+    assert _set_archived(secured, account.id, archived=False)["archived_at"] is None
+    after_restore = sign_in(secured, account.email, account.password, account.address)
+    assert after_restore.status_code == 200, after_restore.text
+    assert after_restore.json()["next_step"] == "verify", (
+        f"refused reset still cleared the archived user's MFA: {after_restore.json()}"
+    )
+    signed_in = verify(
+        secured, account, after_restore.json()["challenge_token"], account.authenticator.code()
+    )
+    assert signed_in.status_code == 200, signed_in.text
+    account.token = signed_in.json()["token"]
+    assert mfa_status(account) == {
+        "enabled": True,
+        "required": True,
+        "recovery_codes_remaining": 10,
+    }
+    recovery_signin = verify(
+        secured, account, challenge_for(secured, account), account.recovery_codes[0], True
+    )
+    assert recovery_signin.status_code == 200, recovery_signin.text

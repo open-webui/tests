@@ -8,13 +8,17 @@ replaces the name and the whole member list and DELETE removes the group, each m
 and the same address can be provisioned again. Since b6dc17f4d and f5909e2cf, SCIM `active: false`
 archives regular accounts (`role == 'user'`, `archived_by == 'scim'`) and revokes their sessions
 without touching admins, `active: true` restores them (leaving pre-archive tokens dead) and
-promotes legacy `pending` accounts back to `user`.
+promotes legacy `pending` accounts back to `user`. Follow-up c81bc6b51 (#36242 / PR #36258) checks
+the final `active` state after applying all PATCH operations so a PATCH that toggles `active: true`
+then `active: false` on a `pending` account keeps it `pending` rather than promoting it to `user`.
 
 Discriminates: fails with the `hmac.compare_digest` token check in `get_scim_auth` removed (a
 wrong token and any Open WebUI session read and write the directory). On dev 44c01de6f, a scratch
 backend copy that leaves `archived_by` unset in `set_archived`, drops the `user.role == 'admin'`
 guard in `set_scim_active` and drops the legacy `pending` promotion on `active: true` in PUT and
-PATCH turns all six SCIM archive tests red while the existing fifteen stay green.
+PATCH turns all six SCIM archive tests red while the existing fifteen stay green. On dev 812bb3864
+(before c81bc6b51), the multi-operation pending PATCH test fails (toggling `active` true then false
+promotes the pending account to `user`) and passes with c81bc6b51 applied.
 """
 
 from __future__ import annotations
@@ -455,3 +459,55 @@ def test_scim_reactivation_promotes_a_legacy_pending_account_to_user(
     assert stored["archived_at"] is None and stored["archived_by"] is None, stored
     with scim_instance.client(token) as client:
         assert client.get("/api/v1/chats/").status_code == 200
+
+
+def test_a_scim_patch_ending_inactive_keeps_a_pending_account_pending(scim_instance, directory):
+    person = provision(directory)
+    password = "scim-pending-toggle-123"
+    _admin_update_user(scim_instance, person["id"], role="pending", password=password)
+
+    toggled_off = directory.patch(
+        f"/Users/{person['id']}",
+        json={
+            "schemas": [PATCH_SCHEMA],
+            "Operations": [
+                {"op": "replace", "path": "active", "value": True},
+                {"op": "replace", "path": "active", "value": False},
+            ],
+        },
+    )
+    assert toggled_off.status_code == 200, toggled_off.text
+    assert toggled_off.json()["active"] is False, toggled_off.json()
+
+    stored = _admin_user(scim_instance, person["id"])
+    assert stored["role"] == "pending", (
+        f"SCIM PATCH ending inactive promoted a pending user to {stored['role']!r} (#36242)"
+    )
+    assert isinstance(stored["archived_at"], int) and stored["archived_at"] > 0, stored
+    assert stored["archived_by"] == "scim", stored
+    assert _sign_in_raw(scim_instance, person["userName"], password).status_code == 403
+
+    with scim_instance.client() as admin:
+        restored = admin.post(f"/api/v1/users/{person['id']}/restore")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["role"] == "pending", restored.json()
+    after_restore = _sign_in_raw(scim_instance, person["userName"], password)
+    assert after_restore.status_code == 200, after_restore.text
+    with scim_instance.client(after_restore.json()["token"]) as client:
+        assert client.get("/api/v1/chats/").status_code == 401
+
+    toggled_on = directory.patch(
+        f"/Users/{person['id']}",
+        json={
+            "schemas": [PATCH_SCHEMA],
+            "Operations": [
+                {"op": "replace", "path": "active", "value": False},
+                {"op": "replace", "path": "active", "value": True},
+            ],
+        },
+    )
+    assert toggled_on.status_code == 200, toggled_on.text
+    assert toggled_on.json()["active"] is True, toggled_on.json()
+    promoted = _admin_user(scim_instance, person["id"])
+    assert promoted["role"] == "user", promoted
+    assert promoted["archived_at"] is None and promoted["archived_by"] is None, promoted

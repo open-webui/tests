@@ -24,6 +24,10 @@
   a back-channel logout and an MCP reconnect deleted stored sessions with nothing at warning
   level, so a person losing their provider token left no trace. Each now logs a warning naming
   the account and the session.
+- Archiving deletes stored OAuth sessions (#36242, PR #36277, commit 47e6d24f9): archiving an
+  account used to leave its stored SSO and MCP OAuth sessions in place so they could be reused
+  after a restore. Archiving now deletes all stored OAuth sessions for that account without
+  affecting other accounts.
 
 Twin of unit/security/test_oauth_session_lifecycle.py (and of the client-callback test in
 unit/security/test_oauth_identity.py). The profile picture fetch is in
@@ -35,7 +39,8 @@ callback redirect to the provider while OAuth is off, the sign-in after a key ro
 failing, the callback files the connection under the account that returned to it and the token
 without an expiry is stored as expiring in an hour. The MCP authorize answers 400 on dev
 de73bb830^, before a0e606bfa. The deletion warnings are missing on dev e1d272252, before the
-fix for #34580.
+fix for #34580. The archive-deletion test fails on dev 812bb3864 (stored SSO and MCP OAuth
+sessions survive archiving and restore) and passes with 47e6d24f9 applied.
 """
 
 from __future__ import annotations
@@ -403,3 +408,80 @@ def test_an_mcp_session_replaced_on_reconnect_is_logged_as_a_warning(
     assert warned_about(server_log, replaced_id), (
         f"an MCP session replaced on reconnect left no warning in the log: {server_log[-2000:]}"
     )
+
+
+# ── archiving deletes stored OAuth sessions (#36242 / PR #36277) ─────────
+
+
+def test_archiving_a_user_deletes_their_stored_oauth_sessions(sso, preserve, idp):
+    """Narrow (#36242): archiving removes SSO and MCP OAuth sessions so none survive a restore."""
+    preserve(TOOL_SERVERS, on=sso)
+    with sso.client() as admin:
+        client_key = connect_mcp_server(admin, f"{idp.base_url}/mcp")
+
+    target_person = idp.sign_in_as()
+    target_signin = sign_in(sso)
+    assert target_signin.token, f"target sign-in failed: {target_signin.error}"
+    target_id = session_user(sso, target_signin.token)["id"]
+    with sso.client() as admin:
+        approved = admin.post(f"/api/v1/users/{target_id}/update", json={"role": "user"})
+    assert approved.status_code == 200, approved.text
+
+    with browser_for(sso) as browser:
+        authorize = browser.get(
+            f"/oauth/clients/{client_key}/authorize",
+            headers={"Authorization": f"Bearer {target_signin.token}"},
+        )
+        assert authorize.status_code == 302, authorize.text
+        approved = browser.get(authorize.headers["location"])
+        callback = browser.get(
+            approved.headers["location"],
+            headers={"Authorization": f"Bearer {target_signin.token}"},
+        )
+    assert error_of(callback) is None
+
+    idp.sign_in_as()
+    bystander_signin = sign_in(sso)
+    assert bystander_signin.token, f"bystander sign-in failed: {bystander_signin.error}"
+    bystander_id = session_user(sso, bystander_signin.token)["id"]
+
+    before_target = session_ids(sso, target_id)
+    before_bystander = session_ids(sso, bystander_id)
+    assert len(before_target) == 2, f"expected SSO + MCP OAuth sessions, got {before_target}"
+    assert len(before_bystander) == 1, before_bystander
+
+    with sso.client() as admin:
+        archived = admin.post(f"/api/v1/users/{target_id}/archive")
+    assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+    assert session_ids(sso, target_id) == set(), (
+        "archiving a user left their stored OAuth sessions in place (#36242)"
+    )
+    assert session_ids(sso, bystander_id) == before_bystander, (
+        "archiving one user disturbed another user's OAuth sessions"
+    )
+    with sso.client(target_signin.token) as client:
+        assert client.get("/api/v1/auths/").status_code == 401
+
+    idp.sign_in_as(**target_person)
+    while_archived = sign_in(sso)
+    assert not while_archived.token, "archived user signed back in via OAuth"
+
+    with sso.client() as admin:
+        restored = admin.post(f"/api/v1/users/{target_id}/restore")
+    assert restored.status_code == 200 and restored.json()["archived_at"] is None, restored.text
+    assert session_ids(sso, target_id) == set(), (
+        "pre-archive OAuth sessions reappeared after restore (#36242)"
+    )
+
+    idp.sign_in_as(**target_person)
+    after_restore = sign_in(sso)
+    assert after_restore.token, f"sign-in after restore failed: {after_restore.error}"
+    after_ids = session_ids(sso, target_id)
+    assert len(after_ids) == 1 and after_ids.isdisjoint(before_target), (
+        f"expected only a fresh SSO session after restore, got {after_ids} (before {before_target})"
+    )
+    with sso.client(after_restore.token) as client:
+        assert client.delete(f"/api/v1/auths/oauth/sessions/{client_key}").status_code != 200, (
+            "pre-archive MCP OAuth connection survived archiving and restore (#36242)"
+        )
