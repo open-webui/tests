@@ -77,7 +77,6 @@ ALL_FEATURES = {
 EXPECTED_MODE_ANCHORS = {
     "ask_user",
     "call_tool",
-    "create_tool",
     "delegate_task",
     "execute_code",
     "generate_image",
@@ -90,6 +89,7 @@ EXPECTED_MODE_ANCHORS = {
     "list_memories",
     "manage_model",
     "manage_note",
+    "manage_tool",
     "notify",
     "render_visualization",
     "run_program",

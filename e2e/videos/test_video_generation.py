@@ -306,7 +306,7 @@ def test_a_video_made_from_an_attached_picture_plays_in_the_chat(
     turn_on_video(page)
     file_id = attach_picture(page)
     prompt = f"the harbour coming to life {tag()}"
-    film(page, upstream, prompt, image_url=file_id)
+    film(page, upstream, prompt, image_urls=[file_id])
 
     expect_playing_video(page, person)
     [job] = [job for job in created_jobs(listener) if prompt.encode() in job.body]

@@ -111,6 +111,7 @@ CHECKED_IN_HANDLER = {
 # Router modules the shared instance does not mount: why.
 UNMOUNTED_ROUTERS = {
     "scim": "ENABLE_SCIM is off on the shared instance",
+    "saml": "SAML_IDP_METADATA_URL is unset on the shared instance",
 }
 
 PINNED_ADMIN_ROUTES = Path(__file__).with_name("admin_routes.txt")

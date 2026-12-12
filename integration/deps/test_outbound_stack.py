@@ -364,7 +364,10 @@ def test_request_traces_are_exported_over_otlp_http(traced, collector):
     assert b"/api/version" in exported, "no span for the request reached the collector"
     assert b"open-webui" in exported, "the spans do not name the service"
     sent = collector.requests_to("/v1/traces")[-1]
-    assert sent.headers["Content-Type"] == "application/x-protobuf"
+    content_type = next(
+        (value for key, value in sent.headers.items() if key.lower() == "content-type"), None
+    )
+    assert content_type == "application/x-protobuf", sent.headers
 
 
 @pytest.fixture(scope="module")

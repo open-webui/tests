@@ -144,9 +144,8 @@ def test_the_transformers_splitter_counts_sentencepiece_pieces(
     with make_user().client() as client:
         chunks = _all_chunks(client, _upload(client, "log.txt", " ".join(words * 9)))
 
-    # a word is one piece; the splitter measures each word and space alone, each with a closing
-    # piece, so three words and their two spaces fill ten
-    assert [len(chunk.split()) for chunk in chunks] == [3] * 18, chunks
+    # a word is one piece plus a closing piece, so five words fill ten (54 words -> ten of 5 and 4)
+    assert [len(chunk.split()) for chunk in chunks] == [5] * 10 + [4], chunks
 
 
 def _save_word_tokenizer(directory) -> None:

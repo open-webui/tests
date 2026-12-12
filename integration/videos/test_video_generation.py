@@ -11,10 +11,10 @@ frame, and the multipart form OpenAI's API takes even for a text-only prompt (#3
 
 New in v0.13.5, a ComfyUI connection runs the admin's own video workflow instead
 (`harness.comfyui`). The admin imports it in API format and maps its nodes; each request fills
-the prompt, size, frame count, frame rate, model and starting image into the mapped nodes and
-leaves the rest as saved. The frame count is the length in seconds times the connection's frame
-rate, else the workflow's mapped fps, else 24, rounded to 8n+1. The video the workflow saves is
-stored on the reply.
+the prompt, size, frame count, frame rate, model and starting image into the mapped nodes, drops
+unused mapped media loaders and leaves the rest as saved. The frame count is the length in seconds
+times the connection's frame rate, else the workflow's mapped fps, else 24, rounded to 8n+1. The
+video the workflow saves is stored on the reply.
 
 The model is chosen in this order: the user's pick in the chat, the chat model's own default
 video model, the admin's default, the first model the user can use. A connection shared with
@@ -313,7 +313,7 @@ def test_a_video_starts_from_an_image_in_the_chat(videos, listener, upstream, fi
     with filmmaker.client() as client:
         file_id = upload_picture(client)
         stored, _ = make_video(
-            client, upstream, prompt, image_url=f"/api/v1/files/{file_id}/content"
+            client, upstream, prompt, image_urls=[f"/api/v1/files/{file_id}/content"]
         )
 
     fields = form_fields(job_for(listener, prompt))
@@ -339,7 +339,7 @@ def test_openrouter_lists_its_video_models_and_takes_json(videos, listener, upst
         assert listed == ["google/veo-3.1", "kwaivgi/kling-v2.1"], listed
         file_id = upload_picture(client)
         stored, _ = make_video(
-            client, upstream, prompt, image_url=f"/api/v1/files/{file_id}/content"
+            client, upstream, prompt, image_urls=[f"/api/v1/files/{file_id}/content"]
         )
         [video] = videos_on(stored)
         assert client.get(video["url"]).content == VIDEO
@@ -618,7 +618,7 @@ def test_a_comfyui_workflow_gets_the_chat_prompt_size_frames_and_frame_rate(
     assert graph["37"]["inputs"]["unet_name"] == COMFYUI_MODEL, graph["37"]
     assert graph["7"]["inputs"]["text"] == NEGATIVE, "an unmapped node lost its workflow value"
     assert sized["batch_size"] == 1, "an input nobody mapped lost its workflow value"
-    assert graph["52"]["inputs"]["image"] == WORKFLOW_IMAGE, graph["52"]
+    assert "52" not in graph, f"an unused mapped image loader stayed in the workflow: {graph['52']}"
     assert comfyui.uploads == [], "an image was uploaded to ComfyUI for a text-only prompt"
 
 
@@ -629,7 +629,7 @@ def test_a_comfyui_video_starts_from_the_image_in_the_chat(videos, comfyui, upst
     with filmmaker.client() as client:
         file_id = upload_picture(client)
         stored, result = make_video(
-            client, upstream, prompt, image_url=f"/api/v1/files/{file_id}/content"
+            client, upstream, prompt, image_urls=[f"/api/v1/files/{file_id}/content"]
         )
         assert_playable_video_on(client, stored, result)
 

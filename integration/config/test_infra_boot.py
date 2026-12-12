@@ -18,8 +18,9 @@
   (bee06b08b, issue #31522) loading it failed for any checkpoint: colbert-ai 0.2.22's `HF_ColBERT`
   never calls `post_init`, which transformers 5 relies on to set `all_tied_weights_keys`, so saving
   a ColBERT reranker switched hybrid search back off. The reranking test saves the reranker, checks
-  hybrid search stays on, reads it back and reranks a knowledge search. It needs `ninja` on PATH,
-  since colbert-ai compiles a C++ extension to score, and skips without it.
+  hybrid search stays on, reads it back and reranks a knowledge search. Both ColBERT tests need
+  `colbert-ai` (optional since 3c653b8d3) and skip without it; the reranking test also needs
+  `ninja` on PATH, since colbert-ai compiles a C++ extension to score, and skips without it.
 * 167 (PR27754, baeb2dfb8, issue #27752): with `DATABASE_ENABLE_IAM_TOKEN_AUTH` the main database
   signed in with an RDS IAM token, but the pgvector store built its own engine and signed in with
   the URL's password, so startup died with "no password supplied"; the token must also stay off a
@@ -196,6 +197,7 @@ COLBERT_DIM = 128
 @pytest.fixture(scope="module")
 def colbert_checkpoint(tmp_path_factory) -> Path:
     """A tiny random ColBERT on disk, complete down to the projection, named like jina's."""
+    pytest.importorskip("colbert", reason="colbert-ai is an optional dependency")
     torch = pytest.importorskip("torch", reason="the local reranker needs torch")
     transformers = pytest.importorskip("transformers", reason="the local reranker needs it")
     safetensors_torch = pytest.importorskip("safetensors.torch", reason="needs safetensors")

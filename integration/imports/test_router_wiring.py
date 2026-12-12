@@ -10,8 +10,8 @@ Every `@router.<method>(path)` in every file under `routers/`, router packages s
 included, is read from the source and looked up in the live `/openapi.json`. A module counts as
 mounted under a prefix when every one of its endpoints is served at that prefix plus its path,
 with the operation id FastAPI derives from the module's own handler; each module needs exactly
-one such prefix. The instance runs with SCIM on, so the one router main.py mounts behind a
-switch is served too.
+one such prefix. The instance runs with SCIM and SAML on, so the routers main.py mounts behind
+switches are served too.
 
 Routes declared with include_in_schema=False (old paths kept for existing API clients) are not in
 the schema; `test_hidden_routes_still_answer` checks they are still routed behind auth.
@@ -42,6 +42,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mar
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 PATH_CONVERTER = re.compile(r"\{([^}:]+):[^}]+\}")
+ALL_ROUTERS_ENV = {**SCIM_ENV, "SAML_IDP_METADATA_URL": "http://127.0.0.1/metadata.xml"}
 
 
 def _module_constants(tree: ast.Module) -> dict[str, ast.expr]:
@@ -126,8 +127,8 @@ def declared() -> dict[str, list[tuple[str, str, str]]]:
 
 @pytest.fixture(scope="module")
 def served(instance_with) -> dict[tuple[str, str], str]:
-    """`{(METHOD, path): operation id}` from the live schema of an instance with SCIM on."""
-    with instance_with(SCIM_ENV).client() as client:
+    """`{(METHOD, path): operation id}` from the live schema with SCIM and SAML on."""
+    with instance_with(ALL_ROUTERS_ENV).client() as client:
         schema = client.get("/openapi.json")
     assert schema.status_code == 200, f"no /openapi.json to read: HTTP {schema.status_code}"
     return {
@@ -184,7 +185,7 @@ def test_hidden_routes_still_answer(instance_with, declared, served):
     }
     hidden = {module: endpoints for module, endpoints in hidden.items() if endpoints}
     assert hidden, "no hidden routes found: retarget this check"
-    instance = instance_with(SCIM_ENV)
+    instance = instance_with(ALL_ROUTERS_ENV)
     with httpx.Client(base_url=instance.base_url, timeout=120.0) as client:
         for module, endpoints in hidden.items():
             (prefix,) = _mount_prefixes(declared[module], served)

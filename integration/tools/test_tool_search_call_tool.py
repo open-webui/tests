@@ -16,7 +16,7 @@ to a sourced round's tool result (since dev 8e2ba2937) is the same, and the next
 `call_tool`. Added with dev 7b47c3b22.
 
 The admin settings decide which tools are held back, where `search_tools` finds them. A tool is
-held back only when its definition, as compact JSON, is longer than the Deferral Threshold in
+held back only when its definition, as JSON, is longer than the Deferral Threshold in
 characters; one at the threshold is sent in full. An Always Loaded pattern such as `github_*`
 keeps the tools it matches in full, and with Defer Built-in Tools off the built-in tools stay in
 full too. Since dev 768a83ae7 the `<available_tools>` block holds fixed search instructions and
@@ -1528,8 +1528,8 @@ def offered_specs(request: dict) -> dict[str, dict]:
 
 
 def schema_size(spec: dict) -> int:
-    """Characters of the definition as compact JSON, the unit of the Deferral Threshold."""
-    return len(json.dumps(spec, separators=(",", ":"), ensure_ascii=False))
+    """Characters of the definition as JSON, the unit of the Deferral Threshold."""
+    return len(json.dumps(spec))
 
 
 def available_tools_block(request: dict) -> str | None:
