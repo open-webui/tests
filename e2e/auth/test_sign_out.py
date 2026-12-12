@@ -11,14 +11,14 @@ Issue open-webui/open-webui#35648: a second tab of the same browser, open on a c
 signed-out token. It reconnected a few times, drew a burst of refused requests and then showed New
 Chat as if still signed in. It has to go to the sign-in page and stay there, without the burst.
 
-Issue open-webui/open-webui#36276 (item 4, fix e7b8c7443): the sign-in page a person lands on
+Issue open-webui/open-webui#36276 (item 4, fixed by #36289): the sign-in page a person lands on
 after signing out opened a live connection of its own, which checked in with the server every 30
 seconds. Signing out has to leave that browser without a live connection.
 
 Discriminates: on dev ebc6add67, a backend copy whose sign-out route skips revoking the token
 turns the test red (the signed-out session still answers), and one whose sign-out revokes every
 session of the account turns it red as well (the second browser is sent to sign in). The first
-test fails on the dev 812bb3864 build (the sign-in page connects) and passes on the e7b8c7443
+test fails on the dev 812bb3864 build (the sign-in page connects) and passes on the #36289
 build. The second-tab test fails on the dev f1bcf9369 build (the tab ends on New Chat after about
 20 refused requests) and passes with the #35648 fix compiled into that build.
 """

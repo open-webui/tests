@@ -8,7 +8,7 @@ opened later with a session that has already expired does the same without the n
 case signing in again lands on the chat the person had open. The chats are the account's own, so
 the page they land on shows its messages.
 
-The sign-in page holds no live connection (open-webui/open-webui#36276, item 4, fix e7b8c7443):
+The sign-in page holds no live connection (open-webui/open-webui#36276, item 4, fixed by #36289):
 an ended session closes the page's socket, a sign-in page loaded fresh never opens one, and a
 dropped network there shows no "Connection lost" warning. Signing in opens the connection again,
 so the next reply streams in and a dropped network warns and reconnects.
@@ -17,7 +17,7 @@ Discriminates: on dev ebc6add67, a frontend copy whose app layout sends a signed
 the sign-in page without the page they wanted turns all three tests red (they land on a new chat),
 and one whose expiry watch never ends the session turns the open-page test red. The two tests of
 an ended session fail on the dev 812bb3864 build (the sign-in page keeps the expired session's
-socket open, or opens one of its own) and pass on the e7b8c7443 build.
+socket open, or opens one of its own) and pass on the #36289 build.
 """
 
 from __future__ import annotations
