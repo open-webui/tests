@@ -5,14 +5,17 @@ through a group. A stranger is refused every route; the reader sees the calendar
 but cannot create, change or delete one; the writer and the admin may do all of that. Changing
 the grants and deleting the calendar are the owner's and the admin's, so the writer is refused
 those. After a refused write the owner still sees the same calendar, grants and events. Moving an
-event needs write access on the calendar it moves into as well.
+event needs write access on the calendar it moves into as well. Creating or updating a calendar
+event skips archived users when adding new attendees, while keeping an already-attached archived
+attendee unchanged when editing the event (issue #36272, PR #36275, commit 96a064a56).
 
 Discriminates: in a backend copy, asking for `read` instead of `write` in the event update
 handler's calendar check turns the `/events/{event_id}/update` rows red (the reader gets 200 and
 the title changes), dropping the owner-only check on grants from the calendar update handler
 turns the grant row red (the writer gets 200 and the grants are gone), and dropping the
 destination check from the event update handler turns the foreign-calendar moves red (200, the
-event moves).
+event moves). The archived-attendees test passes with 96a064a56 (#36275) and fails on dev
+812bb3864 (archived users are added as new attendees on create and update).
 """
 
 from __future__ import annotations
@@ -197,3 +200,100 @@ def test_an_event_moves_into_a_calendar_the_mover_may_write(make_user):
 
     assert moved.status_code == OK, moved.text
     assert moved.json()["calendar_id"] == shared_calendar
+
+
+def _archive_user(admin: Actor, account: Actor) -> None:
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{account.id}/archive")
+    assert archived.status_code == OK, archived.text
+    assert archived.json()["archived_at"] is not None, archived.text
+
+
+def _attendee_ids(event: dict) -> set[str]:
+    return {entry["user_id"] for entry in event["attendees"]}
+
+
+def test_calendar_events_skip_new_archived_attendees_and_keep_existing_ones(admin, make_user):
+    owner = make_user()
+    active_attendee = make_user()
+    archived_existing = make_user()
+    archived_outsider = make_user()
+
+    with owner.client() as client:
+        cal_resp = client.post(CALENDAR.create_path, json=CALENDAR.create_body())
+        assert cal_resp.status_code == OK, cal_resp.text
+        calendar_id = cal_resp.json()["id"]
+
+        existing = create_event(
+            client,
+            calendar_id,
+            title="Past review",
+            start_at=START_NS,
+            attendees=[{"user_id": archived_existing.id}],
+        )
+        assert existing.status_code == OK, existing.text
+        existing_id = existing.json()["id"]
+        assert _attendee_ids(existing.json()) == {archived_existing.id}
+
+    _archive_user(admin, archived_existing)
+    _archive_user(admin, archived_outsider)
+
+    with owner.client() as client:
+        created = create_event(
+            client,
+            calendar_id,
+            title="New sync",
+            start_at=START_NS + HOUR_NS,
+            attendees=[
+                {"user_id": archived_outsider.id},
+                {"user_id": active_attendee.id},
+            ],
+        )
+        assert created.status_code == OK, created.text
+        created_id = created.json()["id"]
+        assert _attendee_ids(created.json()) == {active_attendee.id}, (
+            f"creating an event added an archived attendee (#36272): {created.json()['attendees']}"
+        )
+        stored_new = client.get(f"/api/v1/calendars/events/{created_id}")
+        assert stored_new.status_code == OK, stored_new.text
+        assert _attendee_ids(stored_new.json()) == {active_attendee.id}
+
+        updated = update_event(
+            client,
+            existing_id,
+            title="Updated review",
+            attendees=[
+                {"user_id": archived_existing.id},
+                {"user_id": archived_outsider.id},
+                {"user_id": active_attendee.id},
+            ],
+        )
+        assert updated.status_code == OK, updated.text
+        assert updated.json()["title"] == "Updated review"
+        assert _attendee_ids(updated.json()) == {archived_existing.id, active_attendee.id}, (
+            "updating an event did not keep the existing archived attendee while skipping the "
+            f"new archived attendee (#36272): {updated.json()['attendees']}"
+        )
+
+        # Removing the archived attendee works, and re-adding them afterward is skipped.
+        removed = update_event(
+            client,
+            existing_id,
+            attendees=[{"user_id": active_attendee.id}],
+        )
+        assert removed.status_code == OK, removed.text
+        assert _attendee_ids(removed.json()) == {active_attendee.id}
+
+        readded = update_event(
+            client,
+            existing_id,
+            attendees=[
+                {"user_id": active_attendee.id},
+                {"user_id": archived_existing.id},
+            ],
+        )
+        assert readded.status_code == OK, readded.text
+        assert _attendee_ids(readded.json()) == {active_attendee.id}, (
+            "re-adding a removed archived attendee succeeded (#36272): "
+            f"{readded.json()['attendees']}"
+        )

@@ -9,7 +9,11 @@ the owners opened to them, and a top-level team always keeps an owner. Archiving
 read-only and moves it to the archived list until it is restored; deleting it removes it for
 everyone. A sub-team's members are in its parent, the parent's owners own it, it is archived
 before and restored after its parent and moves up when the parent is deleted. An admin runs any
-team without being in it, and an account that is deleted leaves its teams.
+team without being in it, and an account that is deleted leaves its teams. Archived users are
+skipped when adding team members, cannot be promoted to team owner and do not count as an active
+owner keeping a top-level team owned (issue #36241, PR #36259, commit 83bda3305). Archived
+members are excluded from `member_count`, carry `archived_at` in the member list and sort after
+active members (issue #36271, PR #36281, commit e471dc38b).
 
 Discriminates: passes on dev 22fbeabe5; in a backend copy, `check_teams_enabled` passing always
 turns the switch test red (200 while off), `require_team` letting anyone through turns the private
@@ -17,6 +21,9 @@ and public visitor tests red (200 for the stranger, items before the join), `che
 returning at once turns the last owner test red (the sole owner leaves), and `update_team_by_id`
 skipping
 `TeamMembershipError` for a parent below the team turns the sub-team test red (a cycle is saved).
+The archived-membership tests pass with 83bda3305 (#36259) and e471dc38b (#36281) and fail on dev
+812bb3864 (archived users are added and promoted, the last active owner can leave while an
+archived owner remains, `member_count` counts archived members and `archived_at` is omitted).
 """
 
 from __future__ import annotations
@@ -510,3 +517,119 @@ def test_a_deleted_account_leaves_its_teams_and_the_user_list_counts_them(
     for made in (first, second):
         assert member_roles(owner, made["id"]) == {owner.id: "owner"}
         assert team(owner, made["id"]).json()["member_count"] == 1
+
+
+def _archive_user(admin: Actor, account: Actor) -> int:
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{account.id}/archive")
+    assert archived.status_code == OK, archived.text
+    archived_at = archived.json()["archived_at"]
+    assert archived_at is not None, archived.text
+    return archived_at
+
+
+def _member_rows(actor: Actor, team_id: str) -> list[dict]:
+    with actor.client() as client:
+        listed = client.get(f"{TEAMS}/id/{team_id}/members")
+    assert listed.status_code == OK, listed.text
+    return listed.json()["items"]
+
+
+def test_archived_users_cannot_join_be_promoted_or_cover_the_sole_active_owner(
+    admin, make_user, teams_on
+):
+    owner = team_creator(admin, make_user)
+    archived_owner = make_user()
+    archived_member = make_user()
+    archived_outsider = make_user()
+    active_newcomer = make_user()
+    made = create_team(owner)
+    path = f"/id/{made['id']}"
+
+    add_members(owner, made["id"], archived_owner, archived_member)
+    set_role(owner, made["id"], "owner", archived_owner)
+    _archive_user(admin, archived_owner)
+    _archive_user(admin, archived_member)
+    _archive_user(admin, archived_outsider)
+
+    add_members(owner, made["id"], archived_outsider, active_newcomer)
+    roles = member_roles(owner, made["id"])
+    assert archived_outsider.id not in roles, (
+        f"an archived user was added to the team (#36241): {roles}"
+    )
+    assert roles == {
+        owner.id: "owner",
+        archived_owner.id: "owner",
+        archived_member.id: "member",
+        active_newcomer.id: "member",
+    }
+
+    with owner.client() as client:
+        promoting = client.post(
+            f"{TEAMS}{path}/members/role",
+            json={"user_ids": [archived_member.id], "role": "owner"},
+        )
+        leaving = client.post(f"{TEAMS}{path}/members/remove", json={"user_ids": [owner.id]})
+        demoting = client.post(
+            f"{TEAMS}{path}/members/role", json={"user_ids": [owner.id], "role": "member"}
+        )
+    with admin.client() as client:
+        removing = client.post(f"{TEAMS}{path}/members/remove", json={"user_ids": [owner.id]})
+
+    assert promoting.status_code == BAD_REQUEST, (
+        f"an archived member was promoted to team owner (#36241): {promoting.text}"
+    )
+    for action, answer in (
+        ("leaving", leaving),
+        ("demoting", demoting),
+        ("admin removal", removing),
+    ):
+        assert answer.status_code == BAD_REQUEST, (
+            f"sole active owner allowed {action} while only an archived owner remained (#36241): "
+            f"{answer.text}"
+        )
+        assert "owner" in answer.json()["detail"].lower(), answer.text
+    assert member_roles(owner, made["id"])[owner.id] == "owner"
+
+    set_role(owner, made["id"], "owner", active_newcomer)
+    assert _post(owner, f"{path}/members/remove", {"user_ids": [owner.id]}) == OK
+    assert owner.id not in member_roles(active_newcomer, made["id"])
+
+
+def test_archived_team_members_are_excluded_from_member_count_and_marked_archived(
+    admin, make_user, teams_on
+):
+    owner = team_creator(admin, make_user)
+    tag = uuid.uuid4().hex[:6]
+    # Name the archived owner alphabetically first so sorting after active members is proven.
+    archived_owner = make_user(name=f"Aaron Archived {tag}")
+    active_member = make_user(name=f"Zara Active {tag}")
+    made = create_team(owner)
+    add_members(owner, made["id"], archived_owner, active_member)
+    set_role(owner, made["id"], "owner", archived_owner)
+    assert team(owner, made["id"]).json()["member_count"] == 3
+
+    archived_at = _archive_user(admin, archived_owner)
+
+    detail = team(owner, made["id"]).json()
+    assert detail["member_count"] == 2, (
+        f"team member_count still includes archived members (#36271): {detail['member_count']}"
+    )
+    with owner.client() as client:
+        listed_teams = client.get(f"{TEAMS}/")
+    assert listed_teams.status_code == OK, listed_teams.text
+    (summary,) = [entry for entry in listed_teams.json() if entry["id"] == made["id"]]
+    assert summary["member_count"] == 2, (
+        f"team list member_count still includes archived members (#36271): {summary}"
+    )
+
+    rows = _member_rows(owner, made["id"])
+    assert [row["id"] for row in rows] == [owner.id, active_member.id, archived_owner.id], (
+        f"active members are not listed before archived members (#36271): {rows}"
+    )
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[archived_owner.id].get("archived_at") == archived_at, (
+        f"archived team member is missing archived_at (#36271): {by_id[archived_owner.id]}"
+    )
+    assert by_id[owner.id].get("archived_at") is None
+    assert by_id[active_member.id].get("archived_at") is None

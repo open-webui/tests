@@ -22,11 +22,21 @@ parent, or a SCIM directory or an SSO sign-in drops them from it
 (`test_an_assignee_who_loses_access_is_no_longer_assigned` and
 `test_an_assignee_the_directory_drops_from_the_group_is_no_longer_assigned`, issue #35707).
 
+Creating or updating a task refuses assigning an archived or pending user, moving a task clears an
+archived assignee and editing other fields keeps an existing archived assignee unchanged (issue
+#36241, PR #36261, commit f85ff4fb7). `GET /api/v1/tasks/assignees` with `include_assigned=true`
+includes archived assignees who still have tasks in the folder with `archived_at` set and sorted
+after active assignees, while `include_assigned=false` omits them (issue #36271, PR #36287, commit
+c06a93d1a).
+
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 one backend copy: task access always granted turned the access, comments, move and model tool tests
 red; the Tasks switch never checked turned the switch test red; a folder delete keeping its tasks
 turned both folder delete cases red; assignees never cleared on a share change turned the share and
-folder move cases red; edits never written to the history turned the history test red.
+folder move cases red; edits never written to the history turned the history test red. The archived
+and pending assignee tests pass with f85ff4fb7 (#36261) and c06a93d1a (#36287) and fail on dev
+812bb3864 (archived or pending users can be assigned, moving a task keeps an archived assignee and
+`include_assigned=true` omits archived assignees and `archived_at`).
 """
 
 from __future__ import annotations
@@ -307,13 +317,13 @@ def test_a_new_task_is_numbered_per_folder_and_starts_in_to_do(make_user, tasks_
     assert first["status"] == "todo", f"a new task starts in {first['status']!r}, not To do"
     assert (first["priority"], first["assignee"], first["due_date"]) == (None, None, None)
     assert first["folder"]["name"] == "Garden"
-    assert first["user"] == {"id": owner.id, "name": owner.name}
+    assert (first["user"]["id"], first["user"]["name"]) == (owner.id, owner.name)
     assert first["write_access"] is True and first["chat_count"] == 0 and first["tags"] == []
 
     stored = _read(owner, second["id"])
     assert stored["description"] == "the tall one"
     assert (stored["priority"], stored["due_date"]) == ("high", "2031-04-05")
-    assert stored["assignee"] == {"id": owner.id, "name": owner.name}
+    assert (stored["assignee"]["id"], stored["assignee"]["name"]) == (owner.id, owner.name)
     assert stored["number"] == 2 and stored["folder_id"] == first_folder
 
     for fields, why in (
@@ -578,7 +588,7 @@ def test_tasks_are_assigned_to_people_who_can_edit_the_folder(crew):
     assert _read(owner, task["id"])["assignee"] is None
 
     assigned = _ok(_update(owner, task["id"], assignee_id=writer.id))
-    assert assigned["assignee"] == {"id": writer.id, "name": writer.name}
+    assert (assigned["assignee"]["id"], assigned["assignee"]["name"]) == (writer.id, writer.name)
     assert _listed_ids(writer, assigned_to_me=True) == [task["id"]]
     assert _listed_ids(owner, assigned_to_me=True, search=tag) == []
     assert _listed_ids(owner, folder_id=folder_id, assignee_id=writer.id) == [task["id"]]
@@ -1125,3 +1135,140 @@ def test_the_task_tools_are_offered_only_with_tasks_on(admin, make_user, upstrea
     assert not TASK_TOOLS & offered, (
         f"with Tasks off the model is still offered {TASK_TOOLS & offered}"
     )
+
+
+def _archive_user(admin: Actor, account: Actor) -> int:
+    with admin.client() as client:
+        archived = _ok(client.post(f"/api/v1/users/{account.id}/archive"))
+    assert archived["archived_at"] is not None, archived
+    return archived["archived_at"]
+
+
+def test_archived_and_pending_users_cannot_be_assigned_while_existing_archived_assignee_stays(
+    admin, crew, make_user
+):
+    owner, _, writer, _ = crew
+    pending_user = make_user(role="pending")
+    folder_id = _folder(owner)
+    target_folder = _folder(owner)
+    shared_grants = [
+        grant("user", writer.id, "read"),
+        grant("user", writer.id, "write"),
+        grant("user", pending_user.id, "read"),
+        grant("user", pending_user.id, "write"),
+    ]
+    _share(owner, folder_id, shared_grants)
+    _share(owner, target_folder, shared_grants)
+
+    tag = _tag()
+    existing = _task(owner, folder_id, f"Already assigned {tag}", assignee_id=writer.id)
+    unassigned = _task(owner, folder_id, f"Open task {tag}")
+    _archive_user(admin, writer)
+
+    assert _assignee_ids(owner, folder_id) == [owner.id], (
+        "assignee picker still offers an archived or pending user (#36241)"
+    )
+
+    for ineligible, label in ((writer, "archived"), (pending_user, "pending")):
+        created = _create(owner, folder_id, f"New for {label} {tag}", assignee_id=ineligible.id)
+        assert created.status_code == 400, (
+            f"a task was created assigned to an {label} user (#36241): {created.text}"
+        )
+        updated = _update(owner, unassigned["id"], assignee_id=ineligible.id)
+        assert updated.status_code == 400, (
+            f"a task was updated to assign an {label} user (#36241): {updated.text}"
+        )
+    assert _read(owner, unassigned["id"])["assignee_id"] is None
+
+    edited = _ok(
+        _update(owner, existing["id"], title=f"Still assigned {tag}", status="in_progress")
+    )
+    assert (edited["title"], edited["status"], edited["assignee_id"]) == (
+        f"Still assigned {tag}",
+        "in_progress",
+        writer.id,
+    ), f"editing other fields dropped the existing archived assignee: {edited}"
+
+    moved = _ok(_update(owner, existing["id"], folder_id=target_folder))
+    assert moved["assignee_id"] is None and moved["assignee"] is None, (
+        f"moving a task kept its archived assignee (#36241): {moved}"
+    )
+
+
+def test_task_assignees_include_assigned_lists_archived_assignees_last_with_archived_at(
+    admin, crew, make_user
+):
+    owner, _, _, _ = crew
+    tag = _tag()
+    # Name archived assignees alphabetically before the active writer to prove ordering.
+    archived_assigned = make_user(name=f"Aaron Archived {tag}")
+    archived_unassigned = make_user(name=f"Alex Unassigned {tag}")
+    active_writer = make_user(name=f"Zara Active {tag}")
+    folder_id = _folder(owner)
+    _share(
+        owner,
+        folder_id,
+        [
+            grant("user", archived_assigned.id, "read"),
+            grant("user", archived_assigned.id, "write"),
+            grant("user", archived_unassigned.id, "read"),
+            grant("user", archived_unassigned.id, "write"),
+            grant("user", active_writer.id, "read"),
+            grant("user", active_writer.id, "write"),
+        ],
+    )
+    assigned_task = _task(
+        owner, folder_id, f"Held by archived {tag}", assignee_id=archived_assigned.id
+    )
+    active_task = _task(owner, folder_id, f"Held by active {tag}", assignee_id=active_writer.id)
+    archived_at = _archive_user(admin, archived_assigned)
+    _archive_user(admin, archived_unassigned)
+
+    with owner.client() as client:
+        without_archived = _ok(
+            client.get(
+                f"{TASKS}/assignees",
+                params={"folder_id": folder_id, "include_assigned": "false"},
+            )
+        )
+        with_archived = _ok(
+            client.get(
+                f"{TASKS}/assignees",
+                params={"folder_id": folder_id, "include_assigned": "true"},
+            )
+        )
+        filtered = _ok(
+            client.get(
+                f"{TASKS}/assignees",
+                params={
+                    "folder_id": folder_id,
+                    "include_assigned": "true",
+                    "query": f"Aaron Archived {tag}",
+                },
+            )
+        )
+
+    assert [person["id"] for person in without_archived] == [owner.id, active_writer.id], (
+        f"include_assigned=false did not omit archived assignees (#36271): {without_archived}"
+    )
+    assert [person["id"] for person in with_archived] == [
+        owner.id,
+        active_writer.id,
+        archived_assigned.id,
+    ], (
+        "include_assigned=true did not put active before archived assignees (#36271): "
+        f"{with_archived}"
+    )
+    assert archived_unassigned.id not in [person["id"] for person in with_archived], (
+        f"an archived user without tasks appeared in include_assigned=true: {with_archived}"
+    )
+    by_id = {person["id"]: person for person in with_archived}
+    assert by_id[archived_assigned.id].get("archived_at") == archived_at, (
+        f"archived assignee is missing archived_at (#36271): {by_id[archived_assigned.id]}"
+    )
+    assert by_id[owner.id].get("archived_at") is None
+    assert by_id[active_writer.id].get("archived_at") is None
+    assert [person["id"] for person in filtered] == [archived_assigned.id]
+
+    assert _read(owner, assigned_task["id"])["assignee"].get("archived_at") == archived_at
+    assert _read(owner, active_task["id"])["assignee"].get("archived_at") is None
