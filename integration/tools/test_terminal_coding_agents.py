@@ -283,19 +283,60 @@ def routine_runs(reply: dict) -> list[dict]:
 def running_after_its_read(tab, turn: ChatTurn) -> None:
     """Waits until the person's tab shows the file read of a `[steer:<name>]` turn."""
     deadline = time.monotonic() + REPLY_TIMEOUT
-    shown: list[dict] = []
+    events: list[dict] = []
     while time.monotonic() < deadline:
-        shown = [
+        events = tab.events_of(turn.chat_id)
+        snapshots = [
             event["data"]
-            for event in tab.events_of(turn.chat_id)
-            if event.get("type") == "chat:completion"
+            for event in events
+            if event.get("type") == "chat:completion" and isinstance(event.get("data"), dict)
         ]
-        assert not any(data.get("done") for data in shown), "the reply ended before the test let it"
-        outputs = [item for data in shown for item in data.get("output") or []]
-        if any(item.get("type") == "function_call_output" for item in outputs):
+        assert not any(data.get("done") for data in snapshots), (
+            "the reply ended before the test let it"
+        )
+        snapshot_items = [item for data in snapshots for item in data.get("output") or []]
+        streamed_items = [
+            event["data"]["item"]
+            for event in events
+            if event.get("type") == "response:completion"
+            and isinstance(event.get("data"), dict)
+            and event["data"].get("type")
+            in ("response.output_item.added", "response.output_item.done")
+            and isinstance(event["data"].get("item"), dict)
+        ]
+        if any(
+            item.get("type") == "function_call_output"
+            for item in (*snapshot_items, *streamed_items)
+        ):
             return
         time.sleep(0.05)
-    raise AssertionError(f"the tab never showed the agent's file read: {shown[-1:]}")
+    raise AssertionError(f"the tab never showed the agent's file read: {events[-5:]}")
+
+
+def wait_for_streamed_text(tab, chat_id: str, expected: str, timeout: float = 30.0) -> None:
+    """Waits until the tab received `expected`, whether as snapshots or incremental deltas."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        events = tab.events_of(chat_id)
+        for event in events:
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            if event.get("type") == "chat:completion" and data.get("content") == expected:
+                return
+        deltas = [
+            event["data"]
+            for event in events
+            if event.get("type") == "response:completion"
+            and isinstance(event.get("data"), dict)
+            and event["data"].get("type") == "response.output_text.delta"
+        ]
+        deltas.sort(key=lambda data: data.get("sequence", 0))
+        if "".join(data.get("delta", "") for data in deltas) == expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError(
+        f"the tab never received streamed text {expected!r} within {timeout}s: "
+        f"{tab.events_of(chat_id)[-5:]}"
+    )
 
 
 def after_the_second_of(message: dict) -> None:
@@ -421,7 +462,13 @@ def test_the_reply_streams_to_the_persons_open_tabs(make_user, connect):
     live = [
         event
         for event in tab.events_of(turn.chat_id)
-        if event.get("type") == "chat:completion" and not event["data"].get("done")
+        if (event.get("type") == "chat:completion" and not event["data"].get("done"))
+        or (
+            event.get("type") == "response:completion"
+            and isinstance(event.get("data"), dict)
+            and event["data"].get("type")
+            in ("response.output_text.delta", "response.reasoning_text.delta")
+        )
     ]
     assert live, "the tab got the agent's reply only once it was finished"
 
@@ -949,7 +996,7 @@ def test_stopping_an_agent_reply_cancels_the_turn_and_the_chat_goes_on(
 
     with person.client() as client, connected(person) as tab:
         turn = ask_agent(client, terminal["id"], "[slow] big refactor", session_id=tab.sid)
-        tab.wait_for(turn.chat_id, "chat:completion", content="Working on it... still going")
+        wait_for_streamed_text(tab, turn.chat_id, "Working on it... still going")
         stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, f"stopping the reply failed: {stopped.text}"
         reply = wait_for_reply(client, turn, REPLY_TIMEOUT)
@@ -1036,7 +1083,11 @@ def test_an_agent_chat_the_page_created_is_titled_by_the_task_model(
         current = client.get("/api/v1/system_model/config").json()
         client.post(
             "/api/v1/system_model/config/update",
-            json={**current, "ENABLE_TITLE_GENERATION": True, "SYSTEM_MODEL_EXTERNAL": MOCK_MODEL_ID},
+            json={
+                **current,
+                "ENABLE_TITLE_GENERATION": True,
+                "SYSTEM_MODEL_EXTERNAL": MOCK_MODEL_ID,
+            },
         ).raise_for_status()
     person = make_user()
     terminal = connect(person)

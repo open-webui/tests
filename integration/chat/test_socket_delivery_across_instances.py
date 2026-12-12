@@ -176,6 +176,12 @@ class Streamed:
         return {channel for channel, data in self.published if self.chat_id.encode() in data}
 
 
+def _join_user(tab: SocketSession, account: Actor) -> None:
+    """Wait until the tab has signed in and joined its `user:{id}` room (`always_connect=True`)."""
+    joined = tab.call("user-join", {"auth": {"token": account.token}})
+    assert (joined or {}).get("id") == account.id, f"the tab was not signed in: {joined}"
+
+
 def stream_across(fleet: dict, shared_redis, sender: str, receiver: str) -> Streamed:
     """Send a chat to `sender` while the account has a tab open on each of the two instances."""
     sending, receiving = fleet[sender], fleet[receiver]
@@ -188,6 +194,8 @@ def stream_across(fleet: dict, shared_redis, sender: str, receiver: str) -> Stre
         connected(account) as near_tab,
         account.client() as client,
     ):
+        _join_user(far_tab, account)
+        _join_user(near_tab, account)
         turn = send_message(client, prompt)
         wait_for_reply(client, turn)
         wait_for_close(near_tab, far_tab, turn.chat_id)
@@ -356,8 +364,7 @@ def test_a_tool_asks_the_users_tab_and_gets_its_answer(fleet, provider, mode, ta
         account.client() as client,
     ):
         # the tab signs in as the web client does on load, so its instance knows it before the ask
-        joined = tab.call("user-join", {"auth": {"token": account.token}})
-        assert (joined or {}).get("id") == account.id, f"the tab was not signed in: {joined}"
+        _join_user(tab, account)
         asked = _answer_inputs(tab, "Ada")
         options = {"tool_ids": [tool_id], "session_id": tab.client.get_sid()}
         _, message = ask(client, prompt, **options)
@@ -412,6 +419,8 @@ def test_a_tools_events_reach_the_accounts_tabs_on_every_instance(fleet, provide
         connected(account) as near_tab,
         account.client() as client,
     ):
+        _join_user(far_tab, account)
+        _join_user(near_tab, account)
         turn, _ = ask(client, prompt, tool_ids=[tool_id])
         wait_for_close(near_tab, far_tab, turn.chat_id)
 
@@ -465,6 +474,9 @@ def test_a_pushed_message_event_reaches_only_the_owners_tabs(fleet, mode):
         connected(signed_in_on(stranger, far)) as strangers_tab,
         owner.client() as client,
     ):
+        _join_user(owners_far_tab, owner)
+        _join_user(owners_near_tab, owner)
+        _join_user(strangers_tab, stranger)
         pushed = client.post(f"/api/v1/chats/{chat_id}/messages/{message_id}/event", json=event)
         assert pushed.status_code == 200, pushed.text
         far_status = owners_far_tab.wait_for(chat_id, "status", timeout=ARRIVAL_TIMEOUT)
@@ -485,6 +497,8 @@ def test_reading_a_chat_in_one_tab_updates_the_accounts_tabs_on_the_other(fleet,
         connected(signed_in_on(account, far)) as far_tab,
         connected(account) as near_tab,
     ):
+        _join_user(far_tab, account)
+        _join_user(near_tab, account)
         near_tab.call("events:chat", {"chat_id": chat_id, "data": {"type": "last_read_at"}})
         far_update = far_tab.wait_for(chat_id, "chat:list", timeout=ARRIVAL_TIMEOUT)
         near_update = near_tab.wait_for(chat_id, "chat:list", timeout=ARRIVAL_TIMEOUT)
@@ -497,6 +511,7 @@ def test_reading_a_chat_in_one_tab_updates_the_accounts_tabs_on_the_other(fleet,
 def watched_socket(account: Actor) -> Iterator[threading.Event]:
     """The account's live socket, with an event that is set once the server drops it."""
     with connected(account) as socket:
+        _join_user(socket, account)
         dropped = threading.Event()
         socket.client.on("disconnect", lambda *args: dropped.set())
         yield dropped
@@ -582,13 +597,19 @@ def test_a_tab_hears_nothing_while_away_and_everything_once_back(
     near, far = pair(fleet, mode)
     account = create_user(near)
     elsewhere = signed_in_on(account, far)
+    marker = f"visit-{mode}-{time.monotonic_ns()}"
 
     with connected(elsewhere) as first_visit:
+        _join_user(first_visit, account)
+        first_visit.call("usage", {"model": marker})
         before = _stream_to(account, provider, f"before ({mode})")
         wait_for_end(first_visit, before)
+    with elsewhere.client() as far_client:
+        assert _wait_until(lambda: marker not in far_client.get("/api/usage").json()["model_ids"])
     # Wait for the closing chat:active false on Redis so the reconnected tab cannot catch its tail.
     during = _stream_until_closed(shared_redis.url, account, provider, f"while away ({mode})")
     with connected(elsewhere) as second_visit:
+        _join_user(second_visit, account)
         after = _stream_to(account, provider, f"after ({mode})")
         wait_for_end(second_visit, after)
 
@@ -605,10 +626,16 @@ def test_a_tab_keeps_hearing_the_account_after_its_other_tab_there_closes(fleet,
     near, far = pair(fleet, mode)
     account = create_user(near)
     elsewhere = signed_in_on(account, far)
+    marker = f"closing-{mode}-{time.monotonic_ns()}"
 
-    with connected(elsewhere) as staying_tab:
-        with connected(elsewhere):
-            pass
+    with connected(elsewhere) as staying_tab, elsewhere.client() as far_client:
+        _join_user(staying_tab, account)
+        with connected(elsewhere) as closing_tab:
+            _join_user(closing_tab, account)
+            closing_tab.call("usage", {"model": marker})
+        assert _wait_until(lambda: marker not in far_client.get("/api/usage").json()["model_ids"])
+        # round-trip through far without re-joining the room so its room cleanup has run
+        staying_tab.call("heartbeat", {})
         chat_id = _stream_to(account, provider, f"after one tab left ({mode})")
         wait_for_end(staying_tab, chat_id)
 
@@ -631,6 +658,8 @@ def test_many_accounts_streaming_at_once_each_hear_only_their_own_chat(fleet, pr
             account.id: stack.enter_context(connected(signed_in_on(account, far)))
             for account in accounts
         }
+        for account in accounts:
+            _join_user(tabs[account.id], account)
         clients = {account.id: stack.enter_context(account.client()) for account in accounts}
         turns = {}
         for index, account in enumerate(accounts):
@@ -706,6 +735,7 @@ def test_an_instance_on_a_redis_account_limited_to_its_channels_is_heard(
     account = create_user(acting_on)
 
     with connected(signed_in_on(account, listening_on)) as tab:
+        _join_user(tab, account)
         chat_id = _stream_to(account, provider, f"through a limited account ({mode}, {direction})")
         wait_for_end(tab, chat_id)
 
@@ -1074,6 +1104,7 @@ def test_a_direct_message_reaches_the_recipients_tab_once_it_joins_the_channel(
         joined(signed_in_on(stranger, far)) as strangers_tab,
         joined(sender) as senders_tab,
     ):
+        _join_user(recipients_tab, recipient)
         recipients_events, strangers_events = _recording(recipients_tab), _recording(strangers_tab)
         senders_events = _recording(senders_tab)
         with sender.client() as client:

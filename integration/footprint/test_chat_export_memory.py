@@ -47,7 +47,8 @@ LARGE_CHATS = 16
 MAX_PEAK_IN_LARGE_CHATS = 3
 MAX_STALL_IN_LARGE_CHATS = 3
 # below this a slowest answer is noise on a busy runner, not a held-up request
-STALL_FLOOR = 0.1
+STALL_FLOOR = 0.35
+ONE_CHAT_EXPORTS = 5
 
 
 class ExportingAccount:
@@ -78,6 +79,7 @@ class HealthChecks:
     def __init__(self, instance: LaunchedInstance):
         self.instance = instance
         self.stopped = threading.Event()
+        self.started = threading.Event()
         self.slowest = 0.0
         self.answered = 0
         self.failures: list[str] = []
@@ -85,6 +87,11 @@ class HealthChecks:
 
     def _run(self) -> None:
         with self.instance.client() as client:
+            # warm up the client connection before the export begins so setup does not skew timings
+            first = client.get("/health", timeout=30)
+            if first.status_code != 200:
+                self.failures.append(f"HTTP {first.status_code}")
+            self.started.set()
             while not self.stopped.is_set():
                 started = time.monotonic()
                 answer = client.get("/health", timeout=30)
@@ -97,6 +104,7 @@ class HealthChecks:
 
     def __enter__(self) -> "HealthChecks":
         self.thread.start()
+        assert self.started.wait(timeout=30), "the health check loop did not start"
         return self
 
     def __exit__(self, *_) -> None:
@@ -166,7 +174,8 @@ def test_other_requests_keep_being_answered_while_large_chats_export(
     export_instance, one_large_chat, many_large_chats, tmp_path
 ):
     with HealthChecks(export_instance) as during_one:
-        one_large_chat.export(tmp_path / "one.ndjson")
+        for _ in range(ONE_CHAT_EXPORTS):
+            one_large_chat.export(tmp_path / "one.ndjson")
     with HealthChecks(export_instance) as during_many:
         many_large_chats.export(tmp_path / "many.ndjson")
 

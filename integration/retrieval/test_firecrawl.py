@@ -303,6 +303,7 @@ def test_a_rejected_search_is_no_results(admin_client, listener):
 
 
 def test_searched_pages_are_scraped_with_their_title_and_description(admin_client, listener):
+    # Fails on dev until open-webui/open-webui#36229 (PR #36234) merges.
     page = f"{listener.base_url}/article"
     listener.route("POST", "/v2/search", json_answer({"data": {"web": [hit(page)]}}))
     metadata = {"title": "Example Page", "description": "An example."}

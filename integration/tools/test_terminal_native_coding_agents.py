@@ -112,6 +112,7 @@ from integration.tools.test_terminal_coding_agents import (
     commands_asked_about,
     routine_runs,
     running_after_its_read,
+    wait_for_streamed_text,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -488,7 +489,7 @@ def test_stop_interrupts_the_agent_and_the_chat_goes_on(
 
     with person.client() as client, connected(person) as tab:
         turn = _send(client, terminal_id, native, "[slow] big refactor", session_id=tab.sid)
-        tab.wait_for(turn.chat_id, "chat:completion", content="Working on it... still going")
+        wait_for_streamed_text(tab, turn.chat_id, "Working on it... still going")
         stopped = client.post(f"/api/v1/chats/{turn.chat_id}/runs/cancel")
         assert stopped.status_code == 200, f"stopping the reply failed: {stopped.text}"
         reply = wait_for_reply(client, turn, REPLY_TIMEOUT)

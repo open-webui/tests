@@ -9,6 +9,7 @@ and this environment lacks on its `PYTHONPATH`, never into the environment itsel
 from __future__ import annotations
 
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,27 @@ from harness.instance import resolve_backend
 
 UPSTREAM_REPOSITORY = "https://github.com/open-webui/open-webui.git"
 # only what a release imports at boot; the rest of its requirements load lazily
-BOOT_PACKAGES = ("fpdf2", "fonttools")
+BOOT_PACKAGES = (
+    "fpdf2",
+    "fonttools",
+    "python-mimeparse",
+    "pytz",
+    "aiocache",
+    "pydub",
+    "langchain-classic",
+    "langchain-core",
+    "langchain-text-splitters",
+    "langsmith",
+    "jsonpatch",
+    "jsonpointer",
+    "uuid-utils",
+    "requests-toolbelt",
+    "black",
+    "mypy-extensions",
+    "pathspec",
+    "platformdirs",
+    "pytokens",
+)
 
 
 @dataclass
@@ -48,18 +69,26 @@ def _release_commit(repository: Path, tag: str) -> str:
 
 
 def _boot_overlay(backend: Path, into: Path) -> Path:
-    pins = {}
-    for line in (backend / "requirements.txt").read_text().splitlines():
-        requirement = line.split("#")[0].strip()
-        name = requirement.split("=")[0].split("~")[0].split(">")[0].strip()
-        if name in BOOT_PACKAGES:
-            pins[name] = requirement
+    pins: dict[str, str] = {}
+    for filename in ("requirements.lock", "requirements.txt"):
+        path = backend / filename
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
+            requirement = line.split("#")[0].strip().rstrip("\\").strip()
+            if not requirement or requirement.startswith("-"):
+                continue
+            name = re.split(r"[=~><!;\s\[]", requirement, maxsplit=1)[0].lower().replace("_", "-")
+            if name in BOOT_PACKAGES and name not in pins:
+                pins[name] = requirement
     missing = []
     for name in BOOT_PACKAGES:
+        if name not in pins:
+            continue
         try:
             version(name)
         except PackageNotFoundError:
-            missing.append(pins.get(name, name))
+            missing.append(pins[name])
     into.mkdir(parents=True, exist_ok=True)
     if missing:
         installer = ["uv", "pip", "install", "--python", sys.executable, "--target", str(into)]
