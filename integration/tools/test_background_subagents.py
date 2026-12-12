@@ -66,6 +66,11 @@ tokens set there never reached the provider (open-webui/open-webui#35667). Red o
 green with the fix of #35667. The sub-agent itself, which may run another model, keeps its own
 model's settings on both; it turns red with the chat's settings handed to the sub-agent as well.
 
+`test_locking_a_user_out_stops_their_subagent_and_frees_the_background_slot`: archiving a user
+or setting them to pending left their sub-agent running, or waiting for approval for good, so it
+kept the only background slot (open-webui/open-webui#36245). Red on dev 812bb3864 (the
+sub-agent's run is still listed after the lockout) until the fix merges.
+
 `test_archiving_an_account_stops_background_subagent_followup_delivery`: archiving an account
 while its background sub-agent runs stops `process_pending_internal_messages` (`f5909e2cf`) from
 starting a follow-up completion in the parent chat. Turns red if `not user.archived_at` is dropped
@@ -74,6 +79,7 @@ from `is_verified_user` (the follow-up reaches the model provider and appends an
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -82,6 +88,8 @@ import uuid
 import pytest
 
 from harness import upstream as reply
+from harness.actors import give_access_back, lock_out, sign_in
+from harness.backends import wait_until
 from harness.chat import ask, send_message, wait_for_reply
 from harness.subagents import delegated, report_of
 from harness.tool_calls import without_hidden_calls
@@ -590,6 +598,126 @@ def test_deleting_a_user_stops_their_subagent_and_frees_the_background_slot(
             wait_for_message(other_client, next_turn.chat_id, finished_reply("It came back."))
     finally:
         never_answered.set()
+
+
+CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
+
+
+def listed_runs(admin_client) -> set[str]:
+    return set(admin_client.get("/api/v1/runs").json()["runs"])
+
+
+def waits_for_approval(message: dict) -> bool:
+    return message["role"] == "assistant" and any(
+        item.get("type") == "function_call" and item.get("status") == "pending"
+        for item in message.get("output") or []
+    )
+
+
+def ask_before_tool_calls(admin, preserve) -> dict:
+    """Turn on Tool Permissions; returns the request options of a chat in Ask mode."""
+    preserve(CHAT_CONFIG)
+    with admin.client() as client:
+        current = client.get(CHAT_CONFIG[0]).json()
+        saved = client.post(CHAT_CONFIG[1], json={**current, "ENABLE_TOOL_PERMISSIONS": True})
+    assert saved.status_code == 200 and saved.json()["ENABLE_TOOL_PERMISSIONS"], saved.text
+    return {"params": {"tool_approval_mode": "ask"}}
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("how", "state"),
+    [("archived", "running"), ("pending", "running"), ("archived", "waiting for approval")],
+)
+def test_locking_a_user_out_stops_their_subagent_and_frees_the_background_slot(
+    how, state, instance, background_on, admin, make_user, upstream, preserve
+):
+    """Regression test for #36245: archiving a user or setting them to pending cancels their
+    sub-agent, running or waiting for approval, frees its background slot and starts no reply in
+    their chat, also once the access is back."""
+    background_on(SUBAGENTS_MAX_ASYNC=1)
+    prompt, task = unique("hand this over"), unique("watch the queue")
+    later, next_task = unique("one more thing"), unique("second errand")
+    never_answered = threading.Event()
+    if state == "running":
+        options = {}
+        sub_agent_work = reply.text("never used", hold=never_answered, match=delegated(task))
+    else:
+        options = ask_before_tool_calls(admin, preserve)
+        sub_agent_work = reply.tool_call("get_current_timestamp", {}, match=delegated(task))
+    upstream.queue(
+        dispatch(task, prompt),
+        sub_agent_work,
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("The queue is fine.", match=report_of(task)),
+        dispatch(next_task, later),
+        reply.text("done", match=delegated(next_task)),
+        reply.text("Sent off.", match=reply.answering(later)),
+        reply.text("It came back.", match=report_of(next_task)),
+    )
+    owner = make_user()
+    try:
+        with (
+            owner.client() as client,
+            make_user().client() as other_client,
+            admin.client() as admin_client,
+        ):
+            turn = send_message(client, prompt, **options)
+            if options:
+                wait_for_message(client, turn.chat_id, waits_for_approval)
+                resolved = client.post(
+                    f"/api/v1/chats/{turn.chat_id}/messages/{turn.assistant_message_id}/resolve",
+                    json={"call_id": "call_1", "action": "approve"},
+                )
+                assert resolved.status_code == 200, resolved.text
+            [handle] = dispatch_handles(wait_for_reply(client, turn))
+            sub_chat_id = handle["subagent_chat_id"]
+            if options:
+                wait_for_message(client, sub_chat_id, waits_for_approval)
+            else:
+                wait_for_request(upstream, delegated(task))
+            running = set(client.get(f"/api/v1/chats/{sub_chat_id}/runs").json()["run_ids"])
+            assert running, "the sub-agent has no task to stop"
+
+            lock_out(admin_client, owner, how)
+            stopped = wait_until(lambda: not listed_runs(admin_client) & running, timeout=10)
+            assert stopped, (
+                f"the {how} user's sub-agent ({state}) kept running: runs "
+                f"{sorted(listed_runs(admin_client) & running)} still listed (#36245)"
+            )
+            next_turn, next_stored = ask(other_client, later)
+            assert tool_outputs(next_stored)[0].startswith("{"), (
+                f"the {how} user's sub-agent ({state}) still held the only background slot: "
+                f"{tool_outputs(next_stored)}"
+            )
+            wait_for_message(other_client, next_turn.chat_id, finished_reply("It came back."))
+
+            give_access_back(admin_client, owner, how)
+            never_answered.set()
+    finally:
+        never_answered.set()
+
+    owner = dataclasses.replace(owner, token=sign_in(instance, owner.email, owner.password))
+    with owner.client() as client:
+        time.sleep(1.0)  # a sub-agent started again would reach the model within this time
+        sub_runs = client.get(f"/api/v1/chats/{sub_chat_id}/runs").json()["run_ids"]
+        assert sub_runs == [], f"the sub-agent runs again after the access came back: {sub_runs}"
+        [sub_reply] = [
+            message
+            for message in history_of(client, sub_chat_id)["messages"].values()
+            if message["role"] == "assistant"
+        ]
+        assert sub_reply.get("done"), f"the sub-agent's chat still shows it working: {sub_reply}"
+        follow_ups = [
+            message
+            for message in history_of(client, turn.chat_id)["messages"].values()
+            if message["role"] == "assistant" and message["id"] != turn.assistant_message_id
+        ]
+    assert follow_ups == [], f"a reply was added to the {how} user's chat: {follow_ups}"
+    reported = [body for body in upstream.chat_requests() if report_of(task)(body)]
+    assert reported == [], f"the {how} user's sub-agent started {len(reported)} reply(s)"
+    asked = [body for body in upstream.chat_requests() if delegated(task)(body)]
+    assert len(asked) == 1, f"the sub-agent asked the model {len(asked)} times"
 
 
 def test_archiving_an_account_stops_background_subagent_followup_delivery(

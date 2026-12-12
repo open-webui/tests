@@ -83,3 +83,23 @@ def sign_in(instance: LaunchedInstance, email: str, password: str) -> str:
     )
     response.raise_for_status()
     return response.json()["token"]
+
+
+def lock_out(admin_client: httpx.Client, account: Actor, how: str) -> None:
+    """Archive the account (`how="archived"`) or set it back to pending, as the admin panel does."""
+    if how == "archived":
+        locked = admin_client.post(f"/api/v1/users/{account.id}/archive")
+        assert locked.status_code == 200 and locked.json()["archived_at"], locked.text
+    else:
+        locked = admin_client.post(f"/api/v1/users/{account.id}/update", json={"role": "pending"})
+        assert locked.status_code == 200 and locked.json()["role"] == "pending", locked.text
+
+
+def give_access_back(admin_client: httpx.Client, account: Actor, how: str) -> None:
+    """Undo `lock_out`: restore the archived account or make the pending one a user again."""
+    if how == "archived":
+        restored = admin_client.post(f"/api/v1/users/{account.id}/restore")
+        assert restored.status_code == 200 and not restored.json()["archived_at"], restored.text
+    else:
+        restored = admin_client.post(f"/api/v1/users/{account.id}/update", json={"role": "user"})
+        assert restored.status_code == 200 and restored.json()["role"] == "user", restored.text

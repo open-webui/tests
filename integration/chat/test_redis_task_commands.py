@@ -28,6 +28,10 @@ and a stop is proven by a slow reply that ends before its last piece.
 Twin of unit/chat/test_socket_runtime.py, unit/chat/test_socket_and_redis_runtime.py and
 unit/chat/test_socket_cluster_and_packets.py for the listener.
 
+Regression open-webui/open-webui#36245: with two instances on one Redis and one Postgres, an
+admin who archived a user on one instance left that user's reply streaming on the other. Red on
+dev 812bb3864 (the run is still listed after the archive) until the fix merges.
+
 Discriminates: passes on dev ef67cc3fa; with a fixed 2 second default socket timeout the
 signed-out token is accepted while Redis stalls; with the listener returning once its stream
 ends, the restarted Redis never gets its subscriber back and the stop is lost. Removing the
@@ -37,18 +41,21 @@ ends, the restarted Redis never gets its subscriber back and the stop is lost. R
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
+import uuid
 from typing import Iterator
 
 import pytest
 import redis
 
-from harness.actors import create_user
-from harness.backends import RedisProcess, wait_until
-from harness.chat import wait_for_reply
-from harness.inflight import LAST_PIECE, start_slow_reply, wait_until_streaming
+from harness import upstream as reply
+from harness.actors import admin_of, create_user, lock_out
+from harness.backends import RedisProcess, postgres_database, wait_until
+from harness.chat import send_message, wait_for_reply
+from harness.inflight import LAST_PIECE, SLOW_PIECES, start_slow_reply, wait_until_streaming
 from harness.instance import free_port
 from harness.socket_client import connected
 
@@ -211,3 +218,59 @@ def test_on_a_redis_cluster_a_stop_reaches_the_reply(cluster_instance, cluster_r
 
     assert content.startswith("part-0"), content
     assert LAST_PIECE not in content, "the stop was dropped and the reply ran to the end"
+
+
+@pytest.fixture(scope="module")
+def instance_pair(instance_with, restartable_redis):
+    """Two instances behind one load balancer, on one Postgres and one Redis."""
+    with postgres_database() as database_url:
+        shared = {
+            "REDIS_URL": restartable_redis.url,
+            "WEBSOCKET_MANAGER": "redis",
+            "DATABASE_URL": database_url,
+        }
+        yield (
+            instance_with({**shared, "WEBUI_NAME": "runs-a"}),
+            instance_with({**shared, "WEBUI_NAME": "runs-b"}),
+        )
+
+
+def _listed_runs(client) -> set[str]:
+    return set(client.get("/api/v1/runs").json()["runs"])
+
+
+def test_archiving_a_user_on_one_instance_stops_their_reply_on_another(
+    instance_pair, restartable_redis
+):
+    """Regression test for #36245: an archive the admin makes on one instance stops the user's
+    reply that another instance streams."""
+    running_on, archived_on = instance_pair
+    assert wait_until(lambda: _subscribers(restartable_redis.url) >= 2, timeout=15)
+    owner = create_user(running_on)
+    admin = dataclasses.replace(admin_of(running_on), base_url=archived_on.base_url)
+    prompt = f"tell me a long story {uuid.uuid4().hex[:8]}"
+    resume = threading.Event()
+    # the provider of the first instance: its connection lives in the shared database
+    running_on.upstream.queue(
+        reply.text(SLOW_PIECES, hold=resume, hold_after=3, match=reply.answering(prompt))
+    )
+    try:
+        with owner.client() as client, admin.client() as admin_client:
+            with connected(owner) as tab:
+                turn = send_message(client, prompt)
+                wait_until_streaming(tab, turn.chat_id)
+            running = set(client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"])
+            assert running, "the streaming reply has no run to stop"
+
+            lock_out(admin_client, owner, "archived")
+            stopped = wait_until(lambda: not _listed_runs(admin_client) & running, timeout=10)
+            assert stopped, (
+                f"the archived user's reply kept running on the other instance: runs "
+                f"{sorted(_listed_runs(admin_client) & running)} still listed (#36245)"
+            )
+            resume.set()
+            content = wait_for_reply(admin_client, turn, timeout=30)["content"]
+    finally:
+        resume.set()
+
+    assert LAST_PIECE not in content, f"the archived user's reply ran to its end: {content!r}"

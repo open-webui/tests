@@ -13,18 +13,30 @@ authorization the refused deletes still cut the reply short.
 Regression open-webui/open-webui#35056: deleting a folder with its chats, or all chats, left the
 chats' replies streaming, while deleting one chat stops them. Red on dev 893584700 for the folder
 and all-chats cases until the fix merges; the one-chat case passes there.
+
+Regression open-webui/open-webui#36245: archiving a user or setting them back to pending left
+their streaming reply running, while deleting them stops it. The reply now stops at once, stays
+stopped once the admin gives the access back, and a role change between user and admin or
+archiving someone else leaves it running. The lockout test is red on dev 812bb3864 (the run is
+still listed after the lockout) until the fix merges; the role change test passes there.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import threading
+import time
 import uuid
 
 import httpx
 import pytest
 
-from harness.actors import admin_of, sign_in
-from harness.chat import ask, wait_for_reply
-from harness.inflight import LAST_PIECE, start_slow_reply
+from harness import upstream as reply
+from harness.actors import admin_of, give_access_back, lock_out, sign_in
+from harness.backends import wait_until
+from harness.chat import ask, send_message, wait_for_reply
+from harness.inflight import LAST_PIECE, SLOW_PIECES, start_slow_reply, wait_until_streaming
+from harness.socket_client import connected
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -147,6 +159,112 @@ def test_deleting_a_user_stops_their_reply(admin, make_user, upstream):
         assert not still_running, (
             f"the deleted user's reply kept running: tasks {sorted(still_running)} still listed"
         )
+
+
+def held_reply(upstream, prompt: str, resume: threading.Event) -> None:
+    """A reply that streams its first pieces and then waits for `resume` before the rest."""
+    upstream.queue(
+        reply.text(SLOW_PIECES, hold=resume, hold_after=3, match=reply.answering(prompt))
+    )
+
+
+def listed_runs(admin_client) -> set[str]:
+    return set(admin_client.get("/api/v1/runs").json()["runs"])
+
+
+@pytest.mark.parametrize("how", ["archived", "pending"])
+def test_locking_a_user_out_stops_their_streaming_reply_for_good(
+    how, instance, admin, make_user, upstream
+):
+    """Regression test for #36245: archiving a user or setting them to pending stops their reply,
+    and giving the access back does not start it again."""
+    owner = make_user()
+    prompt = f"tell me a long story {uuid.uuid4().hex[:8]}"
+    resume = threading.Event()
+    held_reply(upstream, prompt, resume)
+    try:
+        with owner.client() as owner_client, admin.client() as admin_client:
+            with connected(owner) as tab:
+                turn = send_message(owner_client, prompt)
+                wait_until_streaming(tab, turn.chat_id)
+            running = set(owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"])
+            assert running, "the streaming reply has no run to stop"
+
+            lock_out(admin_client, owner, how)
+            stopped = wait_until(lambda: not listed_runs(admin_client) & running, timeout=10)
+            assert stopped, (
+                f"the {how} user's reply kept running: runs "
+                f"{sorted(listed_runs(admin_client) & running)} still listed (#36245)"
+            )
+            resume.set()
+            kept = wait_for_reply(admin_client, turn, timeout=20)["content"]
+            assert LAST_PIECE not in kept, f"the {how} user's reply ran to its end: {kept!r}"
+
+            give_access_back(admin_client, owner, how)
+    finally:
+        resume.set()
+
+    owner = dataclasses.replace(owner, token=sign_in(instance, owner.email, owner.password))
+    with owner.client() as owner_client:
+        time.sleep(1.0)  # a reply started again would write within this time
+        stored = wait_for_reply(owner_client, turn, timeout=5)
+        assert stored["content"] == kept, (
+            f"the reply grew after the access came back: {kept!r} became {stored['content']!r}"
+        )
+        runs = owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"]
+        assert runs == [], f"the reply runs again after the access came back: {runs}"
+        listed = owner_client.get("/api/v1/chats/list").json()
+        [entry] = [chat for chat in listed if chat["id"] == turn.chat_id]
+        assert not entry.get("active"), f"the chat is still marked as running: {entry}"
+    asked = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+    assert len(asked) == 1, f"the model was asked {len(asked)} times for the stopped reply"
+
+
+def promote_to_admin(admin_client, owner, bystander):
+    return admin_client.post(f"/api/v1/users/{owner.id}/update", json={"role": "admin"})
+
+
+def demote_to_user(admin_client, owner, bystander):
+    return admin_client.post(f"/api/v1/users/{owner.id}/update", json={"role": "user"})
+
+
+def archive_someone_else(admin_client, owner, bystander):
+    return admin_client.post(f"/api/v1/users/{bystander.id}/archive")
+
+
+@pytest.mark.parametrize(
+    ("starts_as", "change"),
+    [("user", promote_to_admin), ("admin", demote_to_user), ("user", archive_someone_else)],
+    ids=["user made admin", "admin made user", "someone else archived"],
+)
+def test_a_role_change_or_archiving_someone_else_leaves_the_reply_running(
+    starts_as, change, admin, make_user, upstream
+):
+    """Regression test for #36245: only a lockout of the reply's own user stops it."""
+    owner, bystander = make_user(role=starts_as), make_user()
+    prompt = f"tell me a long story {uuid.uuid4().hex[:8]}"
+    resume = threading.Event()
+    held_reply(upstream, prompt, resume)
+    try:
+        with owner.client() as owner_client, admin.client() as admin_client:
+            with connected(owner) as tab:
+                turn = send_message(owner_client, prompt)
+                wait_until_streaming(tab, turn.chat_id)
+            running = set(owner_client.get(f"/api/v1/chats/{turn.chat_id}/runs").json()["run_ids"])
+            assert running, "the streaming reply has no run"
+
+            changed = change(admin_client, owner, bystander)
+            assert changed.status_code == 200, changed.text
+            time.sleep(2.0)  # a lockout stops the reply well within this time
+            assert running <= listed_runs(admin_client), (
+                f"{change.__name__} stopped the reply: runs {sorted(running)} no longer listed"
+            )
+            resume.set()
+            finished = wait_for_reply(admin_client, turn, timeout=20)["content"]
+    finally:
+        resume.set()
+
+    assert LAST_PIECE in finished, f"{change.__name__} cut the reply short: {finished!r}"
 
 
 SCIM_TOKEN = "scim-provisioning-token"
