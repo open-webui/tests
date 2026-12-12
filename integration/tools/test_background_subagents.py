@@ -65,6 +65,11 @@ to a finished sub-agent's report dropped the chat's Chat Controls, so the temper
 tokens set there never reached the provider (open-webui/open-webui#35667). Red on dev f1bcf9369,
 green with the fix of #35667. The sub-agent itself, which may run another model, keeps its own
 model's settings on both; it turns red with the chat's settings handed to the sub-agent as well.
+
+`test_archiving_an_account_stops_background_subagent_followup_delivery`: archiving an account
+while its background sub-agent runs stops `process_pending_internal_messages` (`f5909e2cf`) from
+starting a follow-up completion in the parent chat. Turns red if `not user.archived_at` is dropped
+from `is_verified_user` (the follow-up reaches the model provider and appends an assistant reply).
 """
 
 from __future__ import annotations
@@ -585,6 +590,59 @@ def test_deleting_a_user_stops_their_subagent_and_frees_the_background_slot(
             wait_for_message(other_client, next_turn.chat_id, finished_reply("It came back."))
     finally:
         never_answered.set()
+
+
+def test_archiving_an_account_stops_background_subagent_followup_delivery(
+    background_on, admin, make_user, upstream
+):
+    background_on()
+    prompt, task = unique("hand this over"), unique("audit while archiving")
+    archived_event = threading.Event()
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.text("done auditing", hold=archived_event, match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("The audit is in.", match=report_of(task)),
+    )
+    owner = make_user()
+    try:
+        with owner.client() as client, admin.client() as admin_client:
+            turn, stored = ask(client, prompt)
+            [handle] = dispatch_handles(stored)
+            wait_for_request(upstream, delegated(task))
+
+            archived = admin_client.post(f"/api/v1/users/{owner.id}/archive")
+            assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+            archived_event.set()
+
+            wait_for_message(
+                admin_client,
+                turn.chat_id,
+                lambda message: (message.get("meta") or {}).get("type") == "subagent",
+            )
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                runs = admin_client.get("/api/v1/runs").json()["runs"]
+                if handle["delegation_id"] not in runs:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError(
+                    f"sub-agent run {handle['delegation_id']} never cleared after finishing"
+                )
+            # margin for any stray async follow-up task after the sub-agent run cleared
+            time.sleep(2.0)
+            [report] = reports_in(admin_client, turn.chat_id)
+    finally:
+        archived_event.set()
+
+    follow_ups = [body for body in upstream.chat_requests() if report_of(task)(body)]
+    assert follow_ups == [], (
+        f"an archived account's sub-agent report triggered {len(follow_ups)} follow-up call(s)"
+    )
+    assert report.get("childrenIds") == [], (
+        f"an archived account's sub-agent report started a follow-up reply: {report}"
+    )
 
 
 def test_an_unlimited_background_setting_lets_every_delegation_through(

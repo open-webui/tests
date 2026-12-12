@@ -10,7 +10,8 @@ read, or not even see, answers 403; the automation is then neither created nor m
 Discriminates: in a backend copy, reducing `check_automation_access` to a None check turned the
 stranger rows red (200, and the update, toggle and delete changed the owner's automation), and
 dropping the write check from `check_automation_channel_access` turns the read-only channel rows
-red (200).
+red (200). Dropping `not user.archived_at` from `is_verified_user` (`f5909e2cf`) turns the
+archived-owner automation test red (the run succeeds and invokes the model).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import httpx
 import pytest
 
 from harness import automations
+from harness import upstream as reply
 from harness.actors import Actor
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -235,3 +237,65 @@ def test_an_automation_posts_into_a_channel_the_user_may_write(
 
     assert created.status_code == OK, created.text
     assert automations.action_of(created.json())["target"]["channel_id"] == channel_id
+
+
+def _wait_for_runs(actor: Actor, automation_id: str, count: int) -> list[dict]:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        with actor.client() as client:
+            resp = client.get(f"/api/v1/automations/{automation_id}/runs")
+        assert resp.status_code == OK, resp.text
+        runs = resp.json()
+        if len(runs) >= count:
+            return runs
+        time.sleep(0.2)
+    raise AssertionError(f"automation {automation_id} never recorded {count} run(s)")
+
+
+def test_an_archived_owners_automation_records_an_error_and_does_not_call_the_model(
+    automations_allowed, admin, make_user, upstream
+):
+    owner = make_user()
+    prompt = f"archive gate check {uuid.uuid4().hex[:8]}"
+    created = _create(owner, data=automations.data(prompt, rrule=DAILY))
+    assert created.status_code == OK, created.text
+    automation_id = created.json()["id"]
+    upstream.queue(reply.text("Restored run ok.", match=reply.answering(prompt)))
+
+    try:
+        with admin.client() as client:
+            archived = client.post(f"/api/v1/users/{owner.id}/archive")
+            assert archived.status_code == OK and archived.json()["archived_at"], archived.text
+            started = client.post(f"/api/v1/automations/{automation_id}/run")
+            assert started.status_code == OK, started.text
+
+        runs = _wait_for_runs(admin, automation_id, 1)
+        assert runs[0]["status"] == "error", (
+            f"an archived owner's automation did not record an error: {runs[0]}"
+        )
+        assert "Owner no longer permitted to run automations" in (runs[0].get("error") or ""), (
+            f"unexpected error for an archived owner's automation: {runs[0]}"
+        )
+        sent = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+        assert sent == [], (
+            f"an archived owner's automation still invoked the model provider ({len(sent)} call(s))"
+        )
+
+        # Nearby: restoring the owner allows the same automation to run normally.
+        with admin.client() as client:
+            restored = client.post(f"/api/v1/users/{owner.id}/restore")
+            assert restored.status_code == OK and restored.json()["archived_at"] is None, (
+                restored.text
+            )
+            retried = client.post(f"/api/v1/automations/{automation_id}/run")
+            assert retried.status_code == OK, retried.text
+
+        runs_after = _wait_for_runs(admin, automation_id, 2)
+        assert runs_after[0]["status"] == "success", (
+            f"restored owner's automation did not succeed: {runs_after[0]}"
+        )
+        sent_after = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+        assert len(sent_after) == 1
+    finally:
+        with admin.client() as client:
+            client.delete(f"/api/v1/automations/{automation_id}/delete")

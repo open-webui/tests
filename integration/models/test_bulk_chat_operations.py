@@ -62,7 +62,10 @@ and a chat unarchived from the archived view leaves it for the active one. The n
 Recent list asks the same list for five chats and gets the five most recently updated active ones,
 pinned and folder chats included and archived ones left out. Discriminates: passes on dev
 0540fd80d; in a backend copy of it that ignores the filter (always active) the filter test fails,
-and one that ignores the requested page size the recent test (six chats come back).
+and one that ignores the requested page size the recent test (six chats come back). On dev
+`44c01de6f`, removing the `filter.get('archived')` clause in `Chats.get_chat_list_by_user_id`
+(`2520886db` reverted) turns the admin user chat list filter test red (`archived=true` and
+`archived=false` both return all chats).
 """
 
 from __future__ import annotations
@@ -236,6 +239,45 @@ def test_the_sidebar_filter_lists_active_archived_or_all_chats(owner, stranger_c
         assert client.post(f"/api/v1/chats/{archived_id}/archive").status_code == 200
         assert filtered_sidebar(client, status="archived") == {}
         assert filtered_sidebar(client, status="active") == {**active, archived_id: False}
+
+
+def test_the_admin_user_chat_list_filters_archived_and_active_chats(admin, owner, stranger_chat):
+    _, stranger_chat_id = stranger_chat
+    with owner.client() as client:
+        active_id = create_chat(client, "Active chat")
+        filed_id = create_chat(client, "Filed active chat", create_folder(client))
+        archived_id = create_chat(client, "Archived chat")
+        assert client.post(f"/api/v1/chats/{archived_id}/archive").status_code == 200
+        refused = client.get(f"/api/v1/chats/list/user/{owner.id}")
+        assert refused.status_code == 401, (
+            f"non-admin listing a user's chats got {refused.status_code}: {refused.text}"
+        )
+
+    def listed_ids(client: httpx.Client, archived: bool | None = None) -> set[str]:
+        params = {} if archived is None else {"archived": archived}
+        resp = client.get(f"/api/v1/chats/list/user/{owner.id}", params=params)
+        assert resp.status_code == 200, resp.text
+        return {chat["id"] for chat in resp.json()}
+
+    with admin.client() as admin_client:
+        all_chats = listed_ids(admin_client)
+        assert all_chats == {active_id, filed_id, archived_id}, (
+            f"unfiltered admin list returned {all_chats}"
+        )
+        assert stranger_chat_id not in all_chats
+
+        active_only = listed_ids(admin_client, archived=False)
+        assert active_only == {active_id, filed_id}, f"archived=false returned {active_only}"
+
+        archived_only = listed_ids(admin_client, archived=True)
+        assert archived_only == {archived_id}, f"archived=true returned {archived_only}"
+
+    with owner.client() as client:
+        assert client.post(f"/api/v1/chats/{archived_id}/archive").status_code == 200
+
+    with admin.client() as admin_client:
+        assert listed_ids(admin_client, archived=True) == set()
+        assert listed_ids(admin_client, archived=False) == {active_id, filed_id, archived_id}
 
 
 def test_the_new_chat_page_gets_the_five_most_recent_active_chats(owner):

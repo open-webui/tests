@@ -29,7 +29,11 @@ Discriminates: journey, no fix. On dev c4588285f the four passing tests pass (5x
 `show`/`actor` in `shown` turns the aggregation and filter test red; disabling consecutive grouping
 and forcing `unread=False` turns the grouping and `last_activity` test red; returning
 `feed + waiting` with `more_waiting=False` turns the pending-approval test red; passing
-`admin_access=True` turns the private-resources ACL test red.
+`admin_access=True` turns the private-resources ACL test red. On dev `44c01de6f`, restoring
+`user.role == 'admin'` in the `user_id` chat drop (`b6dc17f4d` reverted) turns the admin-activity
+test red (another admin's chat is omitted even with `ENABLE_ADMIN_CHAT_ACCESS` on), and removing
+the `not ENABLE_ADMIN_CHAT_ACCESS` guard turns the restricted-admin activity test red (chats leak
+when `ENABLE_ADMIN_CHAT_ACCESS` is off).
 """
 
 from __future__ import annotations
@@ -47,7 +51,7 @@ from harness import automations, teams
 from harness import calendar_api as cal
 from harness import upstream as reply
 from harness.access import grant, make_group
-from harness.actors import Actor
+from harness.actors import Actor, admin_of, create_user
 from harness.backends import read_rows
 from harness.channel_quotes import group_channel, post_message
 from harness.chat import ChatTurn, ask, send_message, wait_for_reply
@@ -61,6 +65,8 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 SUBAGENTS_CONFIG = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
 PERMISSIONS = "/api/v1/users/default/permissions"
+# shares one boot with test_admin_shared_chat_access and test_chat_access_matrix
+RESTRICTED_ADMIN_ENV = {"ENABLE_ADMIN_CHAT_ACCESS": "false", "BYPASS_ADMIN_ACCESS_CONTROL": "false"}
 
 # Far-future schedule so the scheduler never triggers the automation on its own.
 FUTURE_SCHEDULE = "DTSTART:20990101T090000\nRRULE:FREQ=DAILY"
@@ -1126,3 +1132,110 @@ def test_unreachable_workspace_items_stay_out_of_activity_feed(admin, preserve, 
             client.delete(f"/api/v1/skills/id/{skill_id}/delete")
             if knowledge_id:
                 client.delete(f"/api/v1/knowledge/{knowledge_id}/delete")
+
+
+# -------------------------------------------------- admin user_id inspection (b6dc17f4d)
+
+
+def _enable_notes(admin: Actor, preserve, *, on=None) -> None:
+    preserve("admin_config", "permissions", on=on)
+    _set_admin_config(admin, ENABLE_NOTES=True)
+    with admin.client() as client:
+        permissions = _ok(client.get(PERMISSIONS))
+        permissions.setdefault("features", {})["notes"] = True
+        _ok(client.post(PERMISSIONS, json=permissions))
+
+
+def _ask_once(actor: Actor, upstream, question: str) -> str:
+    upstream.queue(reply.text("Noted.", match=reply.answering(question)))
+    with actor.client() as client:
+        turn, _ = ask(client, question)
+    return turn.chat_id
+
+
+def test_admin_user_id_activity_covers_archived_users_and_other_admins_and_rejects_bad_callers(
+    admin, preserve, make_user, upstream
+):
+    _enable_notes(admin, preserve)
+    tag = _tag()
+    archived_user = make_user(name=f"Archived {tag}")
+    other_admin = make_user(role="admin", name=f"Other admin {tag}")
+    regular_user = make_user(name=f"Regular {tag}")
+
+    archived_note = _create_note(archived_user, f"Archived note {tag}")
+    archived_chat = _ask_once(archived_user, upstream, f"Archived question {tag}")
+    other_admin_note = _create_note(other_admin, f"Admin note {tag}")
+    other_admin_chat = _ask_once(other_admin, upstream, f"Admin question {tag}")
+
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{archived_user.id}/archive")
+        assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+        missing = client.get(ACTIVITY, params={"user_id": f"nonexistent-{tag}"})
+        assert missing.status_code == 404, (
+            f"unknown user_id should return 404, got {missing.status_code}: {missing.text}"
+        )
+
+    with regular_user.client() as client:
+        refused_other = client.get(ACTIVITY, params={"user_id": other_admin.id})
+        refused_self = client.get(ACTIVITY, params={"user_id": regular_user.id})
+    assert refused_other.status_code == 401, (
+        f"non-admin inspecting another user's activity got {refused_other.status_code}"
+    )
+    assert refused_self.status_code == 401, (
+        f"non-admin passing user_id got {refused_self.status_code}"
+    )
+
+    archived_items = _activity(admin, user_id=archived_user.id, limit=50)["items"]
+    _find(archived_items, "note.created", archived_note)
+    _find(archived_items, "chat.replied", archived_chat)
+    assert not [
+        entry
+        for entry in archived_items
+        if entry["object"]["id"] in {other_admin_note, other_admin_chat}
+    ], f"archived user's feed leaked another account's items: {archived_items}"
+
+    other_admin_items = _activity(admin, user_id=other_admin.id, limit=50)["items"]
+    _find(other_admin_items, "note.created", other_admin_note)
+    _find(other_admin_items, "chat.replied", other_admin_chat)
+    assert not [
+        entry
+        for entry in other_admin_items
+        if entry["object"]["id"] in {archived_note, archived_chat}
+    ], f"other admin's feed leaked another account's items: {other_admin_items}"
+
+
+@pytest.mark.slow
+def test_admin_user_id_activity_omits_chats_when_admin_chat_access_is_off(instance_with, preserve):
+    launched = instance_with(RESTRICTED_ADMIN_ENV)
+    main_admin = admin_of(launched)
+    _enable_notes(main_admin, preserve, on=launched)
+    tag = _tag()
+
+    other_admin = create_user(launched, role="admin", name=f"Other admin {tag}")
+    archived_user = create_user(launched, name=f"Archived {tag}")
+
+    other_admin_note = _create_note(other_admin, f"Restricted admin note {tag}")
+    other_admin_chat = _ask_once(other_admin, launched.upstream, f"Restricted admin chat {tag}")
+    archived_note = _create_note(archived_user, f"Restricted archived note {tag}")
+    archived_chat = _ask_once(archived_user, launched.upstream, f"Restricted archived chat {tag}")
+
+    with main_admin.client() as client:
+        archived = client.post(f"/api/v1/users/{archived_user.id}/archive")
+        assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+    for target, note_id, chat_id in (
+        (other_admin, other_admin_note, other_admin_chat),
+        (archived_user, archived_note, archived_chat),
+    ):
+        items = _activity(main_admin, user_id=target.id, limit=50)["items"]
+        _find(items, "note.created", note_id)
+        leaked_chats = [
+            entry
+            for entry in items
+            if entry["object"]["id"] == chat_id or entry["type"].startswith("chat.")
+        ]
+        assert leaked_chats == [], (
+            f"admin activity for {target.role} leaked chats with ENABLE_ADMIN_CHAT_ACCESS off: "
+            f"{leaked_chats}"
+        )

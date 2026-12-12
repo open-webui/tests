@@ -26,7 +26,9 @@ Discriminates: passes on dev `ef67cc3fa`; with `e140d8f3c` reverted (the query's
 and the handler's early return) the stranger's read cancels the timer and it never fires, and
 with the owner filter alone dropped the collaborator's message cancels the owner's timer (shown
 on dev 62f70a844 with the #32066 refusal removed). Dropping the parent chat or the `cancel_on`
-match from the query fails the nearby tests.
+match from the query fails the nearby tests. Dropping `not user.archived_at` from
+`is_verified_user` (`f5909e2cf`) turns the archived-owner timer test red (the timer fires and
+invokes the model instead of recording an error).
 """
 
 from __future__ import annotations
@@ -193,4 +195,43 @@ def test_a_read_leaves_timers_it_does_not_match(timers_enabled, make_user, upstr
 
     assert _timer_fired(upstream, timer_prompt, within=25, timers=2), (
         f"only {_fired_count(upstream, timer_prompt)} of two timers fired"
+    )
+
+
+def test_a_due_timer_whose_owner_was_archived_records_an_error_and_does_not_fire(
+    timers_enabled, admin, make_user, upstream, timer_prompt
+):
+    owner = make_user()
+    upstream.queue(reply.text("Should not fire.", match=reply.answering(timer_prompt)))
+    turn = _set_timer(owner, upstream, timer_prompt, cancel_on=(), at="3s")
+
+    with owner.client() as client:
+        children = client.get(f"/api/v1/chats/{turn.chat_id}/children")
+        assert children.status_code == 200, children.text
+    timer_ids = [child["id"] for child in children.json() if child["type"] == "timer"]
+    assert len(timer_ids) == 1, f"expected one scheduled timer child, got {children.json()}"
+    timer_id = timer_ids[0]
+
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{owner.id}/archive")
+        assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+        deadline = time.monotonic() + 20.0
+        meta: dict = {}
+        while time.monotonic() < deadline:
+            stored = client.get(f"/api/v1/chats/{timer_id}")
+            assert stored.status_code == 200, stored.text
+            meta = stored.json().get("meta") or {}
+            if meta.get("status") not in ("pending", "running"):
+                break
+            time.sleep(0.2)
+
+    assert meta.get("status") == "error", (
+        f"a due timer for an archived owner did not end in error: {meta}"
+    )
+    assert "owner no longer permitted to run timers" in (meta.get("timer_error") or ""), (
+        f"unexpected timer_error for an archived owner: {meta}"
+    )
+    assert _fired_count(upstream, timer_prompt) == 0, (
+        "a due timer for an archived owner still invoked the model provider"
     )
