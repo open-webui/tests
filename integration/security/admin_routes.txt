@@ -150,8 +150,9 @@ POST /api/v1/skills/load/url
 POST /api/v1/tasks/config/update
 POST /api/v1/tools/load/url
 POST /api/v1/users/default/permissions
+POST /api/v1/users/{user_id}/archive
+POST /api/v1/users/{user_id}/restore
 POST /api/v1/users/{user_id}/update
-POST /api/v1/utils/code/format
 POST /ollama/api/copy
 POST /ollama/api/copy/{url_idx}
 POST /ollama/api/create

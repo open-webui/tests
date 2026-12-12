@@ -36,7 +36,7 @@ ENABLED = sys.platform == "linux" and os.getenv("OWUI_TEST_PRELOAD", "1").strip(
 )
 
 # imported at the top of the backend's modules whatever the settings, so a plain start has them
-# all too; langchain_text_splitters brings torch, transformers, spacy and pandas
+# all too
 MODULES = [
     "uvicorn",
     "numpy",
@@ -51,9 +51,6 @@ MODULES = [
     "authlib.integrations.starlette_client",
     "starsessions.stores.redis",
     "mcp.shared.auth",
-    "langchain_core.documents",
-    "langchain_classic.retrievers",
-    "langchain_text_splitters",
 ]
 
 # names the backend sets for itself before it imports any of the modules above

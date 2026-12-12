@@ -16,15 +16,14 @@ what it relies on (twin of unit/deps/test_azure_ai_documentintelligence.py). The
 are in unit/deps/.
 
 Since dev 7db983b54 Open WebUI has no `unstructured` extra: .epub, .odt and Outlook .msg
-uploads are read by its own loaders on lxml, BeautifulSoup and olefile.
-A workbook is read sheet by sheet in order, numbers included, by pandas itself (`ExcelFile`,
-`read_excel` per sheet on openpyxl or xlrd, `to_string` without the row index) and slides by
-python-pptx, also under a legacy .ppt name (twin of unit/deps/test_pandas.py and
-unit/deps/test_openpyxl.py). A legacy .xls gets every sheet, its numbers and its dates, and
-xlrd's own reason for a workbook it cannot parse (twin of unit/deps/test_xlrd.py). .xml and .rst
-are read as written, a Word file named .doc is read by its content, and a legacy binary .doc or
-.ppt fails with the advice to save it in the zipped format; `harness/outlook_message.py` builds the
-message.
+uploads are read by its own loaders on lxml, BeautifulSoup and olefile. Since dev 3c653b8d3, .docx
+and .pptx uploads are also read by its own lxml loaders and every workbook (.xlsx, .xls and .xlsb)
+is read sheet by sheet in order, numbers and dates included, by pandas on python-calamine
+(`ExcelFile(..., engine='calamine')`, `read_excel` per sheet, `to_string` without the row index);
+a broken legacy workbook or a file that only claims to be a workbook fails with calamine's
+`Cannot detect file format`. .xml and .rst are read as written, a Word file named .doc is read by
+its content, and a legacy binary .doc or .ppt fails with the advice to save it in the zipped
+format; `harness/outlook_message.py` builds the message.
 
 A legacy binary .ppt failed with python-pptx's "Package not found at" and the server's own path to
 the upload in place of a reason (issue #35709): python-pptx only reads the zipped format.
@@ -88,9 +87,8 @@ newline, refuses every encrypted PDF (with a message that fails the password tes
 pyarrow that cannot build an array (patched in at import) fails the page-by-page, single-mode,
 editing-lock and every workbook test; a copy that opens a locked PDF with its owner password fails
 the password test. A non-PDF fails its upload whether or not pypdf raises, so that test only shows
-the refusal. An xlrd that lists only a workbook's first sheet and shifts every date by a day
-(patched in at import) fails both legacy workbook tests, and one whose parse error is replaced by a
-generic one fails the broken record test.
+the refusal. On dev 44c01de6f, `ExcelLoader` opens workbooks through pandas on `python-calamine`,
+which refuses a broken legacy workbook and a non-workbook with `Cannot detect file format`.
 """
 
 from __future__ import annotations
@@ -596,21 +594,21 @@ def test_every_sheet_of_a_legacy_workbook_is_read_with_its_numbers_and_dates(mak
     assert "Mara keeper" in sheets[1]
 
 
-def _without_first_bof(workbook: bytes) -> bytes:
-    """The workbook with its first BIFF8 beginning-of-file record blanked, its container intact."""
+def _with_truncated_bof(workbook: bytes) -> bytes:
+    """The workbook with its first BIFF8 record length past EOF, its container intact."""
     start = workbook.index(b"\x09\x08\x10\x00\x00\x06")
-    return workbook[:start] + b"\x00\x00" + workbook[start + 2 :]
+    return workbook[: start + 2] + b"\xff\xff" + workbook[start + 4 :]
 
 
-def test_a_legacy_workbook_xlrd_cannot_parse_is_refused(make_user):
+def test_a_broken_legacy_workbook_is_refused(make_user):
     with make_user().client() as client:
         uploaded = _upload(
-            client, "ledger.xls", _without_first_bof(_ledger_xls()), "application/vnd.ms-excel"
+            client, "ledger.xls", _with_truncated_bof(_ledger_xls()), "application/vnd.ms-excel"
         )
         stored = client.get(f"/api/v1/files/{uploaded}").json()
 
     assert stored["data"].get("status") == "failed", stored["data"]
-    assert "Expected BOF record" in stored["data"].get("error", ""), stored["data"]
+    assert "Cannot detect file format" in stored["data"].get("error", ""), stored["data"]
 
 
 @pytest.mark.parametrize(
@@ -948,7 +946,7 @@ def test_a_file_that_only_claims_to_be_a_workbook_is_refused(make_user):
     with make_user().client() as client:
         error = _processing_error(client, "fake.xlsx", b"not a workbook, only its name")
 
-    assert "Excel file format cannot be determined" in error, error
+    assert "Cannot detect file format" in error, error
 
 
 # ---------------------------------------------------------------- PDFs, page by page

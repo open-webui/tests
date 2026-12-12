@@ -8,12 +8,12 @@ there, without a single request to the new address), and checks the server's cer
 `AIOHTTP_CLIENT_SESSION_TOOL_SERVER_SSL` is off. validators decides which links a page fetch accepts
 (a bare hostname only with local fetch on) and which search results survive a domain filter (twin
 of unit/deps/test_validators.py), BeautifulSoup reads the fetched page (its text, and the title,
-description and language stored with it; a `.xml` link through its XML parser), black formats code
-for the code editor, and opentelemetry exports request traces to an OTLP/HTTP collector (requests
-carries them there, as it carries a document to Tika) or, by default, over gRPC, where a busy
-collector's `RetryInfo` (googleapis-common-protos) tells the exporter when to try again. The
-collector's address is only read at boot, so each tracing test boots an instance of its own; the
-gRPC collector is `harness/otlp_collector.py`.
+description and language stored with it; a `.xml` link through its XML parser), and
+opentelemetry exports request traces to an OTLP/HTTP collector (requests carries them there, as it
+carries a document to Tika) or, by default, over gRPC, where a busy collector's `RetryInfo`
+(googleapis-common-protos) tells the exporter when to try again. The collector's address is only
+read at boot, so each tracing test boots an instance of its own; the gRPC collector is
+`harness/otlp_collector.py`.
 
 Discriminates: passes on dev bbfa876af; in a backend copy, skipping `session.initialize()` fails the
 MCP verification, building the httpx client without `headers` or with `verify=False` always fails
@@ -25,12 +25,11 @@ in place of its text (#32918, red on dev 63eed95c8), dropping the `validators.ur
 malformed link through to the fetch, calling it without `simple_host` refuses the bare hostname,
 dropping it from the search result filter keeps the malformed results, a loader that stores no page
 title fails the metadata test, asking BeautifulSoup for an unknown parser in place of "xml" fails
-the feed test, returning the code unformatted fails the formatter, black without string
-normalisation fails the wrapping test and never adding the span processor leaves the collector
-empty. On dev ef67cc3fa, a `google.rpc.error_details_pb2` whose `RetryInfo` reads no delay, placed
-ahead of the real one in a backend copy (a bump that stops parsing it), fails the retry test: the
-batch comes back long before the delay the collector asked for. Exporting with the HTTP exporter in
-the gRPC branch fails both gRPC tests.
+the feed test and never adding the span processor leaves the collector empty. On dev ef67cc3fa, a
+`google.rpc.error_details_pb2` whose `RetryInfo` reads no delay, placed ahead of the real one in a
+backend copy (a bump that stops parsing it), fails the retry test: the batch comes back long before
+the delay the collector asked for. Exporting with the HTTP exporter in the gRPC branch fails both
+gRPC tests.
 """
 
 from __future__ import annotations
@@ -326,35 +325,6 @@ def test_a_fetched_xml_feed_is_read_as_text(local_fetch, listener):
     content = fetched.json()["content"]
     assert "Ferry timetable" in content and "https://harbour.example/ferry" in content
     assert "<item>" not in content
-
-
-def test_black_formats_code_and_reports_what_it_cannot_parse(admin):
-    with admin.client() as client:
-        formatted = client.post("/api/v1/utils/code/format", json={"code": "x=[1,2]\nprint( x )"})
-        broken = client.post("/api/v1/utils/code/format", json={"code": "def broken(:\n"})
-
-    assert formatted.status_code == 200, formatted.text
-    assert formatted.json()["code"] == "x = [1, 2]\nprint(x)\n"
-    assert broken.status_code == 400, broken.text
-    assert "Cannot parse" in broken.json()["detail"]
-
-
-ARGUMENTS = "argument_one, argument_two, argument_three, argument_four, argument_five"
-LONG_CALL = f"result = some_function({ARGUMENTS})\n"
-WRAPPED_CALL = f"result = some_function(\n    {ARGUMENTS}\n)\n"
-
-
-def test_black_wraps_past_88_columns_and_leaves_formatted_code_alone(admin):
-    with admin.client() as client:
-        quoted = client.post("/api/v1/utils/code/format", json={"code": "s = 'harbour'\n"})
-        wrapped = client.post("/api/v1/utils/code/format", json={"code": LONG_CALL})
-        again = client.post("/api/v1/utils/code/format", json={"code": WRAPPED_CALL})
-
-    for response in (quoted, wrapped, again):
-        assert response.status_code == 200, response.text
-    assert quoted.json()["code"] == 's = "harbour"\n'
-    assert wrapped.json()["code"] == WRAPPED_CALL
-    assert again.json()["code"] == WRAPPED_CALL
 
 
 @pytest.fixture(scope="module")
