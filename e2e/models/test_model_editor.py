@@ -694,7 +694,7 @@ def test_the_tools_list_shows_each_tools_description(page_for, admin, builder, p
         editor = open_editor(page_for(builder, path=editor_path(preset)), preset)
         selector_row(editor, "Tools").click()
         editor.page.get_by_placeholder("Search tools").fill(name)
-        item = editor.page.get_by_role("menuitem", name=re.compile(re.escape(name)))
+        item = editor.page.get_by_role("menuitemcheckbox", name=re.compile(re.escape(name)))
         expect(item).to_contain_text(description)
     finally:
         with admin.client() as client:

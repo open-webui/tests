@@ -118,7 +118,7 @@ def _row_menu(page: Page, name: str, item: str) -> None:
     row = item_row(page, name)
     expect(row).to_be_visible()
     row.hover()
-    row.get_by_role("button", name="Skill Menu").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
     page.get_by_role("menuitem", name=item, exact=True).click()
 
 

@@ -133,7 +133,7 @@ def test_a_chat_moved_in_takes_the_prompt_and_dragged_out_loses_it(page_for, mak
     ask(page, upstream, "after the move?", "Filed now.")
 
     sidebar = open_sidebar(page)
-    filed = folder_content(sidebar, folder_id).get_by_role("button", name=title)
+    filed = folder_content(sidebar, folder_id).get_by_role("link", name=title)
     expect(filed).to_be_visible()
     with page.expect_response(re.compile(f"/api/v1/chats/{chat_id}/folder")):
         drag(page, filed, sidebar.get_by_role("button", name="Chats", exact=True))
@@ -192,9 +192,9 @@ def test_a_subfolder_dragged_under_another_folder_keeps_its_chats_and_its_prompt
     with owner.client() as client:
         assert client.get(f"/api/v1/folders/{seeds_id}").json()["parent_id"] == archive_id
     page.reload()
-    expect(archive.get_by_role("button", name=title)).to_be_visible()
+    expect(archive.get_by_role("link", name=title)).to_be_visible()
 
-    archive.get_by_role("button", name=title).click()
+    archive.get_by_role("link", name=title).click()
     expect(page).to_have_url(re.compile(f"/c/{chat_id}"))
     ask(page, upstream, "still sowing beans?", "Every spring.")
     after_move = system_sent(upstream, "still sowing beans?")

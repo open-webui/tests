@@ -60,13 +60,13 @@ def test_the_oldest_chat_appears_when_the_list_is_scrolled_to_its_end(page_for, 
     page = page_for(owner)
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    expect(sidebar.get_by_role("button", name=first_page[0]["title"])).to_be_visible()
-    expect(sidebar.get_by_role("button", name=oldest["title"])).to_have_count(0)
+    expect(sidebar.get_by_role("link", name=first_page[0]["title"])).to_be_visible()
+    expect(sidebar.get_by_role("link", name=oldest["title"])).to_have_count(0)
 
     loading = sidebar.get_by_text("Loading...")
     expect(loading).to_be_visible()
     loading.scroll_into_view_if_needed()
-    row = sidebar.get_by_role("button", name=oldest["title"])
+    row = sidebar.get_by_role("link", name=oldest["title"])
     expect(row).to_be_visible()
     row.click()
 
@@ -96,7 +96,7 @@ def test_the_chat_list_shows_while_the_channel_list_has_not_answered(
         page.get_by_role("button", name="Open Sidebar", exact=True).click()
         sidebar = page.get_by_role("navigation", name="Chat history")
 
-        expect(sidebar.get_by_role("button", name="Tide tables")).to_be_visible()
+        expect(sidebar.get_by_role("link", name="Tide tables")).to_be_visible()
         assert held, "the page never asked for the channel list, so nothing was held"
     finally:
         page.unroute_all(behavior="ignoreErrors")

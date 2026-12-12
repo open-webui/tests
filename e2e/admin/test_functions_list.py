@@ -57,7 +57,7 @@ def function_card(page: Page, function_id: str) -> Locator:
 
 
 def open_menu(page: Page, card: Locator) -> Locator:
-    card.get_by_role("button", name="Function Menu").first.click()
+    card.get_by_role("button", name="More", exact=True).first.click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Edit")).to_be_visible()
     return menu

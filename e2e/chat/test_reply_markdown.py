@@ -98,7 +98,7 @@ def expect_the_plan_drawn(box: Locator) -> None:
     expect(box.get_by_role("strong")).to_have_text("bold")
     expect(box.get_by_role("emphasis")).to_have_text("italic")
     expect(box.get_by_role("deletion")).to_have_text("struck")
-    expect(box.get_by_role("code").filter(has_text="inline code")).to_be_visible()
+    expect(box.locator("code").filter(has_text="inline code")).to_be_visible()
     expect_written_text(box.get_by_role("paragraph").filter(has_text="inline code"), FORMATTED_LINE)
 
     steps = box.get_by_role("list").filter(has_text="Pack the bags")

@@ -1,8 +1,8 @@
 """A folder's page and the chats it lists, located the way a person sees them.
 
 `folder_page(page)` is the page's Folder region, which holds the list and the board.
-`folder_chat(scope, title)` is a listed chat's title: a button that opens the chat's hover
-preview, still an anchor to the chat (d773f8fad). A Page scope looks inside the Folder region, so
+`folder_chat(scope, title)` is a listed chat's title: a link to the chat (still the trigger of its
+hover preview since 1712531f8). A Page scope looks inside the Folder region, so
 the same chat in the sidebar never matches; a Locator scope (a board column) is searched as given.
 `show_folder_section(page, name)` switches the page to one of its tabs: it opens on Overview
 since dev ccc46ec0c.
@@ -20,7 +20,7 @@ def folder_page(page: Page) -> Locator:
 def folder_chat(scope: Locator | Page, title: str) -> Locator:
     if isinstance(scope, Page):
         scope = folder_page(scope)
-    return scope.get_by_role("button", name=title, exact=True)
+    return scope.get_by_role("link", name=title, exact=True)
 
 
 def folder_tab(page: Page, name: str) -> Locator:

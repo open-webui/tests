@@ -119,19 +119,19 @@ def test_archive_all_moves_every_chat_into_the_archive_only_after_confirmation(
     _seed_chats(stranger, "Stranger plans")
     page = page_for(owner)
     sidebar = _open_sidebar(page)
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_be_visible()
 
     settings = _open_settings_tab(page, "Data Controls")
     _click_bulk_action(settings, "Archive All Chats").get_by_role("button", name="Cancel").click()
     expect(page.get_by_role("dialog")).to_have_count(1)
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_be_visible()
-    expect(sidebar.get_by_role("button", name="Beta plans")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Beta plans")).to_be_visible()
     assert _titles(owner) == {"Alpha plans", "Beta plans"}
     assert _titles(owner, archived=True) == set()
 
     _click_bulk_action(settings, "Archive All Chats").get_by_role("button", name="Confirm").click()
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_have_count(0)
-    expect(sidebar.get_by_role("button", name="Beta plans")).to_have_count(0)
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_have_count(0)
+    expect(sidebar.get_by_role("link", name="Beta plans")).to_have_count(0)
 
     expect(settings.get_by_role("tab", name="Data Controls", selected=True)).to_be_visible()
     settings = _reload_into_settings_tab(page, "Data Controls")
@@ -203,11 +203,11 @@ def test_an_unarchived_chat_returns_to_the_sidebar(owner, page_for):
     sidebar = _open_sidebar(page)
     settings = _open_settings_tab(page, "Archived Chats")
     expect(_archived_row(settings, "Brought back")).to_be_visible()
-    expect(sidebar.get_by_role("button", name="Brought back")).to_have_count(0)
+    expect(sidebar.get_by_role("link", name="Brought back")).to_have_count(0)
 
     _archived_actions(settings, "Brought back").get_by_role("button", name="Unarchive Chat").click()
     expect(_archived_row(settings, "Brought back")).to_have_count(0)
-    expect(sidebar.get_by_role("button", name="Brought back")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Brought back")).to_be_visible()
 
     settings = _reload_into_settings_tab(page, "Archived Chats")
     expect(_archived_row(settings, "Kept in the archive")).to_be_visible()
@@ -239,17 +239,17 @@ def test_delete_all_removes_every_chat_only_after_confirmation(owner, make_user,
     _seed_chats(stranger, "Stranger plans")
     page = page_for(owner)
     sidebar = _open_sidebar(page)
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_be_visible()
 
     settings = _open_settings_tab(page, "Data Controls")
     _click_bulk_action(settings, "Delete All Chats").get_by_role("button", name="Cancel").click()
     expect(page.get_by_role("dialog")).to_have_count(1)
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_be_visible()
     assert _titles(owner) == {"Alpha plans"}
     assert _titles(owner, archived=True) == {"Beta plans"}
 
     _click_bulk_action(settings, "Delete All Chats").get_by_role("button", name="Confirm").click()
-    expect(sidebar.get_by_role("button", name="Alpha plans")).to_have_count(0)
+    expect(sidebar.get_by_role("link", name="Alpha plans")).to_have_count(0)
 
     expect(settings.get_by_role("tab", name="Data Controls", selected=True)).to_be_visible()
     settings = _reload_into_settings_tab(page, "Data Controls")
@@ -293,7 +293,7 @@ def test_an_exported_file_imports_back_into_an_emptied_account(owner, page_for, 
     assert len(exported) == 2
     settings = page.get_by_role("dialog")
     _click_bulk_action(settings, "Delete All Chats").get_by_role("button", name="Confirm").click()
-    expect(sidebar.get_by_role("button", name=f"Alpha {marker}")).to_have_count(0)
+    expect(sidebar.get_by_role("link", name=f"Alpha {marker}")).to_have_count(0)
     assert _titles(owner) == set()
 
     with page.expect_file_chooser() as chooser_info:
@@ -306,7 +306,7 @@ def test_an_exported_file_imports_back_into_an_emptied_account(owner, page_for, 
         }
     )
     expect(page.get_by_text("Successfully imported 2 chats.")).to_be_visible()
-    expect(sidebar.get_by_role("button", name=f"Alpha {marker}")).to_be_visible()
+    expect(sidebar.get_by_role("link", name=f"Alpha {marker}")).to_be_visible()
 
     page.reload()
     assert _titles(owner) == {f"Alpha {marker}", f"Beta {marker}"}
@@ -332,10 +332,10 @@ def test_unarchive_all_brings_every_archived_chat_back(owner, make_user, page_fo
     ).click()
     expect(page.get_by_text("All chats have been unarchived.")).to_be_visible()
     expect(settings.get_by_text("You have no archived conversations.")).to_be_visible()
-    expect(sidebar.get_by_role("button", name="Brought in")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Brought in")).to_be_visible()
 
     page.reload()  # the sidebar stays open
-    expect(sidebar.get_by_role("button", name="Kept out")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Kept out")).to_be_visible()
     assert _titles(owner) == {"Kept out", "Brought in"}
     assert _titles(stranger, archived=True) == {"Stranger archive"}
 
@@ -402,8 +402,8 @@ def test_delete_all_closes_the_accounts_share_links(owner, make_user, page_for):
 def _sidebar_order(sidebar: Locator, titles: list[str]) -> list[str]:
     """The titles top to bottom, as the sidebar lists them."""
     for title in titles:
-        expect(sidebar.get_by_role("button", name=title)).to_be_visible()
-    return sorted(titles, key=lambda t: sidebar.get_by_role("button", name=t).bounding_box()["y"])
+        expect(sidebar.get_by_role("link", name=title)).to_be_visible()
+    return sorted(titles, key=lambda t: sidebar.get_by_role("link", name=t).bounding_box()["y"])
 
 
 def _checkbox(sidebar: Locator, title: str) -> Locator:
@@ -425,14 +425,14 @@ def test_a_shift_click_range_archives_exactly_the_selected_chats(owner, page_for
     sidebar = _open_sidebar(page_for(owner))
     first, second, third, fourth, fifth = _sidebar_order(sidebar, titles)
 
-    sidebar.get_by_role("button", name=second).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=second).click(modifiers=["Shift"])
     _expect_selected(sidebar, [second], [first, third, fourth, fifth])
-    sidebar.get_by_role("button", name=fourth).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=fourth).click(modifiers=["Shift"])
     _expect_selected(sidebar, [second, third, fourth], [first, fifth])
 
     sidebar.get_by_role("button", name="Archive selected chats").click()
     expect(sidebar.page.get_by_text("3 chats archived.")).to_be_visible()
-    expect(sidebar.get_by_role("button", name=third)).to_have_count(0)
+    expect(sidebar.get_by_role("link", name=third)).to_have_count(0)
     expect(sidebar.get_by_role("status")).to_have_count(0)
     assert _titles(owner) == {first, fifth}, "archiving a range touched other chats"
     assert _titles(owner, archived=True) == {second, third, fourth}
@@ -446,10 +446,10 @@ def test_deleting_a_selection_asks_first_and_removes_exactly_those_chats(owner, 
     sidebar = _open_sidebar(page)
     first, kept, last = _sidebar_order(sidebar, titles)
 
-    sidebar.get_by_role("button", name=first).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=first).click(modifiers=["Shift"])
     _expect_selected(sidebar, [first], [kept, last])
     # once a selection exists, a plain click adds to it instead of opening the chat
-    sidebar.get_by_role("button", name=last).click()
+    sidebar.get_by_role("link", name=last).click()
     _expect_selected(sidebar, [first, last], [kept])
 
     sidebar.get_by_role("button", name="Delete selected chats").click()
@@ -459,7 +459,7 @@ def test_deleting_a_selection_asks_first_and_removes_exactly_those_chats(owner, 
 
     confirm.get_by_role("button", name="Delete").click()
     expect(page.get_by_text("2 chats deleted.")).to_be_visible()
-    expect(sidebar.get_by_role("button", name=first)).to_have_count(0)
+    expect(sidebar.get_by_role("link", name=first)).to_have_count(0)
     assert _titles(owner) == {kept}
     assert _titles(owner, archived=True) == set()
 
@@ -478,7 +478,7 @@ def test_without_the_delete_permission_a_selection_offers_no_delete(
     _seed_chats(owner, title)
     sidebar = _open_sidebar(page_for(owner))
 
-    sidebar.get_by_role("button", name=title).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=title).click(modifiers=["Shift"])
     _expect_selected(sidebar, [title], [])
     expect(sidebar.get_by_role("button", name="Archive selected chats")).to_be_visible()
     expect(sidebar.get_by_role("button", name="Delete selected chats")).to_have_count(0)
@@ -492,8 +492,8 @@ def test_escape_clears_the_selection(owner, page_for):
     sidebar = _open_sidebar(page)
     first, second = _sidebar_order(sidebar, titles)
 
-    sidebar.get_by_role("button", name=first).click(modifiers=["Shift"])
-    sidebar.get_by_role("button", name=second).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=first).click(modifiers=["Shift"])
+    sidebar.get_by_role("link", name=second).click(modifiers=["Shift"])
     _expect_selected(sidebar, [first, second], [])
 
     page.keyboard.press("Escape")

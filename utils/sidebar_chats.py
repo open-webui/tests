@@ -20,13 +20,13 @@ _SHORT_AGE = re.compile(r"^\d+[mhdwy]$")
 
 
 def chat_row(scope: Locator | Page, title: str) -> Locator:
-    return scope.get_by_role("button", name=re.compile(rf"^{re.escape(title)}(?: |$)"))
+    return scope.get_by_role("link", name=re.compile(rf"^{re.escape(title)}(?: |$)"))
 
 
 def chat_menu(sidebar: Locator, title: str) -> Locator:
     """Open the menu on the row of `title`, whose trigger shows while the row has focus."""
     row = sidebar.locator("#sidebar-chat-group").filter(has=chat_row(sidebar.page, title))
-    menu_button = row.get_by_role("button", name="Chat Menu").first
+    menu_button = row.get_by_role("button", name="More", exact=True).first
     # a sidebar refresh can shift the row from under the mouse, bringing back the age label
     for _ in range(3):
         row.hover()

@@ -87,7 +87,7 @@ def _import(page: Page, content: bytes, imported: int) -> None:
 
 def _open_imported(page: Page, title: str) -> None:
     page.goto("/")
-    _open_sidebar(page).get_by_role("button", name=title).click()
+    _open_sidebar(page).get_by_role("link", name=title).click()
     expect(page).to_have_url(re.compile(r"/c/"))
 
 
@@ -201,5 +201,5 @@ def test_exported_chats_dropped_on_the_sidebar_chat_list_are_imported(page_for, 
     )
     chats_section.dispatch_event("drop", {"dataTransfer": dropped})
 
-    expect(sidebar.get_by_role("button", name=title)).to_be_visible()
+    expect(sidebar.get_by_role("link", name=title)).to_be_visible()
     assert _titles(newcomer) == {title}

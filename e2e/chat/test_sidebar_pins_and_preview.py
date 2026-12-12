@@ -219,7 +219,7 @@ def talker(make_user, upstream) -> tuple[Actor, str]:
 def _hover_chat_row(page: Page, title: str) -> Locator:
     sidebar = _sidebar(page)
     sidebar.get_by_role("button", name="Chats", exact=True).wait_for()
-    row = sidebar.get_by_role("button", name=title)
+    row = sidebar.get_by_role("link", name=title)
     expect(row).to_be_visible()
     row.hover()
     return row

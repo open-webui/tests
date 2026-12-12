@@ -81,7 +81,7 @@ def test_pressing_new_chat_is_announced_by_the_page_title(page_for, make_user, u
     new_chat = sidebar.get_by_role("link", name="New Chat", exact=True).last
     page.evaluate(RECORD_LIVE_REGION_TEXT)
 
-    sidebar.get_by_role("button", name=title).click()
+    sidebar.get_by_role("link", name=title).click()
     expect(page).to_have_title(f"{title} / Open WebUI")
     announced = _announced_after(page, new_chat.click)
     expect(page).to_have_title("Open WebUI")
@@ -101,7 +101,7 @@ def test_pressing_new_chat_is_announced_by_the_page_title(page_for, make_user, u
     )
 
     # an embedded side chat does not announce the main page title or hijack sidebar New Chat
-    sidebar.get_by_role("button", name=title).click()
+    sidebar.get_by_role("link", name=title).click()
     expect(page).to_have_title(f"{title} / Open WebUI")
     side_announced = _announced_after(page, lambda: open_new_chat_tab(page))
     assert not any(entry in ("Open WebUI", f"{title} / Open WebUI") for entry in side_announced), (

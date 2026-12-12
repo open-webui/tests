@@ -126,7 +126,7 @@ def _expanded_shared_folder(page: Page, name: str, folder_id: str) -> Locator:
     folder = sidebar.locator(f"#folder-{folder_id}-button").locator(
         "xpath=ancestor::div[@draggable][1]"
     )
-    expect(folder.get_by_role("button", name=TITLE).first).to_be_visible()
+    expect(folder.get_by_role("link", name=TITLE).first).to_be_visible()
     return folder
 
 
@@ -134,8 +134,8 @@ def _clone_from_the_chat_menu(folder: Locator) -> str:
     """Clone the chat from its sidebar menu; returns the clone's id."""
     row = folder.locator("#sidebar-chat-group").filter(has_text=TITLE)
     row.hover()
-    row.get_by_role("button", name=TITLE).first.focus()
-    row.get_by_role("button", name="Chat Menu").first.click()
+    row.get_by_role("link", name=TITLE).first.focus()
+    row.get_by_role("button", name="More", exact=True).first.click()
     page = folder.page
     with page.expect_response(lambda response: response.url.endswith("/clone")) as cloned:
         page.get_by_role("menu").get_by_role("menuitem", name="Clone").click()
@@ -151,7 +151,7 @@ def test_a_clone_in_a_writable_shared_folder_is_listed_in_it(page_for, shared_fo
     clone_id = _clone_from_the_chat_menu(folder)
 
     expect(
-        folder.get_by_role("button", name=f"Clone of {TITLE}"),
+        folder.get_by_role("link", name=f"Clone of {TITLE}"),
         "the clone of a chat in a folder the member may write to is not listed in it (#31369)",
     ).to_be_visible()
     with member.client() as client:

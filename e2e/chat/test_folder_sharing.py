@@ -202,7 +202,7 @@ def test_a_group_shared_to_read_lists_the_folder_and_opens_its_chats_read_only(p
     shared.click()
     expect(member_page).to_have_url(re.compile(f"/folders/{folder_id}"))
     member_page.get_by_role("navigation", name="Chat history").get_by_role(
-        "button", name=title
+        "link", name=title
     ).click()
     expect(member_page).to_have_url(re.compile(f"/c/{chat_id}"))
     expect(conversation(member_page).get_by_text("High tide at noon.")).to_be_visible()
@@ -238,7 +238,7 @@ def test_a_writing_member_starts_a_chat_in_the_folder_under_its_prompt(page_for,
     owners_view = sidebar.locator(f"#folder-{folder_id}-button").locator(
         "xpath=ancestor::div[@draggable][1]"
     )
-    expect(owners_view.get_by_role("button", name=re.compile("where may I moor"))).to_be_visible()
+    expect(owners_view.get_by_role("link", name=re.compile("where may I moor"))).to_be_visible()
 
 
 def test_removing_the_group_takes_the_folder_out_of_the_members_sidebar(page_for, crew):
@@ -304,10 +304,10 @@ def test_a_writing_member_drags_their_own_chat_into_the_shared_folder(page_for, 
     chat_id = own_chat(member, title)
     member_page = page_for(member)
     sidebar = open_sidebar(member_page)
-    expect(sidebar.get_by_role("button", name=title)).to_be_visible()
+    expect(sidebar.get_by_role("link", name=title)).to_be_visible()
 
     with member_page.expect_response(re.compile(f"/api/v1/chats/{chat_id}/folder")):
-        drag(member_page, sidebar.get_by_role("button", name=title), folder_row(sidebar, name))
+        drag(member_page, sidebar.get_by_role("link", name=title), folder_row(sidebar, name))
 
     assert stored_folder_id(member, chat_id) == folder_id
     owner_page = page_for(owner, path=f"/folders/{folder_id}")
@@ -323,13 +323,13 @@ def test_a_reading_member_cannot_drop_a_chat_into_the_shared_folder(page_for, cr
     chat_id = own_chat(member, title)
     member_page = page_for(member)
     sidebar = open_sidebar(member_page)
-    expect(sidebar.get_by_role("button", name=title)).to_be_visible()
+    expect(sidebar.get_by_role("link", name=title)).to_be_visible()
     moves = []
     member_page.on(
         "request", lambda request: moves.append(request) if "/folder" in request.url else None
     )
 
-    drag(member_page, sidebar.get_by_role("button", name=title), folder_row(sidebar, name))
+    drag(member_page, sidebar.get_by_role("link", name=title), folder_row(sidebar, name))
     member_page.wait_for_timeout(1000)  # bounded: a refused drop sends nothing
 
     assert moves == [], "a read-only shared folder took a dropped chat"

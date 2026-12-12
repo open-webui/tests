@@ -128,7 +128,7 @@ def function_row(settings: Locator, name: str) -> Locator:
     """The row of the function named `name` in the Functions tab."""
     page = settings.page
     rows = settings.locator("div[role='presentation']").filter(
-        has=page.get_by_role("button", name="Function Menu")
+        has=page.get_by_role("button", name="More", exact=True)
     )
     return rows.filter(has=page.get_by_role("button", name=name, exact=True))
 

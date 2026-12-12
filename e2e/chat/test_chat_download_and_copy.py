@@ -78,8 +78,8 @@ def _sidebar_menu(page: Page) -> Locator:
     sidebar = page.get_by_role("navigation", name="Chat history")
     row = sidebar.locator("#sidebar-chat-group").filter(has_text=TITLE)
     row.hover()
-    row.get_by_role("button", name=TITLE).first.focus()
-    row.get_by_role("button", name="Chat Menu").first.click()
+    row.get_by_role("link", name=TITLE).first.focus()
+    row.get_by_role("button", name="More", exact=True).first.click()
     return page.get_by_role("menu")
 
 

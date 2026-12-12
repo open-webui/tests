@@ -174,7 +174,7 @@ def folder_content(sidebar: Locator, folder_id: str) -> Locator:
 
 
 def chat_row(scope: Locator, title: str) -> Locator:
-    return scope.get_by_role("button", name=title)
+    return scope.get_by_role("link", name=title)
 
 
 def submit_folder_dialog(page: Page, name: str) -> None:

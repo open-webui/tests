@@ -121,4 +121,4 @@ def test_the_answer_a_script_asks_for_arrives_in_the_owners_open_chat(
         expect(last_reply(page)).to_contain_text(ANSWER, timeout=REPLY_TIMEOUT_MS)
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    expect(sidebar.get_by_role("button", name=TITLE)).to_be_visible()
+    expect(sidebar.get_by_role("link", name=TITLE)).to_be_visible()

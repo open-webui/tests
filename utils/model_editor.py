@@ -143,10 +143,12 @@ def pick(editor: Locator, label: str, name: str, ticked: bool = True) -> None:
     selector_row(editor, label).click()
     editor.page.get_by_placeholder(f"Search {label.lower()}").fill(name)
     # an entry reads out its description after its name since e6beee356
-    item = editor.page.get_by_role("menuitem").filter(has=editor.page.get_by_text(name, exact=True))
-    if (item.get_attribute("aria-pressed") == "true") != ticked:
+    item = editor.page.get_by_role("menuitemcheckbox").filter(
+        has=editor.page.get_by_text(name, exact=True)
+    )
+    if (item.get_attribute("aria-checked") == "true") != ticked:
         item.click()
-    expect(item).to_have_attribute("aria-pressed", str(ticked).lower())
+    expect(item).to_have_attribute("aria-checked", str(ticked).lower())
     editor.page.get_by_role("menuitem", name="Done").click()
     expect(editor.page.get_by_placeholder(f"Search {label.lower()}")).to_have_count(0)
 

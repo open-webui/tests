@@ -622,7 +622,7 @@ def test_the_channel_keeps_its_message_reaction_and_thread(open_as, upgraded):
     page = open_as("alice")
     sidebar = _sidebar(page)
     _expand(sidebar, "Channels")
-    sidebar.get_by_role("link", name=channel["name"]).click()
+    sidebar.get_by_role("link", name=channel["name"], exact=True).click()
     main = page.get_by_role("main")
 
     expect(main.get_by_text(channel["message"]["content"])).to_be_visible()

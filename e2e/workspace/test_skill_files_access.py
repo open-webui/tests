@@ -276,7 +276,7 @@ def test_export_entries_follow_the_skills_export_permission(
             page.get_by_placeholder("Search Skills").fill(skill["name"])
             row = item_row(page, skill["name"])
             expect(row).to_be_visible()
-            row.get_by_label("Skill Menu").click()
+            row.get_by_role("button", name="More", exact=True).last.click()
             expect(page.get_by_role("menuitem", name="Clone")).to_be_visible()
             expect(page.get_by_role("menuitem", name="Export ZIP")).to_have_count(expected)
             expect(page.get_by_role("menuitem", name="Export JSON")).to_have_count(expected)

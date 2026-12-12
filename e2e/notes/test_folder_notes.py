@@ -99,7 +99,7 @@ def row_menu(page: Page, title: str, scope: Locator | None = None) -> Locator:
     row = (scope or folder_region(page)).get_by_role("listitem").filter(has=link)
     # the button takes the date's place only while the pointer is on the row
     row.hover()
-    row.get_by_role("button", name="Note Menu", exact=True).click()
+    row.get_by_role("button", name="More", exact=True).click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem").first).to_be_visible()
     return menu

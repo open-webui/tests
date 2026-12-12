@@ -38,7 +38,7 @@ def _set_community_sharing(admin, enabled: bool) -> None:
 def _function_menu(page: Page, function_id: str, *, reload: bool):
     settings = open_functions(page) if reload else functions(page)
     row = function_row(settings, function_id)
-    row.get_by_role("button", name="Function Menu").first.click()
+    row.get_by_role("button", name="More", exact=True).first.click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Edit")).to_be_visible()
     return menu

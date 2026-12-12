@@ -168,7 +168,7 @@ def _searched_row(page: Page, section: str, name: str) -> Locator:
 
 def _open_row_menu(row: Locator, trigger: str) -> None:
     row.hover()
-    row.get_by_role("button", name=trigger).last.click()
+    row.get_by_role("button", name=trigger, exact=not trigger.endswith(":")).last.click()
 
 
 def _open_access(page: Page, row: Locator, trigger: str) -> Locator:
@@ -219,7 +219,7 @@ def test_a_skill_shared_from_its_menu_is_readable_then_writable_then_withdrawn(
     page = page_for(owner, path="/workspace/skills")
     assert _read_skill(person, skill) != 200
 
-    dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
+    dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "More")
     _add_access(page, dialog, person.name)
     expect(dialog.get_by_role("combobox", name="Access level")).to_have_value("read")
     assert _read_skill(person, skill) == 200
@@ -245,7 +245,7 @@ def test_a_tool_shared_with_a_group_from_its_menu_reaches_the_member(
     page = page_for(owner, path="/workspace/tools")
     assert _read_tool(member, tool) != 200
 
-    dialog = _open_access(page, _list_row(page, "tools", tool["name"]), "Tool Menu")
+    dialog = _open_access(page, _list_row(page, "tools", tool["name"]), "More")
     _add_access(page, dialog, group_name)
     assert _read_tool(member, tool) == 200
     assert _update_tool(member, tool, TOOL_SOURCE + "\n# edited") != 200
@@ -325,7 +325,7 @@ MODELS = Shared(
 )
 KNOWLEDGE = Shared(
     section="knowledge",
-    trigger="More Options",
+    trigger="More",
     create=_new_knowledge,
     read=lambda account, item: _status(account, "GET", f"/api/v1/knowledge/{item['id']}"),
     update=lambda account, item, text: _status(
@@ -343,7 +343,7 @@ KNOWLEDGE = Shared(
 )
 PROMPTS = Shared(
     section="prompts",
-    trigger="Prompt Menu",
+    trigger="More",
     create=_new_prompt,
     read=lambda account, item: _status(account, "GET", f"/api/v1/prompts/id/{item['id']}"),
     update=lambda account, item, text: _status(
@@ -444,7 +444,7 @@ def test_without_the_public_sharing_permission_visibility_has_no_public_choice(
     skill = _new_skill(sharer)
     page = page_for(sharer, path="/workspace/skills")
 
-    dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
+    dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "More")
 
     dialog.get_by_role("button", name="Visibility").click()
     expect(page.get_by_role("menuitemradio", name="Private")).to_be_visible()
@@ -465,7 +465,7 @@ def test_with_the_public_sharing_permission_a_skill_made_public_reaches_anyone(
     assert _read_skill(stranger, skill) != 200
 
     try:
-        dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "Skill Menu")
+        dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "More")
         _choose_visibility(page, dialog, "Public")
         expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         assert _read_skill(stranger, skill) == 200
@@ -480,7 +480,7 @@ def test_with_the_public_sharing_permission_a_skill_made_public_reaches_anyone(
 
 @pytest.mark.parametrize(
     ("section", "trigger", "made"),
-    [("skills", "Skill Menu", _new_skill), ("tools", "Tool Menu", _new_tool)],
+    [("skills", "More", _new_skill), ("tools", "More", _new_tool)],
 )
 def test_a_reader_has_no_menu_and_a_writer_is_offered_access(
     page_for, owner, make_user, admin, section, trigger, made
@@ -502,7 +502,9 @@ def test_a_reader_has_no_menu_and_a_writer_is_offered_access(
     reader_page = page_for(reader, path=f"/workspace/{section}")
     reader_row = _list_row(reader_page, section, item["name"])
     reader_row.hover()
-    expect(reader_row.get_by_role("button", name=trigger)).to_have_count(0)
+    expect(
+        reader_row.get_by_role("button", name=trigger, exact=not trigger.endswith(":"))
+    ).to_have_count(0)
 
     writer_page = page_for(writer, path=f"/workspace/{section}")
     _open_row_menu(_list_row(writer_page, section, item["name"]), trigger)

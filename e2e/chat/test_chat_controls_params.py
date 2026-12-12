@@ -108,7 +108,7 @@ def _sidebar_chat(page: Page, title: str) -> Locator:
     if open_sidebar.is_visible():
         open_sidebar.click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    return sidebar.get_by_role("button", name=title).first
+    return sidebar.get_by_role("link", name=title).first
 
 
 def test_a_temperature_and_seed_set_in_the_chat_are_sent_and_kept(chat_for, make_user, upstream):

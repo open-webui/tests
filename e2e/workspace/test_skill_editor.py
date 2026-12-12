@@ -63,7 +63,7 @@ def _skill_row(page: Page, name: str) -> Locator:
 def _skill_menu_item(page: Page, name: str, item: str) -> None:
     row = _skill_row(page, name)
     row.hover()
-    row.get_by_role("button", name="Skill Menu").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
     page.get_by_role("menuitem", name=item, exact=True).click()
 
 

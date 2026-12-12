@@ -63,7 +63,7 @@ def _prompt_row(page: Page, name: str) -> Locator:
 def _open_menu(page: Page, row: Locator) -> None:
     row.hover()
     # the menu's trigger wraps the labelled button
-    row.get_by_role("button", name="Prompt Menu").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
 
 
 def test_a_read_only_prompt_shows_its_write_controls_as_unavailable(page_for, shared_prompt):

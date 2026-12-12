@@ -137,7 +137,7 @@ def test_inline_markdown_inside_cells_is_drawn(chat_for, make_user, upstream):
 
     cells = _table(chat).get_by_role("cell")
     expect(cells.first.get_by_role("strong")).to_have_text("Kettle")
-    expect(cells.last.get_by_role("code")).to_have_text("220 V")
+    expect(cells.last.locator("code")).to_have_text("220 V")
     expect(cells.last.get_by_role("link", name="manual")).to_have_attribute(
         "href", "https://example.com/manual"
     )

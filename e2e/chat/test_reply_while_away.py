@@ -117,7 +117,7 @@ def test_a_reply_that_finished_in_another_chat_shows_on_return(page_for, make_us
     try:
         story_url = _start_story(page, upstream, hold=rest_of_reply, hold_after=3)
         sidebar = _open_sidebar(page)
-        sidebar.get_by_role("button", name="capital of Italy").click()
+        sidebar.get_by_role("link", name="capital of Italy").click()
         expect_reply(page, "Rome is the capital.")
     finally:
         rest_of_reply.set()
@@ -127,7 +127,7 @@ def test_a_reply_that_finished_in_another_chat_shows_on_return(page_for, make_us
     ).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     _wait_for_the_reply_to_finish(account, story_url)
 
-    sidebar.get_by_role("button", name=STORY).click()
+    sidebar.get_by_role("link", name=STORY).click()
     _expect_whole_and_finished(page)
 
 

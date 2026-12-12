@@ -179,7 +179,7 @@ def test_a_filter_on_one_model_reaches_the_others_once_made_global(
 
             admin_page = page_for(admin, path=FUNCTIONS)
             function_card(admin_page, "filter", filter_id).get_by_role(
-                "button", name="Function Menu"
+                "button", name="More", exact=True
             ).first.click()
             admin_page.get_by_role("menu").get_by_role("switch").click()
             expect(admin_page.get_by_text("Filter is now globally enabled")).to_be_visible()

@@ -403,7 +403,12 @@ def open_chat_row_menu(page_for, make_user, upstream) -> tuple[Page, Locator]:
     expect_on_screen(chat_input(page))
     tap_on_screen(open_sidebar_button(page))
     # the menu trigger wraps the row's button of the same name
-    tap_on_screen(sidebar(page).get_by_role("button", name="Chat Menu").last)
+    tap_on_screen(
+        sidebar(page)
+        .locator("#sidebar-chat-group")
+        .get_by_role("button", name="More", exact=True)
+        .last
+    )
     return page, page.get_by_role("menu")
 
 

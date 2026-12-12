@@ -180,7 +180,7 @@ def test_a_terminal_and_working_directory_picked_for_an_automation_are_saved_and
     page.goto("/automations")
     page.get_by_role("textbox", name="Search Automations").fill(title)
     row = automation_row(page, title)
-    row.get_by_role("button", name="Automation Menu").first.click()
+    row.get_by_role("button", name="More", exact=True).first.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Clone").click()
     cloning = page.get_by_role("dialog")
     wait_until_loaded(cloning)

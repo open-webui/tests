@@ -139,7 +139,7 @@ def test_prices_dollars_in_words_and_code_spans_stay_as_written(chat_for, make_u
 
     expect(box).to_contain_text("The ticket costs $5 and the meal $10 today.")
     expect(box).to_contain_text("A var$name$here and")
-    expect(box.get_by_role("code").filter(has_text="$x$")).to_be_visible()
+    expect(box.locator("code").filter(has_text="$x$")).to_be_visible()
     expect(box.locator(".katex")).to_have_count(0)
 
 

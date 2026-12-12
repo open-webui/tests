@@ -180,7 +180,7 @@ def test_a_rows_own_export_downloads_that_skill_alone_with_its_instructions(page
     page = page_for(keeper, path="/workspace/skills")
     row = _list_rows(page, f"Exported {suffix}").filter(has_text=f"Exported {suffix}")
     row.hover()
-    row.get_by_role("button", name="Skill Menu").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
 
     with page.expect_download() as download:
         page.get_by_role("menuitem", name="Export JSON", exact=True).click()

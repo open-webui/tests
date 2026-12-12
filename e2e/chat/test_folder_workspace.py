@@ -464,7 +464,7 @@ def test_a_chat_made_by_an_automation_is_marked_in_the_folders_list(
         row = (
             folder_page(page)
             .get_by_role("listitem")
-            .filter(has=page.get_by_role("button", name=name, exact=True))
+            .filter(has=page.get_by_role("link", name=name, exact=True))
         )
         expect(row.get_by_label("Made by an automation")).to_be_visible()
 
@@ -937,7 +937,7 @@ def test_a_chat_waiting_for_approval_shows_on_the_sidebar_badge_and_in_its_board
 
 
 def _archive_from_menu(page: Page, scope: Locator, chat_id: str) -> None:
-    menu_button = scope.get_by_role("button", name="Chat Menu")
+    menu_button = scope.get_by_role("button", name="More", exact=True)
     expect(menu_button, "the chat has no chat menu here").to_be_visible()
     menu_button.click()
     with page.expect_response(
@@ -964,7 +964,7 @@ def test_the_sidebars_chat_menu_archives_from_a_row_and_archives_and_renames_fro
     row = (
         folder_page(page)
         .get_by_role("listitem")
-        .filter(has=page.get_by_role("button", name="Old ferry timetable", exact=True))
+        .filter(has=page.get_by_role("link", name="Old ferry timetable", exact=True))
     )
     row.hover()
     _archive_from_menu(page, row, row_chat)
@@ -973,17 +973,17 @@ def test_the_sidebars_chat_menu_archives_from_a_row_and_archives_and_renames_fro
     board = _show_board(page)
     expect(folder_chat(board, "Current charts")).to_be_visible()
     card = board.get_by_role("article").filter(
-        has=page.get_by_role("button", name="Old harbour map", exact=True)
+        has=page.get_by_role("link", name="Old harbour map", exact=True)
     )
     card.hover()
     _archive_from_menu(page, card, card_chat)
     expect(folder_chat(board, "Old harbour map")).to_have_count(0)
 
     card = board.get_by_role("article").filter(
-        has=page.get_by_role("button", name="Current charts", exact=True)
+        has=page.get_by_role("link", name="Current charts", exact=True)
     )
     card.hover()
-    card.get_by_role("button", name="Chat Menu").click()
+    card.get_by_role("button", name="More", exact=True).click()
     page.get_by_role("menuitem", name="Rename", exact=True).click()
     # the title turns into the box, so the card is no longer found by its title
     title_box = board.get_by_role("textbox", name="Rename")

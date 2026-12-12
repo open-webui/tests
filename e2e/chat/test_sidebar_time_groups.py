@@ -70,7 +70,7 @@ def test_each_chat_is_listed_under_the_heading_for_when_it_was_updated(page_for,
     sidebar = _sidebar_at(page_for, account, _at("2026-10-15T12:00:00"))
 
     for title, (_, heading) in chats.items():
-        expect(sidebar.get_by_role("button", name=title)).to_be_visible()
+        expect(sidebar.get_by_role("link", name=title)).to_be_visible()
         assert _heading_above(sidebar, title) == heading, title
 
 
@@ -79,7 +79,7 @@ def test_the_last_day_of_last_month_is_yesterday_on_the_first(page_for, make_use
     _import(account, "Month end tally", _at("2026-10-31T18:00:00"))
     sidebar = _sidebar_at(page_for, account, _at("2026-11-01T09:00:00"))
 
-    expect(sidebar.get_by_role("button", name="Month end tally")).to_be_visible()
+    expect(sidebar.get_by_role("link", name="Month end tally")).to_be_visible()
     assert _heading_above(sidebar, "Month end tally") == "Yesterday", (
         "a chat from the evening before is not filed under Yesterday on the first of the month: "
         "Yesterday is only given when both days are in the same month (#31964)"

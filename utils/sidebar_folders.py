@@ -10,9 +10,8 @@ count when there is one, so the folder is found by the text of its name alone.
 model, the system prompt and the knowledge (70e4b9a52). `drag(page, source, target)` drops a chat
 or folder row onto a folder or a section.
 
-Retargeted for b704d0613: the folder's name is the trigger of its hover preview, so it is a
-button that opens a dialog, still an anchor to the folder page. Chat rows are buttons as well,
-so the name is looked up inside folder rows only.
+Retargeted for 1712531f8: the folder's name is a link to the folder page (still the trigger of its
+hover preview). Chat rows are links as well, so the name is looked up inside folder rows only.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ def _name_text(scope: Locator | Page, name: str) -> Locator:
 
 
 def folder_link(scope: Locator | Page, name: str) -> Locator:
-    return scope.locator(_ROWS).get_by_role("button").filter(has=_name_text(scope, name))
+    return scope.locator(_ROWS).get_by_role("link").filter(has=_name_text(scope, name))
 
 
 def folder_row(scope: Locator | Page, name: str) -> Locator:

@@ -75,7 +75,7 @@ def test_a_global_filter_from_the_editor_signs_the_reply_with_its_valve(page_for
     card = function_row(functions(page), name)
     card.get_by_role("switch").click()
     expect(card.get_by_role("switch")).to_be_checked()
-    card.get_by_role("button", name="Function Menu").first.click()
+    card.get_by_role("button", name="More", exact=True).first.click()
     page.get_by_role("menu").get_by_role("switch").click()
     expect(page.get_by_role("menu").get_by_role("switch")).to_be_checked()
     page.keyboard.press("Escape")

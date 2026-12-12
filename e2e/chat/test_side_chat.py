@@ -583,7 +583,7 @@ def test_a_temporary_side_chat_stays_temporary_after_leaving_the_chat_and_coming
     sidebar = open_sidebar(page)
     sidebar.get_by_role("link", name="New Chat").last.click()
     expect(main.replies).to_have_count(0)
-    sidebar.get_by_role("button", name=re.compile(rf"^{re.escape(parent_title)}(?: |$)")).click()
+    sidebar.get_by_role("link", name=re.compile(rf"^{re.escape(parent_title)}(?: |$)")).click()
     expect(main.last_reply).to_contain_text(ANSWER, timeout=REPLY_TIMEOUT_MS)
     side.show()
 

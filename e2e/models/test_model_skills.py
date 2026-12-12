@@ -336,7 +336,7 @@ def test_the_skills_list_shows_each_skills_description(page_for, builder, make_m
     selector_row(editor, "Skills").click()
     editor.page.get_by_placeholder("Search skills").fill(skill["name"])
 
-    item = editor.page.get_by_role("menuitem").filter(
+    item = editor.page.get_by_role("menuitemcheckbox").filter(
         has=editor.page.get_by_text(skill["name"], exact=True)
     )
     expect(item).to_contain_text(f"How to behave at the dock {skill['id']}")

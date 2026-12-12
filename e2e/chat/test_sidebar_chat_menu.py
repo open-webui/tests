@@ -132,7 +132,7 @@ def test_leaving_a_rename_with_escape_gives_the_focus_back_to_the_chat_menu(side
     expect(title_field).to_have_count(0)
     row = sidebar.locator("#sidebar-chat-group").filter(has=chat_row(sidebar.page, TITLE))
     expect(
-        row.get_by_role("button", name="Chat Menu").first,
+        row.get_by_role("button", name="More", exact=True).first,
         "after leaving the rename the focus is not on the chat's menu button",
     ).to_be_focused()
     expect(chat_row(sidebar, TITLE)).to_be_visible()

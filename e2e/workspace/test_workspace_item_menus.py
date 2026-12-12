@@ -106,7 +106,7 @@ def _row(page: Page, section: str, name: str) -> Locator:
 
 def _menu_item(page: Page, row: Locator, trigger: str, item: str) -> None:
     row.hover()
-    row.get_by_role("button", name=trigger).last.click()
+    row.get_by_role("button", name=trigger, exact=True).last.click()
     page.get_by_role("menuitem", name=item, exact=True).click()
 
 
@@ -210,7 +210,7 @@ def test_a_cloned_prompt_is_saved_with_its_own_command_and_offered_by_the_slash_
     )
     page = page_for(builder, path="/workspace/prompts")
 
-    _menu_item(page, _row(page, "prompts", name), "Prompt Menu", "Clone")
+    _menu_item(page, _row(page, "prompts", name), "More", "Clone")
     page.get_by_role("button", name="Save & Create").click()
     expect(page.get_by_text("Prompt created successfully")).to_be_visible()
 
@@ -231,7 +231,7 @@ def test_a_deleted_prompt_leaves_the_list_and_the_slash_menu(page_for, builder):
         _create(builder, "/api/v1/prompts/create", form)
     page = page_for(builder, path="/workspace/prompts")
 
-    _menu_item(page, _row(page, "prompts", f"Prompt {deleted}"), "Prompt Menu", "Delete")
+    _menu_item(page, _row(page, "prompts", f"Prompt {deleted}"), "More", "Delete")
     _confirm(page)
     expect(page.get_by_text(f"Deleted {deleted}")).to_be_visible()
 
@@ -282,7 +282,7 @@ def test_a_cloned_tool_is_saved_under_a_new_id_with_the_same_code(page_for, buil
     tool = _new_tool(builder)
     page = page_for(builder, path="/workspace/tools")
 
-    _menu_item(page, _row(page, "tools", tool["name"]), "Tool Menu", "Clone")
+    _menu_item(page, _row(page, "tools", tool["name"]), "More", "Clone")
     page.get_by_role("main").get_by_role("button", name="Save & Create").click()
     _confirm(page)
     expect(page).to_have_url(re.compile(r"/workspace/tools$"))
@@ -297,7 +297,7 @@ def test_a_deleted_tool_leaves_the_list_and_the_integrations_menu(page_for, buil
     kept, deleted = _new_tool(builder), _new_tool(builder)
     page = page_for(builder, path="/workspace/tools")
 
-    _menu_item(page, _row(page, "tools", deleted["name"]), "Tool Menu", "Delete")
+    _menu_item(page, _row(page, "tools", deleted["name"]), "More", "Delete")
     _confirm(page)
     expect(page.get_by_text("Tool deleted successfully")).to_be_visible()
 
@@ -317,7 +317,7 @@ def test_a_cloned_skill_is_saved_with_the_same_instructions(page_for, builder):
     _create(builder, "/api/v1/skills/create", {**form, "is_active": True})
     page = page_for(builder, path="/workspace/skills")
 
-    _menu_item(page, _row(page, "skills", skill["name"]), "Skill Menu", "Clone")
+    _menu_item(page, _row(page, "skills", skill["name"]), "More", "Clone")
     # a skill's clone is saved at once under a short random suffix and opened in the editor
     expect(page).to_have_url(re.compile(rf"/workspace/skills/edit\?id={skill['id']}-\w+$"))
 

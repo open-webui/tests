@@ -360,7 +360,7 @@ def drag_beside_the_chat(page: Page, row: Locator) -> Locator:
 
 def drop_chat_beside(page: Page, title: str, place: str = SIDE_CHAT) -> ChatSurface:
     """Drag the saved chat titled `title` from the sidebar into a tab beside the main chat."""
-    row = open_sidebar(page).get_by_role("button", name=re.compile(rf"^{re.escape(title)}(?: |$)"))
+    row = open_sidebar(page).get_by_role("link", name=re.compile(rf"^{re.escape(title)}(?: |$)"))
     expect(row).to_be_visible()
     before = _panel_ids(page)
     beside = _page_chat_id(page)
@@ -372,7 +372,7 @@ def drop_chat_beside(page: Page, title: str, place: str = SIDE_CHAT) -> ChatSurf
 
 
 def open_pinned_model_tab(page: Page, model_name: str, place: str = SIDE_CHAT) -> ChatSurface:
-    """Click a model pinned to the sidebar, which opens a new chat on it in a tab, in front (#35160)."""
+    """Click a model pinned to the sidebar, opening a new chat on it in a tab (#35160)."""
     sidebar = open_sidebar(page)
     before = _panel_ids(page)
     beside = _page_chat_id(page)
@@ -585,7 +585,7 @@ def _after_switching(opener: ChatOpener, actor, chat_id, context_options) -> Cha
     sidebar.get_by_role("link", name="New Chat").last.click()
     expect(main.replies).to_have_count(0)
     sidebar.get_by_role(
-        "button", name=re.compile(rf"^{re.escape(opener.parent_title)}(?: |$)")
+        "link", name=re.compile(rf"^{re.escape(opener.parent_title)}(?: |$)")
     ).click()
     expect(main.last_reply).to_contain_text(PARENT_CHAT[1]["content"], timeout=REPLY_TIMEOUT_MS)
     close_sidebar(page)
