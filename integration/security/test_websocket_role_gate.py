@@ -15,19 +15,29 @@ on a deleted account's token, where it used to answer nothing; either counts as 
 before that as an `events:note` message of its own; the note case reads both through the
 harness.
 
+Issue #36276 (fix not yet merged): a socket opened without a token that joined channel or note
+rooms through `join-channels` or `note:join` with an account's token was never signed in, so
+archiving that account left it open and it kept getting channel messages, typing and note edits.
+A socket signed in as one account could also join another account's rooms with that account's
+token. The fix signs the socket in with the token these events carry, as `user-join` does, so
+archiving closes it and a token of a second account drops the socket.
+
 Twin of unit/security/test_websocket_role_gate.py.
 
 Discriminates: passes on dev bbfa876af, fails with the role check removed from
 `get_verified_user_by_token` (every pending case is admitted: the terminal gets past
 authentication, `user-join` acks the account, the note and channel events arrive and the
 handshake session serves the note's document); bypassing the check in one socket handler alone
-fails only that handler's test.
+fails only that handler's test. The #36276 tests fail on dev 812bb3864 (the archived account's
+socket stays open and gets the updates, the signed-in socket gets the other account's updates)
+and pass with the fix applied.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from typing import Iterator
@@ -37,7 +47,8 @@ import socketio
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from harness.socket_client import note_edits
+from harness.channel_quotes import enable_channels, group_channel, post_message
+from harness.socket_client import connected, note_edits, on_live
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -242,3 +253,137 @@ def test_a_token_of_no_live_account_opens_nothing(instance, admin, make_user, cr
 
     assert joined is None
     assert _terminal_close(instance, {"type": "auth", "token": token}) == REFUSED
+
+
+def _archive(admin, account) -> None:
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{account.id}/archive")
+    assert archived.status_code == 200, archived.text
+
+
+def _live_updates(client: socketio.Client) -> list[str]:
+    """Every channel message, typing update and note edit the socket receives, by kind."""
+    arrived: list[str] = []
+    client.on("events:channel", lambda payload: arrived.append(payload["data"]["type"]))
+    on_live(client, "note:updated", lambda _note: arrived.append("note edit"))
+    return arrived
+
+
+def _closed_flag(client: socketio.Client) -> threading.Event:
+    closed = threading.Event()
+    client.on("disconnect", lambda *_: closed.set())
+    return closed
+
+
+def _join(client: socketio.Client, closed: threading.Event, event: str, data: dict) -> None:
+    """Send a join and wait until the server answers it or drops the socket."""
+    settled = threading.Event()
+    client.emit(event, data, callback=lambda *_: settled.set())
+    deadline = time.monotonic() + ARRIVAL_TIMEOUT
+    while not (settled.is_set() or closed.is_set()):
+        assert time.monotonic() < deadline, f"{event} got no answer within {ARRIVAL_TIMEOUT}s"
+        settled.wait(0.05)
+
+
+def _join_with_token(client, closed, join_event: str, account, note_id: str) -> None:
+    _join(client, closed, join_event, {"auth": {"token": account.token}, "note_id": note_id})
+
+
+def _send_live_updates(admin, admins_tab, channel_id: str, note_id: str, *, post: bool) -> None:
+    """Typing and a note edit, then a posted message last: posting re-checks the channel room."""
+    admins_tab.call(
+        "events:channel",
+        {"channel_id": channel_id, "data": {"type": "typing", "data": {"typing": True}}},
+    )
+    with admin.client() as client:
+        title = f"edited by the admin {uuid.uuid4().hex[:8]}"
+        edited = client.post(f"/api/v1/notes/{note_id}/update", json={"title": title})
+        assert edited.status_code == 200, edited.text
+    if post:
+        post_message(admin, channel_id, f"news {uuid.uuid4().hex[:6]}")
+
+
+def _wait_for_kinds(arrived: list[str], kinds: set[str], who: str, since: int = 0) -> None:
+    deadline = time.monotonic() + ARRIVAL_TIMEOUT
+    while not kinds <= set(arrived[since:]):
+        assert time.monotonic() < deadline, (
+            f"{who} got only {arrived[since:]}, expected {sorted(kinds)}"
+        )
+        time.sleep(0.05)
+
+
+@pytest.mark.parametrize("join_event", ["join-channels", "note:join"])
+def test_archiving_an_account_closes_a_socket_that_joined_only_with_its_token(
+    instance, admin, make_user, preserve, join_event
+):
+    """Regression test for #36276."""
+    preserve("admin_config")
+    enable_channels(admin)
+    member = make_user()
+    note_id = _create_note(member)
+    channel_id = group_channel(admin, member)
+    expected_before = {"typing"} if join_event == "join-channels" else {"note edit"}
+
+    with connected(admin) as admins_tab, _socket(instance) as (client, _):
+        admins_tab.call("note:join", {"auth": {"token": admin.token}, "note_id": note_id})
+        to_admin = _live_updates(admins_tab.client)
+        to_member = _live_updates(client)
+        closed = _closed_flag(client)
+        _join_with_token(client, closed, join_event, member, note_id)
+
+        # No message yet: posting one drops a socket that never signed in, hiding the bug.
+        _send_live_updates(admin, admins_tab, channel_id, note_id, post=False)
+        _wait_for_kinds(to_member, expected_before, f"the socket joined through {join_event}")
+        assert not closed.is_set(), (
+            f"the socket joined through {join_event} closed before the archive"
+        )
+
+        _archive(admin, member)
+        closed_by_archive = closed.wait(ARRIVAL_TIMEOUT)
+        after_archive = len(to_member)
+        sent_from = len(to_admin)
+        _send_live_updates(admin, admins_tab, channel_id, note_id, post=True)
+        _wait_for_kinds(to_admin, {"typing", "note edit", "message"}, "the admin", sent_from)
+        # Bounded quiet period: the updates reached the admin, nothing more is on its way.
+        time.sleep(QUIET_PERIOD)
+        leaked = to_member[after_archive:]
+
+    assert closed_by_archive and not leaked, (
+        f"after the admin archived the account, the socket that joined through {join_event} "
+        f"with its token was {'closed' if closed_by_archive else 'left open'} and "
+        f"still got {leaked} (#36276)"
+    )
+
+
+@pytest.mark.parametrize("join_event", ["join-channels", "note:join"])
+def test_a_socket_signed_in_as_one_account_gets_nothing_by_joining_with_another_accounts_token(
+    instance, admin, make_user, preserve, join_event
+):
+    """Regression test for #36276."""
+    preserve("admin_config")
+    enable_channels(admin)
+    signed_in, other = make_user(), make_user()
+    note_id = _create_note(other)
+    channel_id = group_channel(admin, other)
+
+    with (
+        connected(admin) as admins_tab,
+        connected(other) as others_tab,
+        connected(signed_in) as tab,
+    ):
+        others_tab.call("user-join", {"auth": {"token": other.token}})
+        others_tab.call("note:join", {"auth": {"token": other.token}, "note_id": note_id})
+        to_other = _live_updates(others_tab.client)
+        tab.call("user-join", {"auth": {"token": signed_in.token}})
+        to_signed_in = _live_updates(tab.client)
+        _join_with_token(tab.client, _closed_flag(tab.client), join_event, other, note_id)
+
+        _send_live_updates(admin, admins_tab, channel_id, note_id, post=True)
+        _wait_for_kinds(to_other, {"typing", "note edit", "message"}, "the other account's own tab")
+        # Bounded quiet period: the updates reached their owner, nothing more is on its way.
+        time.sleep(QUIET_PERIOD)
+
+    assert not to_signed_in, (
+        f"a socket signed in as one account sent {join_event} with another account's token and "
+        f"got that account's live updates {to_signed_in} (#36276)"
+    )
