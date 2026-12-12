@@ -8,9 +8,16 @@ opened later with a session that has already expired does the same without the n
 case signing in again lands on the chat the person had open. The chats are the account's own, so
 the page they land on shows its messages.
 
+The sign-in page holds no live connection (open-webui/open-webui#36276, item 4, fix e7b8c7443):
+an ended session closes the page's socket, a sign-in page loaded fresh never opens one, and a
+dropped network there shows no "Connection lost" warning. Signing in opens the connection again,
+so the next reply streams in and a dropped network warns and reconnects.
+
 Discriminates: on dev ebc6add67, a frontend copy whose app layout sends a signed-out visitor to
 the sign-in page without the page they wanted turns all three tests red (they land on a new chat),
-and one whose expiry watch never ends the session turns the open-page test red.
+and one whose expiry watch never ends the session turns the open-page test red. The two tests of
+an ended session fail on the dev 812bb3864 build (the sign-in page keeps the expired session's
+socket open, or opens one of its own) and pass on the e7b8c7443 build.
 """
 
 from __future__ import annotations
@@ -23,19 +30,28 @@ from urllib.parse import quote
 import httpx
 import pytest
 from playwright.sync_api import Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from harness import upstream as reply
 from harness.actors import Actor, sign_in
 from harness.chat import ask
 from harness.instance import LaunchedInstance
+from utils.chat_ui import expect_reply, send
+from utils.socket_traffic import LiveConnections
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 ADMIN_CONFIG = "/api/v1/auths/admin/config"
 EXPIRED_NOTICE = "Session expired. Please sign in again."
+CONNECTION_LOST = "Connection lost. Reconnecting..."
+RECONNECTED = "Reconnected"
 PAGE_TIMEOUT_MS = 30_000
 # the app ends a session a minute before it expires and checks every 15 seconds
 EXPIRY_WATCH_MS = 40_000
+CONNECTION_TIMEOUT_S = 10
+# the app warns 2 seconds after losing its connection and retries at most 5 seconds apart
+QUIET_MS = 6_000
+RECONNECT_TIMEOUT_MS = 15_000
 
 
 class SessionLength:
@@ -105,6 +121,53 @@ def _wait_until_refused(instance: LaunchedInstance, token: str) -> None:
     raise AssertionError("the short session was still accepted after its expiry")
 
 
+def _shows_within(page: Page, text: str, timeout_ms: int) -> bool:
+    try:
+        page.get_by_text(text).wait_for(timeout=timeout_ms)
+    except PlaywrightTimeoutError:
+        return False
+    return True
+
+
+def _expect_the_sign_in_page_disconnected(page: Page, connections: LiveConnections) -> None:
+    """The sign-in page holds no live connection, so a dropped network shows no warning."""
+    still_open = connections.wait_until_closed(CONNECTION_TIMEOUT_S)
+    assert not still_open, (
+        f"the sign-in page kept {len(still_open)} live connection(s) of the ended session open,"
+        f" checking in with the server: {still_open}"
+    )
+    opened = len(connections.opened)
+    page.context.set_offline(True)
+    warned = _shows_within(page, CONNECTION_LOST, QUIET_MS)
+    page.context.set_offline(False)
+    assert not warned, f"the sign-in page warned '{CONNECTION_LOST}' when the network dropped"
+    page.wait_for_timeout(QUIET_MS)  # bounded: a connection still retrying reopens by then
+    assert len(connections.opened) == opened, (
+        f"the sign-in page opened {len(connections.opened) - opened} live connection(s)"
+    )
+
+
+def _expect_no_connection_opened(page: Page, connections: LiveConnections) -> None:
+    page.wait_for_timeout(QUIET_MS)  # bounded: the app connects as soon as it has loaded
+    assert not connections.opened, (
+        f"the sign-in page opened {len(connections.opened)} live connection(s):"
+        f" {[socket.url for socket in connections.opened]}"
+    )
+
+
+def _expect_live(page: Page, connections: LiveConnections, upstream) -> None:
+    """The signed-in page streams the next reply and warns of a dropped network, then reconnects."""
+    assert connections.wait_until_open(CONNECTION_TIMEOUT_S), "signing in opened no live connection"
+    question = f"And low tide {uuid.uuid4().hex[:6]}?"
+    upstream.queue(reply.text("Low tide is at noon.", match=reply.answering(question)))
+    send(page, question)
+    expect_reply(page, "Low tide is at noon.")
+    page.context.set_offline(True)
+    expect(page.get_by_text(CONNECTION_LOST)).to_be_visible()
+    page.context.set_offline(False)
+    expect(page.get_by_text(RECONNECTED)).to_be_visible(timeout=RECONNECT_TIMEOUT_MS)
+
+
 def test_a_link_opened_without_a_session_lands_on_its_page_after_signing_in(page, chat_owner):
     account, path, answer = chat_owner
 
@@ -115,37 +178,50 @@ def test_a_link_opened_without_a_session_lands_on_its_page_after_signing_in(page
     _expect_the_chat(page, path, answer)
 
 
-def test_a_session_expiring_while_the_page_is_open_signs_in_again_to_the_same_page(
-    page, chat_owner, session_length: SessionLength
+@pytest.mark.regression
+def test_a_session_expiring_while_the_page_is_open_disconnects_and_signs_in_again_to_the_same_page(
+    page, chat_owner, session_length: SessionLength, upstream
 ):
+    """Regression test for #36276: the sign-in page kept the ended session's live connection."""
     account, path, answer = chat_owner
+    connections = LiveConnections(page)
     session_length.set("1m")
     page.goto(path)
     _sign_in_on_the_form(page, account)
     _expect_the_chat(page, path, answer)
+    assert connections.wait_until_open(CONNECTION_TIMEOUT_S), "signing in opened no live connection"
 
     expect(page.get_by_text(EXPIRED_NOTICE)).to_be_visible(timeout=EXPIRY_WATCH_MS)
     expect(page).to_have_url(_sign_in_page_for(path))
+    _expect_the_sign_in_page_disconnected(page, connections)
     session_length.restore()
     _sign_in_on_the_form(page, account)
 
     _expect_the_chat(page, path, answer)
+    _expect_live(page, connections, upstream)
 
 
-def test_a_page_opened_with_an_expired_session_signs_in_again_to_that_page(
+@pytest.mark.regression
+def test_a_page_opened_with_an_expired_session_connects_only_once_signed_in_again_to_that_page(
     page, instance, chat_owner, session_length: SessionLength
 ):
+    """Regression test for #36276: a sign-in page opened its own live connection."""
     account, path, answer = chat_owner
+    connections = LiveConnections(page)
     session_length.set("2s")
     expired = sign_in(instance, account.email, account.password)
     session_length.restore()
     _wait_until_refused(instance, expired)
     page.goto("/auth")
     expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    _expect_no_connection_opened(page, connections)
     page.evaluate("token => localStorage.setItem('token', token)", expired)
 
     page.goto(path)
     expect(page).to_have_url(_sign_in_page_for(path), timeout=PAGE_TIMEOUT_MS)
+    expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    _expect_no_connection_opened(page, connections)
     _sign_in_on_the_form(page, account)
 
     _expect_the_chat(page, path, answer)
+    assert connections.wait_until_open(CONNECTION_TIMEOUT_S), "signing in opened no live connection"

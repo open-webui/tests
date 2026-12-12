@@ -11,11 +11,16 @@ Issue open-webui/open-webui#35648: a second tab of the same browser, open on a c
 signed-out token. It reconnected a few times, drew a burst of refused requests and then showed New
 Chat as if still signed in. It has to go to the sign-in page and stay there, without the burst.
 
+Issue open-webui/open-webui#36276 (item 4, fix e7b8c7443): the sign-in page a person lands on
+after signing out opened a live connection of its own, which checked in with the server every 30
+seconds. Signing out has to leave that browser without a live connection.
+
 Discriminates: on dev ebc6add67, a backend copy whose sign-out route skips revoking the token
 turns the test red (the signed-out session still answers), and one whose sign-out revokes every
-session of the account turns it red as well (the second browser is sent to sign in). The second-tab
-test fails on the dev f1bcf9369 build (the tab ends on New Chat after about 20 refused requests)
-and passes with the #35648 fix compiled into that build.
+session of the account turns it red as well (the second browser is sent to sign in). The first
+test fails on the dev 812bb3864 build (the sign-in page connects) and passes on the e7b8c7443
+build. The second-tab test fails on the dev f1bcf9369 build (the tab ends on New Chat after about
+20 refused requests) and passes with the #35648 fix compiled into that build.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
 from integration.stateful_redis import StatefulRedis
 from utils.chat_ui import chat_input
+from utils.socket_traffic import LiveConnections
 
 pytestmark = [
     pytest.mark.journey,
@@ -41,6 +47,8 @@ pytestmark = [
 
 PAGE_TIMEOUT_MS = 30_000
 SIGN_IN_URL = re.compile(r"/auth")
+# the app connects as soon as it has loaded
+NO_CONNECTION_MS = 6_000
 
 
 @pytest.fixture(scope="module")
@@ -107,19 +115,27 @@ def _session_status(instance: LaunchedInstance, token: str) -> int:
     ).status_code
 
 
+@pytest.mark.regression
 def test_signing_out_in_one_browser_ends_its_session_and_leaves_the_other(
     redis_instance, new_browser
 ):
+    """Regression test for #36276: the sign-in page after signing out held a live connection."""
     account = create_user(redis_instance)
     leaving, staying = new_browser(), new_browser()
     leaving_session = _sign_in(leaving, account)
     staying_session = _sign_in(staying, account)
+    connections_after_sign_out = LiveConnections(leaving)
 
     leaving.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
     leaving.get_by_role("menuitem", name="Sign Out").click()
 
     expect(leaving).to_have_url(SIGN_IN_URL)
     expect(leaving.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    leaving.wait_for_timeout(NO_CONNECTION_MS)  # bounded: nothing may connect the sign-in page
+    still_open = connections_after_sign_out.still_open()
+    assert not still_open, (
+        f"the sign-in page after signing out holds {len(still_open)} live connection(s)"
+    )
     leaving.goto("/")
     expect(leaving).to_have_url(SIGN_IN_URL)
     assert _session_status(redis_instance, leaving_session) == 401, (
