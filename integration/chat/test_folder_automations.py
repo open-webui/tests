@@ -20,6 +20,12 @@ gets 404); every listed automation answered `can_edit` turns the listing test re
 falling back to the creator alone turns the pause and run test red (the writer gets 404); the chat
 meta no longer carrying the automation turns the run test red (no `automation_id`); the run's folder
 check skipped turns the lost access test red (the chat lands in the folder).
+
+An automation whose owner an admin archived shows to everyone it is shared with, through the folder
+or a grant of its own, as paused with no upcoming runs, and nobody may edit, pause or run it until
+the admin restores the owner (issue #36271, PR #36282, 48dcc911d). 48dcc911d itself does not boot
+(a circular import); the test passes on a backend copy of it with that import undone and fails on
+dev 812bb3864 (the automation still shows as active with its upcoming runs and stays writable).
 """
 
 from __future__ import annotations
@@ -258,3 +264,139 @@ def test_a_run_after_the_creator_lost_write_access_lands_outside_the_folder(crew
         f"a run filed its chat in a folder its creator may no longer write to: {chat['folder_id']}"
     )
     assert moved["folder_id"] is None, f"the automation stayed in the folder: {moved}"
+
+
+def _shown(account: Actor, automation_id: str) -> dict:
+    """What `account` sees of the automation on its own page and in the automations list."""
+    with account.client() as client:
+        page = client.get(f"/api/v1/automations/{automation_id}")
+        assert page.status_code == 200, page.text
+        listed = {
+            status: [
+                item
+                for item in client.get(
+                    "/api/v1/automations/list", params={"status": status}
+                ).json()["items"]
+                if item["id"] == automation_id
+            ]
+            for status in ("active", "paused")
+        }
+    page = page.json()
+    return {
+        "active": page["is_active"],
+        "next run": page["next_run_at"] is not None,
+        "upcoming runs": bool(page["next_runs"]),
+        "writable": page["write_access"],
+        "listed as": [status for status, items in listed.items() if items],
+        "writable in the list": [
+            item["write_access"] for items in listed.values() for item in items
+        ],
+    }
+
+
+def _shown_in_folder(account: Actor, folder_id: str, name: str) -> tuple:
+    item = _folder_automations(account, folder_id)[name]
+    return item["is_active"], item["next_run_at"] is not None, item["can_manage"]
+
+
+def test_an_archived_owners_shared_automation_shows_as_paused_and_nobody_changes_it(
+    crew, admin, make_user
+):
+    """Regression test for #36271, fixed by #36282."""
+    folder_id, owner, writer, reader = crew
+    collaborator = make_user()
+    with admin.client() as client:
+        permissions = client.get("/api/v1/users/default/permissions").json()
+        permissions["sharing"]["automations"] = True
+        allowed = client.post("/api/v1/users/default/permissions", json=permissions)
+    assert allowed.status_code == 200, allowed.text
+    automation = _created(owner, folder_id)
+    path = f"/api/v1/automations/{automation['id']}"
+    with owner.client() as client:
+        shared = client.post(
+            f"{path}/access/update",
+            json={
+                "access_grants": [
+                    grant("user", collaborator.id, "read"),
+                    grant("user", collaborator.id, "write"),
+                ]
+            },
+        )
+    assert shared.status_code == 200, shared.text
+    running = {
+        "active": True,
+        "next run": True,
+        "upcoming runs": True,
+        "writable": True,
+        "listed as": ["active"],
+        "writable in the list": [True],
+    }
+    assert _shown(collaborator, automation["id"]) == running, "the shared automation before"
+
+    try:
+        with admin.client() as client:
+            archived = client.post(f"/api/v1/users/{owner.id}/archive")
+        assert archived.status_code == 200, archived.text
+
+        shown = _shown(collaborator, automation["id"])
+        in_folder = {
+            role: _shown_in_folder(account, folder_id, automation["name"])
+            for role, account in (("writer", writer), ("reader", reader))
+        }
+        admin_view = _shown(admin, automation["id"])
+        attempts = {}
+        for role, account in (("collaborator", collaborator), ("folder writer", writer)):
+            with account.client() as client:
+                attempts[role] = {
+                    "rename": client.post(
+                        f"{path}/update",
+                        json={
+                            "name": "taken over",
+                            "is_active": True,
+                            "data": automation["data"],
+                        },
+                    ).status_code,
+                    "pause": client.post(f"{path}/toggle").status_code,
+                    "run": client.post(f"{path}/run").status_code,
+                }
+    finally:
+        with admin.client() as client:
+            restored = client.post(f"/api/v1/users/{owner.id}/restore")
+    assert restored.status_code == 200, restored.text
+    after_restore = _shown(collaborator, automation["id"])
+    with admin.client() as client:
+        stored = client.get(path).json()
+        runs = client.get(f"{path}/runs").json()
+        client.delete(f"{path}/delete")
+
+    paused = {
+        "active": False,
+        "next run": False,
+        "upcoming runs": False,
+        "writable": False,
+        "listed as": ["paused"],
+        "writable in the list": [False],
+    }
+    assert shown == paused, (
+        f"a collaborator still sees an archived owner's automation as running or writable: {shown}"
+    )
+    assert in_folder == {"writer": (False, False, False), "reader": (False, False, False)}, (
+        "the folder still lists an archived owner's automation as active, scheduled or "
+        f"manageable as (active, next run, can manage): {in_folder}"
+    )
+    assert admin_view["active"] is False and admin_view["upcoming runs"] is False, (
+        f"the admin still sees an archived owner's automation as running: {admin_view}"
+    )
+    changed = {
+        f"{role} {action}": status
+        for role, tried in attempts.items()
+        for action, status in tried.items()
+        if status not in (403, 404)
+    }
+    assert not changed, f"someone changed an archived owner's automation (HTTP status): {changed}"
+    assert after_restore == running, (
+        f"the automation did not come back once the owner was restored: {after_restore}"
+    )
+    assert (stored["name"], stored["is_active"], runs) == (automation["name"], True, []), (
+        f"a refused change reached the automation: {stored['name']}, {stored['is_active']}, {runs}"
+    )

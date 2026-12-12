@@ -44,6 +44,11 @@ without the limit turned the waiting test red (the second run reached the model 
 dropping the `gt=0` bound on the admin config field turned the admin limits test red (0 saved).
 The model tool tests target `manage_automation` (`method="create"`), which replaced
 `create_automation` in dev d11d602db, and pass on dev a5f6748ce.
+
+A run stops once an admin archives its owner or takes the automations permission away while it
+runs: no further tool call, no saved state, no prompt to the model, and the run history shows an
+error (issue #36273, PR #36284, 3bf794f98). The test passes on 3bf794f98 and fails on dev 812bb3864
+(the run calls its next tool, saves its state and asks the model as if nothing changed).
 """
 
 from __future__ import annotations
@@ -62,6 +67,7 @@ from harness.actors import Actor, admin_of, create_user
 from harness.automations import FUTURE_DAILY, code_action, create, form, schedule
 from harness.channel_quotes import enable_channels
 from harness.chat import ask
+from harness.listener import text_answer
 from harness.python_tools import python_tool
 from harness.upstream import MOCK_MODEL_ID
 
@@ -914,3 +920,99 @@ def test_only_the_owner_changes_the_code_of_a_shared_automation(
         "a writer changed the owner's args"
     )
     assert run["status"] == "success" and stored["state"] == "owner code"
+
+
+FETCH_TOOL = '''
+import aiohttp
+
+
+class Tools:
+    async def fetch(self, url: str) -> str:
+        """Fetch a page.
+        :param url: the page to fetch
+        """
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                return await response.text()
+'''
+
+
+def _archive(admin: Actor, owner: Actor) -> None:
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{owner.id}/archive")
+    assert archived.status_code == 200, archived.text
+
+
+def _remove_automations_permission(admin: Actor, owner: Actor) -> None:
+    with admin.client() as client:
+        permissions = client.get("/api/v1/users/default/permissions").json()
+        permissions["features"]["automations"] = False
+        removed = client.post("/api/v1/users/default/permissions", json=permissions)
+    assert removed.status_code == 200, removed.text
+
+
+@pytest.mark.parametrize(
+    "take_access",
+    [_archive, _remove_automations_permission],
+    ids=["owner archived", "automations permission removed"],
+)
+def test_a_run_stops_when_its_owner_loses_access_while_it_runs(
+    take_access, automations_for_users, admin, make_user, listener, upstream
+):
+    """Regression test for #36273, fixed by #36284."""
+    owner = make_user()
+    release = threading.Event()
+
+    def first_page(_request):
+        # the second run waits here until the admin has taken the owner's access
+        if len(listener.requests_to("/first")) > 1:
+            release.wait(RUN_WAIT)
+        return text_answer("first page", content_type="text/plain")
+
+    listener.route("GET", "/first", first_page)
+    listener.route("GET", "/second", text_answer("second page", content_type="text/plain"))
+    prompt = f"Summarise the pages {uuid.uuid4().hex[:6]}"
+
+    def prompts_sent() -> int:
+        return len([body for body in upstream.chat_requests() if reply.answering(prompt)(body)])
+
+    with python_tool(admin, FETCH_TOOL) as tool_id, owner.client() as client:
+        code = (
+            f'first = await call_tool("{tool_id}.fetch", {{"url": args + "/first"}})\n'
+            f'second = await call_tool("{tool_id}.fetch", {{"url": args + "/second"}})\n'
+            f'return {{"state": {{"pages": [first, second]}}, "prompt": {prompt!r}}}'
+        )
+        automation = _create(client, code, args=listener.base_url)
+        try:
+            finished = _run(client, automation["id"])
+            started = client.post(f"/api/v1/automations/{automation['id']}/run")
+            assert started.status_code == 200, started.text
+            deadline = time.monotonic() + RUN_WAIT
+            while len(listener.requests_to("/first")) < 2 and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert len(listener.requests_to("/first")) == 2, "the second run never called its tool"
+            take_access(admin, owner)
+            release.set()
+            with admin.client() as admin_client:
+                stopped = _wait_for_runs(admin_client, automation["id"], 2)[0]
+                stored = _get(admin_client, automation["id"])
+        finally:
+            release.set()
+            with admin.client() as admin_client:
+                admin_client.delete(f"/api/v1/automations/{automation['id']}/delete")
+
+    second_page_fetches = len(listener.requests_to("/second"))
+    assert finished["status"] == "success", finished
+    assert second_page_fetches == 1, (
+        f"the run kept calling tools after its owner lost access (#36273): the second page was "
+        f"fetched {second_page_fetches} times over two runs"
+    )
+    assert stored["state"] == {"pages": ["first page", "second page"]}, (
+        f"the run saved its state after its owner lost access (#36273): {stored['state']}"
+    )
+    assert stopped["status"] == "error" and stopped["error"], (
+        f"the run history does not show the stopped run as failed: {stopped}"
+    )
+    assert stopped["chat_id"] is None and prompts_sent() == 1, (
+        f"the run still sent its prompt after its owner lost access (#36273): {stopped}"
+    )
