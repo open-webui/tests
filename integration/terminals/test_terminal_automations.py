@@ -35,6 +35,12 @@ shell test. Each of the three agent refusals removed fails its own case. The per
 the owner check dropped from the agent list fails the editor test, and every terminal counting
 as shared fails it and the not-shared case. The model check dropped for a terminal with a
 machine per model fails the per-model test.
+
+A prompt automation the model creates in a chat with a terminal picked keeps that terminal, and
+each run, to a new chat or to that chat, works on it and names it, even with another terminal
+set as the default in Model Defaults (issue #36292). Passes with fix 58f606028, fails on dev
+812bb3864 (the automation is saved without a terminal, and its run works on the default
+terminal and moves its chat there).
 """
 
 from __future__ import annotations
@@ -71,6 +77,7 @@ RUN_WAIT = 60.0
 UNAVAILABLE = "The configured machine is unavailable for this automation."
 SHELL_TOOLS = {"read_user_terminal", "send_user_terminal_input"}
 USER_SHELL_PATH = "/api/terminals/user/output"
+MODELS_CONFIG = ("/api/v1/configs/models", "/api/v1/configs/models")
 
 
 def _operation(operation_id: str) -> dict:
@@ -417,6 +424,89 @@ def test_an_automation_without_a_terminal_runs_on_the_default_terminal_of_its_mo
     )
     assert calls == {"model": 1, "automation": 1}, (
         f"each terminal should have run one command: {calls}"
+    )
+
+
+def _set_default_terminal(admin, terminal_id: str) -> None:
+    """The admin picks the terminal in Admin Settings > Models > Defaults."""
+    with admin.client() as client:
+        current = client.get(MODELS_CONFIG[0]).json()
+        metadata = {**(current.get("DEFAULT_MODEL_METADATA") or {}), "machineId": terminal_id}
+        saved = client.post(MODELS_CONFIG[1], json={**current, "DEFAULT_MODEL_METADATA": metadata})
+    assert saved.status_code == 200, saved.text
+
+
+def _tool_result(upstream, answering) -> dict:
+    sent_back = [request for request in upstream.chat_requests() if answering(request)][-1]
+    raw = [entry["content"] for entry in sent_back["messages"] if entry["role"] == "tool"][-1]
+    return json.loads(raw)
+
+
+@pytest.mark.parametrize("new_chat", [True, False], ids=["new chat", "this chat"])
+def test_a_prompt_automation_the_model_creates_runs_on_the_terminal_picked_in_its_chat(
+    new_chat, admin, scheduler, preserve, upstream
+):
+    """Regression test for #36292 (chat-created automations lose the chat's machine)."""
+    preserve(TERMINAL_SERVERS_CONFIG)
+    preserve(MODELS_CONFIG)
+    tag = uuid.uuid4().hex[:8]
+    asked, prompt = f"look at the harbour every morning {tag}", f"count the boats {tag}"
+    arguments = {
+        "method": "create",
+        "automation": {
+            "name": f"Harbour {tag}",
+            "action": {"type": "prompt", "prompt": prompt, "new_chat": new_chat},
+            "triggers": [{"rrule": SCHEDULE}],
+        },
+    }
+    upstream.queue(
+        reply.tool_call("manage_automation", arguments, match=reply.answering(asked)),
+        reply.text("Scheduled.", match=reply.answering(asked)),
+        _run("date", match=reply.answering(prompt)),
+        reply.text("Counted.", match=reply.answering(prompt)),
+    )
+    with serving_terminal() as picked, serving_terminal() as by_default:
+        _serve(picked, "from the picked terminal")
+        _serve(by_default, "from the default terminal")
+        picked_id, default_id = _connect(admin, picked, by_default, shared_with=[scheduler])
+        _set_default_terminal(admin, default_id)
+        with scheduler.client() as client:
+            # the page reads the model list, which is where the new default becomes known
+            models = client.get("/api/models").json()["data"]
+            defaults = {model["id"]: model["info"]["meta"].get("machineId") for model in models}
+            assert defaults.get(MOCK_MODEL_ID) == default_id, (
+                f"the model does not have the default terminal: {defaults.get(MOCK_MODEL_ID)}"
+            )
+            turn, _ = ask(client, asked, machine_id=picked_id)
+        created = _tool_result(upstream, reply.answering(asked))
+        assert created.get("status") == "success", f"the model's create failed: {created}"
+        stored = _stored_terminal(scheduler, created["id"])
+        run = _finished_run(scheduler, created["id"])
+        with scheduler.client() as client:
+            run_chat = client.get(f"/api/v1/chats/{run['chat_id']}").json()["chat"]
+        calls = {
+            "picked": len(picked.requests_to("/execute")),
+            "default": len(by_default.requests_to("/execute")),
+        }
+
+    assert (stored or {}).get("server_id") == picked_id, (
+        f"the automation was saved without the terminal picked in its chat: {stored}"
+    )
+    assert run["status"] == "success", f"the run failed: {run}"
+    went_to_its_chat = run["chat_id"] == turn.chat_id
+    assert went_to_its_chat == (not new_chat), (
+        f"the run went to chat {run['chat_id']}, the chat it was asked in is {turn.chat_id}"
+    )
+    run_requests = _requests_for(upstream, prompt)
+    assert run_requests, "the run never asked the model"
+    assert "from the picked terminal" in _told(run_requests[-1]), (
+        "the run did not run its command on the terminal picked in its chat"
+    )
+    assert calls == {"picked": 1, "default": 0}, (
+        f"only the picked terminal should have run the command: {calls}"
+    )
+    assert run_chat.get("machine_id") == picked_id, (
+        f"the run's chat names terminal {run_chat.get('machine_id')}, not the one picked"
     )
 
 
