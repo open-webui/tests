@@ -26,6 +26,10 @@ a `system_oauth` tool server was still listed as usable, so the person was never
 in again and every call to it went out without a token. The tool list now marks such a server
 `authenticated: false` with `auth_type: system_oauth`, which the chat turns into a sign-in prompt.
 
+Regression open-webui/open-webui#36245 (fix PR #36251): when an admin archived a person or set
+them to pending while their chat ran a multi-round tool call, the next round still refreshed their
+SSO token and forwarded it to the `system_oauth` tool server.
+
 Discriminates: in a backend copy, returning the stored token without checking its expiry in the
 SSO `get_oauth_token` fails the refresh and the refused-refresh tests (no refresh is tried). The
 API-call test passes with the #32820 fix and fails on dev ca8f451cc (no Authorization header).
@@ -37,14 +41,20 @@ provider is back, as the session is gone. It passes on the fix branch.
 The session-cap, refresh-order and sign-out tests pass with the #34581 fix and fail on dev
 e1d272252 (the device still in use is the session pruned; the signed-out session stays stored).
 The test that keeps a person's only session passes on both.
+The lockout test is red on dev 812bb3864 (the second round forwards a freshly refreshed token)
+until the fix (fix branch fix/archived-oauth-tokens) merges. It passes on the fix branch.
 """
 
 from __future__ import annotations
 
+import secrets
+import threading
 import time
 
 import pytest
 
+from harness import upstream as reply
+from harness.chat import send_message, wait_for_reply
 from harness.listener import json_answer
 from harness.oidc_provider import (
     oauth_settings,
@@ -54,6 +64,7 @@ from harness.oidc_provider import (
     sso_env,
 )
 from harness.second_provider import OPENAI_CONFIG, attach
+from harness.terminal_server import read_grant
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
 
@@ -355,3 +366,96 @@ def test_a_system_oauth_tool_server_asks_for_a_new_sign_in_once_the_session_is_g
     with sso.client(token=browser.cookies.get("token")) as api:
         for server in listed_tool_servers(api):
             assert "authenticated" not in server, f"an API caller was flagged: {server}"
+
+
+def sign_in_approved_user(sso, idp):
+    """An SSO user the admin approved, with their browser holding the `oauth_session_id`."""
+    idp.sign_in_as()
+    signed_in = sign_in(sso)
+    assert signed_in.token, f"the sign-in failed: {signed_in.error}"
+    account_id = session_user(sso, signed_in.token)["id"]
+    with sso.client() as admin:
+        approved = admin.post(f"/api/v1/users/{account_id}/update", json={"role": "user"})
+    assert approved.status_code == 200, approved.text
+    return signed_in.browser, account_id
+
+
+def lock_out(sso, account_id: str, how: str) -> None:
+    with sso.client() as admin:
+        if how == "archived":
+            locked = admin.post(f"/api/v1/users/{account_id}/archive")
+            assert locked.status_code == 200 and locked.json()["archived_at"], locked.text
+        else:
+            locked = admin.post(f"/api/v1/users/{account_id}/update", json={"role": "pending"})
+            assert locked.status_code == 200, locked.text
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("how", ["archived", "pending"])
+def test_a_user_locked_out_mid_chat_no_longer_has_their_sso_token_forwarded_or_refreshed(
+    sso, idp, listener, preserve, how
+):
+    """Regression test for #36245, fixed by #36251: a tool round after the lockout reaches the
+    `system_oauth` tool server without the person's SSO token, which is not refreshed any more."""
+    preserve(TOOL_SERVERS_CONFIG, on=sso)
+    idp.token_lifetime = EXPIRING_SOON  # every use of the token refreshes it
+    browser, account_id = sign_in_approved_user(sso, idp)
+    server_id = f"sso_lookup_{secrets.token_hex(4)}"
+    operation = {"operationId": server_id, "responses": {"200": {"description": "ok"}}}
+    spec = {**TOOL_SPEC, "paths": {"/lookup": {"post": operation}}}
+    listener.route("GET", f"/{server_id}/openapi.json", json_answer(spec))
+    listener.route("POST", f"/{server_id}/lookup", json_answer({"found": "it"}))
+    connection = {
+        "url": f"{listener.base_url}/{server_id}",
+        "path": "openapi.json",
+        "type": "openapi",
+        "auth_type": "system_oauth",
+        "key": "",
+        "config": {"enable": True, "access_grants": [read_grant(account_id)]},
+        "info": {"id": server_id, "name": server_id},
+    }
+    with sso.client() as admin:
+        saved = admin.post(TOOL_SERVERS_CONFIG[1], json={"TOOL_SERVER_CONNECTIONS": [connection]})
+    assert saved.status_code == 200, f"saving the tool server failed: {saved.text}"
+
+    prompt = f"look it up twice {server_id}"
+    answering = reply.answering(prompt)
+    second_round = threading.Event()
+    sso.upstream.queue(
+        reply.tool_call(server_id, {}, match=answering),
+        reply.tool_call(server_id, {}, "call_2", match=answering, hold=second_round),
+        reply.text("done", match=answering),
+    )
+    try:
+        turn = send_message(browser, prompt, tool_ids=[f"server:{server_id}"])
+        deadline = time.monotonic() + 30
+        while not listener.requests_to(f"/{server_id}/lookup"):
+            assert time.monotonic() < deadline, "the first tool round never reached the server"
+            time.sleep(0.05)
+        [first_call] = listener.requests_to(f"/{server_id}/lookup")
+        assert first_call.headers.get("Authorization") == (
+            f"Bearer {idp.issued[-1]['access_token']}"
+        ), f"the first round did not forward the refreshed token: {first_call.headers}"
+        refreshes_before = len(refresh_grants(idp))
+        assert refreshes_before, "the first round forwarded the expiring token unrefreshed"
+
+        lock_out(sso, account_id, how)
+    finally:
+        second_round.set()
+    with sso.client() as admin:
+        wait_for_reply(admin, turn)
+
+    forwarded_after = [
+        call.headers["Authorization"]
+        for call in listener.requests_to(f"/{server_id}/lookup")[1:]
+        if call.headers.get("Authorization")
+    ]
+    assert forwarded_after == [], (
+        f"the tool server was sent the {how} person's SSO token {len(forwarded_after)} time(s) "
+        "after the lockout (#36245)"
+    )
+    refreshed_after = refresh_grants(idp)[refreshes_before:]
+    assert refreshed_after == [], (
+        f"Open WebUI refreshed the {how} person's SSO token {len(refreshed_after)} time(s) after "
+        "the lockout (#36245)"
+    )

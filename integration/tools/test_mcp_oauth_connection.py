@@ -67,12 +67,20 @@ stored. Client data encrypted with another key is still reported, and the server
 the boot connects and its tool call goes through. Red on dev 57c955a03 until the fix (fix branch
 fix/mcp-oauth-startup-log-unregistered) merges: there the error names the unregistered server.
 Passes on the fix branch.
+
+The lockout test pins issue open-webui/open-webui#36245 (fix PR #36251): when an admin archived a
+person or set them to pending while their chat ran a multi-round tool call, the next round still
+refreshed their token and showed it to the MCP server. Red on dev 812bb3864 (the second round
+presents a freshly refreshed token) until the fix (fix branch fix/archived-oauth-tokens) merges.
+Passes on the fix branch.
 """
 
 from __future__ import annotations
 
 import json
 import secrets
+import threading
+import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
@@ -81,7 +89,7 @@ from cryptography.fernet import Fernet
 
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
-from harness.chat import ask
+from harness.chat import ask, send_message, wait_for_reply
 from harness.mcp_oauth import SCOPE, serving_protected_mcp
 from harness.oidc_provider import browser_for
 from harness.terminal_server import read_grant
@@ -458,3 +466,68 @@ def test_a_server_not_registered_yet_logs_no_invalid_client_error_at_startup(
     register(admin_of(launched), mcp, person, unregistered)
     connect(launched, person, unregistered)
     assert echo_through_chat(person, launched.upstream, unregistered) == PHRASE
+
+
+def lock_out(admin, person, how: str) -> None:
+    """Archive the account or set it to pending, as an admin does in the admin panel."""
+    with admin.client() as client:
+        if how == "archived":
+            locked = client.post(f"/api/v1/users/{person.id}/archive")
+            assert locked.status_code == 200 and locked.json()["archived_at"], locked.text
+        else:
+            locked = client.post(f"/api/v1/users/{person.id}/update", json={"role": "pending"})
+            assert locked.status_code == 200, locked.text
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("how", ["archived", "pending"])
+def test_a_user_locked_out_mid_chat_no_longer_has_their_token_used_or_refreshed(
+    instance, admin, upstream, mcp, person, server_id, how
+):
+    """Regression test for #36245, fixed by #36251: a tool round after the lockout reaches the
+    MCP server without the person's token, and their token is not refreshed any more."""
+    auth_server = mcp.auth_server
+    auth_server.access_token_lifetime = EXPIRING_SOON  # every use of the token refreshes it
+    connect(instance, person, server_id)
+    prompt = f"echo twice {secrets.token_hex(4)}"
+    answering = reply.answering(prompt)
+    second_round = threading.Event()
+    upstream.queue(
+        reply.tool_call(f"{server_id}_echo", {"text": PHRASE}, match=answering),
+        reply.tool_call(
+            f"{server_id}_echo", {"text": PHRASE}, "call_2", match=answering, hold=second_round
+        ),
+        reply.text("done", match=answering),
+    )
+
+    try:
+        with person.client() as client:
+            turn = send_message(client, prompt, tool_ids=[f"server:mcp:{server_id}"])
+        deadline = time.monotonic() + 30
+        while len(asked := [body for body in upstream.chat_requests() if answering(body)]) < 2:
+            assert time.monotonic() < deadline, "the first tool round never finished"
+            time.sleep(0.05)
+        presented_before = len(mcp.presented)
+        refreshes_before = len(auth_server.token_grants("refresh_token"))
+        assert presented_before and refreshes_before, "the first round used no fresh token"
+        first_result = [
+            entry["content"] for entry in asked[1]["messages"] if entry["role"] == "tool"
+        ]
+        assert first_result == [PHRASE], f"the first tool round failed: {first_result}"
+
+        lock_out(admin, person, how)
+    finally:
+        second_round.set()
+    with admin.client() as client:
+        wait_for_reply(client, turn)
+
+    used_after = mcp.presented[presented_before:]
+    assert used_after == [], (
+        f"the MCP server was shown the {how} person's token {len(used_after)} time(s) after the "
+        "lockout (#36245)"
+    )
+    refreshed_after = auth_server.token_grants("refresh_token")[refreshes_before:]
+    assert refreshed_after == [], (
+        f"Open WebUI refreshed the {how} person's token {len(refreshed_after)} time(s) after the "
+        "lockout (#36245)"
+    )
