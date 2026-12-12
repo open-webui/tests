@@ -60,7 +60,9 @@ Classic298:fix/tether-terminal-read-not-repeated).
 
 Notifications. A reply that finished and a channel's new message are announced to the person's
 devices that asked for notifications, once the person switched Browser Notifications on, and
-never to the author of the message.
+never to the author of the message or to a member an admin archived while their device was
+connected (#36243, fixed by #36256; the channel test fails on dev 812bb3864, where the archived
+member's device is notified, and passes with 055b028a1).
 
 The device is the fake of `harness/tether_device.py` (`connect_device`). Several workers are in
 test_tether_across_workers.py, the browser in e2e/terminals/test_tether_devices.py.
@@ -1047,18 +1049,22 @@ def test_a_finished_reply_is_announced_to_the_devices_that_asked_once_the_person
 def test_a_channel_message_is_announced_to_the_devices_of_the_other_members(
     admin, make_user, connect_device, preserve
 ):
-    author, member, outsider = make_user(), make_user(), make_user()
+    author, member, outsider, archived = make_user(), make_user(), make_user(), make_user()
     tag = uuid.uuid4().hex[:8]
     preserve("admin_config")
     enable_channels(admin)
-    channel_id = group_channel(author, member)
+    channel_id = group_channel(author, member, archived)
+    accounts = {"author": author, "member": member, "outsider": outsider, "archived": archived}
     devices = {
-        who: connect_device(account, notifications=True)
-        for who, account in (("author", author), ("member", member), ("outsider", outsider))
+        who: connect_device(account, notifications=True) for who, account in accounts.items()
     }
-    for account in (author, member, outsider):
+    for account in accounts.values():
         with account.client() as client:
             _set_notifications(client, True)
+    # an archived member's device that was connected before (#36243, fixed by #36256)
+    with admin.client() as client:
+        archiving = client.post(f"/api/v1/users/{archived.id}/archive")
+    assert archiving.status_code == 200 and archiving.json()["archived_at"], archiving.text
 
     message_id = post_message(author, channel_id, f"lunch at noon {tag}")
 
@@ -1078,6 +1084,9 @@ def test_a_channel_message_is_announced_to_the_devices_of_the_other_members(
     )
     assert devices["outsider"].notifications == [], (
         f"the device of someone outside the channel got {devices['outsider'].notifications}"
+    )
+    assert devices["archived"].notifications == [], (
+        f"the device of an archived member got {devices['archived'].notifications}"
     )
 
 

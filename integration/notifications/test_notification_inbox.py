@@ -29,10 +29,15 @@ on a backend copy with 7efb494a2 reverted (the mention stays unread).
 The chat mention test passes on dev 485103cde and fails on a backend copy whose inbox skips the
 chat access check for a mention and lists every chat's entries (the stranger is told; dropping
 the access check alone keeps it green, as the list hides the entry).
+
+A reply, a channel mention or a comment on their note made while an account is archived never
+reaches its inbox, so the restored account finds none of them (#36243, fixed by #36256). That
+test fails on dev 812bb3864 (all three are there) and passes with 055b028a1.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import uuid
 
@@ -40,7 +45,7 @@ import pytest
 
 from harness import upstream as scripted
 from harness.access import grant
-from harness.actors import Actor, admin_of, create_user
+from harness.actors import Actor, admin_of, create_user, sign_in
 from harness.backends import wait_until
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from harness.chat import ChatTurn, ask
@@ -345,3 +350,48 @@ def test_the_environment_switch_turns_the_inbox_off(instance_with, preserve):
     quiet = _posted(comment(reader, "chat", item_id, "while the inbox is off"), "reader")
     switch_notifications(admin, True)
     assert entries_about(owner, quiet["id"]) == [], "a comment made while off reached the inbox"
+
+
+def _set_archived(admin: Actor, account: Actor, archived: bool) -> None:
+    with admin.client() as client:
+        answered = client.post(f"/api/v1/users/{account.id}/{'archive' if archived else 'restore'}")
+    assert answered.status_code == 200, answered.text
+    assert bool(answered.json()["archived_at"]) is archived, answered.text
+
+
+def test_nothing_that_happens_while_archived_reaches_the_inbox(
+    admin, make_user, inbox_on, instance
+):
+    """Regression test for #36243, fixed by #36256."""
+    enable_channels(admin)
+    author, archived, active = make_user(), make_user(), make_user()
+    channel_id = group_channel(author, archived, active)
+    item_id = shared_item("note", archived, admin, [author, active])
+    asked = post_message(archived, channel_id, "Who has the release notes?")
+    _set_archived(admin, archived, True)
+
+    happened = {
+        "channel reply": post_message(author, channel_id, "I do.", parent_id=asked),
+        "channel mention": post_message(
+            author, channel_id, f"{mention(archived)} and {mention(active)}, see above"
+        ),
+        "comment": _posted(
+            comment(author, "note", item_id, f"{mention(active)}, a thought on this note"),
+            "author",
+        )["id"],
+    }
+    _set_archived(admin, archived, False)
+    restored = dataclasses.replace(
+        archived, token=sign_in(instance, archived.email, archived.password)
+    )
+
+    reached = {what: entries_about(restored, object_id) for what, object_id in happened.items()}
+    assert reached == dict.fromkeys(happened, []), (
+        f"what happened while the account was archived reached its inbox: {reached}"
+    )
+    assert entries_about(active, happened["channel mention"]) == [
+        ("channel.mentioned", author.id)
+    ], "the active member was not told about the mention"
+    assert entries_about(active, happened["comment"]) == [("comment.mentioned", author.id)], (
+        "the active reader was not told about the mention in the comment"
+    )

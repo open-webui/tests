@@ -12,7 +12,9 @@ A button press is still answered within 2.5 seconds: a private answer reaches on
 a channel answer or an update becomes an app message everyone sees, an acknowledgement says
 nothing, and a download or an error goes back to the presser; an app that fails keeps its own
 status and error text, redacted the same way. Later work rechecks the asker's access with the
-same execution token before it posts.
+same execution token before it posts, and an asker who left the channel or was archived by an
+admin meanwhile is refused (the archived case is #36243, fixed by #36256; it fails on dev
+812bb3864, where the app finishes the job, and passes with 055b028a1).
 
 Discriminates: on dev c7193760b with oix 0.8, mutation `app_channel_reply_handler` sending the
 delivery error to every channel member turns test_a_failed_delivery_is_told_only_to_the_asker
@@ -526,25 +528,43 @@ def test_background_work_publishes_its_result_later(
     reference_app.wait_for("later.finished", app_id=installed_app["id"], channel_id=channel)
 
 
-def test_background_work_loses_access_when_the_asker_leaves(
-    apps_admin, make_apps_user, installed_app, reference_app
+def _later_outcome(reference_app, app_id: str, channel_id: str) -> dict:
+    """What the app's recheck of the execution token came to: refused or finished."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        for kind in ("later.refused", "later.finished"):
+            found = reference_app.records(kind, app_id=app_id, channel_id=channel_id)
+            if found:
+                return found[0]
+        time.sleep(0.1)
+    raise AssertionError(f"the app never rechecked the execution token: {reference_app.log()}")
+
+
+@pytest.mark.parametrize("how", ["leaves", "is archived"])
+def test_background_work_loses_access_when_the_asker_leaves_or_is_archived(
+    how, apps_admin, make_apps_user, installed_app, reference_app
 ):
+    """The archived case is a regression test for #36243, fixed by #36256."""
     member = make_apps_user()
     with apps_admin.client() as client:
         channel_id = new_channel(client, type="group", user_ids=[member.id])
         assert invite(client, channel_id, installed_app["id"]).status_code == 200
     _mention(member, channel_id, installed_app, "later")
-    # the app has confirmed receipt and is working; only now does the asker leave
+    # the app has confirmed receipt and is working; only now does the asker lose access
     reference_app.wait_for("mention", app_id=installed_app["id"], channel_id=channel_id)
     with apps_admin.client() as client:
-        removed = client.post(
-            f"/api/v1/channels/{channel_id}/update/members/remove", json={"user_ids": [member.id]}
-        )
-    assert removed.status_code == 200, removed.text
-    refused = reference_app.wait_for(
-        "later.refused", app_id=installed_app["id"], channel_id=channel_id
+        if how == "leaves":
+            lost = client.post(
+                f"/api/v1/channels/{channel_id}/update/members/remove",
+                json={"user_ids": [member.id]},
+            )
+        else:
+            lost = client.post(f"/api/v1/users/{member.id}/archive")
+    assert lost.status_code == 200, lost.text
+    outcome = _later_outcome(reference_app, installed_app["id"], channel_id)
+    assert (outcome["kind"], outcome.get("status")) == ("later.refused", 403), (
+        f"the app could still act for an asker who {how}: {outcome}"
     )
-    assert refused["status"] == 403
     with apps_admin.client() as client:
         contents = [message["content"] for message in channel_messages(client, channel_id)]
     assert not any(content.startswith("Job finished") for content in contents)

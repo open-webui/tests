@@ -7,15 +7,24 @@ schedule, state and runs afterwards. The admin's same requests answer 200. Savin
 into another user's folder answers 404 and saving it to post into a channel the user may only
 read, or not even see, answers 403; the automation is then neither created nor moved.
 
+Once an admin archives the owner (#36243, fixed by #36256), none of their automations runs or
+resumes: the scheduler leaves a due one alone, its webhook answers 404, a writer's or the
+admin's Run now, toggle or resume answers 403 and the writer's model cannot resume one either.
+The model is never asked and no run is recorded. Restored, the owner's automations run on
+schedule and from the webhook again, and the writer may resume the paused one.
+
 Discriminates: in a backend copy, reducing `check_automation_access` to a None check turned the
 stranger rows red (200, and the update, toggle and delete changed the owner's automation), and
 dropping the write check from `check_automation_channel_access` turns the read-only channel rows
-red (200). Dropping `not user.archived_at` from `is_verified_user` (`f5909e2cf`) turns the
-archived-owner automation test red (the run succeeds and invokes the model).
+red (200). The archived-owner test fails on dev 812bb3864 (Run now, toggle and resume answer
+200, the webhook 202) and passes with 055b028a1 (#36256); in copies of 055b028a1, dropping the
+owner filter from `claim_due` turns it red (the scheduler records a run while archived), as does
+dropping the archived check from the `manage_automation` tool (the writer's model resumes it).
 """
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 
@@ -25,11 +34,16 @@ import pytest
 from harness import automations
 from harness import upstream as reply
 from harness.actors import Actor
+from harness.tool_calls import run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 OK, NOT_FOUND, REFUSED = 200, 404, 403
 DAILY = "RRULE:FREQ=DAILY"
+ADMIN_CONFIG = "/api/v1/auths/admin/config"
+RESCHEDULE_SOON = 'return {"next_run_at": "1s"}'
+# the scheduler polls every 10 s plus up to 2 s of jitter
+SCHEDULER_POLL_NS = 14 * 1_000_000_000
 
 
 def _form(**changes) -> dict:
@@ -242,60 +256,170 @@ def test_an_automation_posts_into_a_channel_the_user_may_write(
 def _wait_for_runs(actor: Actor, automation_id: str, count: int) -> list[dict]:
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        with actor.client() as client:
-            resp = client.get(f"/api/v1/automations/{automation_id}/runs")
-        assert resp.status_code == OK, resp.text
-        runs = resp.json()
-        if len(runs) >= count:
+        runs = _runs_of(actor, automation_id)
+        if len(runs) >= count and all(run["status"] for run in runs):
             return runs
         time.sleep(0.2)
     raise AssertionError(f"automation {automation_id} never recorded {count} run(s)")
 
 
-def test_an_archived_owners_automation_records_an_error_and_does_not_call_the_model(
-    automations_allowed, admin, make_user, upstream
+def _runs_of(actor: Actor, automation_id: str) -> list[dict]:
+    with actor.client() as client:
+        listed = client.get(f"/api/v1/automations/{automation_id}/runs")
+    assert listed.status_code == OK, listed.text
+    return listed.json()
+
+
+def _read(actor: Actor, automation_id: str) -> dict:
+    with actor.client() as client:
+        found = client.get(f"/api/v1/automations/{automation_id}")
+    assert found.status_code == OK, found.text
+    return found.json()
+
+
+def _next_run_once_set(actor: Actor, automation_id: str) -> int:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        next_run_at = _read(actor, automation_id)["next_run_at"]
+        if next_run_at:
+            return next_run_at
+        time.sleep(0.2)
+    raise AssertionError("the run never scheduled the automation's next run")
+
+
+def _model_asked(upstream, prompt: str) -> int:
+    return len([body for body in upstream.chat_requests() if reply.answering(prompt)(body)])
+
+
+def _share_for_writing(admin: Actor, automation_id: str, writer: Actor) -> None:
+    # the share dialog grants a writer read and write
+    grants = [
+        {"principal_type": "user", "principal_id": writer.id, "permission": permission}
+        for permission in ("read", "write")
+    ]
+    with admin.client() as client:
+        shared = client.post(
+            f"/api/v1/automations/{automation_id}/access/update", json={"access_grants": grants}
+        )
+    assert shared.status_code == OK, shared.text
+
+
+def _set_archived(admin: Actor, account: Actor, archived: bool) -> None:
+    with admin.client() as client:
+        answered = client.post(f"/api/v1/users/{account.id}/{'archive' if archived else 'restore'}")
+    assert answered.status_code == OK, answered.text
+    assert bool(answered.json()["archived_at"]) is archived, answered.text
+
+
+@pytest.fixture
+def webhooks_on(admin, preserve):
+    preserve("admin_config")
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG)
+        assert current.status_code == OK, current.text
+        saved = client.post(
+            ADMIN_CONFIG,
+            json={**current.json(), "ENABLE_AUTOMATIONS": True, "ENABLE_AUTOMATION_WEBHOOKS": True},
+        )
+    assert saved.status_code == OK, saved.text
+
+
+def test_an_archived_owners_automations_stop_for_the_scheduler_webhooks_and_collaborators(
+    automations_allowed, webhooks_on, admin, make_user, upstream
 ):
-    owner = make_user()
+    """Regression test for #36243, fixed by #36256."""
+    owner, writer = make_user(), make_user()
     prompt = f"archive gate check {uuid.uuid4().hex[:8]}"
-    created = _create(owner, data=automations.data(prompt, rrule=DAILY))
-    assert created.status_code == OK, created.text
-    automation_id = created.json()["id"]
+    responses = {
+        "hooked": _create(
+            owner, is_active=True, data=automations.data(prompt, hook=automations.webhook())
+        ),
+        "paused": _create(owner, data=automations.data(prompt)),
+        "scheduled": _create(
+            owner,
+            is_active=True,
+            data=automations.data(action=automations.code_action(RESCHEDULE_SOON)),
+        ),
+    }
+    for kind, created in responses.items():
+        assert created.status_code == OK, f"creating the {kind} automation: {created.text}"
+    created_by_kind = {kind: response.json() for kind, response in responses.items()}
+    hooked, paused, scheduled = created_by_kind.values()
+    for shared in (hooked, paused):
+        _share_for_writing(admin, shared["id"], writer)
+    token = automations.webhook_of(hooked)["token"]
+    hook_path = f"/api/v1/automations/hooks/{hooked['id']}/{token}"
     upstream.queue(reply.text("Restored run ok.", match=reply.answering(prompt)))
 
     try:
-        with admin.client() as client:
-            archived = client.post(f"/api/v1/users/{owner.id}/archive")
-            assert archived.status_code == OK and archived.json()["archived_at"], archived.text
-            started = client.post(f"/api/v1/automations/{automation_id}/run")
-            assert started.status_code == OK, started.text
+        # the owner's own run asks for the next one in a moment, so the scheduler takes it on
+        with owner.client() as client:
+            started = client.post(f"/api/v1/automations/{scheduled['id']}/run")
+        assert started.status_code == OK, started.text
+        assert _wait_for_runs(owner, scheduled["id"], 1)[0]["status"] == "success"
+        due_at = _next_run_once_set(owner, scheduled["id"])
 
-        runs = _wait_for_runs(admin, automation_id, 1)
-        assert runs[0]["status"] == "error", (
-            f"an archived owner's automation did not record an error: {runs[0]}"
-        )
-        assert "Owner no longer permitted to run automations" in (runs[0].get("error") or ""), (
-            f"unexpected error for an archived owner's automation: {runs[0]}"
-        )
-        sent = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
-        assert sent == [], (
-            f"an archived owner's automation still invoked the model provider ({len(sent)} call(s))"
-        )
-
-        # Nearby: restoring the owner allows the same automation to run normally.
+        _set_archived(admin, owner, True)
+        with writer.client() as client:
+            answered = {
+                "writer run": client.post(f"/api/v1/automations/{hooked['id']}/run"),
+                "writer toggle": client.post(f"/api/v1/automations/{paused['id']}/toggle"),
+                "writer resume": client.post(
+                    f"/api/v1/automations/{paused['id']}/update",
+                    json=_form(name=paused["name"], is_active=True, data=paused["data"]),
+                ),
+            }
         with admin.client() as client:
-            restored = client.post(f"/api/v1/users/{owner.id}/restore")
-            assert restored.status_code == OK and restored.json()["archived_at"] is None, (
-                restored.text
+            answered["admin run"] = client.post(f"/api/v1/automations/{hooked['id']}/run")
+            answered["admin toggle"] = client.post(f"/api/v1/automations/{paused['id']}/toggle")
+        with httpx.Client(base_url=admin.base_url, timeout=60.0) as client:
+            answered["webhook call"] = client.post(hook_path, json={})
+        statuses = {action: response.status_code for action, response in answered.items()}
+        assert statuses == {
+            "writer run": REFUSED,
+            "writer toggle": REFUSED,
+            "writer resume": REFUSED,
+            "admin run": REFUSED,
+            "admin toggle": REFUSED,
+            "webhook call": NOT_FOUND,
+        }, f"an archived owner's automations could still be started or resumed: {statuses}"
+        with writer.client() as client:
+            resumed_by_model = run_tool(
+                client,
+                upstream,
+                "manage_automation",
+                {"method": "update", "id": paused["id"], "automation": {"is_active": True}},
             )
-            retried = client.post(f"/api/v1/automations/{automation_id}/run")
-            assert retried.status_code == OK, retried.text
-
-        runs_after = _wait_for_runs(admin, automation_id, 2)
-        assert runs_after[0]["status"] == "success", (
-            f"restored owner's automation did not succeed: {runs_after[0]}"
+        assert "error" in json.loads(resumed_by_model), (
+            f"the writer's model resumed an archived owner's automation: {resumed_by_model}"
         )
-        sent_after = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
-        assert len(sent_after) == 1
+
+        # one full scheduler poll after the next run fell due
+        while time.time_ns() < due_at + SCHEDULER_POLL_NS:
+            time.sleep(0.5)
+        ran_while_archived = {
+            kind: len(_runs_of(admin, automation["id"]))
+            for kind, automation in created_by_kind.items()
+        }
+        assert ran_while_archived == {"hooked": 0, "paused": 0, "scheduled": 1}, (
+            f"an archived owner's automations recorded runs: {ran_while_archived}"
+        )
+        assert _read(admin, paused["id"])["is_active"] is False, "the paused automation was resumed"
+        asked = _model_asked(upstream, prompt)
+        assert asked == 0, f"an archived owner's automation asked the model ({asked} call(s))"
+
+        # Nearby: once restored, the scheduler, the webhook and the writer reach them again.
+        _set_archived(admin, owner, False)
+        assert _wait_for_runs(admin, scheduled["id"], 2)[0]["status"] == "success"
+        with httpx.Client(base_url=admin.base_url, timeout=60.0) as client:
+            called = client.post(hook_path, json={})
+        assert called.status_code == 202, called.text
+        assert _wait_for_runs(admin, hooked["id"], 1)[0]["status"] == "success"
+        assert _model_asked(upstream, prompt) == 1
+        with writer.client() as client:
+            resumed = client.post(f"/api/v1/automations/{paused['id']}/toggle")
+        assert resumed.status_code == OK and resumed.json()["is_active"] is True, resumed.text
     finally:
         with admin.client() as client:
-            client.delete(f"/api/v1/automations/{automation_id}/delete")
+            for automation in (hooked, paused, scheduled):
+                client.delete(f"/api/v1/automations/{automation['id']}/delete")

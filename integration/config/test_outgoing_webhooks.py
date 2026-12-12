@@ -59,6 +59,11 @@ delivered). The unchanged timezone test fails on dev 8e548c0f7 (four user update
 changes) and passes with PR #34838. The group and direct message
 test fails on dev ad5c2f87e and passes in a backend copy whose `send_notification` also takes
 the members of those channels as recipients.
+
+An archived account's targets are called for nothing (#36243, fixed by #36256): neither for a
+channel message that @mentions them nor for their calendar reminder, while an active account's
+targets are. Both tests fail on dev 812bb3864 (the archived account's target is called) and pass
+with 055b028a1.
 """
 
 from __future__ import annotations
@@ -72,7 +77,7 @@ import pytest
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
 from harness.backends import write_rows
-from harness.calendar_api import set_timezone
+from harness.calendar_api import MINUTE_NS, create_event, default_calendar_id, set_timezone
 from harness.channel_quotes import enable_channels, post_message
 from harness.chat import send_message, wait_for_reply
 from harness.inflight import start_slow_reply
@@ -602,3 +607,78 @@ def test_a_member_of_a_group_or_direct_message_is_notified(allowed_notifications
         f"a member of a {kind} channel got no notification (open-webui/open-webui#32403)"
     )
     assert "the boat leaves at six" in listener.requests_to(f"/{kind}")[0].json()["message"]
+
+
+# an archived account's targets
+
+# the scheduler polls every 10 s plus up to 2 s of jitter
+SCHEDULER_POLL = 14.0
+
+
+def _archive(instance, account) -> None:
+    with admin_of(instance).client() as client:
+        archived = client.post(f"/api/v1/users/{account.id}/archive")
+    assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+
+def test_an_archived_member_is_not_notified_of_a_channel_message(allowed_notifications, listener):
+    """Regression test for #36243, fixed by #36256."""
+    admin = admin_of(allowed_notifications)
+    enable_channels(admin)
+    active, archived = create_user(allowed_notifications), create_user(allowed_notifications)
+    for account, path in ((active, "/active-member"), (archived, "/archived-member")):
+        listener.route("POST", path, json_answer({}))
+        _add_targets(account, _channel_target(f"{listener.base_url}{path}"))
+    channel_id = _shared_channel(admin, active, archived)
+    _archive(allowed_notifications, archived)
+
+    post_message(admin, channel_id, f"<@U:{archived.id}|{archived.name}> the gate code changed")
+
+    assert _wait_for(lambda: listener.requests_to("/active-member")), (
+        "the active member's target was not called"
+    )
+    # a late delivery to the archived member would still be in flight
+    time.sleep(1)
+    delivered = [request.json()["message"] for request in listener.requests_to("/archived-member")]
+    assert delivered == [], f"the archived member's target was called with {delivered}"
+
+
+def test_an_archived_users_calendar_reminder_is_not_sent(allowed_notifications, listener):
+    """Regression test for #36243, fixed by #36256."""
+    with admin_of(allowed_notifications).client() as client:
+        _save(client, ADMIN_CONFIG, ENABLE_CALENDAR=True)
+    active, archived = create_user(allowed_notifications), create_user(allowed_notifications)
+    title = f"Dentist {uuid.uuid4().hex[:8]}"
+    for account, path in ((active, "/active-reminder"), (archived, "/archived-reminder")):
+        listener.route("POST", path, json_answer({}))
+        _add_targets(
+            account,
+            {
+                "id": "reminders",
+                "config": {"url": f"{listener.base_url}{path}"},
+                "events": ["calendar.alert_triggered"],
+                "delivery": "always",
+            },
+        )
+        with account.client() as client:
+            set_timezone(client, "UTC")
+            # the reminder is due at once and goes out on the scheduler's next poll
+            created = create_event(
+                client,
+                default_calendar_id(client),
+                title=title,
+                start_at=time.time_ns() + 2 * MINUTE_NS,
+                end_at=time.time_ns() + 32 * MINUTE_NS,
+                meta={"alert_minutes": 2},
+            )
+        assert created.status_code == 200, created.text
+    _archive(allowed_notifications, archived)
+
+    assert _wait_for(lambda: listener.requests_to("/active-reminder"), 2 * SCHEDULER_POLL), (
+        "the active user's reminder was never sent"
+    )
+    assert title in str(listener.requests_to("/active-reminder")[0].json())
+    # a later delivery from the same poll would still be in flight
+    time.sleep(2)
+    delivered = [request.json() for request in listener.requests_to("/archived-reminder")]
+    assert delivered == [], f"the archived user's reminder was sent: {delivered}"

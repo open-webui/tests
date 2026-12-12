@@ -27,19 +27,26 @@ from `_alert_minutes` failed the subscription and `.ics` import tests, returning
 oversized feed test (200), skipping `hmac.compare_digest` in `get_published_calendar` failed the
 publishing test (wrong token returned 200), and returning `cal` unchanged from
 `_hide_calendar_secrets` failed the CalDAV test (encrypted password leaked in connect response).
+
+Once an admin archives a user (#36243, fixed by #36256), their published calendar answers 404 and
+the scheduler stops refreshing their subscribed feed; restored, both work again. That test fails
+on dev 812bb3864 (the published feed answers 200 and the feed is fetched again) and passes with
+055b028a1.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
+import time
 
 import httpx
 import pytest
 
 from harness import backends
 from harness.access import grant
-from harness.actors import admin_of, create_user
+from harness.actors import admin_of, create_user, sign_in
 from harness.caldav_server import serve_caldav, vcalendar, vevent
 from harness.calendar_api import (
     HOUR_NS,
@@ -970,3 +977,89 @@ def test_caldav_discover_connect_two_way_sync_conflict_and_password_rotation(
     finally:
         owner_client.close()
         reader_client.close()
+
+
+# ---------------------------------------------------------------- archived owners
+
+# the scheduler polls every 10 s plus up to 2 s of jitter
+SCHEDULER_POLL = 14.0
+
+
+def _set_archived(target_instance, account, archived: bool) -> None:
+    with admin_of(target_instance).client() as client:
+        answered = client.post(f"/api/v1/users/{account.id}/{'archive' if archived else 'restore'}")
+    assert answered.status_code == 200, answered.text
+    assert bool(answered.json()["archived_at"]) is archived, answered.text
+
+
+def _wait_for_fetches(listener: Listener, path: str, count: int, timeout: float) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and len(listener.requests_to(path)) < count:
+        time.sleep(0.2)
+    return len(listener.requests_to(path))
+
+
+def test_an_archived_users_calendars_are_neither_refreshed_nor_published(
+    sync_instance, listener, preserve
+):
+    """Regression test for #36243, fixed by #36256."""
+    preserve("admin_config", on=sync_instance)
+    _set_admin_flags(
+        sync_instance,
+        ENABLE_CALENDAR=True,
+        ENABLE_CALENDAR_SUBSCRIPTIONS=True,
+        ENABLE_CALENDAR_PUBLISHING=True,
+    )
+    feed = vcalendar(
+        [vevent("archive@example.com", "Archive Check", "20300610T100000Z", "20300610T110000Z")],
+        name="Fast Feed",
+        refresh_interval="PT1S",
+    )
+    feed_url = _serve_ics(listener, "/fast.ics", {"body": feed})
+    owner = create_user(sync_instance)
+    with owner.client() as client:
+        set_timezone(client, "UTC")
+        subscribed = client.post("/api/v1/calendars/subscribe", json={"url": feed_url})
+        assert subscribed.status_code == 200, subscribed.text
+        subscription_id = subscribed.json()["id"]
+        created = client.post("/api/v1/calendars/create", json={"name": "Public Plans"})
+        assert created.status_code == 200, created.text
+        local_id = created.json()["id"]
+        published = client.post(f"/api/v1/calendars/{local_id}/publish")
+        assert published.status_code == 200, published.text
+    token = published.json()["data"]["publish"]["token"]
+    published_url = f"{sync_instance.base_url}/api/v1/calendars/{local_id}/publish/{token}.ics"
+
+    # the feed asks for a refresh every second, so each scheduler poll fetches it again
+    assert _wait_for_fetches(listener, "/fast.ics", 2, 2 * SCHEDULER_POLL) >= 2, (
+        "the scheduler never refreshed the subscribed calendar"
+    )
+    assert httpx.get(published_url, timeout=30.0).status_code == 200
+
+    _set_archived(sync_instance, owner, True)
+    try:
+        # a refresh the scheduler started before the archive may still be landing
+        time.sleep(1)
+        fetched_before = len(listener.requests_to("/fast.ics"))
+        served_archived = httpx.get(published_url, timeout=30.0)
+        time.sleep(SCHEDULER_POLL)
+        seen = {
+            "published feed status": served_archived.status_code,
+            "subscribed feed fetches": len(listener.requests_to("/fast.ics")) - fetched_before,
+        }
+        assert seen == {"published feed status": 404, "subscribed feed fetches": 0}, (
+            f"an archived user's calendars are still published or refreshed: {seen}"
+        )
+    finally:
+        _set_archived(sync_instance, owner, False)
+
+    # Nearby: restored, the calendars refresh and publish again.
+    assert _wait_for_fetches(listener, "/fast.ics", fetched_before + 1, 2 * SCHEDULER_POLL) > (
+        fetched_before
+    ), "the restored user's subscribed calendar was never refreshed again"
+    assert httpx.get(published_url, timeout=30.0).status_code == 200
+    restored = dataclasses.replace(owner, token=sign_in(sync_instance, owner.email, owner.password))
+    with restored.client() as client:
+        for calendar_id in (subscription_id, local_id):
+            deleted = client.delete(f"/api/v1/calendars/{calendar_id}/delete")
+            assert deleted.status_code == 200, deleted.text
