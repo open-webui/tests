@@ -209,6 +209,7 @@ def test_an_admin_deletes_a_rating_from_the_feedback_tab(duel, admin, page_for):
 
     _feedback_row(page, rater, second_id).get_by_role("button", name="More").click()
     page.get_by_role("menuitem", name="Delete").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Delete", exact=True).click()
 
     expect(page.get_by_text("Feedback deleted successfully")).to_be_visible()
     expect(_feedback_row(page, rater, second_id)).to_have_count(0)
@@ -230,6 +231,7 @@ def test_deleting_the_last_rating_of_the_chosen_model_shows_all_ratings_again(
 
     _feedback_row(page, rater, second_id).get_by_role("button", name="More").click()
     page.get_by_role("menuitem", name="Delete").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Delete", exact=True).click()
 
     expect(page.get_by_text("Feedback deleted successfully")).to_be_visible()
     expect(_feedback_row(page, rater, second_id)).to_have_count(0)

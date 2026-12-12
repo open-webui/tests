@@ -73,9 +73,9 @@ LISTINGS = {
     LOGS: [{"name": "tide.txt", "type": "file", "size": 16}],
 }
 SPEC = {"openapi": "3.0.0", "info": {"title": "Open Terminal", "version": "1"}, "paths": {}}
-USES = ["System info", "View files", "Sessions"]
+USES = ["Settings", "View files"]
 NOT_RUNNING = ["Start", "Machine settings"]
-RUNNING = ["Restart", "Stop", "System info", "View files", "Sessions", "Machine settings"]
+RUNNING = ["Restart", "Stop", "Settings", "View files", "Machine settings"]
 STOP_MESSAGE = (
     "Running work stops. Files are kept, and the instance starts again when it is next used."
 )
@@ -156,7 +156,7 @@ def _choose(page: Page, name: str, entry: str, offered: list[str]) -> None:
     """Open the More options of the terminal `name`, check what they offer and click `entry`."""
     options = open_terminal_options(page, name)
     _offered(options, offered)
-    options.get_by_role("menuitem", name=entry, exact=True).click()
+    options.get_by_role("menuitem", name=entry, exact=True).filter(has_text=entry).click()
 
 
 def _files_dialog(page: Page, name: str) -> Locator:
@@ -166,11 +166,11 @@ def _files_dialog(page: Page, name: str) -> Locator:
 
 
 def _system_info_dialog(page: Page, name: str) -> Locator:
-    return page.get_by_role("dialog", name=f"System info for {name}")
+    return page.get_by_role("dialog", name=f"Settings: {name}")
 
 
-def _close(dialog: Locator) -> None:
-    dialog.get_by_role("button", name="Close", exact=True).click()
+def _close(dialog: Locator, label: str = "Close") -> None:
+    dialog.get_by_role("button", name=label, exact=True).click()
     expect(dialog).to_be_hidden()
 
 
@@ -235,14 +235,12 @@ def test_a_plain_terminal_offers_its_system_info_and_files_and_nothing_to_manage
     expect(composer.get_by_role("button", name="Machine", exact=True)).to_be_visible()
     expect(composer.get_by_role("button", name=name, exact=True)).to_have_count(0)
 
-    _choose(page, name, "System info", offered=USES)
+    _choose(page, name, "Settings", offered=USES)
     info = _system_info_dialog(page, name)
     expect(info).to_contain_text(fake_terminal.hostname)
-    _close(info)
-
-    _choose(page, name, "Sessions", offered=USES)
-    sessions = page.get_by_role("dialog", name=f"Sessions on {name}")
-    expect(sessions.get_by_role("listitem")).to_have_text([re.compile(r"tail -f logs/tide\.txt")])
+    info.get_by_role("tab", name="Sessions", exact=True).click()
+    expect(info.get_by_role("listitem")).to_have_text([re.compile(r"tail -f logs/tide\.txt")])
+    _close(info, "Back")
 
 
 def test_an_open_system_info_closes_when_the_person_loses_the_terminal(
@@ -261,7 +259,7 @@ def test_an_open_system_info_closes_when_the_person_loses_the_terminal(
             fake_terminal.connection(name=kept, config={"access_grants": [read_grant(person.id)]}),
         )
     page = page_for(person)
-    _choose(page, lost, "System info", offered=USES)
+    _choose(page, lost, "Settings", offered=USES)
     info = _system_info_dialog(page, lost)
     expect(info).to_contain_text(fake_terminal.hostname)
 

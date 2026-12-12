@@ -96,6 +96,7 @@ def test_unsharing_a_chat_in_shared_chats_closes_its_link(page_for, make_user):
 
     row.hover()
     tooltip_button(row, "Unshare Chat").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Unshare Chat", exact=True).click()
 
     expect(page.get_by_text("Chat unshared successfully.")).to_be_visible()
     expect(shared.get_by_text(title)).to_have_count(0)

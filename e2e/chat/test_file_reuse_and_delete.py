@@ -108,7 +108,9 @@ def test_attach_files_finds_a_file_by_part_of_its_name(chat_for, make_user):
     expect(late_menu_entry(menu, "tide-table.txt")).to_have_count(0)
     expect(late_menu_entry(menu, "ferry-plan.txt")).to_be_visible()
     menu.get_by_placeholder("Search Files").fill("lighthouse")
-    expect(menu.get_by_text("No files found")).to_be_visible()
+    expect(
+        menu.get_by_text("No files found").and_(chat.page.locator(":not([aria-live])"))
+    ).to_be_visible()
 
 
 def test_a_deleted_file_leaves_its_chat_answering_without_it(chat_for, make_user, upstream):
@@ -133,4 +135,6 @@ def test_a_deleted_file_leaves_its_chat_answering_without_it(chat_for, make_user
     after_delete = ask(chat, upstream, question("and the ferry?"))
     assert "pilot station on pier three" not in after_delete
     menu = open_attach_files(chat)
-    expect(menu.get_by_text("No files found")).to_be_visible()
+    expect(
+        menu.get_by_text("No files found").and_(chat.page.locator(":not([aria-live])"))
+    ).to_be_visible()

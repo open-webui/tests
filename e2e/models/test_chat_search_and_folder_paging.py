@@ -116,9 +116,10 @@ def _open_shared_chats(page: Page) -> Locator:
 def _open_user_chats(page: Page, owner) -> Locator:
     user_list = users(page)
     user_list.get_by_role("textbox", name="Search").fill(owner.email)
-    choose_user_action(user_row(user_list, owner.email), "Chats")
-    chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
-    expect(chats).to_be_visible()
+    choose_user_action(user_row(user_list, owner.email), "Edit User")
+    chats = page.get_by_role("dialog", name="Edit User")
+    chats.get_by_role("tab", name="Chats").click()
+    expect(chats.get_by_placeholder("Search Chats")).to_be_visible()
     return chats
 
 

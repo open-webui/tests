@@ -226,7 +226,9 @@ def test_the_tool_search_narrows_the_list_by_name_and_by_description(chat_for, b
     expect(menu.get_by_role("menuitemcheckbox", name=f"Tide table {suffix}")).to_have_count(0)
 
     menu.get_by_placeholder("Search tools").fill(f"lighthouse {suffix}")
-    expect(menu.get_by_text("No tools found")).to_be_visible()
+    expect(
+        menu.get_by_text("No tools found").and_(menu.page.locator(":not([aria-live])"))
+    ).to_be_visible()
 
 
 def test_a_tool_picked_from_the_search_is_offered_to_the_model(chat_for, builder, upstream):
@@ -266,7 +268,9 @@ def test_the_skill_search_narrows_the_list(chat_for, builder):
     ).to_be_visible()
 
     menu.get_by_placeholder("Search skills").fill(f"anchor {suffix}")
-    expect(menu.get_by_text("No skills found")).to_be_visible()
+    expect(
+        menu.get_by_text("No skills found").and_(menu.page.locator(":not([aria-live])"))
+    ).to_be_visible()
 
 
 def test_the_tools_and_skills_rows_count_what_is_picked(chat_for, builder):

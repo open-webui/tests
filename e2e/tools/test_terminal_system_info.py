@@ -101,8 +101,8 @@ def _terminal_menu(page: Page) -> Locator:
 
 def _open_system_info(page: Page, name: str) -> Locator:
     options = open_terminal_options(page, name)
-    options.get_by_role("menuitem", name="System info", exact=True).click()
-    dialog = page.get_by_role("dialog", name=f"System info for {name}")
+    options.get_by_role("menuitem", name="Settings", exact=True).filter(has_text="Settings").click()
+    dialog = page.get_by_role("dialog", name=f"Settings: {name}")
     expect(dialog).to_be_visible()
     return dialog
 
@@ -213,4 +213,4 @@ def test_a_per_chat_terminal_offers_no_system_info_before_the_chat_is_saved(
     # a terminal's More options show once its row is pointed at
     page.get_by_role("menu").get_by_role("menuitemradio", name=per_chat).hover()
     page.get_by_role("menuitem", name=f"More options for {per_chat}").click()
-    expect(page.get_by_role("menuitem", name="System info", exact=True)).to_be_visible()
+    expect(page.get_by_role("menuitem", name="Settings", exact=True)).to_be_visible()

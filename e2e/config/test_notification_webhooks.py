@@ -415,6 +415,7 @@ def test_a_removed_target_leaves_the_list_and_is_not_called(
     settings = _open_notifications(page)
 
     _target_row(settings, "gone").get_by_role("button", name="Remove").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Remove", exact=True).click()
 
     expect(settings.get_by_text("gone", exact=True)).to_have_count(0)
     assert [target["id"] for target in _stored_targets(account)] == ["always"]

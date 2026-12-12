@@ -97,6 +97,7 @@ def grant(dialog: Locator, account) -> None:
 
 def relink(dialog: Locator) -> None:
     dialog.get_by_role("button", name="delete this link").click()
+    dialog.page.get_by_role("dialog").last.get_by_role("button", name="Delete", exact=True).click()
     expect(dialog.get_by_role("button", name="Copy Link")).to_be_visible()
     create_link(dialog)
 

@@ -429,9 +429,10 @@ def _open_machine_sessions_modal(page: Page, machine_name: str) -> Locator:
     more.click()
     expect(more).to_have_attribute("aria-expanded", "true")
     options = page.get_by_role("menu").filter(has_not=more)
-    options.get_by_role("menuitem", name="Sessions", exact=True).click()
-    dialog = page.get_by_role("dialog", name=f"Sessions on {machine_name}", exact=True)
+    options.get_by_role("menuitem", name="Settings", exact=True).filter(has_text="Settings").click()
+    dialog = page.get_by_role("dialog", name=f"Settings: {machine_name}", exact=True)
     expect(dialog).to_be_visible()
+    dialog.get_by_role("tab", name="Sessions", exact=True).click()
     return dialog
 
 

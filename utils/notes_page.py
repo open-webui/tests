@@ -36,10 +36,10 @@ def note_row(page: Page, title: str) -> Locator:
 
 
 def open_row_menu(page: Page, row: Locator) -> Locator:
-    """Open the Note Menu of a note's row in the List layout."""
+    """Open the More menu of a note's row in the List layout."""
     # the button only takes the date's place while the pointer is on the row
     row.hover()
-    row.get_by_role("button", name="Note Menu", exact=True).click()
+    row.get_by_role("button", name="More", exact=True).click()
     menu = page.get_by_role("menu")
     expect(menu.get_by_role("menuitem", name="Download")).to_be_visible()
     return menu
@@ -66,11 +66,34 @@ def create_note(
     return page.url.rsplit("/", 1)[1]
 
 
+FILTER_SECTIONS = {
+    "All": "Show",
+    "Created by you": "Show",
+    "Shared with you": "Show",
+    "Write": "Access",
+    "Read Only": "Access",
+}
+
+
 def open_header_menu(page: Page, menu: str) -> Locator:
     page.get_by_role("main").get_by_role("button", name=menu, exact=True).click()
-    opened = page.get_by_role("menu")
-    expect(opened.get_by_role("menuitemradio").first).to_be_visible()
+    opened = page.get_by_role("menu").first
+    if menu == "Filter":
+        expect(opened.get_by_role("menuitem").first).to_be_visible()
+    else:
+        expect(opened.get_by_role("menuitemradio").first).to_be_visible()
     return opened
+
+
+def _open_option(page: Page, menu: str, option: str) -> Locator:
+    opened = open_header_menu(page, menu)
+    if menu == "Filter" and option in FILTER_SECTIONS:
+        section = FILTER_SECTIONS[option]
+        trigger = opened.get_by_role("menuitem", name=re.compile(rf"^{re.escape(section)}\b"))
+        trigger.click()
+        expect(trigger).to_have_attribute("aria-expanded", "true")
+        return page.get_by_role("menuitemradio", name=option, exact=True)
+    return opened.get_by_role("menuitemradio", name=option, exact=True)
 
 
 def _close_menu(page: Page, menu: str) -> None:
@@ -81,7 +104,7 @@ def _close_menu(page: Page, menu: str) -> None:
 
 def choose(page: Page, menu: str, option: str) -> None:
     """Pick `option` in the header's `menu` (Filter or Display options) and close the menu."""
-    item = open_header_menu(page, menu).get_by_role("menuitemradio", name=option, exact=True)
+    item = _open_option(page, menu, option)
     item.click()
     expect(item).to_be_checked()
     _close_menu(page, menu)
@@ -89,6 +112,6 @@ def choose(page: Page, menu: str, option: str) -> None:
 
 def expect_chosen(page: Page, menu: str, option: str) -> None:
     """The header's `menu` reads `option` as its current choice."""
-    item = open_header_menu(page, menu).get_by_role("menuitemradio", name=option, exact=True)
+    item = _open_option(page, menu, option)
     expect(item).to_be_checked()
     _close_menu(page, menu)

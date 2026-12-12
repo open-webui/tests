@@ -538,7 +538,7 @@ def edit_user(admin_page: Page, email: str) -> Locator:
     users = users_tab(admin_page)
     users.get_by_role("textbox", name="Search").fill(email)
     choose_user_action(user_row(users, email), "Edit User")
-    return admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    return admin_page.get_by_role("dialog", name="Edit User")
 
 
 def test_the_admins_new_password_and_sign_out_still_leave_the_second_step(secured, open_page):

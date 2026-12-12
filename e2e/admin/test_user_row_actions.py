@@ -77,10 +77,10 @@ def _user_row(page: Page, account: Actor) -> Locator:
 
 
 def _preview(page: Page, account: Actor) -> Locator:
-    choose_user_action(_user_row(page, account), "Preview Access")
-    preview = page.get_by_role("dialog").filter(has_text="User Preview")
-    expect(preview.get_by_text("Knowledge", exact=True)).to_be_visible()
-    return preview
+    editing = _edit_user(page, account)
+    editing.get_by_role("tab", name="Preview").click()
+    expect(editing.get_by_role("heading", name="Knowledge", exact=True)).to_be_visible()
+    return editing
 
 
 def _seed_chat(owner: Actor, title: str, answer: str) -> str:
@@ -113,10 +113,11 @@ def _seed_chat(owner: Actor, title: str, answer: str) -> str:
 
 
 def _user_chats(page: Page, owner: Actor) -> Locator:
-    choose_user_action(_user_row(page, owner), "Chats")
-    chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
-    expect(chats.get_by_text("Loading...")).to_have_count(0)
-    return chats
+    editing = _edit_user(page, owner)
+    with page.expect_response(lambda response: f"/chats/list/user/{owner.id}" in response.url):
+        editing.get_by_role("tab", name="Chats").click()
+    expect(editing.get_by_role("textbox", name="Search Chats")).to_be_visible()
+    return editing
 
 
 @pytest.fixture
@@ -163,12 +164,14 @@ def test_the_preview_lists_the_groups_and_what_a_group_shares_with_its_member(
     member, _, group_name, _ = crew
     model_name, knowledge_name = shared_with_crew
 
-    preview = _preview(admin_page, member)
+    editing = _edit_user(admin_page, member)
+    expect(editing.get_by_role("textbox", name="Name")).to_have_value(member.name)
+    expect(editing.get_by_role("link", name=group_name)).to_be_visible()
 
-    expect(preview).to_contain_text(member.name)
-    expect(preview.get_by_text(group_name, exact=True)).to_be_visible()
-    expect(preview.get_by_text(model_name, exact=True)).to_be_visible()
-    expect(preview.get_by_text(knowledge_name, exact=True)).to_be_visible()
+    editing.get_by_role("tab", name="Preview").click()
+    expect(editing.get_by_role("heading", name="Knowledge", exact=True)).to_be_visible()
+    expect(editing.get_by_text(model_name, exact=True)).to_be_visible()
+    expect(editing.get_by_text(knowledge_name, exact=True)).to_be_visible()
 
 
 def test_the_preview_of_an_account_outside_the_group_leaves_out_what_the_group_shares(
@@ -179,15 +182,17 @@ def test_the_preview_of_an_account_outside_the_group_leaves_out_what_the_group_s
     # the member's preview shows the model, so its absence below means something
     member_preview = _preview(admin_page, member)
     expect(member_preview.get_by_text(model_name, exact=True)).to_be_visible()
-    member_preview.get_by_role("button").first.click()
+    member_preview.get_by_role("button", name="Back").click()
     expect(member_preview).to_be_hidden()
 
-    preview = _preview(admin_page, outsider)
+    editing = _edit_user(admin_page, outsider)
+    expect(editing.get_by_role("textbox", name="Name")).to_have_value(outsider.name)
+    expect(editing.get_by_role("link", name=group_name)).to_have_count(0)
 
-    expect(preview).to_contain_text(outsider.name)
-    expect(preview.get_by_text(group_name, exact=True)).to_have_count(0)
-    expect(preview.get_by_text(model_name, exact=True)).to_have_count(0)
-    expect(preview.get_by_text(knowledge_name, exact=True)).to_have_count(0)
+    editing.get_by_role("tab", name="Preview").click()
+    expect(editing.get_by_role("heading", name="Knowledge", exact=True)).to_be_visible()
+    expect(editing.get_by_text(model_name, exact=True)).to_have_count(0)
+    expect(editing.get_by_text(knowledge_name, exact=True)).to_have_count(0)
 
 
 def test_an_account_set_to_pending_meets_the_activation_screen_on_its_next_load(
@@ -199,7 +204,7 @@ def test_an_account_set_to_pending_meets_the_activation_screen_on_its_next_load(
 
     row = _user_row(admin_page, account)
     role_button(row).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     editing.get_by_role("combobox", name="Role").select_option(label="Pending")
     editing.get_by_role("button", name="Save").click()
     expect_role(row, "pending")
@@ -249,7 +254,7 @@ def test_a_group_in_the_edit_dialog_links_to_that_groups_editor(admin_page, crew
     row = _user_row(admin_page, member)
     with admin_page.expect_response(lambda response: response.url.endswith(f"/{member.id}/groups")):
         choose_user_action(row, "Edit User")
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
 
     group_link = editing.get_by_role("link", name=group_name)
     expect(group_link).to_have_attribute("href", f"/settings/admin/groups/{group_id}")
@@ -278,7 +283,7 @@ def _edit_user(page: Page, account: Actor, row: Locator | None = None) -> Locato
     row = row or _user_row(page, account)
     with page.expect_response(lambda response: response.url.endswith(f"/{account.id}/groups")):
         choose_user_action(row, "Edit User")
-    editing = page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = page.get_by_role("dialog", name="Edit User")
     expect(editing.get_by_role("combobox", name="Role")).to_be_visible()
     return editing
 
@@ -312,7 +317,7 @@ def test_rotating_a_key_in_edit_user_shows_the_new_key_once(
         signed_in = client.get("/api/v1/users/user/status")
     assert signed_in.status_code == 200 and signed_in.json()["id"] == account.id, signed_in.text
 
-    editing.get_by_role("button", name="Close").click()
+    editing.get_by_role("button", name="Back").click()
     expect(editing).to_be_hidden()
     # reopened from the same row, without a reload that would reset the page
     reopened = _edit_user(admin_page, account, row)

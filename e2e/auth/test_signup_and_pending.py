@@ -149,7 +149,7 @@ def test_a_pending_visitor_gets_in_once_an_admin_activates_the_account(
     row = user_row(user_list, email)
     expect_role(row, "pending")
     role_button(row).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     editing.get_by_role("combobox", name="Role").select_option(label="User")
     editing.get_by_role("button", name="Save").click()
     expect_role(row, "user")

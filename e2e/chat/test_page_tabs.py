@@ -266,7 +266,7 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
         ).to_be_visible()
 
 
-def test_a_note_or_the_home_page_linked_in_a_reply_opens_in_a_tab_beside_the_chat(
+def test_a_note_or_notes_page_linked_in_a_reply_opens_in_a_tab_beside_the_chat(
     page_for, make_user, upstream
 ):
     account = make_user()
@@ -277,8 +277,8 @@ def test_a_note_or_the_home_page_linked_in_a_reply_opens_in_a_tab_beside_the_cha
     question = f"Where is my packing list? ({uuid.uuid4().hex[:8]})"
     upstream.queue(
         reply.text(
-            f"It is in your note [packing list](/notes/{note_id}), or start from the "
-            "[home page](/home).",
+            f"It is in your note [packing list](/notes/{note_id}), or open the "
+            "[notes page](/notes).",
             match=reply.answering(question),
         )
     )
@@ -293,9 +293,9 @@ def test_a_note_or_the_home_page_linked_in_a_reply_opens_in_a_tab_beside_the_cha
     _back_to_the_chat(page, chat_id, title)
 
     page.get_by_role("region", name="Chat Conversation").get_by_role(
-        "link", name="home page", exact=True
+        "link", name="notes page", exact=True
     ).click()
-    _expect_selected(page, "Home", "/home")
+    _expect_selected(page, "Notes", "/notes")
     _back_to_the_chat(page, chat_id, title)
 
 

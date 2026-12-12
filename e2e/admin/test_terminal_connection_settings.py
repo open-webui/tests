@@ -174,6 +174,8 @@ def test_saving_a_stored_connection_untouched_keeps_everything_stored(
             "access_grants": [],
             "chat_uploads": "default",
             "working_directory_context": False,
+            "content_extraction": True,
+            "open_webui_access": False,
             "user_shell_tools": "always",
             "label": "set over the API",
         },

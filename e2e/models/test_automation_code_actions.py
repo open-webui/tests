@@ -242,7 +242,11 @@ def test_the_run_history_is_searched_and_filtered_by_status(page_for, scheduler)
     entries = run_entries(page)
     created = automation_page(page).get_by_text("Automation created")
     search = automation_page(page).get_by_role("textbox", name="Search runs")
-    nothing_found = automation_page(page).get_by_text("No results found")
+    nothing_found = (
+        automation_page(page)
+        .get_by_text("No results found")
+        .and_(page.locator(":not([aria-live])"))
+    )
     expect(entries).to_have_count(3)
     expect(created).to_be_visible()
 

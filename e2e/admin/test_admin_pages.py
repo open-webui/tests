@@ -83,7 +83,7 @@ def test_an_added_account_signs_in_and_keeps_a_changed_role(make_user, page_for,
     assert sign_in(instance, email, password)
 
     role_button(row).click()
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     editing.get_by_role("combobox", name="Role").select_option(label="Pending")
     editing.get_by_role("button", name="Save").click()
     expect(editing).to_be_hidden()

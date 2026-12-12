@@ -19,11 +19,20 @@ def _open_section(scope: Locator, section: str) -> None:
     expect(trigger).to_have_attribute("aria-expanded", "true")
 
 
+def _choice_item(scope: Locator, choice: str) -> Locator:
+    page = scope.page
+    return page.get_by_role("menuitemradio", name=choice, exact=True).or_(
+        page.get_by_role("menuitemcheckbox", name=choice, exact=True)
+    )
+
+
 def _close(scope: Locator) -> None:
     """Both levels stay open after a pick; Escape closes the submenu, then the menu."""
     page = scope.page
     page.keyboard.press("Escape")
-    expect(page.get_by_role("menuitemradio")).to_have_count(0)
+    expect(
+        page.get_by_role("menuitemradio").or_(page.get_by_role("menuitemcheckbox"))
+    ).to_have_count(0)
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
 
@@ -31,13 +40,13 @@ def _close(scope: Locator) -> None:
 def choose_filter(scope: Locator, section: str, choice: str) -> None:
     """Pick `choice` under `section` in the Filter menu inside `scope`."""
     _open_section(scope, section)
-    scope.page.get_by_role("menuitemradio", name=choice, exact=True).click()
+    _choice_item(scope, choice).click()
     _close(scope)
 
 
 def expect_filter(scope: Locator, section: str, choice: str) -> None:
     """The Filter menu inside `scope` has `choice` picked under `section`."""
     _open_section(scope, section)
-    picked = scope.page.get_by_role("menuitemradio", name=choice, exact=True)
+    picked = _choice_item(scope, choice)
     expect(picked).to_have_attribute("aria-checked", "true")
     _close(scope)

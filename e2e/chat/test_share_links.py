@@ -99,6 +99,7 @@ def test_a_granted_account_reads_the_link_until_the_owner_deletes_it(
     expect(conversation(viewer_page).get_by_text(ANSWER)).to_be_visible()
 
     dialog.get_by_role("button", name="delete this link").click()
+    owner_page.get_by_role("dialog").last.get_by_role("button", name="Delete", exact=True).click()
     expect(dialog.get_by_role("button", name="Copy Link")).to_be_visible()
 
     viewer_page.goto(share_path)

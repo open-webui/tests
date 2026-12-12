@@ -154,7 +154,11 @@ def test_a_deleted_group_leaves_the_list_and_the_members_groups(
     expect(admin_areas.group_row(admin_areas.groups(admin_page), group_name)).to_have_count(0)
 
     admin_page.reload()
-    expect(_search_groups(admin_page, group_name).get_by_text("No groups found")).to_be_visible()
+    expect(
+        _search_groups(admin_page, group_name)
+        .get_by_text("No groups found")
+        .and_(admin_page.locator(":not([aria-live])"))
+    ).to_be_visible()
     member_groups = _edit_member(admin_page, member, reload=True).get_by_role(
         "link", name=group_name
     )

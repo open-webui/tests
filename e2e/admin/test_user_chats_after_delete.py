@@ -17,7 +17,6 @@ from playwright.sync_api import Page, expect
 
 from harness.actors import Actor
 from utils.admin_areas import USERS, choose_user_action, user_row, users
-from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -32,17 +31,18 @@ def _seed_chats(owner: Actor, titles: list[str]) -> None:
 def _open_user_chats(page: Page, owner: Actor):
     user_list = users(page)
     user_list.get_by_role("textbox", name="Search").fill(owner.email)
-    choose_user_action(user_row(user_list, owner.email), "Chats")
-    chats = page.get_by_role("dialog").filter(has_text=f"{owner.name}'s Chats")
-    # the list has asked for its next page and found the end
-    expect(chats.get_by_text("Loading...")).to_have_count(0)
+    choose_user_action(user_row(user_list, owner.email), "Edit User")
+    chats = page.get_by_role("dialog", name="Edit User")
+    with page.expect_response(lambda response: f"/chats/list/user/{owner.id}" in response.url):
+        chats.get_by_role("tab", name="Chats").click()
+    expect(chats.get_by_role("textbox", name="Search Chats")).to_be_visible()
     return chats
 
 
 def _delete_from_list(page: Page, chats, title: str) -> None:
-    row = chats.get_by_role("link", name=title).locator("..")
+    row = chats.get_by_role("listitem").filter(has=page.get_by_role("link", name=title))
     row.hover()
-    tooltip_button(row, "Delete Chat").click()
+    row.get_by_role("button", name="Delete Chat").click()
     page.get_by_role("button", name="Confirm").click()
 
 
@@ -57,10 +57,10 @@ def test_the_remaining_chats_stay_listed_after_a_delete(page_for, make_user):
 
     expect(chats.get_by_role("link", name="Deleted chat beta")).to_have_count(0)
     expect(chats.get_by_role("link", name="Kept chat alpha")).to_be_visible()
-    expect(chats.get_by_text("No results found")).to_have_count(0)
+    expect(chats.get_by_text("No chats found for this user.")).to_have_count(0)
 
     _delete_from_list(page, chats, "Kept chat alpha")
 
-    expect(chats.get_by_text("No results found")).to_be_visible()
+    expect(chats.get_by_text("No chats found for this user.")).to_be_visible()
     with owner.client() as client:
         assert client.get("/api/v1/chats/").json() == []

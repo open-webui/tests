@@ -70,7 +70,7 @@ YIELD_FROM_PIPE = """class Pipe:
         yield from ["High tide ", "at eleven."]
 """
 
-PARSE_ERROR = re.compile(r"Cannot parse.*2:\d+")
+PARSE_ERROR = re.compile(r"at line 2, column \d+")
 SAVE_ERROR = re.compile(r"\(<string>, line 2\)")
 
 

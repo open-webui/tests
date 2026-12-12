@@ -224,7 +224,7 @@ def test_a_knowledge_base_is_created_found_in_the_list_and_deleted(page_for, cur
     row = _list_row(page, name)
     expect(row).to_contain_text(DESCRIPTION)
     # the menu's trigger wraps the labelled button
-    row.get_by_role("button", name="More Options").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog", name="Confirm your action").get_by_role(
         "button", name="Confirm"
@@ -582,7 +582,7 @@ def test_an_admin_exports_a_base_as_a_zip_of_its_files_and_their_text(
     page = page_for(curator)
 
     row = _list_row(page, name)
-    row.get_by_role("button", name="More Options").last.click()
+    row.get_by_role("button", name="More", exact=True).last.click()
     with page.expect_download() as download:
         page.get_by_role("menu").get_by_role("menuitem", name="Export").click()
     saved = tmp_path / "export.zip"
@@ -669,7 +669,11 @@ def test_a_group_with_read_access_sees_the_base_read_only(page_for, curator, tea
 
     outsider_page = page_for(outsider)
     _search_list(outsider_page, name)
-    expect(outsider_page.get_by_text("No knowledge found")).to_be_visible()
+    expect(
+        outsider_page.get_by_text("No knowledge found").and_(
+            outsider_page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
 
 
 def test_granting_write_lets_a_group_member_edit_the_base(page_for, curator, team):

@@ -132,7 +132,7 @@ def test_edit_user_is_reached_by_scrolling_the_row_and_saves_from_the_phone(page
     expect_reachable(more)
     more.tap()
     tap_on_screen(phone.get_by_role("menu").get_by_role("menuitem", name="Edit User", exact=True))
-    editing = phone.get_by_role("dialog").filter(has_text="Edit User")
+    editing = phone.get_by_role("dialog", name="Edit User")
     expect_within_the_width(editing)
     name = editing.get_by_role("textbox", name="Name")
     expect_reachable(name)

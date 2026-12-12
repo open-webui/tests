@@ -250,8 +250,10 @@ def test_created_by_you_keeps_only_the_accounts_own_notes(page_for, shared_notes
 
     _expect_listed(page, titles, "own")
     filters = open_header_menu(page, "Filter")
-    expect(filters.get_by_role("menuitemradio", name="Created by you")).to_be_checked()
-    expect(filters.get_by_role("menuitemradio", name="Write", exact=True)).to_have_count(0)
+    expect(filters.get_by_role("menuitem", name=re.compile(r"^Show\b"))).to_contain_text(
+        "Created by you"
+    )
+    expect(filters.get_by_role("menuitem", name=re.compile(r"^Access\b"))).to_have_count(0)
 
 
 def test_shared_with_you_splits_notes_by_access_and_survives_a_reload(page_for, shared_notes):
@@ -301,15 +303,15 @@ def test_holding_shift_deletes_a_note_at_once(page_for, make_user, layout):
     if layout == "Grid":
         choose(page, "Display options", "Grid")
     notes = page.get_by_role("tabpanel")
-    expect(notes.get_by_label("Note Menu")).to_have_count(2)
+    expect(notes.get_by_label("More")).to_have_count(2)
 
     page.keyboard.down("Shift")
-    expect(notes.get_by_label("Note Menu")).to_have_count(0)
+    expect(notes.get_by_label("More")).to_have_count(0)
     notes.get_by_role("button", name="Delete").first.click()
     page.keyboard.up("Shift")
 
     expect(notes.get_by_text(doomed)).to_have_count(0)
-    expect(notes.get_by_label("Note Menu")).to_have_count(1)
+    expect(notes.get_by_label("More")).to_have_count(1)
     assert list(_stored_notes(author)) == [kept]
 
 
@@ -319,7 +321,7 @@ def test_holding_shift_keeps_the_menu_a_keyboard_user_tabbed_onto(page_for, make
     _create_note(author, title, "keep this")
     page = _open_notes_page(page_for, author, title)
     notes = page.get_by_role("tabpanel")
-    menu = notes.get_by_label("Note Menu")
+    menu = notes.get_by_label("More")
     expect(menu).to_have_count(1)
 
     for _ in range(40):
@@ -375,7 +377,7 @@ def _pinned_note_entry(page: Page, title: str) -> Locator:
 def _only_notes_menu(page: Page, title: str) -> Locator:
     """Open the menu of the one note the account has, in either layout."""
     notes = page.get_by_role("tabpanel")
-    button = notes.get_by_label("Note Menu")
+    button = notes.get_by_label("More")
     expect(button).to_have_count(1)
     # the list shows the button only while the pointer is on the note
     _click_hover_button(notes.get_by_role("link", name=title), button)

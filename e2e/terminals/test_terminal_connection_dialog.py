@@ -214,6 +214,8 @@ def test_a_new_connection_needs_a_name_and_an_address_and_is_offered_in_the_chat
             "access_grants": [],
             "chat_uploads": "filesystem",
             "working_directory_context": True,
+            "content_extraction": False,
+            "open_webui_access": True,
             "user_shell_tools": "auto",
         },
     }, f"the new connection was stored as {stored}"
@@ -411,6 +413,8 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
             "note": "set over the API",
             "chat_uploads": "default",
             "working_directory_context": True,
+            "content_extraction": False,
+            "open_webui_access": True,
             "user_shell_tools": "auto",
         },
     }, f"the renamed connection was stored as {saved}"

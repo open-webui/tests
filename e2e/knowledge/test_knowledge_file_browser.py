@@ -197,7 +197,9 @@ def test_searching_file_content_finds_a_file_by_its_text(page_for, curator):
     page = open_base(page_for, curator, knowledge_id)
 
     search(page, "anchorage")
-    expect(page.get_by_text("No results found")).to_be_visible()
+    expect(
+        page.get_by_text("No results found").and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
 
     sort_menu(page).get_by_role("menuitemcheckbox", name=re.compile("Search file content")).click()
     expect(entry(page, "notes.txt")).to_be_visible()

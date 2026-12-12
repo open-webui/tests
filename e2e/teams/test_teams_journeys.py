@@ -284,6 +284,7 @@ def test_a_member_finds_the_pinned_folder_and_gets_no_owner_actions(
     expect(_heading(page, name)).to_be_visible()
 
     late_menu_entry(_team_menu(page, name), "Leave").click()
+    page.get_by_role("dialog").last.get_by_role("button", name="Leave", exact=True).click()
     expect(page).not_to_have_url(re.compile(r"/teams/"))
     expect(_team_link(sidebar, name)).to_have_count(0)
     assert member.id not in member_roles(owner, made["id"])

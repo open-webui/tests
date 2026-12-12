@@ -101,12 +101,12 @@ SECTIONS = {
 
 
 def _choose_view(page: Page, current: str, view: str) -> None:
-    """Pick the view in the list's Filter menu, under Owner, after checking which one is on."""
+    """Pick the view in the list's Filter menu, under Show, after checking which one is on."""
     filter_button = page.get_by_role("main").get_by_role("button", name="Filter", exact=True)
     filter_button.click()
-    owner = page.get_by_role("menuitem", name=re.compile(r"^Owner\b"))
-    expect(owner).to_have_text(re.compile(rf"{re.escape(current)}\s*$"))
-    owner.click()
+    show = page.get_by_role("menuitem", name=re.compile(r"^Show\b"))
+    expect(show).to_have_text(re.compile(rf"{re.escape(current)}\s*$"))
+    show.click()
     expect(page.get_by_role("menuitemradio", name=current, exact=True)).to_have_attribute(
         "aria-checked", "true"
     )
@@ -116,7 +116,7 @@ def _choose_view(page: Page, current: str, view: str) -> None:
     )
     # picking leaves the menu open; Escape closes the submenu, then the menu
     page.keyboard.press("Escape")
-    expect(owner).to_have_attribute("aria-expanded", "false")
+    expect(show).to_have_attribute("aria-expanded", "false")
     page.keyboard.press("Escape")
     expect(filter_button).to_have_attribute("aria-expanded", "false")
 

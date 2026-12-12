@@ -37,6 +37,12 @@ keyboard not to capitalise, correct or spell check the address (open-webui/open-
 
 Discriminates: passes on the fix branch fix/email-field-autocapitalize (e8a9c6d99); on dev
 4a5172623 each of the three fields fails on its own.
+
+Archiving an account from its row's More menu moves it from Active to Filter > Show > Archived,
+ends its open browser session on the next load and rejects password sign-in while still letting an
+admin open Edit User and its Chats tab. Unarchiving returns the account to Active and lets it sign
+in again. The signed-in admin's own row omits Archive User and archiving the primary admin is
+refused.
 """
 
 from __future__ import annotations
@@ -52,11 +58,16 @@ from harness.actors import sign_in
 from utils.admin_areas import USERS, choose_user_action, open_users, user_row
 from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
+from utils.filter_menu import choose_filter
 from utils.user_roles import expect_role
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 INVALID_CREDENTIALS = "The email or password provided is incorrect."
+ACCESS_PROHIBITED = (
+    "You do not have permission to access this resource. Please contact your administrator for "
+    "assistance."
+)
 
 
 @pytest.fixture
@@ -101,7 +112,7 @@ def test_an_edited_account_signs_in_with_its_new_details_and_opens_the_admin_pan
     users = users_tab(admin_page)
     _search(users, account.email)
     choose_user_action(user_row(users, account.email), "Edit User")
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     editing.get_by_role("combobox", name="Role").select_option(label="Admin")
     editing.get_by_role("textbox", name="Name").fill(new_name)
     editing.get_by_role("textbox", name="Email").fill(new_email)
@@ -210,7 +221,7 @@ def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, 
     users = users_tab(admin_page)
     _search(users, account.email)
     choose_user_action(user_row(users, account.email), "Edit User")
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     editing.get_by_role("button", name="Sign out all devices").click()
     confirming = admin_page.get_by_role("dialog").filter(has_text="Sign out all devices?")
     expect(confirming).to_contain_text("API keys remain active.")
@@ -305,5 +316,84 @@ def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
 
     _search(users, account.email)
     choose_user_action(user_row(users, account.email), "Edit User")
-    editing = admin_page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
     _expect_no_phone_keyboard_edits(editing.get_by_role("textbox", name="Email"), "Edit User")
+
+
+def test_archiving_and_restoring_a_user_blocks_access_until_unarchived(
+    admin_page, make_user, page_for
+):
+    account = make_user()
+    chat_title = f"Archived ledger {uuid.uuid4().hex[:6]}"
+    with account.client() as client:
+        created = client.post("/api/v1/chats/new", json={"chat": {"title": chat_title}})
+        assert created.status_code == 200, created.text
+    accounts_page = page_for(account)
+    expect(chat_input(accounts_page)).to_be_visible()
+
+    users = users_tab(admin_page)
+    _search(users, account.email)
+    choose_user_action(user_row(users, account.email), "Archive User")
+    expect(admin_page.get_by_text("User archived")).to_be_visible()
+    expect(user_row(users, account.email)).to_have_count(0)
+
+    accounts_page.reload()
+    expect(accounts_page).to_have_url(re.compile(r"/auth"))
+    _sign_in(accounts_page, account.email, account.password)
+    expect(accounts_page.get_by_text(ACCESS_PROHIBITED)).to_be_visible()
+    expect(accounts_page).to_have_url(re.compile(r"/auth"))
+    expect(chat_input(accounts_page)).to_be_hidden()
+
+    choose_filter(users, "Show", "Archived")
+    archived_row = user_row(users, account.email)
+    expect(archived_row).to_be_visible()
+
+    with admin_page.expect_response(
+        lambda response: response.url.endswith(f"/{account.id}/groups")
+    ):
+        choose_user_action(archived_row, "Edit User")
+    editing = admin_page.get_by_role("dialog", name="Edit User")
+    expect(editing.get_by_text("Archived", exact=True)).to_be_visible()
+    with admin_page.expect_response(
+        lambda response: f"/chats/list/user/{account.id}" in response.url
+    ):
+        editing.get_by_role("tab", name="Chats").click()
+    expect(editing.get_by_role("link", name=chat_title)).to_be_visible()
+    editing.get_by_role("button", name="Back").click()
+    expect(editing).to_be_hidden()
+
+    choose_user_action(archived_row, "Unarchive User")
+    expect(admin_page.get_by_text("User unarchived")).to_be_visible()
+    expect(user_row(users, account.email)).to_have_count(0)
+
+    choose_filter(users, "Show", "Active")
+    expect(user_row(users, account.email)).to_be_visible()
+
+    _sign_in(accounts_page, account.email, account.password)
+    expect(chat_input(accounts_page)).to_be_visible()
+
+
+def test_self_and_primary_admin_cannot_be_archived(admin, make_user, page_for):
+    second_admin = make_user(role="admin")
+    page = page_for(second_admin, path=USERS)
+    users = users_tab(page)
+
+    _search(users, second_admin.email)
+    user_row(users, second_admin.email).get_by_role("button", name="More", exact=True).click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Edit User", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitem", name="Archive User", exact=True)).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+    _search(users, admin.email)
+    primary_row = user_row(users, admin.email)
+    expect(primary_row).to_be_visible()
+    with page.expect_response(
+        lambda response: response.url.endswith(f"/{admin.id}/archive")
+    ) as refused:
+        choose_user_action(primary_row, "Archive User")
+    assert refused.value.status == 403, refused.value.text()
+    expect(primary_row).to_be_visible()
+    with admin.client() as client:
+        assert client.get("/api/v1/auths/").status_code == 200

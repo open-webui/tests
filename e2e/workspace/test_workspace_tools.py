@@ -150,7 +150,7 @@ def test_a_tool_that_does_not_parse_is_refused_with_the_error_shown(page_for, to
         "button", name="Confirm"
     ).click()
 
-    expect(page.get_by_text(re.compile(r"Cannot parse.*2:\d+"))).to_be_visible()
+    expect(page.get_by_text(re.compile(r"at line 2, column \d+"))).to_be_visible()
     expect(page.get_by_text("Error creating tool")).to_be_visible()
     expect(page).to_have_url(re.compile(r"/workspace/tools/create$"))
     with toolsmith.client() as client:

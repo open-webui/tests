@@ -200,7 +200,7 @@ def test_editing_a_user_with_a_new_password_that_breaks_the_rule_shows_the_hint_
 
     listed.get_by_role("textbox", name="Search").fill(account.email)
     choose_user_action(user_row(listed, account.email), "Edit User")
-    editing = page.get_by_role("dialog").filter(has_text="Edit User")
+    editing = page.get_by_role("dialog", name="Edit User")
     editing.get_by_label("New Password").fill(BROKEN)
     editing.get_by_role("button", name="Save").click()
 

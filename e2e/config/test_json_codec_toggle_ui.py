@@ -151,7 +151,7 @@ def test_a_chat_stored_with_mixed_text_shows_in_the_sidebar_and_opens(
     page = page_for(_viewer(person, pair, reader))
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    sidebar.get_by_role("button", name=title).click()
+    sidebar.get_by_role("link", name=title).click()
 
     expect(page).to_have_url(re.compile(r"/c/[0-9a-f-]+$"))
     expect(conversation(page).get_by_text(question)).to_be_visible()
