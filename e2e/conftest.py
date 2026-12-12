@@ -52,6 +52,8 @@ MICROPHONE_BROWSERS = {"speaking_browser", "capturing_browser"}
 TEARDOWN_LIMIT_S = 120
 STORAGE_TYPES_TO_CLEAR = "cookies,local_storage,indexeddb,websql,service_workers,cache_storage"
 MAX_POOLED_CONTEXTS_PER_ORIGIN = 4
+# Playwright cannot take a faked clock off a context, so every later page would keep its time
+CLOCK_FAKED = "(realNow) => '__pwClock' in globalThis || Math.abs(Date.now() - realNow) > 5000"
 DOCKER_TERMINAL_ENVS = ("TERMINALS_SERVICE_IMAGE", "OPEN_TERMINAL_FULL_IMAGE")
 DOCKER_TERMINAL_FIXTURES = {"terminals_service", "full_open_terminal"}
 
@@ -319,6 +321,8 @@ class _ContextPool:
         ):
             return False
         try:
+            if entry.anchor.evaluate(CLOCK_FAKED, time.time() * 1000):
+                return False
             origins = {
                 _origin(entry.raw_base_url),
                 _origin(plain_http.lan_url(entry.raw_base_url)),
