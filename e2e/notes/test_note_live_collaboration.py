@@ -24,12 +24,31 @@ turns the same three red, and the live document's save handler not writing the n
 stored-edits, typing-at-once and reader reload tests red. On dev c5981aaea, the presence test
 fails with clicking an avatar doing nothing in a frontend copy, and with the note presence list
 never sent in a backend copy.
+
+A tab that loses its live connection while someone types keeps every word they typed
+(open-webui/open-webui#36291, fixed on the fix/note-edits-lost-on-reconnect branch, b4eed5d80).
+An admin saving a group's default models disconnects every member's tab. The typing tests type a
+word every 60 ms through that save or a second offline, then more words 5 s later. Right after a
+reconnect the editor deliberately waits for the server's copy of the note and refuses keystrokes
+until it arrives, so the typist sees those letters not appear. Only letters typed in the 1 s
+around that moment may be missing from the typist's editor. Every other letter shows there,
+including all words typed before the drop and in the later burst. The other writer's editor, the
+saved note and the typist's reloaded note then hold exactly what the typist's editor shows.
+Typing alone through the group save, and reopening a note and reconnecting with nothing typed
+(the note's edit time stays as it was), are the nearby checks.
+
+Discriminates: the group save and offline tests fail on the dev 812bb3864 build (the other writer
+and the saved note miss all 35 words typed from the drop on) and pass on the b4eed5d80 build. The
+alone and nothing-typed tests pass on both builds.
 """
 
 from __future__ import annotations
 
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Callable, Iterator
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -37,6 +56,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.access import grant
 from harness.actors import Actor
 from harness.socket_client import connected, on_live
+from harness.upstream import MOCK_MODEL_ID
 from utils.note_pages import create_page
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -57,6 +77,10 @@ def _create_shared_note(
         )
     assert created.status_code == 200, created.text
     return created.json()["id"]
+
+
+def _create_own_note(owner: Actor, markdown: str = "") -> str:
+    return _create_shared_note(owner, owner, [], markdown=markdown)
 
 
 def _stored_markdown(owner: Actor, note_id: str) -> str:
@@ -249,3 +273,337 @@ def test_the_other_writer_shows_in_the_note_and_clicking_them_opens_their_page(p
     expect(owner_page.get_by_role("tabpanel", name="Tides")).to_be_visible()
     expect(_note_editor(owner_page)).to_have_text("low water at six")
     assert f"page={tides}" in owner_page.url, owner_page.url
+
+
+DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
+# the socket retries up to 5 s apart, so it may only reconnect that long after the network returns
+RECONNECT_TIMEOUT_S = 15
+WORD_GAP_MS = 60
+# the editor's deliberate wait: it refuses keystrokes until a reconnected tab has the server's copy
+EDITOR_WAIT_BEFORE_S = 0.75
+EDITOR_WAIT_AFTER_S = 0.25
+
+
+@pytest.fixture
+def make_team(admin) -> Iterator[Callable[[list[Actor]], dict]]:
+    """`make_team(members)` adds a group with the default permissions and returns it."""
+    groups: list[dict] = []
+    with admin.client() as client:
+
+        def create(members: list[Actor]) -> dict:
+            permissions = client.get(DEFAULT_PERMISSIONS).json()
+            form = {
+                "name": f"Team {uuid.uuid4().hex[:8]}",
+                "description": "",
+                "permissions": permissions,
+            }
+            created = client.post("/api/v1/groups/create", json=form)
+            assert created.status_code == 200, created.text
+            groups.append(created.json())
+            added = client.post(
+                f"/api/v1/groups/id/{groups[-1]['id']}/users/add",
+                json={"user_ids": [member.id for member in members]},
+            )
+            assert added.status_code == 200, added.text
+            return groups[-1]
+
+        yield create
+        for group in groups:
+            client.delete(f"/api/v1/groups/id/{group['id']}/delete")
+
+
+def _save_new_default_model(admin: Actor, group: dict) -> None:
+    """The admin saves the group with a newly picked default model."""
+    form = {
+        "name": group["name"],
+        "description": group["description"],
+        "data": {"config": {"default_models": [MOCK_MODEL_ID]}},
+    }
+    with admin.client() as client:
+        saved = client.post(f"/api/v1/groups/id/{group['id']}/update", json=form)
+    assert saved.status_code == 200, saved.text
+
+
+def _words(prefix: str, count: int) -> list[str]:
+    return [f"{prefix}{number:02d}" for number in range(1, count + 1)]
+
+
+@dataclass
+class TypedWord:
+    text: str
+    started: float
+    ended: float
+
+
+def _type_words(page: Page, words: list[str]) -> list[TypedWord]:
+    typed = []
+    for word in words:
+        started = time.monotonic()
+        page.keyboard.type(f"{word} ")
+        typed.append(TypedWord(word, started, time.monotonic()))
+        page.wait_for_timeout(WORD_GAP_MS)
+    return typed
+
+
+class ServerCopyWatch:
+    """When a socket the tab opens from now on brings it the server's copy of the note."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.arrived_at: float | None = None
+        page.on("websocket", lambda socket: socket.on("framereceived", self._note_frame))
+
+    def _note_frame(self, payload: str | bytes) -> None:
+        if self.arrived_at is None and "ydoc:document:state" in str(payload):
+            self.arrived_at = time.monotonic()
+
+    def wait(self, timeout_s: float) -> float:
+        deadline = time.monotonic() + timeout_s
+        while self.arrived_at is None and time.monotonic() < deadline:
+            self.page.wait_for_timeout(100)
+        assert self.arrived_at is not None, "the note's tab never got the note back after the drop"
+        return self.arrived_at
+
+
+@dataclass
+class TypingThroughADrop:
+    words: list[TypedWord]
+    before: list[str]
+    later: list[str]
+    copy_arrived_at: float
+
+    def in_editor_wait(self, word: TypedWord) -> bool:
+        """Typed in the 1 s around the moment the reconnected tab got the server's copy."""
+        return (
+            word.ended > self.copy_arrived_at - EDITOR_WAIT_BEFORE_S
+            and word.started < self.copy_arrived_at + EDITOR_WAIT_AFTER_S
+        )
+
+
+def _type_through_a_drop(
+    page: Page, cut: Callable[[], None], restore: Callable[[], None]
+) -> TypingThroughADrop:
+    """Type steadily while `cut` takes the tab's live connection away, and again 5 s later."""
+    server_copy = ServerCopyWatch(page)
+    _start_typing(page)
+    before = _type_words(page, _words("alpha", 10))
+    cut()
+    try:
+        while_cut = _type_words(page, _words("bravo", 15))
+    finally:
+        restore()
+    while_back = _type_words(page, _words("charlie", 15))
+    copy_arrived_at = server_copy.wait(RECONNECT_TIMEOUT_S)
+    # the typist pauses, and what they type after that must still reach the note
+    page.wait_for_timeout(5000)
+    later = _type_words(page, _words("delta", 5))
+    return TypingThroughADrop(
+        before + while_cut + while_back + later,
+        [word.text for word in before],
+        [word.text for word in later],
+        copy_arrived_at,
+    )
+
+
+def _start_typing(page: Page) -> None:
+    editor = _note_editor(page)
+    editor.click()
+    page.keyboard.press("ControlOrMeta+End")
+
+
+def _during_a_group_save(
+    admin: Actor, group: dict
+) -> tuple[Callable[[], None], Callable[[], None]]:
+    """The admin saves the group from another browser while the typist keeps typing."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    saving = []
+
+    def cut() -> None:
+        saving.append(pool.submit(_save_new_default_model, admin, group))
+
+    def restore() -> None:
+        try:
+            saving[0].result(timeout=30)
+        finally:
+            pool.shutdown()
+
+    return cut, restore
+
+
+def _offline_for_a_moment(page: Page) -> tuple[Callable[[], None], Callable[[], None]]:
+    return lambda: page.context.set_offline(True), lambda: page.context.set_offline(False)
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _is_subsequence(part: str, whole: str) -> bool:
+    remaining = iter(whole)
+    return all(character in remaining for character in part)
+
+
+def _expect_typist_text(page: Page, typing: TypingThroughADrop) -> str:
+    """The typist's own text: everything typed, less only letters refused in the editor's wait."""
+    shown = _plain(_document_text(_note_editor(page)))
+    held = shown.split()
+    dropped = [word for word in typing.before + typing.later if word not in held]
+    assert not dropped, (
+        f"the typist's editor lost {dropped}, typed outside any wait; it shows {shown!r}"
+    )
+    waited = [index for index, word in enumerate(typing.words) if typing.in_editor_wait(word)]
+    texts = [word.text for word in typing.words]
+    if not waited:
+        assert shown == " ".join(texts), f"the typist's editor lost letters; it shows {shown!r}"
+        return shown
+    head = " ".join(texts[: waited[0]])
+    in_wait = " ".join(texts[waited[0] : waited[-1] + 1])
+    tail = " ".join(texts[waited[-1] + 1 :])
+    middle = shown[len(head) : len(shown) - len(tail)]
+    kept_outside_the_wait = (
+        shown.startswith(head)
+        and shown.endswith(tail)
+        and len(shown) >= len(head) + len(tail)
+        and _is_subsequence(middle, f" {in_wait} ")
+    )
+    assert kept_outside_the_wait, (
+        f"the typist's editor lost letters typed outside the editor's deliberate wait after the"
+        f" reconnect (only {in_wait!r} fell in it); it shows {shown!r}"
+    )
+    return shown
+
+
+def _expect_same_text(editor: Locator, typist_text: str, whose: str) -> None:
+    deadline = time.monotonic() + 15
+    shown = _plain(_document_text(editor))
+    while shown != typist_text and time.monotonic() < deadline:
+        time.sleep(0.2)
+        shown = _plain(_document_text(editor))
+    missing = [word for word in typist_text.split() if word not in shown.split()]
+    assert shown == typist_text, (
+        f"{whose} misses {len(missing)} of the typist's words {missing}; it shows {shown!r},"
+        f" the typist's editor {typist_text!r}"
+    )
+
+
+def _expect_saved(owner: Actor, note_id: str, typist_text: str) -> None:
+    deadline = time.monotonic() + 15
+    stored = _plain(_stored_markdown(owner, note_id))
+    while stored != typist_text and time.monotonic() < deadline:
+        time.sleep(0.2)
+        stored = _plain(_stored_markdown(owner, note_id))
+    missing = [word for word in typist_text.split() if word not in stored.split()]
+    assert stored == typist_text, (
+        f"the saved note misses {len(missing)} of the typist's words {missing}; it holds"
+        f" {stored!r}, the typist's editor {typist_text!r}"
+    )
+
+
+def _team_writing_one_note(page_for, make_user, make_team) -> tuple[Actor, str, Page, Page, dict]:
+    typist, viewer = make_user(), make_user()
+    team = make_team([typist, viewer])
+    note_id = _create_shared_note(typist, viewer, ["read", "write"])
+    note_path = f"/notes/{note_id}"
+    typist_page, viewer_page = page_for(typist, path=note_path), page_for(viewer, path=note_path)
+    _open_note(typist_page)
+    _open_note(viewer_page)
+    return typist, note_id, typist_page, viewer_page, team
+
+
+@pytest.mark.regression
+def test_words_typed_while_an_admin_saves_the_group_reach_the_note_and_the_other_writer(
+    page_for, make_user, make_team, admin
+):
+    """Regression test for #36291, fixed on fix/note-edits-lost-on-reconnect (b4eed5d80)."""
+    typist, note_id, typist_page, viewer_page, team = _team_writing_one_note(
+        page_for, make_user, make_team
+    )
+
+    typing = _type_through_a_drop(typist_page, *_during_a_group_save(admin, team))
+
+    typist_text = _expect_typist_text(typist_page, typing)
+    _expect_same_text(_note_editor(viewer_page), typist_text, "the other writer's note")
+    _expect_saved(typist, note_id, typist_text)
+    typist_page.reload()
+    _expect_same_text(_open_note(typist_page), typist_text, "the typist's reloaded note")
+
+
+@pytest.mark.regression
+def test_words_typed_while_the_network_drops_reach_the_note_and_the_other_writer(
+    page_for, make_user, make_team
+):
+    """Regression test for #36291, fixed on fix/note-edits-lost-on-reconnect (b4eed5d80)."""
+    typist, note_id, typist_page, viewer_page, _ = _team_writing_one_note(
+        page_for, make_user, make_team
+    )
+
+    typing = _type_through_a_drop(typist_page, *_offline_for_a_moment(typist_page))
+
+    typist_text = _expect_typist_text(typist_page, typing)
+    _expect_same_text(_note_editor(viewer_page), typist_text, "the other writer's note")
+    _expect_saved(typist, note_id, typist_text)
+    typist_page.reload()
+    _expect_same_text(_open_note(typist_page), typist_text, "the typist's reloaded note")
+
+
+def test_words_typed_alone_while_an_admin_saves_the_group_are_saved(
+    page_for, make_user, make_team, admin
+):
+    typist = make_user()
+    team = make_team([typist])
+    note_id = _create_own_note(typist)
+    typist_page = page_for(typist, path=f"/notes/{note_id}")
+    _open_note(typist_page)
+
+    typing = _type_through_a_drop(typist_page, *_during_a_group_save(admin, team))
+
+    typist_text = _expect_typist_text(typist_page, typing)
+    _expect_saved(typist, note_id, typist_text)
+    typist_page.reload()
+    _expect_same_text(_open_note(typist_page), typist_text, "the reloaded note")
+
+
+def _updated_at(owner: Actor, note_id: str) -> int:
+    with owner.client() as client:
+        note = client.get(f"/api/v1/notes/{note_id}")
+    assert note.status_code == 200, note.text
+    return note.json()["updated_at"]
+
+
+def test_opening_a_note_and_reconnecting_without_typing_leaves_it_unedited(
+    page_for, make_user, make_team, admin
+):
+    owner = make_user()
+    team = make_team([owner])
+    note_id = _create_own_note(owner)
+    note_path = f"/notes/{note_id}"
+    writing = page_for(owner, path=note_path)
+    _open_note(writing)
+    _start_typing(writing)
+    _type_words(writing, ["left", "as", "it", "was"])
+    _expect_saved(owner, note_id, "left as it was")
+    writing.close()
+    saved_at = _updated_at(owner, note_id)
+
+    page = page_for(owner, path=note_path)
+    expect(_open_note(page)).to_have_text("left as it was")
+    # bounded: nothing typed, so no save may follow the page's own load
+    page.wait_for_timeout(3000)
+    opened_at = _updated_at(owner, note_id)
+    assert opened_at == saved_at, (
+        f"opening the note moved its edit time from {saved_at} to {opened_at}"
+    )
+
+    server_copy = ServerCopyWatch(page)
+    _save_new_default_model(admin, team)
+    server_copy.wait(RECONNECT_TIMEOUT_S)
+    page.wait_for_timeout(3000)
+    reconnected_at = _updated_at(owner, note_id)
+    assert reconnected_at == saved_at, (
+        f"reconnecting moved the untouched note's edit time from {saved_at} to {reconnected_at}"
+    )
+
+    _start_typing(page)
+    _type_words(page, ["edited"])
+    _expect_saved(owner, note_id, "left as it was edited")
+    assert _updated_at(owner, note_id) > saved_at, "typing in the note left its edit time as it was"
