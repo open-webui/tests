@@ -51,6 +51,11 @@ open-webui-terminal-timeout-names-the-connection.md, not filed yet).
 0540fd80d since the folder files came in (1fbb42be9): the home file's `# AGENTS.md` heading counts
 against the limit, so two files of 32 KiB together lose the folder's
 (open-webui/open-webui#35559).
+
+A person archived while their reply runs gets no further command run in their machine
+(open-webui/open-webui#36245, fix PR #36269). Red on dev 812bb3864 (the model's next command runs
+in the archived person's machine) until the fix (fix branch fix/archived-machine-access) merges.
+Passes on the fix branch.
 """
 
 from __future__ import annotations
@@ -269,6 +274,44 @@ def test_a_terminal_unshared_while_the_reply_runs_refuses_the_models_next_comman
         f"a command ran in a terminal unshared before it: {terminals.holding(after)}"
     )
     assert message.get("content") == "Stopped.", f"the reply did not go on: {message}"
+
+
+def test_a_person_archived_while_the_reply_runs_has_no_further_command_run_in_their_machine(
+    admin, make_user, shared_terminal, terminals, upstream
+):
+    """Regression test for #36245, fixed by #36269."""
+    person = make_user()
+    terminal_id = shared_terminal(person)
+    tag = uuid.uuid4().hex[:8]
+    before, after = f"before-{tag}.txt", f"after-{tag}.txt"
+    archived = threading.Event()
+    prompt = _scripted(
+        upstream,
+        _run(f"echo first > ~/{before}"),
+        dataclasses.replace(_run(f"echo second > ~/{after}"), hold=archived),
+        reply.text("Stopped."),
+    )
+
+    with person.client() as client:
+        turn = send_message(client, prompt, machine_id=terminal_id)
+    try:
+        first_ran = wait_until(lambda: len(_requests_for(upstream, prompt)) == 2, 30)
+        with admin.client() as client:
+            archiving = client.post(f"/api/v1/users/{person.id}/archive")
+        assert archiving.status_code == 200 and archiving.json()["archived_at"], archiving.text
+    finally:
+        archived.set()
+    with admin.client() as client:
+        wait_for_reply(client, turn)
+
+    assert first_ran, "the model's first command never came back to it"
+    assert terminals.holding(before) == {f"user:{person.id}": "first\n"}, (
+        f"the command before the archiving did not run in the person's machine: "
+        f"{terminals.holding(before)}"
+    )
+    assert terminals.holding(after) == {}, (
+        f"a command of an archived person ran in their machine (#36245): {terminals.holding(after)}"
+    )
 
 
 def test_a_new_chat_starts_in_the_working_directory_chosen_for_it(

@@ -45,6 +45,11 @@ them. The per-chat collaborator's-message test fails on dev 262a8c6f7 without th
 owner in place of the collaborator fails the any-other-terminal tests (the command runs). Replies
 allowed in a chat shared for reading fails the reader test, and a chat the caller may not reply in
 taken as no chat fails the reader and stranger tests (409 in place of 403).
+
+While the owner of a shared chat is archived, a collaborator's command in the chat's per-chat
+machine is refused, and it runs again once the owner is restored (open-webui/open-webui#36245,
+fix PR #36269). Red on dev 812bb3864 (the collaborator's command runs on the archived owner's
+access) until the fix (fix branch fix/archived-machine-access) merges. Passes on the fix branch.
 """
 
 from __future__ import annotations
@@ -564,6 +569,43 @@ def test_a_per_chat_terminal_in_a_shared_chat_follows_the_owners_access(
     )
     assert in_own_chat_now.strip() == "ran", (
         f"the terminal now shared with the collaborator printed {in_own_chat_now!r}"
+    )
+
+
+def test_a_per_chat_terminal_in_a_shared_chat_refuses_the_collaborator_while_its_owner_is_archived(
+    admin, make_user, connect_terminals, terminals
+):
+    """Regression test for #36245, fixed by #36269: the collaborator kept running commands in the
+    archived owner's chat machine, on the owner's access."""
+    owner, guest = make_user(), make_user()
+    terminal_id, chat_id = _shared_on_the_owners_access(
+        admin, connect_terminals, owner, guest, "chat"
+    )
+    name = f"together-{uuid.uuid4().hex[:8]}.txt"
+
+    with guest.client() as client:
+        output_of(execute(client, terminal_id, f"echo before > ~/{name}", chat_id))
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{owner.id}/archive")
+    assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+    with guest.client() as client:
+        while_archived = execute(client, terminal_id, f"echo archived >> ~/{name}", chat_id)
+    held_while_archived = terminals.holding(name)
+    with admin.client() as client:
+        restored = client.post(f"/api/v1/users/{owner.id}/restore")
+    assert restored.status_code == 200 and restored.json()["archived_at"] is None, restored.text
+    with guest.client() as client:
+        after_restore = output_of(execute(client, terminal_id, f"cat ~/{name}", chat_id))
+
+    assert while_archived.status_code == 403, (
+        "the collaborator still ran a command in the archived owner's chat machine (#36245): "
+        f"{while_archived.status_code} {while_archived.text}"
+    )
+    assert held_while_archived == {f"chat:{chat_id}": "before\n"}, (
+        f"the chat's machine changed while its owner was archived: {held_while_archived}"
+    )
+    assert after_restore.strip() == "before", (
+        f"the collaborator cannot use the chat's machine once its owner is back: {after_restore!r}"
     )
 
 

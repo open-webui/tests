@@ -28,6 +28,11 @@ test. The orchestrator's reason replaced by a fixed text fails the never-started
 not-allowed-image and scope-change tests. The allowed-image and idle tests need settings of the
 service: without `TERMINALS_ALLOWED_IMAGES` the other image is accepted (201), and with
 `TERMINALS_IDLE_TIMEOUT_MINUTES` at 0 the machine never stops.
+
+A manager cannot start, restart or reset the machine of an archived person or of their chat, and
+still stops and deletes it (open-webui/open-webui#36245, fix PR #36269). Red on dev 812bb3864
+(the archived person's machines start again) until the fix (fix branch
+fix/archived-machine-access) merges. Passes on the fix branch.
 """
 
 from __future__ import annotations
@@ -316,6 +321,53 @@ def test_a_manager_stops_and_deletes_someone_elses_machine_and_not_their_own(
     assert terminals.holding(name) == {f"user:{manager.id}": "manager\n"}, (
         f"on disk the file is now in these machines: {terminals.holding(name)}"
     )
+
+
+def test_a_manager_starts_no_machine_of_an_archived_person_and_still_stops_and_deletes_it(
+    admin, make_user, connect_terminals, terminals
+):
+    """Regression test for #36245, fixed by #36269: a manager started, restarted and reset the
+    machines of an archived person and of their chats."""
+    manager, person = make_user(), make_user()
+    grants = [read_grant(person.id)]
+    connection = connect_terminals(write_grant(manager.id), *grants)
+    with manager.client() as client:
+        per_user = create_template(client, connection, scope="user")["machine_id"]
+        per_chat = create_template(client, connection, scope="chat")["machine_id"]
+        share_template(client, per_user, *grants)
+        share_template(client, per_chat, *grants)
+    with person.client() as client:
+        chat_id = _new_chat(client, "Archived")
+        output_of(execute(client, per_user, "true"))
+        output_of(execute(client, per_chat, "true", chat_id))
+    with admin.client() as client:
+        archived = client.post(f"/api/v1/users/{person.id}/archive")
+    assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
+
+    machines = {
+        f"user:{person.id}": (per_user, {"user_id": person.id}),
+        f"chat:{chat_id}": (per_chat, {"chat_id": chat_id}),
+    }
+    with manager.client() as client:
+        for context_id, (terminal_id, context) in machines.items():
+            stopped = act_on_instance(client, terminal_id, "stop", **context)
+            assert stopped.status_code == 200, f"stopping {context_id} failed: {stopped.text}"
+            answers = {
+                action: act_on_instance(client, terminal_id, action, **context).status_code
+                for action in ("start", "restart", "reset")
+            }
+            status = list_instances(client, terminal_id)[context_id]["status"]
+            deleted = act_on_instance(client, terminal_id, "delete", **context)
+            remaining = set(list_instances(client, terminal_id))
+
+            assert answers == {"start": 403, "restart": 403, "reset": 403}, (
+                f"a manager acted on the archived person's machine {context_id} (#36245): {answers}"
+            )
+            assert status == "stopped", (
+                f"the archived person's machine {context_id} is {status} after the refused starts"
+            )
+            assert deleted.status_code == 200, f"deleting {context_id} failed: {deleted.text}"
+            assert context_id not in remaining, f"{context_id} is still listed after the delete"
 
 
 def test_the_machine_list_names_whose_machine_each_is(
