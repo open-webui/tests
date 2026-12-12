@@ -18,6 +18,11 @@ the sign-in page without the page they wanted turns all three tests red (they la
 and one whose expiry watch never ends the session turns the open-page test red. The two tests of
 an ended session fail on the dev 812bb3864 build (the sign-in page keeps the expired session's
 socket open, or opens one of its own) and pass on the #36289 build.
+
+A pending account whose session ends while it looks at the activation screen goes to the
+sign-in page (open-webui/open-webui#36276, #36283). Discriminates: fails on the dev
+812bb3864 build (the screen stays) and passes on the fix/pending-archived-redirect
+(db00b25d2) build.
 """
 
 from __future__ import annotations
@@ -225,3 +230,23 @@ def test_a_page_opened_with_an_expired_session_connects_only_once_signed_in_agai
 
     _expect_the_chat(page, path, answer)
     assert connections.wait_until_open(CONNECTION_TIMEOUT_S), "signing in opened no live connection"
+
+
+@pytest.mark.regression
+def test_a_session_expiring_on_the_activation_screen_sends_the_pending_account_to_sign_in(
+    page, make_user, session_length: SessionLength
+):
+    """Regression test for #36276, fixed by #36283: a pending account whose session ended stayed
+    on the activation screen."""
+    account = make_user(role="pending")
+    session_length.set("1m")
+    page.goto("/auth")
+    _sign_in_on_the_form(page, account)
+    expect(page.get_by_text("Account Activation Pending")).to_be_visible(timeout=PAGE_TIMEOUT_MS)
+
+    expect(
+        page.get_by_role("button", name="Sign in", exact=True),
+        "the ended session stayed on the activation screen",
+    ).to_be_visible(timeout=EXPIRY_WATCH_MS)
+    expect(page).to_have_url(re.compile(r"/auth"))
+    expect(page.get_by_text("Account Activation Pending")).to_be_hidden()

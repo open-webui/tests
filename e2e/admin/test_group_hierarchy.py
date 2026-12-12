@@ -34,6 +34,10 @@ group memberships ignoring parents turns the Users tab, shared model, starting m
 tests red, and the access refresh message not being sent turns the open tab test red. The skipped
 defaults test passes on dev 45f28636f; in a backend copy, the config without the instance's default
 to fall back on, or the model list ignoring read access, turns it red.
+
+A group's Users tab, showing its Members, and its Inherited list label an archived member
+Archived (open-webui/open-webui#36244, #36266). Discriminates: fails on the dev 812bb3864
+build (no label) and passes on the fix/admin-archived-user-labels (68116b58f) build.
 """
 
 from __future__ import annotations
@@ -46,11 +50,12 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.access import grant
-from harness.actors import Actor
+from harness.actors import Actor, lock_out
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
 from utils import admin_areas
 from utils.chat_ui import chat_input
+from utils.filter_menu import choose_filter
 from utils.model_selector import model_options, model_search, select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -354,6 +359,51 @@ def test_the_users_tab_splits_direct_members_from_inherited_ones_with_their_subg
     leaf_row = inherited.get_by_role("listitem").filter(has_text=from_leaf.name)
     expect(leaf_row).to_contain_text(f"Top {suffix} / Middle {suffix} / Leaf {suffix}")
     expect(inherited.get_by_text(direct.name)).to_have_count(0)
+
+
+@pytest.mark.regression
+def test_archived_members_are_labelled_in_the_users_tab_and_the_inherited_list(
+    admin, open_groups_page, make_user, lineage, suffix
+):
+    """Regression test for #36244, fixed by #36266: a group's member lists showed an archived
+    member like an active one."""
+    direct, retired_direct = make_user(name=f"Direct {suffix}"), make_user(name=f"Gone {suffix}")
+    from_middle = make_user(name=f"FromMiddle {suffix}")
+    retired_from_middle = make_user(name=f"GoneMiddle {suffix}")
+    _add_member(admin, lineage["top"], direct)
+    _add_member(admin, lineage["top"], retired_direct)
+    _add_member(admin, lineage["middle"], from_middle)
+    _add_member(admin, lineage["middle"], retired_from_middle)
+    with admin.client() as client:
+        lock_out(client, retired_direct, "archived")
+        lock_out(client, retired_from_middle, "archived")
+    admin_page = open_groups_page()
+    _search(admin_page, suffix)
+
+    editing = _edit(admin_page, f"Top {suffix}")
+    editing.get_by_role("tab", name="Users", exact=True).click()
+    editing.get_by_role("textbox", name="Search", exact=True).fill(suffix)
+    choose_filter(editing, "Members", "Members")
+    members = editing.get_by_role("list", name="Users").get_by_role("listitem")
+    direct_row = members.filter(has_text=direct.name)
+    expect(direct_row).to_be_visible()
+    retired_row = members.filter(has_text=retired_direct.name)
+    expect(retired_row.get_by_text("Archived", exact=True), "no Archived label").to_be_visible()
+    expect(direct_row.get_by_text("Archived", exact=True)).to_have_count(0)
+
+    # the Filter menu closes by itself as the inherited list replaces the Users list
+    editing.get_by_role("button", name="Filter", exact=True).click()
+    admin_page.get_by_role("menuitem", name=re.compile(r"^Members\b")).click()
+    admin_page.get_by_role("menuitemradio", name="Inherited", exact=True).click()
+    expect(admin_page.get_by_role("menu")).to_have_count(0)
+    inherited = editing.get_by_role("list", name="Inherited").get_by_role("listitem")
+    retired_inherited = inherited.filter(has_text=retired_from_middle.name)
+    active_inherited = inherited.filter(has_text=from_middle.name)
+    expect(active_inherited).to_be_visible()
+    expect(
+        retired_inherited.get_by_text("Archived", exact=True), "no Archived label when inherited"
+    ).to_be_visible()
+    expect(active_inherited.get_by_text("Archived", exact=True)).to_have_count(0)
 
 
 def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_enabled(

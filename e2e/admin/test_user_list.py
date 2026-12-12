@@ -43,6 +43,24 @@ ends its open browser session on the next load and rejects password sign-in whil
 admin open Edit User and its Chats tab. Unarchiving returns the account to Active and lets it sign
 in again. The signed-in admin's own row omits Archive User and archiving the primary admin is
 refused.
+
+Archived accounts in Users (open-webui/open-webui#36244): Show starts on Active with no dot on the
+Filter button, and Clear filters brings Show back to Active, so archived accounts stay out of the
+list (#36263). Show > All labels an archived account Archived and shows no online dot for it, even
+right after it was used (#36266). The seat-limit banner compares the active accounts with the
+license's seats in every view: a search and the Archived view keep it, and adding, archiving,
+unarchiving and deleting an account update it at once, as does the chat's own banner (#36268). The
+license server is outside the instance, so an init script adds the seat count to the config the
+page reads. An open page whose account is set back to pending shows the activation screen at once,
+and a pending account archived on that screen is sent to the sign-in page
+(open-webui/open-webui#36276, #36283).
+
+Discriminates: each fails on the dev 812bb3864 build and passes on the build of its fix branch:
+fix/admin-users-show-filter (ce3712f63), fix/admin-archived-user-labels (68116b58f),
+fix/admin-seat-banner-refresh (a7fbf707c) and fix/pending-archived-redirect (db00b25d2). The
+archived pending account test also fails on fix/pending-archived-redirect, which sends that page
+to the sign-in page only about 30 seconds later. An active account archived or deleted with its
+page open is already signed out at once on dev, so it has no test here.
 """
 
 from __future__ import annotations
@@ -54,11 +72,11 @@ import httpx
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from harness.actors import sign_in
+from harness.actors import Actor, lock_out, sign_in
 from utils.admin_areas import USERS, choose_user_action, open_users, user_row
 from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
-from utils.filter_menu import choose_filter
+from utils.filter_menu import choose_filter, expect_filter
 from utils.user_roles import expect_role
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -371,6 +389,212 @@ def test_archiving_and_restoring_a_user_blocks_access_until_unarchived(
 
     _sign_in(accounts_page, account.email, account.password)
     expect(chat_input(accounts_page)).to_be_visible()
+
+
+def _filter_dot(users: Locator) -> Locator:
+    # the dot that marks a changed filter has no text or label of its own
+    return users.get_by_role("button", name="Filter", exact=True).locator("span")
+
+
+def _archived_pair(admin, make_user) -> tuple[str, Actor, Actor]:
+    """A search term and two accounts it finds: one active, one archived after it was just used."""
+    suffix = uuid.uuid4().hex[:8]
+    active = make_user(name=f"Active {suffix}", email=f"active-{suffix}@example.com")
+    archived = make_user(name=f"Retired {suffix}", email=f"retired-{suffix}@example.com")
+    for account in (active, archived):
+        with account.client() as client:
+            assert client.get("/api/v1/auths/").status_code == 200
+    with admin.client() as client:
+        lock_out(client, archived, "archived")
+    return suffix, active, archived
+
+
+@pytest.mark.regression
+def test_the_show_filter_starts_on_active_and_clear_filters_returns_to_it(
+    admin_page, admin, make_user
+):
+    """Regression test for #36244, fixed by #36263: the Filter button showed a changed-filter dot
+    on load, and Clear filters switched Show to all accounts, archived ones included."""
+    suffix, active, archived = _archived_pair(admin, make_user)
+    users = users_tab(admin_page)
+    _search(users, suffix)
+    expect(user_row(users, active.email)).to_be_visible()
+    expect(user_row(users, archived.email)).to_have_count(0)
+
+    expect(_filter_dot(users), "the Filter button marks a changed filter on load").to_have_count(0)
+    expect_filter(users, "Show", "Active")
+
+    choose_filter(users, "Show", "Archived")
+    expect(user_row(users, archived.email)).to_be_visible()
+    expect(user_row(users, active.email)).to_have_count(0)
+    expect(_filter_dot(users)).to_have_count(1)
+
+    users.get_by_role("button", name="Filter", exact=True).click()
+    admin_page.get_by_role("menuitem", name="Clear filters").click()
+    expect(user_row(users, active.email)).to_be_visible()
+    expect(user_row(users, archived.email), "Clear filters lists archived accounts").to_have_count(
+        0
+    )
+    expect(_filter_dot(users)).to_have_count(0)
+    expect_filter(users, "Show", "Active")
+
+
+def _online_dot(row: Locator) -> Locator:
+    # the green dot of an account active in the last minutes has no text or label of its own
+    return row.locator(".bg-green-500")
+
+
+@pytest.mark.regression
+def test_an_archived_account_is_labelled_and_shown_offline_among_all_accounts(
+    admin_page, admin, make_user
+):
+    """Regression test for #36244, fixed by #36266: the list of all accounts showed an archived
+    account like an active one, with the green online dot while it had been active lately."""
+    suffix, active, archived = _archived_pair(admin, make_user)
+    users = users_tab(admin_page)
+    _search(users, suffix)
+    choose_filter(users, "Show", "All")
+    active_row, archived_row = user_row(users, active.email), user_row(users, archived.email)
+    expect(active_row).to_be_visible()
+    expect(archived_row).to_be_visible()
+
+    expect(archived_row.get_by_text("Archived", exact=True), "no Archived label").to_be_visible()
+    expect(_online_dot(archived_row), "the archived account shows as online").to_have_count(0)
+    expect(active_row.get_by_text("Archived", exact=True)).to_have_count(0)
+    expect(_online_dot(active_row)).to_have_count(1)
+
+
+SEAT_LIMIT = "Exceeded the number of seats in your license."
+ACTIVATION_PENDING = "Account Activation Pending"
+# the open page hears of the change over its live connection
+ACCESS_CHANGE_TIMEOUT_MS = 15_000
+
+
+def _licensed_seats(seats: int) -> str:
+    """An init script that answers the config as a license for `seats` seats would.
+
+    The license server is outside the instance, so the page gets its seat count here; the active
+    account count stays the instance's own.
+    """
+    return f"""
+    const realFetch = window.fetch;
+    window.fetch = async (...args) => {{
+        const response = await realFetch(...args);
+        const requested = args[0] instanceof Request ? args[0].url : String(args[0]);
+        const url = new URL(requested, location.href);
+        if (url.pathname !== '/api/config' || !response.ok) return response;
+        const config = await response.clone().json();
+        if (config.user_count === undefined) return response;
+        config.license_metadata = {{ ...(config.license_metadata ?? {{}}), seats: {seats} }};
+        return new Response(JSON.stringify(config), {{
+            status: response.status,
+            headers: response.headers
+        }});
+    }};
+    """
+
+
+def _active_accounts(admin) -> int:
+    with admin.client() as client:
+        listed = client.get("/api/v1/users/", params={"archived": "false"})
+    listed.raise_for_status()
+    return listed.json()["total"]
+
+
+@pytest.mark.regression
+def test_the_seat_limit_banner_follows_the_active_accounts_in_every_view(
+    admin, make_user, page_for
+):
+    """Regression test for #36244, fixed by #36268: the seat-limit banner counted only the listed
+    accounts, so a search or the Archived view hid it, and the chat's banner kept the count the
+    page had loaded with until a reload."""
+    page_admin = make_user(role="admin")
+    seats = _active_accounts(admin)
+    admin_page = page_for(page_admin, path=USERS, init_script=_licensed_seats(seats))
+    users = users_tab(admin_page)
+    expect(users.get_by_role("row").nth(1)).to_be_visible()
+    users_banner = users.get_by_text(SEAT_LIMIT)
+    expect(users_banner, "the banner shows with every seat taken and none over").to_have_count(0)
+
+    suffix = uuid.uuid4().hex[:8]
+    email = f"seat-{suffix}@example.com"
+    form = _add_user(admin_page, users, f"Seat {suffix}", email, "seat-pw-123", "user")
+    expect(form).to_be_hidden()
+    expect(users_banner, "one account over the seats shows no banner").to_be_visible()
+
+    settings = admin_page.get_by_role("dialog", name="Settings")
+    settings.get_by_role("button", name="Back", exact=True).click()
+    expect(settings).to_be_hidden()
+    expect(chat_input(admin_page)).to_be_visible()
+    expect(
+        admin_page.get_by_text(SEAT_LIMIT), "the chat's banner kept the count from the page load"
+    ).to_be_visible()
+
+    users = open_users(admin_page)
+    users_banner = users.get_by_text(SEAT_LIMIT)
+    _search(users, email)
+    expect(user_row(users, email)).to_be_visible()
+    expect(users_banner, "a search hid the banner").to_be_visible()
+    choose_filter(users, "Show", "Archived")
+    expect(user_row(users, email)).to_have_count(0)
+    expect(users_banner, "the Archived view hid the banner").to_be_visible()
+
+    choose_filter(users, "Show", "Active")
+    choose_user_action(user_row(users, email), "Archive User")
+    expect(admin_page.get_by_text("User archived")).to_be_visible()
+    expect(users_banner, "archiving the extra account left the banner up").to_have_count(0)
+
+    choose_filter(users, "Show", "Archived")
+    choose_user_action(user_row(users, email), "Unarchive User")
+    expect(admin_page.get_by_text("User unarchived")).to_be_visible()
+    expect(users_banner, "unarchiving an account over the seats showed no banner").to_be_visible()
+
+    choose_filter(users, "Show", "Active")
+    choose_user_action(user_row(users, email), "Delete User")
+    admin_page.get_by_role("button", name="Confirm").click()
+    expect(user_row(users, email)).to_have_count(0)
+    expect(users_banner, "deleting the extra account left the banner up").to_have_count(0)
+
+
+@pytest.mark.regression
+def test_an_open_page_shows_the_activation_screen_once_its_account_is_set_to_pending(
+    admin, make_user, page_for
+):
+    """Regression test for #36276, fixed by #36283: an account set back to pending kept using its
+    open page until a reload."""
+    account = make_user()
+    page = page_for(account)
+    expect(chat_input(page)).to_be_visible()
+
+    with admin.client() as client:
+        lock_out(client, account, "pending")
+
+    expect(page.get_by_text(ACTIVATION_PENDING), "the pending account kept its chat").to_be_visible(
+        timeout=ACCESS_CHANGE_TIMEOUT_MS
+    )
+    expect(chat_input(page)).to_be_hidden()
+
+
+@pytest.mark.regression
+def test_a_pending_account_archived_on_the_activation_screen_is_sent_to_sign_in(
+    admin, make_user, page_for
+):
+    """Regression test for #36276 (item 3), which #36283 is meant to fix: a pending account
+    archived while it looks at the activation screen stays on that screen (on #36283 for about
+    30 seconds)."""
+    account = make_user(role="pending")
+    page = page_for(account)
+    expect(page.get_by_text(ACTIVATION_PENDING)).to_be_visible()
+
+    with admin.client() as client:
+        lock_out(client, account, "archived")
+
+    sign_in_button = page.get_by_role("button", name="Sign in", exact=True)
+    expect(sign_in_button, "the archived account stayed on the activation screen").to_be_visible(
+        timeout=ACCESS_CHANGE_TIMEOUT_MS
+    )
+    expect(page).to_have_url(re.compile(r"/auth"))
+    expect(page.get_by_text(ACTIVATION_PENDING)).to_be_hidden()
 
 
 def test_self_and_primary_admin_cannot_be_archived(admin, make_user, page_for):
