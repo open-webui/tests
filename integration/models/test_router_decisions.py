@@ -1114,7 +1114,7 @@ def expect_the_targets_own_setup(
 def test_the_picked_model_answers_with_its_own_tools_filters_and_parameters(
     admin, make_user, preserve, upstream, make_target, make_router
 ):
-    """Regression test for #36297."""
+    """Regression test for #36297, fixed by #36310."""
     preserve(MODELS_CONFIG)
     with admin.client() as client:
         current = client.get(MODELS_CONFIG[0])
