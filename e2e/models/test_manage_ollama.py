@@ -4,26 +4,26 @@ The Manage dialog of the models page lists every Ollama connection in a picker a
 picked: it pulls a model with a progress bar (a pasted `ollama pull ...` command pulls the bare tag,
 a tag already downloading is not pulled twice), updates every model the server has (and stops when
 cancelled), deletes a model after a confirmation and creates one from a JSON recipe. Each action is
-checked on both sides: what the admin sees (the progress, the toasts, the lists and the chat's model
-selector) and what the Ollama stand-in was sent. Errors from the server reach the admin as a toast,
-and an action on one server leaves the other alone.
+checked on both sides: what the admin sees (the progress, the toasts, the dialog's model list and
+the chat's model selector) and what the Ollama stand-in was sent. Errors from the server reach the
+admin as a toast, and an action on one server leaves the other alone.
 
-Two tests stay red on dev until the dialog is fixed. A create whose stream reports download
-progress (Ollama pulls a base it does not have first) shows no progress: the progress block reads
-`createModelTag`, a variable the dialog lost in 419005a57, and throws "createModelTag is not
-defined" (open-webui/open-webui#32001, fixed by 4c5520a01). A create Ollama refuses outright (a 400
-such as "neither 'from' or 'files' was specified") shows nothing at all: the dialog only reads a
-response that succeeded, clears the form and gives no error (open-webui/open-webui#32002, fixed by
+Two tests pin bugs since fixed. A create whose stream reports download progress (Ollama pulls a
+base it does not have first) showed no progress: the progress block read `createModelTag`, a
+variable the dialog lost in 419005a57, and threw "createModelTag is not defined"
+(open-webui/open-webui#32001, fixed by 4c5520a01). A create Ollama refuses outright (a 400 such as
+"neither 'from' or 'files' was specified") showed nothing at all: the dialog only read a response
+that succeeded, cleared the form and gave no error (open-webui/open-webui#32002, fixed by
 eebf6438a).
 
-Discriminates: passes on dev ebc6add67 apart from the two red tests; in frontend copies, with the
-pasted command no longer trimmed the pull test fails, with the picker's choice not passed on the
-second-server and unreachable-server tests fail, with stream errors ignored the pull error test
-fails, with Update All stopping after the first model the update test fails, with its Cancel doing
-nothing the cancel test fails, with the queue check dropped the already-downloading test fails,
-with the confirmation skipped the delete test fails, with the recipe sent without its name the
-create test fails and with a recipe that is not JSON sent as empty the JSON test fails; with the
-progress block reading the typed name and a refused create shown as an error, both red tests pass.
+Discriminates: passes on dev 40dfd56cc; in frontend copies of ebc6add67, with the pasted command no
+longer trimmed the pull test fails, with the picker's choice not passed on the second-server and
+unreachable-server tests fail, with stream errors ignored the pull error test fails, with Update
+All stopping after the first model the update test fails, with its Cancel doing nothing the cancel
+test fails, with the queue check dropped the already-downloading test fails, with the confirmation
+skipped the delete test fails, with the recipe sent without its name the create test fails and with
+a recipe that is not JSON sent as empty the JSON test fails; ebc6add67 itself, before both fixes,
+fails the create progress and refused create tests.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.listener import json_answer, listening
 from harness.ollama_provider import OLLAMA_CONFIG, ndjson, ndjson_stream, serve_ollama
 from utils.chat_ui import chat_input
+from utils.manage_ollama import download_row, listed_model, pull, pull_field
 from utils.model_selector import model_options
 from utils.tooltips import tooltip_button
 
@@ -45,7 +46,6 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 BASE_MODEL = "llama3:latest"
 PULLED_MODEL = "qwen3:0.6b"
 DOWNLOADED = f"Model '{PULLED_MODEL}' has been successfully downloaded."
-TAG_PLACEHOLDER = "Enter model tag (e.g. mistral:7b)"
 NEW_MODEL_PLACEHOLDER = "Enter model tag (e.g. my-modelfile)"
 NO_CREATE_PROGRESS = (
     'the create showed no progress: "createModelTag is not defined" (open-webui/open-webui#32001)'
@@ -108,29 +108,21 @@ def choose_manage(page: Page) -> Locator:
     """Opens the Manage dialog from the models page already showing, without a reload."""
     page.get_by_role("dialog").get_by_role("button", name="Actions").first.click()
     page.get_by_role("menu").get_by_role("menuitem", name="Manage", exact=True).click()
-    return page.get_by_role("dialog").filter(has_text="Manage Models")
+    return page.get_by_role("dialog", name="Manage Models", exact=True)
 
 
 def open_manage_models(page: Page) -> Locator:
     dialog = manage_dialog(page)
-    expect(dialog.get_by_text("Pull a model from Ollama.com")).to_be_visible()
+    expect(pull_field(dialog)).to_be_visible()
     return dialog
 
 
-def delete_choices(dialog: Locator) -> Locator:
-    return dialog.get_by_role("combobox", name="Select a model")
-
-
-def pull(dialog: Locator, tag: str) -> None:
-    dialog.get_by_placeholder(TAG_PLACEHOLDER).fill(tag)
-    tooltip_button(dialog, "Pull Model").click()
-
-
 def create(dialog: Locator, name: str, recipe: dict | str) -> None:
+    dialog.get_by_role("button", name="Create a model", exact=True).click()
     dialog.get_by_placeholder(NEW_MODEL_PLACEHOLDER).fill(name)
     body = recipe if isinstance(recipe, str) else json.dumps(recipe)
-    dialog.get_by_role("textbox").last.fill(body)
-    dialog.get_by_role("button", name="Create Model").click()
+    dialog.get_by_role("textbox", name="Model JSON", exact=True).fill(body)
+    dialog.get_by_role("button", name="Create", exact=True).click()
 
 
 def offered_in_chat(page: Page, name: str) -> Locator:
@@ -144,14 +136,16 @@ def test_a_pulled_model_shows_its_progress_and_is_offered_in_chat(page_for, oper
     page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
-    pull(dialog, f"ollama pull {PULLED_MODEL}")
+    pull(dialog, PULLED_MODEL, typed=f"ollama pull {PULLED_MODEL}")
 
-    expect(dialog.get_by_text(PULLED_MODEL, exact=True)).to_be_visible()
-    expect(dialog.get_by_text("50%")).to_be_visible()
-    expect(dialog.get_by_text("sha256:0f")).to_be_visible()
+    download = download_row(dialog, PULLED_MODEL)
+    expect(download).to_contain_text("50%")
+    progress = download.get_by_role("progressbar", name=PULLED_MODEL, exact=True)
+    expect(progress).to_have_attribute("aria-valuenow", "50")
     ollama.release_pulls()
     expect(page.get_by_text(DOWNLOADED)).to_be_visible()
-    expect(dialog.get_by_text("50%")).to_have_count(0)
+    expect(download).to_have_count(0)
+    expect(listed_model(dialog, PULLED_MODEL)).to_be_visible()
     assert [sent["name"] for sent in ollama.sent("/api/pull")] == [PULLED_MODEL]
     expect(offered_in_chat(page, PULLED_MODEL)).to_have_count(1)
 
@@ -188,8 +182,9 @@ def test_cancelling_update_all_models_stops_after_the_model_in_flight(page_for, 
     dialog = open_manage_models(page)
 
     tooltip_button(dialog, "Update All Models").click()
-    expect(dialog.get_by_text(f'Updating "{BASE_MODEL}" (50%)')).to_be_visible()
-    tooltip_button(dialog, "Cancel").click()
+    updating = download_row(dialog, f'Updating "{BASE_MODEL}"')
+    expect(updating).to_contain_text("50%")
+    updating.get_by_role("button", name="Stop", exact=True).click()
 
     expect(page.get_by_text("Model update cancelled")).to_be_visible()
     expect(dialog.get_by_text("Updating")).to_have_count(0)
@@ -201,11 +196,12 @@ def test_a_tag_already_downloading_is_not_pulled_twice(page_for, operator, ollam
     page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
     pull(dialog, PULLED_MODEL)
-    expect(dialog.get_by_text("50%")).to_be_visible()
+    expect(download_row(dialog, PULLED_MODEL)).to_contain_text("50%")
 
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     dialog = choose_manage(page)
+    expect(download_row(dialog, PULLED_MODEL)).to_contain_text("50%")
     pull(dialog, PULLED_MODEL)
 
     queued = f"Model '{PULLED_MODEL}' is already in queue for downloading."
@@ -218,16 +214,15 @@ def test_deleting_a_model_asks_first_and_removes_it_everywhere(page_for, operato
     page = page_for(operator, path=ADMIN_MODELS_PATH)
     dialog = open_manage_models(page)
 
-    delete_choices(dialog).select_option(BASE_MODEL)
-    dialog.get_by_role("button", name="Delete Model").click()
+    dialog.get_by_role("button", name=f"Delete: {BASE_MODEL}", exact=True).click()
     confirm = page.get_by_role("dialog", name="Confirm your action")
     expect(confirm).to_be_visible()
     assert ollama.sent("/api/delete") == []
     confirm.get_by_role("button", name="Confirm").click()
 
     expect(page.get_by_text(f"Deleted {BASE_MODEL}")).to_be_visible()
-    expect(delete_choices(dialog).locator("option", has_text=BASE_MODEL)).to_have_count(0)
-    expect(delete_choices(dialog).locator("option", has_text="mistral:7b")).to_have_count(1)
+    expect(listed_model(dialog, "mistral:7b")).to_have_count(1)
+    expect(listed_model(dialog, BASE_MODEL)).to_have_count(0)
     assert ollama.sent("/api/delete") == [{"model": BASE_MODEL}]
     expect(offered_in_chat(page, BASE_MODEL)).to_have_count(0)
 
@@ -242,13 +237,13 @@ def test_a_model_created_from_a_recipe_is_offered_in_chat(page_for, operator, ol
     expect(page.get_by_text("success", exact=True)).to_be_visible()
     assert ollama.sent("/api/create") == [{"model": "brief", **recipe}]
     expect(dialog.get_by_placeholder(NEW_MODEL_PLACEHOLDER)).to_have_value("")
+    expect(listed_model(dialog, "brief:latest")).to_be_visible()
     expect(offered_in_chat(page, "brief:latest")).to_have_count(1)
 
 
 def test_a_create_that_pulls_its_base_shows_the_download_progress(
     page_for, operator, ollama, listener
 ):
-    # red on dev: the progress block throws "createModelTag is not defined"
     progress = {"status": "pulling 0f1e2d", "digest": "sha256:0f1e2d", "total": 100}
     lines = [{"status": "pulling manifest"}] + [{**progress, "completed": 40}] * 60
     listener.route("POST", "/api/create", lambda _request: ndjson_stream(lines))
@@ -258,7 +253,9 @@ def test_a_create_that_pulls_its_base_shows_the_download_progress(
     create(dialog, "tiny", {"from": "tinyllama:latest"})
 
     expect(dialog.get_by_text("40%"), NO_CREATE_PROGRESS).to_be_visible()
-    expect(dialog.get_by_text("sha256:0f1e2d"), NO_CREATE_PROGRESS).to_be_visible()
+    expect(
+        dialog.get_by_role("progressbar", name="tiny", exact=True), NO_CREATE_PROGRESS
+    ).to_have_attribute("aria-valuenow", "40")
 
 
 def test_a_recipe_that_is_not_json_is_refused_before_ollama_is_asked(page_for, operator, ollama):
@@ -272,7 +269,6 @@ def test_a_recipe_that_is_not_json_is_refused_before_ollama_is_asked(page_for, o
 
 
 def test_a_create_ollama_refuses_shows_its_error(page_for, operator, ollama, listener):
-    # red on dev: a refused create clears the form and shows no error
     refusal = "neither 'from' or 'files' was specified"
     listener.route("POST", "/api/create", json_answer({"error": refusal}, status=400))
     page = page_for(operator, path=ADMIN_MODELS_PATH)
@@ -294,11 +290,11 @@ def test_the_picked_server_is_the_one_managed(page_for, operator, two_servers):
     expect(servers.locator("option")).to_have_text(
         [first.listener.base_url, second.listener.base_url]
     )
-    expect(delete_choices(dialog).locator("option", has_text=BASE_MODEL)).to_have_count(1)
+    expect(listed_model(dialog, BASE_MODEL)).to_have_count(1)
 
     servers.select_option(second.listener.base_url)
-    expect(delete_choices(dialog).locator("option", has_text="mistral:7b")).to_have_count(1)
-    expect(delete_choices(dialog).locator("option", has_text=BASE_MODEL)).to_have_count(0)
+    expect(listed_model(dialog, "mistral:7b")).to_have_count(1)
+    expect(listed_model(dialog, BASE_MODEL)).to_have_count(0)
     pull(dialog, PULLED_MODEL)
 
     expect(page.get_by_text(DOWNLOADED)).to_be_visible()
@@ -320,9 +316,8 @@ def test_a_server_that_cannot_be_reached_is_reported_and_the_other_still_works(
 
     expect(page.get_by_text(re.compile("Cannot connect to host 127.0.0.1:9"))).to_be_visible()
     expect(dialog.get_by_text("Failed to fetch models")).to_be_visible()
-    expect(dialog.get_by_text("Pull a model from Ollama.com")).to_have_count(0)
     dialog.get_by_role("combobox", name="Select an Ollama instance").select_option(
         working.listener.base_url
     )
-    expect(dialog.get_by_text("Pull a model from Ollama.com")).to_be_visible()
-    expect(delete_choices(dialog).locator("option", has_text=BASE_MODEL)).to_have_count(1)
+    expect(listed_model(dialog, BASE_MODEL)).to_have_count(1)
+    expect(dialog.get_by_text("Failed to fetch models")).to_have_count(0)

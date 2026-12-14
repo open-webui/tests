@@ -1,20 +1,20 @@
 """Regression: Manage Ollama's "Upload a GGUF model" never produced a model, in either mode.
 
 Issue open-webui/open-webui#31861, fix PR open-webui/open-webui#31862. The admin opens a
-connection's Manage dialog (Admin > Settings > Connections), shows the experimental upload section
-and picks a GGUF file (File Mode) or types its URL (URL Mode). The dialog now shows "Model created
-successfully!" and the model appears in the model selector; the server creates it, so the dialog no
-longer follows up with a create of its own and the Modelfile Content box that call used is gone. A
-create Ollama refuses shows its error.
+connection's Manage dialog (Admin > Settings > Connections), opens its experimental Upload a GGUF
+model section and picks a GGUF file (File Mode) or types its URL (URL Mode). The dialog now shows
+"Model created successfully!" and the model appears in the model selector; the server creates it,
+so the dialog no longer follows up with a create of its own and the Modelfile Content box that call
+used is gone. A create Ollama refuses shows its error.
 
 The Ollama stand-in adds a model only for a create that is read to the end (or asked not to stream),
 as Ollama does. The file URL is served by `harness/model_hub.py` on an instance of its own. Twin of
 integration/models/test_ollama_gguf_upload.py.
 
-Discriminates: passes on dev b859124f9; with 1b2ceedd6 reverted in a backend copy, the File Mode and
-URL Mode tests fail (no model on the server, no success toast); in a frontend build with its dialog
-half reverted, every test here fails (no success toast, no error toast and the Modelfile Content box
-shows).
+Discriminates: passes on dev 40dfd56cc; with 1b2ceedd6 reverted in a backend copy, the File Mode
+and URL Mode tests fail (no model on the server, no success toast); in a frontend build of
+b859124f9 with its dialog half reverted, every test here fails (no success toast, no error toast and
+the Modelfile Content box shows).
 """
 
 from __future__ import annotations
@@ -26,9 +26,8 @@ from harness.actors import admin_of
 from harness.listener import json_answer
 from harness.model_hub import model_hub_env, serving_model_hub
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
-from utils.manage_ollama import CONNECTIONS, open_manage_ollama
+from utils.manage_ollama import CONNECTIONS, listed_model, open_manage_ollama
 from utils.model_selector import model_options
-from utils.tooltips import tooltip_button
 
 pytestmark = [
     pytest.mark.regression,
@@ -64,8 +63,8 @@ def managed(instance_with, hub, preserve, listener):
 
 def open_upload_section(page: Page, url: str) -> Locator:
     dialog = open_manage_ollama(page, url)
-    dialog.get_by_role("button", name="Show").click()
-    expect(dialog.get_by_text("Upload a GGUF model")).to_be_visible()
+    dialog.get_by_role("button", name="Upload a GGUF model").click()
+    expect(dialog.get_by_role("heading", name="Upload a GGUF model")).to_be_visible()
     return dialog
 
 
@@ -79,7 +78,7 @@ def choose_file(page: Page, dialog: Locator, name: str) -> None:
 
 
 def upload(dialog: Locator) -> None:
-    tooltip_button(dialog, "Upload Model").click()
+    dialog.get_by_role("button", name="Upload Model", exact=True).click()
 
 
 def test_an_uploaded_gguf_file_creates_the_model(page_for, managed):
@@ -92,6 +91,7 @@ def test_an_uploaded_gguf_file_creates_the_model(page_for, managed):
 
     expect(page.get_by_text(CREATED)).to_be_visible()
     expect(dialog.get_by_text("Modelfile Content")).to_have_count(0)
+    expect(listed_model(dialog, "tiny-file:latest")).to_be_visible()
     assert "tiny-file:latest" in server.models
     page.goto("/")
     expect(model_options(page, "tiny-file:latest")).to_have_count(1)
@@ -102,7 +102,7 @@ def test_a_gguf_downloaded_by_url_creates_the_model(page_for, managed, hub):
     page = page_for(admin, path=CONNECTIONS)
     dialog = open_upload_section(page, server.listener.base_url)
 
-    dialog.get_by_role("button", name="File Mode").click()
+    dialog.get_by_role("button", name="URL Mode", exact=True).click()
     dialog.get_by_placeholder("Type Hugging Face Resolve (Download) URL").fill(
         hub.url(DOWNLOAD_PATH)
     )
@@ -110,6 +110,7 @@ def test_a_gguf_downloaded_by_url_creates_the_model(page_for, managed, hub):
 
     expect(page.get_by_text(CREATED)).to_be_visible()
     expect(dialog.get_by_text("Modelfile Content")).to_have_count(0)
+    expect(listed_model(dialog, "tiny-url:latest")).to_be_visible()
     assert "tiny-url:latest" in server.models
     page.goto("/")
     expect(model_options(page, "tiny-url:latest")).to_have_count(1)

@@ -10,8 +10,8 @@ The Ollama stand-in already has the model and holds its pull after the first pro
 admin cancels it in flight; its delete really removes the model. Each test waits for the cancel
 toast, which the handler showed only after its delete, then reads what the stand-in was sent.
 
-Discriminates: passes on dev b859124f9; in a frontend build with 6eb0a0b77 reverted, both tests
-fail (the stand-in is sent a delete and no longer has the model).
+Discriminates: passes on dev 40dfd56cc; in a frontend build of b859124f9 with 6eb0a0b77 reverted,
+both tests fail (the stand-in is sent a delete and no longer has the model).
 """
 
 from __future__ import annotations
@@ -21,9 +21,8 @@ from playwright.sync_api import expect
 
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
 from utils.chat_ui import chat_input
-from utils.manage_ollama import CONNECTIONS, open_manage_ollama
+from utils.manage_ollama import CONNECTIONS, download_row, open_manage_ollama, pull
 from utils.model_selector import SELECTOR_BUTTON, model_search
-from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -53,10 +52,10 @@ def test_cancelling_a_pull_in_the_manage_dialog_keeps_the_model(page_for, operat
     page = page_for(operator, path=CONNECTIONS)
     dialog = open_manage_ollama(page, pulling.listener.base_url)
 
-    dialog.get_by_placeholder("Enter model tag (e.g. mistral:7b)").first.fill(MODEL)
-    tooltip_button(dialog, "Pull Model").click()
-    expect(dialog.get_by_text("50%")).to_be_visible()
-    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    pull(dialog, MODEL)
+    download = download_row(dialog, MODEL)
+    expect(download).to_contain_text("50%")
+    download.get_by_role("button", name="Stop", exact=True).click()
 
     expect(page.get_by_text(CANCELLED)).to_be_visible()
     assert pulling.sent("/api/delete") == []
