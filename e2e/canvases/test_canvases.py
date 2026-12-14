@@ -83,6 +83,7 @@ def _place_sticky_note(page: Page, text: str) -> None:
 def test_a_note_on_a_new_canvas_is_still_there_when_the_canvas_is_opened_again(
     page_for, make_user, canvas_on
 ):
+    """open-webui/open-webui#36389: over plain HTTP the Sticky note tool placed nothing."""
     owner = make_user()
     text = f"Ship it {uuid.uuid4().hex[:6]}"
     page = page_for(owner, path="/canvases")
@@ -102,6 +103,7 @@ def test_a_note_on_a_new_canvas_is_still_there_when_the_canvas_is_opened_again(
 def test_a_reader_sees_what_is_on_a_shared_canvas_without_the_drawing_tools(
     page_for, make_user, canvas_on
 ):
+    """open-webui/open-webui#36390: the reader saw an empty canvas."""
     owner, reader = make_user(), make_user()
     text = f"Read me {uuid.uuid4().hex[:6]}"
     canvas = create_canvas(owner)

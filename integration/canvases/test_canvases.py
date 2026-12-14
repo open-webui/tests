@@ -317,6 +317,7 @@ def test_only_people_who_may_write_change_the_live_canvas(make_user, canvas_on):
 
 
 def test_a_reader_whose_grant_is_taken_away_stops_getting_the_live_canvas(make_user, canvas_on):
+    """open-webui/open-webui#36387: the removed reader kept getting every live edit."""
     owner, removed, kept = make_user(), make_user(), make_user()
     canvas = create_canvas(owner)
     _share(owner, canvas["id"], *_readers_and_writers(readers=[removed, kept]))
@@ -577,6 +578,7 @@ def _overlapping(boxes: dict[str, tuple]) -> list[tuple[str, str]]:
 def test_the_model_draws_a_mermaid_flowchart_on_a_new_canvas_and_opens_it(
     make_user, upstream, canvas_on
 ):
+    """Its last step is open-webui/open-webui#36388: boxes added without a place pile up."""
     owner = make_user()
     title = f"Sign-in flow {_tag()}"
 
