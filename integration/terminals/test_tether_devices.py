@@ -114,6 +114,25 @@ check closes the device within 15 seconds and its session cannot connect it agai
 call tests fail on 378c08e8d, the commit before the fix, where the reply runs on and is announced
 and the call reaches the device. On dev 40dfd56cc, a session check that never closes a device
 fails the disconnect test.
+
+The Tether switch and permission (a3fdd738e). Tether is on by default: in the admin settings, in
+the default permissions and in the app's config for a user's page and a signed-out one, and a
+user's device connects. Switched off, the config offers it to nobody and no device connects, an
+admin's, an older app's (version 1) and one of a session opened afterwards included; a device
+already connected is closed with 4001 at its next session check, leaves its owner's list and
+their open page is told. Without Tether in the default permissions, a user's device is refused
+the same way and their config says Tether is off, unless a group of theirs allows it; an admin's
+device connects whatever the permission. A connected device is closed at the next session check
+once the default goes off, once its person leaves the group that allowed it, or once that group
+stops allowing it, while an admin's device and one of a member who stays in the group stay.
+Every refused or closed device connects again with the same session once its access is back.
+On dev 55b4ea435, in a backend copy: the switch left out of the access check fails both switch
+tests; the permission left out fails the three permission tests; no check on connect fails both
+refusal tests; no check at the session check fails the three closing tests; admins held to the
+permission fails the permission refusal test and the default-permission closing test; groups
+ignored (the defaults alone) fails the three permission tests; Tether for admins only fails the
+default test; the config offering Tether whatever the switch and permission fails both refusal
+tests, and offering it by the switch alone fails the permission refusal test.
 """
 
 from __future__ import annotations
@@ -136,6 +155,7 @@ import httpx
 import pytest
 
 from harness import upstream as reply
+from harness.access import make_group
 from harness.backends import wait_until
 from harness.channel_chat import serve_openai_images
 from harness.channel_quotes import enable_channels, group_channel, post_message
@@ -168,7 +188,7 @@ LARGEST_WINDOW = 4 * 1024 * 1024
 LARGEST_BUFFERED = 16 * 1024 * 1024
 HOME = "/home/user"
 CWD = {"cwd": f"{HOME}/work", "home": HOME}
-# how often the server checks the session of a connected device
+# how often the server checks a connected device's session and its access to Tether
 SESSION_CHECK = 15
 
 
@@ -1676,3 +1696,330 @@ def test_a_file_read_from_the_page_cut_off_by_a_reconnect_is_repeated(make_user,
         f"a read cut off by a reconnect answered {answered.status_code} {answered.text}"
     )
     assert len(read_again.requests_to("/files/cwd")) == 1, "the read never reached the new device"
+
+
+# the Tether switch in the admin settings and the Tether permission
+
+ADMIN_CONFIG = "/api/v1/auths/admin/config"
+DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
+TETHER_ALLOWED = {"features": {"tether": True}}
+TETHER_BARRED = {"features": {"tether": False}}
+# the hello of a Tether app from before service lists
+OLDER_APP = {"version": 1, "services": None}
+
+
+def _switch_tether(admin, enabled: bool) -> None:
+    """Save Tether on or off in the admin settings, as the switch under General does."""
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG)
+        assert current.status_code == 200, current.text
+        saved = client.post(ADMIN_CONFIG, json={**current.json(), "ENABLE_TETHER": enabled})
+        assert saved.status_code == 200, saved.text
+        stored = client.get(ADMIN_CONFIG).json().get("ENABLE_TETHER")
+    assert stored is enabled, f"the admin settings read Tether as {stored} after saving {enabled}"
+
+
+def _permit_tether(admin, permitted: bool) -> None:
+    """Save Tether on or off in the default permissions every account starts from."""
+    with admin.client() as client:
+        current = client.get(DEFAULT_PERMISSIONS)
+        assert current.status_code == 200, current.text
+        features = {**current.json()["features"], "tether": permitted}
+        saved = client.post(DEFAULT_PERMISSIONS, json={**current.json(), "features": features})
+        assert saved.status_code == 200, saved.text
+        stored = client.get(DEFAULT_PERMISSIONS).json()["features"].get("tether")
+    assert stored is permitted, (
+        f"the default permissions read Tether as {stored} after saving {permitted}"
+    )
+
+
+def _allow_tether_in_group(admin, group_id: str, allowed: bool) -> None:
+    with admin.client() as client:
+        stored = client.get(f"/api/v1/groups/id/{group_id}")
+        assert stored.status_code == 200, stored.text
+        form = {
+            "name": stored.json()["name"],
+            "description": stored.json()["description"],
+            "permissions": TETHER_ALLOWED if allowed else TETHER_BARRED,
+        }
+        updated = client.post(f"/api/v1/groups/id/{group_id}/update", json=form)
+    assert updated.status_code == 200, updated.text
+
+
+def _change_members(admin, group_id: str, change: str, account) -> None:
+    """Add (`change="add"`) or remove the account from the group, as the group editor does."""
+    with admin.client() as client:
+        changed = client.post(
+            f"/api/v1/groups/id/{group_id}/users/{change}", json={"user_ids": [account.id]}
+        )
+    assert changed.status_code == 200, changed.text
+
+
+def _offered(instance, account=None) -> bool | None:
+    """Whether the app's config tells the account's page, or a signed-out one, that Tether is on."""
+    headers = {"Authorization": f"Bearer {account.token}"} if account else {}
+    config = httpx.get(f"{instance.base_url}/api/config", headers=headers, timeout=60.0)
+    assert config.status_code == 200, config.text
+    return config.json()["features"].get("tether")
+
+
+def _try_to_connect(instance, account, token: str | None = None, **options) -> str:
+    """How a device of the account's fares with `token`, a new session's when None: `connected`
+    once answered and listed, `refused` when closed with 4001 unanswered and unlisted, else what
+    happened."""
+    token = token or tether_session(instance, account)["token"]
+    with tether_device(instance.base_url, token, **options) as device:
+        closed = device.wait_closed(10) if device.ready is None else None
+        listed = _devices(account)
+    if device.ready is None:
+        if closed is not None and closed[0] == 4001 and device.terminal_id not in listed:
+            return "refused"
+        return f"unanswered, closed with {closed}, listed as {listed}"
+    if device.ready.get("type") == "ready" and device.terminal_id in listed:
+        return "connected"
+    return f"answered {device.ready}, listed as {listed}"
+
+
+def _session_tokens(instance, accounts: dict) -> dict[str, str]:
+    """A renewable session's access token for each account, by the account's name."""
+    return {name: tether_session(instance, account)["token"] for name, account in accounts.items()}
+
+
+def _close_codes(closed: dict) -> dict:
+    """The close code of each device's socket, None for one still connected."""
+    return {name: how and how[0] for name, how in closed.items()}
+
+
+def _wait_past_the_next_session_check(changed_at: float) -> None:
+    # bounded: every device connected before the change has had a session check since
+    time.sleep(max(0.0, changed_at + SESSION_CHECK + 3 - time.monotonic()))
+
+
+def test_tether_is_on_by_default_and_a_users_device_connects(instance, admin, make_user):
+    owner = make_user()
+    with admin.client() as client:
+        settings = client.get(ADMIN_CONFIG)
+        permissions = client.get(DEFAULT_PERMISSIONS)
+    assert settings.status_code == 200, settings.text
+    assert permissions.status_code == 200, permissions.text
+
+    offered = {"user": _offered(instance, owner), "signed out": _offered(instance)}
+    attempt = _try_to_connect(instance, owner)
+
+    assert settings.json().get("ENABLE_TETHER") is True, (
+        f"Tether starts switched off in the admin settings: {settings.json().get('ENABLE_TETHER')}"
+    )
+    assert permissions.json()["features"].get("tether") is True, (
+        f"the default permissions start without Tether: {permissions.json()['features']}"
+    )
+    assert offered == {"user": True, "signed out": True}, (
+        f"with Tether on by default the app's config does not offer it: {offered}"
+    )
+    assert attempt == "connected", f"a user's device with Tether on by default was {attempt}"
+
+
+def test_with_tether_switched_off_no_device_connects_until_it_is_switched_on_again(
+    instance, make_user, preserve
+):
+    preserve("admin_config")
+    owner, other_admin = make_user(), make_user("admin")
+    accounts = {"user": owner, "admin": other_admin}
+    # signed in to Tether before the switch went off, as a device that reconnects is
+    tokens = _session_tokens(instance, accounts)
+
+    _switch_tether(other_admin, False)
+    offered = {name: _offered(instance, account) for name, account in accounts.items()}
+    offered["signed out"] = _offered(instance)
+    attempts = {
+        name: _try_to_connect(instance, account, tokens[name]) for name, account in accounts.items()
+    }
+    attempts["user's older app"] = _try_to_connect(instance, owner, tokens["user"], hello=OLDER_APP)
+    attempts["user's new sign-in"] = _try_to_connect(instance, owner)
+    _switch_tether(other_admin, True)
+    offered_again = {name: _offered(instance, account) for name, account in accounts.items()}
+    offered_again["signed out"] = _offered(instance)
+    again = {
+        name: _try_to_connect(instance, account, tokens[name]) for name, account in accounts.items()
+    }
+
+    assert offered == dict.fromkeys(offered, False), (
+        f"with Tether switched off the app's config still offers it: {offered}"
+    )
+    assert attempts == dict.fromkeys(attempts, "refused"), (
+        f"with Tether switched off a device was not refused: {attempts}"
+    )
+    assert offered_again == dict.fromkeys(offered_again, True), (
+        f"with Tether switched on again the app's config does not offer it: {offered_again}"
+    )
+    assert again == dict.fromkeys(again, "connected"), (
+        f"with Tether switched on again the same sessions' devices were {again}"
+    )
+
+
+def test_a_connected_device_is_closed_within_a_session_check_once_tether_is_switched_off(
+    instance, make_user, connect_device, preserve
+):
+    preserve("admin_config")
+    owner, other_admin = make_user(), make_user("admin")
+    accounts = {"user": owner, "admin": other_admin}
+    with connected(owner) as tab:
+        devices = {name: connect_device(account) for name, account in accounts.items()}
+        assert _told(tab, 1), "the owner's page was not told that the device connected"
+        _switch_tether(other_admin, False)
+        closed = {name: device.wait_closed(SESSION_CHECK + 10) for name, device in devices.items()}
+        told_gone = _told(tab, 2)
+    gone = {
+        name: wait_until(lambda account=account: _devices(account) == {}, 10)
+        for name, account in accounts.items()
+    }
+    call = _cwd_of(owner, devices["user"])
+    _switch_tether(other_admin, True)
+    again = {
+        name: _try_to_connect(
+            instance,
+            accounts[name],
+            device.session["token"],
+            connection_id=device.connection_id,
+        )
+        for name, device in devices.items()
+    }
+
+    assert _close_codes(closed) == {"user": 4001, "admin": 4001}, (
+        f"{SESSION_CHECK + 10} seconds after Tether was switched off the devices ended with "
+        f"{closed} (None: still connected)"
+    )
+    assert told_gone, "the owner's open page was not told that the closed device went"
+    assert gone == {"user": True, "admin": True}, (
+        f"a device closed when Tether was switched off is still listed: {gone}"
+    )
+    assert call.status_code >= 400 and not devices["user"].requests_to("/files/cwd"), (
+        f"a call to the closed device answered {call.status_code} {call.text}"
+    )
+    assert again == {"user": "connected", "admin": "connected"}, (
+        f"with Tether switched on again the closed devices were {again}"
+    )
+
+
+def test_without_the_tether_permission_only_admins_and_members_of_a_group_allowing_it_connect(
+    instance, admin, make_user, preserve
+):
+    preserve("permissions")
+    accounts = {
+        "user": make_user(),
+        "group without Tether": make_user(),
+        "group with Tether": make_user(),
+        "admin": make_user("admin"),
+    }
+    make_group(admin, [accounts["group without Tether"]], TETHER_BARRED)
+    make_group(admin, [accounts["group with Tether"]], TETHER_ALLOWED)
+    tokens = _session_tokens(instance, accounts)
+    permitted = {
+        "user": False,
+        "group without Tether": False,
+        "group with Tether": True,
+        "admin": True,
+    }
+
+    _permit_tether(admin, False)
+    offered = {name: _offered(instance, account) for name, account in accounts.items()}
+    attempts = {
+        name: _try_to_connect(instance, account, tokens[name]) for name, account in accounts.items()
+    }
+    attempts["user's older app"] = _try_to_connect(
+        instance, accounts["user"], tokens["user"], hello=OLDER_APP
+    )
+    _permit_tether(admin, True)
+    again = {
+        name: _try_to_connect(instance, accounts[name], tokens[name])
+        for name in ("user", "group without Tether")
+    }
+
+    assert offered == permitted, (
+        f"without Tether in the default permissions the app's config offers it as {offered}"
+    )
+    expected = {name: "connected" if allowed else "refused" for name, allowed in permitted.items()}
+    assert attempts == {**expected, "user's older app": "refused"}, (
+        f"without Tether in the default permissions the devices were {attempts}"
+    )
+    assert again == dict.fromkeys(again, "connected"), (
+        f"with Tether back in the default permissions the same sessions' devices were {again}"
+    )
+
+
+def test_a_connected_device_is_closed_within_a_session_check_once_the_default_permission_goes(
+    instance, admin, make_user, connect_device, preserve
+):
+    preserve("permissions")
+    plain, member, other_admin = make_user(), make_user(), make_user("admin")
+    make_group(admin, [member], TETHER_ALLOWED)
+    leaving = connect_device(plain)
+    staying = {"group with Tether": connect_device(member), "admin": connect_device(other_admin)}
+
+    _permit_tether(admin, False)
+    changed_at = time.monotonic()
+    closed = leaving.wait_closed(SESSION_CHECK + 10)
+    gone = wait_until(lambda: _devices(plain) == {}, 10)
+    _wait_past_the_next_session_check(changed_at)
+    still_open = {name: device.closed for name, device in staying.items()}
+    _permit_tether(admin, True)
+    again = _try_to_connect(
+        instance, plain, leaving.session["token"], connection_id=leaving.connection_id
+    )
+
+    assert closed is not None and closed[0] == 4001, (
+        f"{SESSION_CHECK + 10} seconds after Tether left the default permissions the user's "
+        f"device ended with {closed} (None: still connected)"
+    )
+    assert gone, f"the closed device is still listed: {_devices(plain)}"
+    assert still_open == {"group with Tether": None, "admin": None}, (
+        f"a device still allowed to connect was closed: {still_open}"
+    )
+    assert again == "connected", (
+        f"with Tether back in the default permissions the closed device was {again}"
+    )
+
+
+def test_a_connected_device_is_closed_within_a_session_check_once_its_group_stops_allowing_it(
+    instance, admin, make_user, connect_device, preserve
+):
+    preserve("permissions")
+    _permit_tether(admin, False)
+    kept, removed, switched_off = make_user(), make_user(), make_user()
+    shared_group = make_group(admin, [kept, removed], TETHER_ALLOWED)
+    own_group = make_group(admin, [switched_off], TETHER_ALLOWED)
+    staying = connect_device(kept)
+    leaving = {
+        "removed from the group": (removed, connect_device(removed)),
+        "group switched Tether off": (switched_off, connect_device(switched_off)),
+    }
+
+    _change_members(admin, shared_group, "remove", removed)
+    _allow_tether_in_group(admin, own_group, False)
+    changed_at = time.monotonic()
+    closed = {name: device.wait_closed(SESSION_CHECK + 10) for name, (_, device) in leaving.items()}
+    gone = {
+        name: wait_until(lambda account=account: _devices(account) == {}, 10)
+        for name, (account, _) in leaving.items()
+    }
+    _wait_past_the_next_session_check(changed_at)
+    still_open = staying.closed
+    _change_members(admin, shared_group, "add", removed)
+    _allow_tether_in_group(admin, own_group, True)
+    again = {
+        name: _try_to_connect(
+            instance, account, device.session["token"], connection_id=device.connection_id
+        )
+        for name, (account, device) in leaving.items()
+    }
+
+    assert _close_codes(closed) == dict.fromkeys(closed, 4001), (
+        f"{SESSION_CHECK + 10} seconds after their group stopped allowing Tether the devices "
+        f"ended with {closed} (None: still connected)"
+    )
+    assert gone == dict.fromkeys(gone, True), f"a closed device is still listed: {gone}"
+    assert still_open is None, (
+        f"the device of a member who stayed in the group was closed with {still_open}"
+    )
+    assert again == dict.fromkeys(again, "connected"), (
+        f"once their group allowed Tether again the closed devices were {again}"
+    )
