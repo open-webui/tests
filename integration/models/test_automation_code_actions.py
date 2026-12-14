@@ -45,10 +45,16 @@ dropping the `gt=0` bound on the admin config field turned the admin limits test
 The model tool tests target `manage_automation` (`method="create"`), which replaced
 `create_automation` in dev d11d602db, and pass on dev a5f6748ce.
 
-A run stops once an admin archives its owner or takes the automations permission away while it
-runs: no further tool call, no saved state, no prompt to the model, and the run history shows an
-error (issue #36273, PR #36284, 3bf794f98). The test passes on 3bf794f98 and fails on dev 812bb3864
-(the run calls its next tool, saves its state and asks the model as if nothing changed).
+A run stops once an admin archives its owner while it runs. It calls no further tool, saves no
+state and sends no prompt to the model, and the run history shows an error (issue #36273, fixed on
+dev by e4a0054f7). The test passes on dev 40dfd56cc and fails on 378c08e8d, the commit before (the
+run calls its next tool, saves its state and asks the model as if nothing changed).
+
+The docs say that once an admin takes the automations permission away, each run of the owner's
+automations fails with an error and the automation stays on, so runs resume once the permission is
+back. A run that is already going may finish, so the test checks the runs after the change. It
+passes on dev 40dfd56cc. In a backend copy, dropping the permission check before a run turned it
+red (the run called its tool, saved its state and asked the model).
 """
 
 from __future__ import annotations
@@ -107,17 +113,22 @@ def owner(make_user):
 @pytest.fixture
 def automations_for_users(admin, preserve):
     preserve("admin_config", "permissions")
-    with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
-        permissions["features"]["automations"] = True
-        granted = client.post("/api/v1/users/default/permissions", json=permissions)
-    assert granted.status_code == 200, granted.text
+    _set_automations_permission(admin, True)
 
 
 def _delete_all(account: Actor) -> None:
     with account.client() as client:
         for automation in client.get("/api/v1/automations/list").json().get("items", []):
             client.delete(f"/api/v1/automations/{automation['id']}/delete")
+
+
+def _set_automations_permission(admin: Actor, allowed: bool) -> None:
+    """Switch Features > Automations in the default permissions every user gets."""
+    with admin.client() as client:
+        permissions = client.get("/api/v1/users/default/permissions").json()
+        permissions["features"]["automations"] = allowed
+        saved = client.post("/api/v1/users/default/permissions", json=permissions)
+    assert saved.status_code == 200, saved.text
 
 
 def _form(code: str, *, args=None, triggers=None, target=None, **extra) -> dict:
@@ -943,28 +954,19 @@ def _archive(admin: Actor, owner: Actor) -> None:
     assert archived.status_code == 200, archived.text
 
 
-def _remove_automations_permission(admin: Actor, owner: Actor) -> None:
-    with admin.client() as client:
-        permissions = client.get("/api/v1/users/default/permissions").json()
-        permissions["features"]["automations"] = False
-        removed = client.post("/api/v1/users/default/permissions", json=permissions)
-    assert removed.status_code == 200, removed.text
+def _prompts_sent(upstream, prompt: str) -> int:
+    return len([body for body in upstream.chat_requests() if reply.answering(prompt)(body)])
 
 
-@pytest.mark.parametrize(
-    "take_access",
-    [_archive, _remove_automations_permission],
-    ids=["owner archived", "automations permission removed"],
-)
-def test_a_run_stops_when_its_owner_loses_access_while_it_runs(
-    take_access, automations_for_users, admin, make_user, listener, upstream
+def test_a_run_stops_when_its_owner_is_archived_while_it_runs(
+    automations_for_users, admin, make_user, listener, upstream
 ):
-    """Regression test for #36273, fixed by #36284."""
+    """Regression test for #36273, fixed on dev by e4a0054f7."""
     owner = make_user()
     release = threading.Event()
 
     def first_page(_request):
-        # the second run waits here until the admin has taken the owner's access
+        # the second run waits here until the admin has archived the owner
         if len(listener.requests_to("/first")) > 1:
             release.wait(RUN_WAIT)
         return text_answer("first page", content_type="text/plain")
@@ -972,9 +974,6 @@ def test_a_run_stops_when_its_owner_loses_access_while_it_runs(
     listener.route("GET", "/first", first_page)
     listener.route("GET", "/second", text_answer("second page", content_type="text/plain"))
     prompt = f"Summarise the pages {uuid.uuid4().hex[:6]}"
-
-    def prompts_sent() -> int:
-        return len([body for body in upstream.chat_requests() if reply.answering(prompt)(body)])
 
     with python_tool(admin, FETCH_TOOL) as tool_id, owner.client() as client:
         code = (
@@ -991,7 +990,7 @@ def test_a_run_stops_when_its_owner_loses_access_while_it_runs(
             while len(listener.requests_to("/first")) < 2 and time.monotonic() < deadline:
                 time.sleep(0.1)
             assert len(listener.requests_to("/first")) == 2, "the second run never called its tool"
-            take_access(admin, owner)
+            _archive(admin, owner)
             release.set()
             with admin.client() as admin_client:
                 stopped = _wait_for_runs(admin_client, automation["id"], 2)[0]
@@ -1004,15 +1003,88 @@ def test_a_run_stops_when_its_owner_loses_access_while_it_runs(
     second_page_fetches = len(listener.requests_to("/second"))
     assert finished["status"] == "success", finished
     assert second_page_fetches == 1, (
-        f"the run kept calling tools after its owner lost access (#36273): the second page was "
+        f"the run kept calling tools after its owner was archived (#36273): the second page was "
         f"fetched {second_page_fetches} times over two runs"
     )
     assert stored["state"] == {"pages": ["first page", "second page"]}, (
-        f"the run saved its state after its owner lost access (#36273): {stored['state']}"
+        f"the run saved its state after its owner was archived (#36273): {stored['state']}"
     )
     assert stopped["status"] == "error" and stopped["error"], (
         f"the run history does not show the stopped run as failed: {stopped}"
     )
-    assert stopped["chat_id"] is None and prompts_sent() == 1, (
-        f"the run still sent its prompt after its owner lost access (#36273): {stopped}"
+    assert stopped["chat_id"] is None and _prompts_sent(upstream, prompt) == 1, (
+        f"the run still sent its prompt after its owner was archived (#36273): {stopped}"
+    )
+
+
+def _wait_for_prompts(upstream, prompt: str, count: int) -> int:
+    deadline = time.monotonic() + RUN_WAIT
+    while _prompts_sent(upstream, prompt) < count and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return _prompts_sent(upstream, prompt)
+
+
+def test_runs_fail_without_the_automations_permission_and_resume_once_it_is_back(
+    automations_for_users, admin, make_user, listener, upstream
+):
+    owner = make_user()
+    listener.route("GET", "/page", text_answer("the page", content_type="text/plain"))
+    prompt = f"Summarise the page {uuid.uuid4().hex[:6]}"
+
+    with python_tool(admin, FETCH_TOOL) as tool_id, owner.client() as client:
+        code = (
+            f'page = await call_tool("{tool_id}.fetch", {{"url": args + "/page"}})\n'
+            'runs = (state or {}).get("runs", 0) + 1\n'
+            f'return {{"state": {{"runs": runs, "page": page}}, "prompt": {prompt!r}}}'
+        )
+        automation = _create(client, code, args=listener.base_url)
+        try:
+            allowed = _run(client, automation["id"])
+            prompts_before = _wait_for_prompts(upstream, prompt, 1)
+            _set_automations_permission(admin, False)
+            pressed_by_owner = client.post(f"/api/v1/automations/{automation['id']}/run")
+            # an admin's Run now still runs as the owner, as every scheduled run does
+            with admin.client() as admin_client:
+                refused = _run(admin_client, automation["id"])
+                while_refused = _get(admin_client, automation["id"])
+            fetches_while_refused = len(listener.requests_to("/page"))
+            prompts_while_refused = _prompts_sent(upstream, prompt)
+            _set_automations_permission(admin, True)
+            resumed = _run(client, automation["id"])
+            stored = _get(client, automation["id"])
+            prompts_after = _wait_for_prompts(upstream, prompt, 2)
+        finally:
+            with admin.client() as admin_client:
+                admin_client.delete(f"/api/v1/automations/{automation['id']}/delete")
+
+    assert allowed["status"] == "success" and prompts_before == 1, (
+        f"the run before the permission was taken did not finish and ask the model: {allowed}"
+    )
+    assert pressed_by_owner.status_code in (403, 404), (
+        f"the owner started a run without the automations permission: {pressed_by_owner.text}"
+    )
+    assert refused["status"] == "error" and refused["error"], (
+        f"the run history does not show a run without the automations permission as failed: "
+        f"{refused}"
+    )
+    assert fetches_while_refused == 1, (
+        f"a run without the automations permission called its tool: the page was fetched "
+        f"{fetches_while_refused} times over two runs"
+    )
+    assert while_refused["state"] == {"runs": 1, "page": "the page"}, (
+        f"a run without the automations permission saved its state: {while_refused['state']}"
+    )
+    assert refused["chat_id"] is None and prompts_while_refused == 1, (
+        f"a run without the automations permission sent its prompt: {refused}"
+    )
+    assert while_refused["is_active"] is True and while_refused["next_run_at"] is not None, (
+        f"the automation was switched off while the permission was gone: is_active "
+        f"{while_refused['is_active']}, next run {while_refused['next_run_at']}"
+    )
+    assert resumed["status"] == "success", (
+        f"the run after the permission was back did not run: {resumed}"
+    )
+    assert stored["state"] == {"runs": 2, "page": "the page"} and prompts_after == 2, (
+        f"the run after the permission was back did not call its tool, keep its state and ask the "
+        f"model: state {stored['state']}, the model was asked {prompts_after} times"
     )
