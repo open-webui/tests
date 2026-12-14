@@ -23,6 +23,11 @@ set the pointer.
 A report that came while the answer to a later question was still written was attached to the
 answer before it and hid that question (open-webui/open-webui#31507, fixed by PR #31557).
 
+A report that came while a later reply waited for the person's answer (Ask User) or a tool
+approval was attached to the reply before it as a second branch, so a chat opened before the
+person answered showed their message as one of two versions. Once they answered, the report still
+came after it (open-webui/open-webui#36402). Red on dev 3e3c45ee0 until the fix merges.
+
 `test_a_background_limit_of_one_refuses_the_next_delegation_and_frees_the_slot_afterwards`,
 `test_a_concurrent_limit_of_one_does_not_hold_background_subagents_back`,
 `test_a_failing_background_subagent_is_reported_with_its_error`,
@@ -98,6 +103,16 @@ from harness.upstream import MOCK_MODEL_ID
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
+CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
+QUESTION = {
+    "id": "plan",
+    "header": "Plan",
+    "question": "Which plan fits you best?",
+    "options": [
+        {"label": "Basic", "description": "cheap"},
+        {"label": "Pro", "description": "fast"},
+    ],
+}
 CONCURRENT_ENV = {"ENABLE_SUBAGENTS": "true", "SUBAGENTS_MAX_CONCURRENT": "1"}
 # a limit of 0 was valid up to v0.12.5 and meant the default
 ZERO_LIMITS_ENV = {
@@ -430,6 +445,129 @@ def test_a_report_that_arrives_before_a_later_answer_ends_follows_the_answer_tha
         shown.append(history["messages"][cursor]["content"])
         cursor = history["messages"][cursor]["parentId"]
     assert prompt in shown
+
+
+def waits_for_the_person(message: dict) -> bool:
+    return any(
+        item.get("call_id") == "call_wait" and item.get("status") == "pending"
+        for item in message.get("output") or []
+    )
+
+
+@pytest.mark.parametrize("waits_for", ["answer", "approval"])
+def test_a_report_that_arrives_while_a_later_reply_waits_for_the_person_is_answered_after_it(
+    background_on, admin, preserve, make_user, upstream, waits_for
+):
+    """open-webui/open-webui#36402: the report hung as a second branch under the earlier reply."""
+    background_on()
+    first, prompt, task = (
+        unique("hand this over"),
+        unique("then check with me"),
+        unique("look it up"),
+    )
+    if waits_for == "approval":
+        preserve(CHAT_CONFIG)
+        with admin.client() as client:
+            current = client.get(CHAT_CONFIG[0]).json()
+            saved = client.post(CHAT_CONFIG[1], json={**current, "ENABLE_TOOL_PERMISSIONS": True})
+            assert saved.status_code == 200, saved.text
+        waiting_call = reply.tool_call(
+            "get_current_timestamp", {}, "call_wait", match=reply.answering(prompt)
+        )
+        resolution = {"call_id": "call_wait", "action": "approve"}
+        options = {"params": {"tool_approval_mode": "ask"}}
+    else:
+        waiting_call = reply.tool_call(
+            "ask_user", {"questions": [QUESTION]}, "call_wait", match=reply.answering(prompt)
+        )
+        answer = {"type": "option", "option_index": 1, "label": "Pro", "description": "fast"}
+        resolution = {"call_id": "call_wait", "action": "answer", "answers": {"plan": answer}}
+        options = {}
+    question_open = threading.Event()
+    upstream.queue(
+        dispatch(task, first),
+        reply.text("found it", hold=question_open, match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(first)),
+        waiting_call,
+        reply.text("Done with that.", match=reply.answering(prompt)),
+        reply.text("Looked up.", match=report_of(task)),
+    )
+    try:
+        with make_user().client() as client:
+            opened, handed_over = ask(client, first)
+            # a person writes the next message in a later second than the reply before it
+            wait_until(lambda: time.time() >= handed_over["timestamp"] + 1, 5.0)
+            second = send_message(
+                client,
+                prompt,
+                chat_id=opened.chat_id,
+                parent_id=opened.assistant_message_id,
+                history=[
+                    {"role": "user", "content": first},
+                    {"role": "assistant", "content": "Handed over."},
+                ],
+                **options,
+            )
+            wait_for_message(client, opened.chat_id, waits_for_the_person)
+            question_open.set()
+            wait_for_message(
+                client, opened.chat_id, lambda m: (m.get("meta") or {}).get("type") == "subagent"
+            )
+            waiting = history_of(client, opened.chat_id)
+            answered_early = [r for r in upstream.chat_requests() if report_of(task)(r)]
+
+            resolved = client.post(
+                f"/api/v1/chats/{opened.chat_id}/messages/{second.assistant_message_id}/resolve",
+                json=resolution,
+            )
+            assert resolved.status_code == 200, resolved.text
+            assert wait_for_reply(client, second)["content"] == "Done with that."
+            wait_for_message(client, opened.chat_id, finished_reply("Looked up."))
+            history = history_of(client, opened.chat_id)
+    finally:
+        question_open.set()
+
+    assert answered_early == [], (
+        f"the report was answered while the {waits_for} was still open (#36402)"
+    )
+    branches = waiting["messages"][opened.assistant_message_id]["childrenIds"]
+    assert branches == [second.user_message_id], (
+        f"while the {waits_for} was open the report hung as a second branch under the earlier "
+        f"reply, so the chat showed the person's message as one of {len(branches)} versions "
+        "(#36402)"
+    )
+    [continuation] = [r for r in upstream.chat_requests() if report_of(task)(r)]
+    sent = reply.conversation(continuation)
+    assert [entry["role"] for entry in sent][-3:] == ["tool", "assistant", "user"], (
+        f"the report was not answered after the {waits_for} and its reply (#36402): "
+        f"{[entry['role'] for entry in sent]}"
+    )
+    assert sent[-3]["tool_call_id"] == "call_wait" and sent[-2]["content"] == "Done with that.", (
+        f"the model got the report without the {waits_for} and its reply before it: {sent[-3:]}"
+    )
+    if waits_for == "answer":
+        assert "Pro" in sent[-3]["content"], f"the model never got the answer: {sent[-3]}"
+    else:
+        assert not sent[-3]["content"].startswith("Error"), f"the tool did not run: {sent[-3]}"
+    [report] = [
+        m for m in history["messages"].values() if (m.get("meta") or {}).get("type") == "subagent"
+    ]
+    shown, cursor = [], history["currentId"]
+    while cursor:
+        shown.append(history["messages"][cursor]["content"])
+        cursor = history["messages"][cursor]["parentId"]
+    assert list(reversed(shown)) == [
+        first,
+        "Handed over.",
+        prompt,
+        "Done with that.",
+        report["content"],
+        "Looked up.",
+    ], f"the chat does not read as one line after the {waits_for} (#36402): {shown[::-1]}"
+    branches = history["messages"][opened.assistant_message_id]["childrenIds"]
+    assert branches == [second.user_message_id], (
+        f"the earlier reply kept {len(branches)} branches after the {waits_for} (#36402)"
+    )
 
 
 def tool_outputs(message: dict) -> list[str]:
