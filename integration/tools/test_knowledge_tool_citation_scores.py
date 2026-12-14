@@ -14,9 +14,9 @@ RAG and built-in knowledge/file tool results (`query_knowledge_files`, `query_ch
 default RAG template, preserve `[N#P]` markers in the stored assistant reply and save aligned
 `paragraphs` spans (`id`, `start`, `end`) on each stored source alongside the original unmarked
 document text. Single-paragraph sources omit `#P` markers and `paragraphs`, multi-chunk hits
-from the same file number each chunk, multi-turn chats continue paragraph numbering for a
-previously cited source and unauthorized knowledge bases leak neither chunks nor paragraph
-citations.
+from the same file number each chunk, multi-turn chats keep a source's paragraph numbers while
+its text is unchanged (dev `61f876c9b`; a changed document takes new numbers above the old ones)
+and unauthorized knowledge bases leak neither chunks nor paragraph citations.
 
 The scripted model calls each tool and the test reads the sources stored on the reply, which is
 what the citation list renders after a reload. Since dev 98f7a6146 a small chat file goes to the
@@ -28,9 +28,9 @@ Discriminates: passes on dev a5f6748ce (all 15 pass after #35838 / `f0dc4732f` f
 Markdown Header Text Splitter blank-line collapse from #35835 and `c4ccae698` merged
 `view_knowledge_file` into `view_file`). With the relevance-score fix (`1c813902e`) reverted,
 both search tools carry no `distances`; mutating `get_source_paragraphs` to disable paragraph
-numbering turns all 10 paragraph-citation tests red (5 pass); dropping `last_paragraphs`
-carryover in `get_citation_ids` turns the multi-turn test red (14 pass); dropping the KB ACL
-check in `query_knowledge_files` turns the unauthorized-KB test red (14 pass).
+numbering turns all 10 paragraph-citation tests red (5 pass); dropping the per-document
+paragraph numbers saved in `get_citation_ids` turns the multi-turn test red (14 pass);
+dropping the KB ACL check in `query_knowledge_files` turns the unauthorized-KB test red (14 pass).
 """
 
 from __future__ import annotations
@@ -588,54 +588,74 @@ def test_multiple_single_paragraph_chunks_from_one_file_get_paragraph_markers(
     assert message.get("content") == "Herons forage on estuaries [1#1] and canals [1#2]."
 
 
-def test_paragraph_numbering_continues_across_turns_for_the_same_source(admin, make_user, upstream):
+def test_a_source_keeps_its_paragraph_numbers_across_turns_until_its_text_changes(
+    admin, make_user, upstream
+):
     reader = make_user()
     tag = uuid.uuid4().hex[:8]
     filename = f"series-{tag}.txt"
-    first_answer = "Herons ambush trout in the shallows [1#2]."
-    second_answer = "On a second look, the ambush is still paragraph five [1#5]."
+    answers = [
+        "Herons ambush trout in the shallows [1#2].",
+        "On a second look, the ambush is still paragraph two [1#2].",
+        "After the rewrite, the ambush moved to paragraph five [1#5].",
+    ]
+    rewritten = [
+        MULTI_PARAGRAPHS[0],
+        "Adult herons stand motionless in shallow water until a perch swims within reach.",
+        MULTI_PARAGRAPHS[2],
+    ]
+    history: list[dict] = []
+    turns = []
 
     with (
         admin.client() as client,
         knowledge_base(client, f"Series {tag}", read_grant(reader)) as knowledge_id,
     ):
         file_id = add_text_file(client, knowledge_id, filename, MULTI_PARAGRAPH_DOC)
-        first_turn, first_reply, first_tool_raw = run_cited_tool(
-            reader,
-            upstream,
-            "view_file",
-            {"file_id": file_id},
-            answer=first_answer,
-        )
-        _, second_reply, second_tool_raw = run_cited_tool(
-            reader,
-            upstream,
-            "view_file",
-            {"file_id": file_id},
-            answer=second_answer,
-            chat_id=first_turn.chat_id,
-            parent_id=first_turn.assistant_message_id,
-            history=[
-                {"role": "user", "content": "read the heron guide"},
-                {"role": "assistant", "content": first_answer},
-            ],
+        for index, answer in enumerate(answers):
+            if index == 2:
+                edited = client.post(
+                    f"/api/v1/files/{file_id}/data/content/update",
+                    json={"content": "\n\n".join(rewritten)},
+                )
+                assert edited.status_code == 200, edited.text
+            chat = {}
+            if turns:
+                chat = {
+                    "chat_id": turns[-1][0].chat_id,
+                    "parent_id": turns[-1][0].assistant_message_id,
+                    "history": list(history),
+                }
+            turn, stored, raw = run_cited_tool(
+                reader, upstream, "view_file", {"file_id": file_id}, answer=answer, **chat
+            )
+            turns.append((turn, stored, raw))
+            history += [
+                {"role": "user", "content": f"read the heron guide {index}"},
+                {"role": "assistant", "content": answer},
+            ]
+
+    shown = [json.loads(without_citation_context(raw))["content"] for _, _, raw in turns]
+    # The unchanged document keeps its numbers, so the next question shows [1#1] again.
+    assert_marked_paragraphs_in_text(shown[0], MULTI_PARAGRAPHS, citation_id=1, start_number=1)
+    assert_marked_paragraphs_in_text(shown[1], MULTI_PARAGRAPHS, citation_id=1, start_number=1)
+    # A changed document of the same source takes new numbers above the old ones.
+    assert_marked_paragraphs_in_text(shown[2], rewritten, citation_id=1, start_number=4)
+    for number in (1, 2, 3):
+        assert f"[1#{number}] " not in shown[2], (
+            f"the rewritten document reused paragraph number [1#{number}]: {shown[2]!r}"
         )
 
-    first_shown = json.loads(without_citation_context(first_tool_raw))["content"]
-    second_shown = json.loads(without_citation_context(second_tool_raw))["content"]
-    assert_marked_paragraphs_in_text(first_shown, MULTI_PARAGRAPHS, citation_id=1, start_number=1)
-    assert_marked_paragraphs_in_text(second_shown, MULTI_PARAGRAPHS, citation_id=1, start_number=4)
-    assert "[1#1] " not in second_shown, (
-        f"second turn reused paragraph number [1#1] in the same chat: {second_shown!r}"
-    )
-
-    assert first_reply.get("content") == first_answer
-    assert second_reply.get("content") == second_answer
+    for (_, stored, _), answer in zip(turns, answers):
+        assert stored.get("content") == answer
     assert_paragraphs_match_document(
-        first_reply["sources"][0], MULTI_PARAGRAPHS, citation_id=1, expected_ids=[1, 2, 3]
+        turns[0][1]["sources"][0], MULTI_PARAGRAPHS, citation_id=1, expected_ids=[1, 2, 3]
     )
     assert_paragraphs_match_document(
-        second_reply["sources"][0], MULTI_PARAGRAPHS, citation_id=1, expected_ids=[4, 5, 6]
+        turns[1][1]["sources"][0], MULTI_PARAGRAPHS, citation_id=1, expected_ids=[1, 2, 3]
+    )
+    assert_paragraphs_match_document(
+        turns[2][1]["sources"][0], rewritten, citation_id=1, expected_ids=[4, 5, 6]
     )
 
 
