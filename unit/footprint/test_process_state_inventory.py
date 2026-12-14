@@ -13,14 +13,17 @@ as `RedisDict(...)`, non-ClassVar attributes of pydantic models, memoised method
 caches such as aiocache's `@cached`.
 
 The ratchet is one-directional: a new name fails, a name upstream removes passes. Names are
-recorded without their file, so moving a container to another module is not a new one.
+recorded without their file, so moving a container to another module is not a new one. A
+second container under a recorded name in another module is new, and each is then recorded as
+`name (file)`.
 
-Unpinned: bounds as read on upstream dev at v0.11.3 (a253bf0c3), updated for #29983 and
-#35119. The task registry, the warned-URL set and the plugin source caches have behavioural tests
-in `integration/footprint/`, which also finds the per-chat lock map growing (red); the timer lock
-map has none.
-Discriminates: a module-level `{}` or a new lazily created `app.state` cache added to a copy of
-dev bbfa876af fails; deleting a recorded container from the copy passes.
+Unpinned: bounds as read on upstream dev at v0.11.3 (a253bf0c3), updated for #29983, #35119
+and the model runtimes (3b000c985). The task registry, the warned-URL set and the plugin source
+caches have behavioural tests in `integration/footprint/`, which also finds the per-chat lock
+map growing (red); the timer lock map has none.
+Discriminates: a module-level `{}`, a new lazily created `app.state` cache or a second
+`_tasks = set()` in another module added to a copy of dev 40dfd56cc fails; deleting a recorded
+container from the copy, or moving one to another module, passes.
 """
 
 from __future__ import annotations
@@ -44,6 +47,8 @@ KNOWN = {
     "USAGE_POOL": "socket/main.py, models x live sockets, reaped on disconnect",
     "_background_active": "utils/subagents.py, discarded when done; capped unless max_async -1",
     "_ssh_tasks": "routers/machines.py, SSH machine set-ups in flight, discarded when done",
+    "_tasks": "routers/runtimes.py, runtime installs and updates in flight, discarded when done",
+    "_pulls": "utils/runtimes/__init__.py, one model download per runtime, popped when it ends",
     "_temporary_chat_owners": "utils/chat.py, one per temporary chat, expired (24 h) swept on add",
     "MODELS": "socket/main.py, never written after import; app.state.MODELS is rebound",
     "OPENAI_MODELS": "socket/main.py, only cleared; app.state.OPENAI_MODELS replaced per refresh",
@@ -215,7 +220,8 @@ def _module_state(tree, data_classes: set[str]) -> set[str]:
 
 
 def _find_process_state(package_root: Path) -> dict[str, str]:
-    """Every process-lifetime container, by name, with the first file it was seen in."""
+    """Every process-lifetime container, keyed as KNOWN records it, with `name (file)`. A module
+    or class name holding containers in several files is keyed `name (file)` per file."""
     trees = {
         path.relative_to(package_root).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted(package_root.rglob("*.py"))
@@ -224,13 +230,22 @@ def _find_process_state(package_root: Path) -> dict[str, str]:
     data_classes = _data_classes(trees.values())
     factories = _lazy_cache_factories(trees.values())
 
-    found: dict[str, str] = {}
+    files_by_name: dict[str, set[str]] = {}
     for rel, tree in trees.items():
         names = _app_state_caches(tree, factories)
         if rel not in STATIC_MODULES:
             names |= _module_state(tree, data_classes)
         for name in names:
-            found.setdefault(name, rel)
+            files_by_name.setdefault(name, set()).add(rel)
+
+    found: dict[str, str] = {}
+    for name, files in files_by_name.items():
+        located = sorted(f"{name} ({rel})" for rel in files)
+        # every file that names an app.state cache reaches the same one
+        if len(files) > 1 and not name.startswith("app.state."):
+            found.update({label: label for label in located})
+        else:
+            found[name] = located[0]
     return found
 
 
@@ -241,5 +256,5 @@ def test_every_process_lifetime_container_has_a_recorded_bound(open_webui_backen
     unknown = sorted(set(found) - set(KNOWN))
     assert not unknown, (
         "new process-lifetime containers; record what empties each in KNOWN:\n  "
-        + "\n  ".join(f"{name} ({found[name]})" for name in unknown)
+        + "\n  ".join(found[name] for name in unknown)
     )
