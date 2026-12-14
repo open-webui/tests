@@ -7,7 +7,9 @@ and a signed-out client on every route that wants a verified user. The request c
 that fails validation, so a route that skipped its check answers 422 or better, never 401.
 Saving a chat's view checked its body first and answered both with 422
 (open-webui/open-webui#33883). Teams, off by default, answer every request 404 before any role
-check, so the sweeps switch them on to reach the team routes' own checks.
+check, so the sweeps switch them on to reach the team routes' own checks. The runtimes router is
+only mounted outside OFFLINE_MODE, which the harness sets, so the sweeps run on an instance of
+their own that switches it on.
 
 A route declared with `include_in_schema=False`, an old path kept for existing API clients, is
 swept like the rest; only its absence from the schema is excused.
@@ -27,6 +29,9 @@ user sweep green and turns `test_no_pinned_admin_route_was_opened_to_users` red,
 the user sweep red (HTTP 200 for `/api/v1/teams/all`). On dev
 d22c4449c, a browser ticket check that takes any token the instance signed turns the session case
 of `test_a_terminal_browser_frame_wants_a_browser_ticket` red, and no ticket check turns both red.
+On dev 40dfd56cc, booting the sweep's instance without `ENABLE_RUNTIMES` turns
+`test_every_declared_route_is_served` red (the runtimes routes are missing), and importing
+`get_verified_user` as `get_admin_user` in the runtimes router turns the user sweep red.
 """
 
 from __future__ import annotations
@@ -38,10 +43,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from harness.instance import resolve_backend
+from harness.actors import admin_of, create_user
+from harness.instance import LaunchedInstance, resolve_backend
 from harness.teams import enable_teams
 
-pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
+pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
 
 ROLE_OF_DEPENDENCY = {
     "get_admin_user": "admin",
@@ -108,10 +114,13 @@ CHECKED_IN_HANDLER = {
     ("GET", "/api/v1/chats/share/{share_id}"): "a share open to anyone needs no account",
 }
 
-# Router modules the shared instance does not mount: why.
+# the harness runs in OFFLINE_MODE, which turns runtimes off unless they are asked for
+SWEEP_ENV = {"ENABLE_RUNTIMES": "true"}
+
+# Router modules the sweep's instance does not mount: why.
 UNMOUNTED_ROUTERS = {
-    "scim": "ENABLE_SCIM is off on the shared instance",
-    "saml": "SAML_IDP_METADATA_URL is unset on the shared instance",
+    "scim": "ENABLE_SCIM is off on the sweep's instance",
+    "saml": "SAML_IDP_METADATA_URL is unset on the sweep's instance",
 }
 
 PINNED_ADMIN_ROUTES = Path(__file__).with_name("admin_routes.txt")
@@ -295,12 +304,18 @@ def classify_source_routes(backend: Path):
 
 
 @pytest.fixture(scope="module")
-def live_routes(instance, hidden_routes) -> dict[tuple[str, str], dict]:
+def sweep_instance(instance_with) -> LaunchedInstance:
+    """An instance of the sweep's own, with the routers the shared instance leaves off mounted."""
+    return instance_with(SWEEP_ENV)
+
+
+@pytest.fixture(scope="module")
+def live_routes(sweep_instance, hidden_routes) -> dict[tuple[str, str], dict]:
     """`{(METHOD, path): operation}` from the instance's own OpenAPI schema.
 
     Hidden routes, which the schema leaves out, are added without an operation so the sweeps
     check their roles too; `test_hidden_routes_are_routed` checks the server answers them."""
-    with instance.client() as client:
+    with sweep_instance.client() as client:
         schema = client.get("/openapi.json")
     assert schema.status_code == 200, f"no /openapi.json to sweep: HTTP {schema.status_code}"
     routes = {
@@ -313,9 +328,9 @@ def live_routes(instance, hidden_routes) -> dict[tuple[str, str], dict]:
 
 
 @pytest.fixture
-def teams_on(admin, preserve) -> None:
-    preserve("admin_config")
-    enable_teams(admin)
+def teams_on(sweep_instance, preserve) -> None:
+    preserve("admin_config", on=sweep_instance)
+    enable_teams(admin_of(sweep_instance))
 
 
 def _placeholder_path(path: str, operation: dict) -> str:
@@ -368,8 +383,9 @@ def test_every_route_has_a_known_role(source_routes, live_routes):
 
 
 @pytest.mark.parametrize("ticket", ["forged", "session"])
-def test_a_terminal_browser_frame_wants_a_browser_ticket(admin, ticket):
+def test_a_terminal_browser_frame_wants_a_browser_ticket(sweep_instance, ticket):
     """Neither a made-up ticket nor an admin's own session token opens a terminal browser frame."""
+    admin = admin_of(sweep_instance)
     path = BROWSER_VIEW.format(
         server_id="sweep-missing-id",
         sid="sweep-session",
@@ -395,9 +411,9 @@ def test_every_declared_route_is_served(source_routes, live_routes):
     assert not unserved, f"declared routes missing from /openapi.json: {unserved}"
 
 
-def test_hidden_routes_are_routed(hidden_routes, instance):
+def test_hidden_routes_are_routed(hidden_routes, sweep_instance):
     """A hidden route is not in the schema, so a signed-out request shows it is still routed."""
-    with httpx.Client(base_url=instance.base_url, timeout=60.0) as client:
+    with httpx.Client(base_url=sweep_instance.base_url, timeout=60.0) as client:
         unrouted = [
             (method, path)
             for method, path in sorted(hidden_routes)
@@ -413,26 +429,26 @@ def test_the_exception_tables_name_live_routes(source_routes, live_routes):
     assert not stale, f"exception entries naming nothing the instance serves: {stale}"
 
 
-def test_a_user_is_refused_every_admin_route(source_routes, live_routes, make_user, teams_on):
-    with make_user().client() as client:
+def test_a_user_is_refused_every_admin_route(source_routes, live_routes, sweep_instance, teams_on):
+    with create_user(sweep_instance).client() as client:
         reached = _not_refused(client, live_routes, {"admin"}, source_routes)
 
     assert not reached, f"admin-only routes a plain user was not refused on: {reached}"
 
 
 def test_a_pending_account_is_refused_every_verified_route(
-    source_routes, live_routes, make_user, teams_on
+    source_routes, live_routes, sweep_instance, teams_on
 ):
-    with make_user(role="pending").client() as client:
+    with create_user(sweep_instance, role="pending").client() as client:
         reached = _not_refused(client, live_routes, {"verified", "admin"}, source_routes)
 
     assert not reached, f"routes a pending account was not refused on: {reached}"
 
 
 def test_a_signed_out_client_is_refused_every_signed_in_route(
-    source_routes, live_routes, instance, teams_on
+    source_routes, live_routes, sweep_instance, teams_on
 ):
-    with httpx.Client(base_url=instance.base_url, timeout=60.0) as client:
+    with httpx.Client(base_url=sweep_instance.base_url, timeout=60.0) as client:
         reached = _not_refused(
             client, live_routes, {"signed_in", "verified", "admin"}, source_routes
         )

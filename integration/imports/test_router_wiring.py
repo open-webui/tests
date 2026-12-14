@@ -10,8 +10,8 @@ Every `@router.<method>(path)` in every file under `routers/`, router packages s
 included, is read from the source and looked up in the live `/openapi.json`. A module counts as
 mounted under a prefix when every one of its endpoints is served at that prefix plus its path,
 with the operation id FastAPI derives from the module's own handler; each module needs exactly
-one such prefix. The instance runs with SCIM and SAML on, so the routers main.py mounts behind
-switches are served too.
+one such prefix. The instance runs with SCIM, SAML and runtimes on, so the routers main.py mounts
+behind switches are served too, and a new switch left off here fails the sweep for its router.
 
 Routes declared with include_in_schema=False (old paths kept for existing API clients) are not in
 the schema; `test_hidden_routes_still_answer` checks they are still routed behind auth.
@@ -23,7 +23,8 @@ Discriminates: in a backend copy, deleting the `include_router` line for `notifi
 `test_every_router_module_is_served`; mounting `utils` a second time under `/api/v1/utils2`
 fails `test_no_router_module_is_served_twice`; mounting `automations` on the `/api/v1/notes`
 prefix fails `test_every_router_module_is_served` for `notes` (`/create` and `/{id}` collide);
-deleting the mount of the `audio` package fails it for `audio`.
+deleting the mount of the `audio` package fails it for `audio`. On dev 40dfd56cc, leaving
+`ENABLE_RUNTIMES` out of the instance's env fails it for `runtimes`.
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ pytestmark = [pytest.mark.journey, pytest.mark.slow, pytest.mark.api, pytest.mar
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 PATH_CONVERTER = re.compile(r"\{([^}:]+):[^}]+\}")
-ALL_ROUTERS_ENV = {**SCIM_ENV, "SAML_IDP_METADATA_URL": "http://127.0.0.1/metadata.xml"}
+ALL_ROUTERS_ENV = {
+    **SCIM_ENV,
+    "SAML_IDP_METADATA_URL": "http://127.0.0.1/metadata.xml",
+    # the harness runs in OFFLINE_MODE, which turns runtimes off unless they are asked for
+    "ENABLE_RUNTIMES": "true",
+}
 
 
 def _module_constants(tree: ast.Module) -> dict[str, ast.expr]:
