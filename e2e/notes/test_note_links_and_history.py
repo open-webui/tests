@@ -12,8 +12,8 @@ and integration/notes/test_note_history.py.
 A version of a page as the model's note tool or an API client created it, which holds its text
 as Markdown alone, shows an empty preview in Version history on dev 55b4ea435, so the test of a
 version the model wrote is red: the preview is set to the version's editor content, which such a
-version lacks altogether, in place of its Markdown. Never built since 71dae0210; no issue filed
-yet.
+version lacks altogether, in place of its Markdown. Never built since 71dae0210, reported as
+open-webui/open-webui#36385.
 
 Discriminates: journey. In backend copies of dev 55b4ea435: the update no longer indexing the
 note's links turns the link test red (the Backlinks list stays empty), and the restore leaving
@@ -169,6 +169,7 @@ def test_version_history_puts_an_older_version_back(page_for, make_user):
 
 
 def test_version_history_shows_the_text_of_a_version_the_model_wrote(page_for, make_user):
+    """Red on dev, reported as open-webui/open-webui#36385."""
     owner = make_user()
     note_id = _create_note(owner, f"Summary {uuid.uuid4().hex[:6]}", "The model's first summary.")
     _replace(owner, note_id, {"json": None, "html": "", "md": "The model's second summary."})

@@ -29,8 +29,8 @@ the operator test red.
 
 On SQLite, the default database, `[reviewed:true]` and `[reviewed:false]` find no note with that
 checkbox property on dev 55b4ea435, since SQLite hands a stored true or false back as 1 or 0, so
-the checkbox test is red there; it passes on Postgres. Never built since 71dae0210; no issue filed
-yet.
+the checkbox test is red there; it passes on Postgres. Never built since 71dae0210, reported as
+open-webui/open-webui#36384.
 """
 
 from __future__ import annotations
@@ -258,6 +258,7 @@ def test_the_search_narrows_by_folder_and_property_operators(make_user):
 
 
 def test_the_property_search_finds_a_checkbox_by_true_or_false(make_user):
+    """Red on SQLite on dev, reported as open-webui/open-webui#36384."""
     owner = make_user()
     tag = uuid.uuid4().hex[:6]
     ids = {
