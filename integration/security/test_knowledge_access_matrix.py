@@ -6,18 +6,18 @@ the listing or the search; the reader opens the base and its files and changes n
 writer and the admin may do all of it. After a refused write the owner still sees the same
 name, grants and files. A public grant from an account without `sharing.public_knowledge` is
 dropped, and an account without `workspace.knowledge` cannot create a base at all. Sharing a
-resource refuses adding a new direct `user` grant for an archived user and refuses upgrading an
-existing archived user's `read` grant to `write`, while allowing updates to other principals when
-the archived user's grant stays unchanged and allowing removal of the archived user's grant (issue
-#36272, PR #36286, commit 1454ff468).
+knowledge base, a folder or a note with an archived user drops that new grant and keeps the rest
+(issue #36272, fixed by e4a0054f7): an archived user who already had a grant keeps it, a change
+to it is saved, the archived account cannot use it, and a restored account gets nothing it was
+offered while archived.
 
 Discriminates: in a backend copy, dropping the owner-or-write check from the knowledge update
 handler turns the `/update` rows red (the stranger and the reader get 200 and the name
 changes), asking for `write` instead of `read` in the get handler turns the `GET /{id}` rows and
 the kept public grant red (the reader and the public get 401), and skipping
 `filter_allowed_access_grants` on create whenever grants are sent turns the dropped public grant
-red (it is stored). The archived-user sharing test passes with 1454ff468 (#36286) and fails on dev
-812bb3864 (new grants and read-to-write upgrades for archived users are saved).
+red (it is stored). The archived-user sharing test passes on dev 40dfd56cc and fails on 378c08e8d,
+the commit before e4a0054f7 (a new grant for an archived user is stored).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ import httpx
 import pytest
 
 from harness.access import ROLES, Shareable, attempts, cast, cast_pool, grant
-from harness.actors import Actor
+from harness.actors import Actor, sign_in
 from harness.knowledge_bases import knowledge_base
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -248,8 +248,27 @@ def _grant_tuples(grants: list[dict]) -> list[tuple[str, str, str]]:
     )
 
 
-def test_sharing_refuses_new_or_upgraded_grants_for_archived_users(
-    knowledge_allowed, admin, make_user
+def _saved(client: httpx.Client, path: str, body: dict) -> dict:
+    saved = client.post(path, json=body)
+    assert saved.status_code == 200, f"saving {path} with its grants failed: {saved.text}"
+    return saved.json()
+
+
+def _stored_grants(client: httpx.Client, path: str) -> list[tuple[str, str, str]]:
+    stored = client.get(path)
+    assert stored.status_code == 200, stored.text
+    return _grant_tuples(stored.json()["access_grants"])
+
+
+def _restored_client(instance, admin: Actor, account: Actor) -> httpx.Client:
+    with admin.client() as client:
+        restored = client.post(f"/api/v1/users/{account.id}/restore")
+    assert restored.status_code == 200, restored.text
+    return instance.client(sign_in(instance, account.email, account.password))
+
+
+def test_sharing_drops_new_grants_for_archived_users_and_keeps_existing_ones(
+    knowledge_allowed, instance, admin, make_user
 ):
     owner = make_user()
     active_peer = make_user()
@@ -265,66 +284,79 @@ def test_sharing_refuses_new_or_upgraded_grants_for_archived_users(
             },
         )
     assert created.status_code == 200, created.text
-    knowledge_id = created.json()["id"]
+    knowledge_path = f"/api/v1/knowledge/{created.json()['id']}"
+    access_path = KNOWLEDGE.access_path.format(id=created.json()["id"])
     _archive_user(admin, archived_existing)
     _archive_user(admin, archived_outsider)
+    only_the_peer = [("user", active_peer.id, "read")]
+    shared_with_both = [
+        grant("user", archived_outsider.id, "read"),
+        grant("user", active_peer.id, "read"),
+    ]
 
     with owner.client() as client:
-        refused_name = f"blocked {uuid.uuid4().hex[:8]}"
-        refused_create = client.post(
+        created_for_outsider = _saved(
+            client,
             KNOWLEDGE.create_path,
-            json={
-                "name": refused_name,
-                "description": "",
-                "access_grants": [grant("user", archived_outsider.id, "read")],
-            },
+            {**KNOWLEDGE.create_body(), "access_grants": shared_with_both},
         )
-        assert refused_create.status_code == 400, (
-            f"creating a knowledge base shared with an archived user succeeded (#36272): "
-            f"{refused_create.text}"
+        outsider_knowledge_path = f"/api/v1/knowledge/{created_for_outsider['id']}"
+        assert _grant_tuples(created_for_outsider["access_grants"]) == only_the_peer, (
+            f"creating a knowledge base shared with an archived user did not drop that grant "
+            f"(#36272): {created_for_outsider['access_grants']}"
         )
-        search = client.get("/api/v1/knowledge/search", params={"query": refused_name})
-        assert search.status_code == 200, search.text
-        assert search.json()["items"] == [], (
-            f"a refused knowledge create still stored the resource: {search.json()}"
-        )
+        assert _stored_grants(client, outsider_knowledge_path) == only_the_peer
 
-        refused_add = client.post(
-            KNOWLEDGE.access_path.format(id=knowledge_id),
-            json={
+        added = _saved(
+            client,
+            access_path,
+            {
                 "access_grants": [
                     grant("user", archived_existing.id, "read"),
                     grant("user", archived_outsider.id, "read"),
                 ]
             },
         )
-        assert refused_add.status_code == 400, (
-            f"adding a new grant for an archived user succeeded (#36272): {refused_add.text}"
+        kept = [("user", archived_existing.id, "read")]
+        assert _grant_tuples(added["access_grants"]) == kept, (
+            f"sharing with an archived user stored a new grant or lost the one already there "
+            f"(#36272): {added['access_grants']}"
         )
+        assert _stored_grants(client, knowledge_path) == kept
 
-        refused_upgrade = client.post(
-            KNOWLEDGE.access_path.format(id=knowledge_id),
-            json={
+        # the share dialog still lists an archived user who had a grant, so a change to it is saved
+        upgraded = _saved(
+            client,
+            access_path,
+            {
                 "access_grants": [
                     grant("user", archived_existing.id, "read"),
                     grant("user", archived_existing.id, "write"),
                 ]
             },
         )
-        assert refused_upgrade.status_code == 400, (
-            f"upgrading an archived user's read grant to write succeeded (#36272): "
-            f"{refused_upgrade.text}"
+        read_and_write = sorted(
+            [("user", archived_existing.id, "read"), ("user", archived_existing.id, "write")]
         )
+        assert _grant_tuples(upgraded["access_grants"]) == read_and_write, (
+            f"changing an archived user's existing grant was not saved: {upgraded['access_grants']}"
+        )
+        assert _stored_grants(client, knowledge_path) == read_and_write
 
-        stored = client.get(f"/api/v1/knowledge/{knowledge_id}")
-        assert stored.status_code == 200, stored.text
-        assert _grant_tuples(stored.json()["access_grants"]) == [
-            ("user", archived_existing.id, "read")
-        ]
+    with archived_existing.client() as client:
+        opened = client.get(knowledge_path)
+        renamed = client.post(
+            f"{knowledge_path}/update", json={"name": "renamed", "description": "changed"}
+        )
+    assert (opened.status_code, renamed.status_code) == (401, 401), (
+        f"an archived user used its grant: open {opened.status_code}, rename {renamed.status_code}"
+    )
 
-        updated = client.post(
-            KNOWLEDGE.access_path.format(id=knowledge_id),
-            json={
+    with owner.client() as client:
+        updated = _saved(
+            client,
+            access_path,
+            {
                 "access_grants": [
                     grant("user", archived_existing.id, "read"),
                     grant("user", active_peer.id, "read"),
@@ -332,49 +364,69 @@ def test_sharing_refuses_new_or_upgraded_grants_for_archived_users(
                 ]
             },
         )
-        assert updated.status_code == 200, (
-            f"updating another user while keeping an archived user's grant failed: {updated.text}"
-        )
-        assert _grant_tuples(updated.json()["access_grants"]) == sorted(
+        assert _grant_tuples(updated["access_grants"]) == sorted(
             [
                 ("user", archived_existing.id, "read"),
                 ("user", active_peer.id, "read"),
                 ("user", active_peer.id, "write"),
             ]
-        )
+        ), f"updating another user while keeping an archived user's grant: {updated}"
 
-        removed = client.post(
-            KNOWLEDGE.access_path.format(id=knowledge_id),
-            json={"access_grants": [grant("user", active_peer.id, "read")]},
+        removed = _saved(
+            client, access_path, {"access_grants": [grant("user", active_peer.id, "read")]}
         )
-        assert removed.status_code == 200, (
-            f"removing an archived user's grant failed: {removed.text}"
+        assert _grant_tuples(removed["access_grants"]) == only_the_peer, (
+            f"removing an archived user's grant: {removed['access_grants']}"
         )
-        assert _grant_tuples(removed.json()["access_grants"]) == [("user", active_peer.id, "read")]
+        assert _stored_grants(client, knowledge_path) == only_the_peer
 
-    with active_peer.client() as client:
-        assert client.get(f"/api/v1/knowledge/{knowledge_id}").status_code == 200
-
-    # Broad check: sibling shareable resources enforce the same rule.
+    # Broad check: sibling shareable resources drop new grants for archived users the same way.
     with admin.client() as client:
         folder = client.post("/api/v1/folders/", json={"name": f"folder {uuid.uuid4().hex[:8]}"})
         assert folder.status_code == 200, folder.text
-        folder_share = client.post(
-            f"/api/v1/folders/{folder.json()['id']}/access/update",
-            json={"access_grants": [grant("user", archived_outsider.id, "read")]},
+        folder_path = f"/api/v1/folders/{folder.json()['id']}"
+        folder_share = _saved(
+            client, f"{folder_path}/access/update", {"access_grants": shared_with_both}
         )
-        assert folder_share.status_code == 400, (
-            f"sharing a folder with an archived user succeeded (#36272): {folder_share.text}"
+        assert _grant_tuples(folder_share["access_grants"]) == only_the_peer, (
+            f"sharing a folder with an archived user did not drop that grant (#36272): "
+            f"{folder_share['access_grants']}"
         )
+        assert _stored_grants(client, folder_path) == only_the_peer
 
-        note_create = client.post(
+        note = _saved(
+            client,
             "/api/v1/notes/create",
-            json={
+            {
                 "title": f"note {uuid.uuid4().hex[:8]}",
                 "data": {"content": {"md": "hello"}},
-                "access_grants": [grant("user", archived_outsider.id, "read")],
+                "access_grants": shared_with_both,
             },
         )
-        assert note_create.status_code == 400, (
-            f"creating a note shared with an archived user succeeded (#36272): {note_create.text}"
+        note_path = f"/api/v1/notes/{note['id']}"
+        assert _grant_tuples(note["access_grants"]) == only_the_peer, (
+            f"creating a note shared with an archived user did not drop that grant (#36272): "
+            f"{note['access_grants']}"
         )
+        assert _stored_grants(client, note_path) == only_the_peer
+
+    shared_paths = (knowledge_path, outsider_knowledge_path, note_path)
+    with active_peer.client() as client:
+        peer_reached = {path: client.get(path).status_code for path in shared_paths}
+    assert peer_reached == dict.fromkeys(shared_paths, 200), peer_reached
+
+    # a dropped grant must not come back when the account is restored
+    with _restored_client(instance, admin, archived_outsider) as client:
+        outsider_reached = {path: client.get(path).status_code for path in shared_paths}
+        listed = client.get("/api/v1/knowledge/")
+    assert outsider_reached == {
+        knowledge_path: 401,
+        outsider_knowledge_path: 401,
+        note_path: 403,
+    }, (
+        f"a restored user reached what was shared with it while archived (#36272): "
+        f"{outsider_reached}"
+    )
+    assert listed.status_code == 200, listed.text
+    listed_paths = {f"/api/v1/knowledge/{item['id']}" for item in listed.json()["items"]}
+    assert listed_paths.isdisjoint(shared_paths), listed_paths
