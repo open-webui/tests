@@ -3,8 +3,9 @@
 * `write_todos` keeps a checklist on the saved chat, replacing the list on every call; blank items
   are dropped and an unknown status falls back to pending.
 * `manage_automation` creates a schedule on the current model for an account allowed automations,
-  updates, pauses, resumes and deletes it; an account without a grant touches no other account's
-  automation (an admin may pause it), and an account without the feature is not offered the tools.
+  views it in full, updates, pauses, resumes and deletes it; an account without a grant neither
+  views nor touches another account's automation (an admin may pause it), and an account without
+  the feature is not offered the tools.
   Every example schedule in the tool's description is one the tool accepts (`9f25b1b1a`, PR
   #33732, issue #33730: the examples showed a literal backslash-n the schedule parser refused).
 * A prompt automation asked for in a chat (since dev 00bc5c3dc an action plus a list of
@@ -16,8 +17,9 @@
   An update changes only what the model names: a new prompt asked for in another chat leaves the
   runs in the chat they continue, and only an update naming `new_chat` moves them (to the chat it
   was asked in, or back to a new chat per run). The model is shown that a prompt starts a new chat
-  by default, and an action holding just what that schema requires is accepted. A missing prompt,
-  an unknown automation or another account's automation (update and list too) come back as
+  by default, an action holding just what that schema requires is accepted, and viewing it gives
+  back its full prompt and schedule (`view`, since dev fa3b8f75d, #36304). A missing prompt,
+  an unknown automation or another account's automation (update, list and view too) come back as
   readable errors, and the tools go away with the admin's global switch.
 * `manage_calendar_event` writes in the account's local time into its default calendar or a
   calendar shared with write access, never one shared read-only, and deletes only events the
@@ -55,6 +57,9 @@ chat (the run goes to the chat continued before); on dev eba8cf55a it passes. Th
 test passes on dev 0540fd80d and fails in a backend copy that never reads the thread for a run
 (the teammate's reply is not sent to the model). Retargeted to `write_todos`, `manage_automation`
 and `manage_calendar_event` for d11d602db and 222785d71; all 20 tests pass on dev a5f6748ce.
+Retargeted to the `view` method of fa3b8f75d; all 20 tests pass on dev 40dfd56cc. In a backend copy
+of it, `view` cutting the prompt to 100 characters turned the written-as-shown test red, and `view`
+skipping its read check turned the foreign automation test red.
 """
 
 from __future__ import annotations
@@ -238,14 +243,20 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
         automation={"name": "Theirs", "action": {"type": "prompt", "prompt": "leak it"}},
     )
     listed = call(other, upstream, "list_automations")
+    viewed = call(other, upstream, "manage_automation", method="view", id=created["id"])
 
     assert toggled == deleted == updated == {"error": "Access denied"}, (toggled, deleted, updated)
     assert created["id"] not in [item["id"] for item in listed["automations"]], listed
+    assert isinstance(viewed, dict) and set(viewed) == {"error"}, (
+        f"another account viewed the automation: {viewed}"
+    )
     stored = stored_automation(owner, created["id"])
     assert stored.status_code == 200 and stored.json()["is_active"] is True
     assert (stored.json()["name"], automations.action_of(stored.json())["prompt"]) == ("Mine", "p")
     owners_list = call(owner, upstream, "list_automations")
     assert created["id"] in [item["id"] for item in owners_list["automations"]], owners_list
+    owners_view = call(owner, upstream, "manage_automation", method="view", id=created["id"])
+    assert (owners_view.get("id"), owners_view.get("name")) == (created["id"], "Mine"), owners_view
 
     # since automations can be shared (e72b31f01), an admin may pause anyone's
     paused_by_admin = call(
@@ -723,15 +734,20 @@ def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user
     trigger_form = automation_fields["triggers"]["items"]
 
     assert "method" in parameters["required"], parameters
-    assert set(parameters["properties"]["method"]["enum"]) == {"create", "update", "delete"}
+    methods = set(parameters["properties"]["method"]["enum"])
+    assert {"view", "create", "update", "delete"} <= methods, (
+        f"the model is not offered every way to work on an automation: {methods}"
+    )
     assert prompt_form["properties"]["new_chat"]["type"] == "boolean", prompt_form
     assert prompt_form["properties"]["new_chat"].get("default") is True, (
         f"the model is not told a prompt automation starts a new chat by default: {prompt_form}"
     )
     assert "prompt" in prompt_form["required"] and "rrule" in trigger_form["required"]
 
+    # longer than the snippet list_automations shows, so view has to give the full text
+    prompt = "check the ferry " + "and the harbour timetable " * 8
     # only what the schema marks required: the model may leave out every field with a default
-    minimal_action = {field: "check the ferry" for field in prompt_form["required"]}
+    minimal_action = {field: prompt for field in prompt_form["required"]}
     minimal_trigger = {field: SCHEDULE for field in trigger_form["required"]}
     created = call(
         owner,
@@ -752,6 +768,23 @@ def test_a_prompt_automation_written_as_the_model_is_shown_is_accepted(make_user
     stored = stored_automation(owner, created["id"]).json()
     assert automations.action_of(stored)["type"] == "prompt", stored
     assert automations.rrules_of(stored) == [SCHEDULE], stored
+
+    # the model is told to view an automation and edit from its text before an update
+    viewed = call(owner, upstream, "manage_automation", method="view", id=created["id"])
+    assert isinstance(viewed, dict) and "error" not in viewed, (
+        f"the model could not view the automation it just wrote: {viewed}"
+    )
+    viewed_action = viewed.get("action") or {}
+    shown = (
+        viewed.get("name"),
+        viewed_action.get("type"),
+        viewed_action.get("prompt"),
+        [trigger.get("rrule") for trigger in viewed.get("triggers") or []],
+    )
+    assert shown == ("Minimal", "prompt", prompt, [SCHEDULE]), (
+        f"viewing the automation it just wrote did not show the model its full prompt and "
+        f"schedule: {viewed}"
+    )
 
 
 def test_automation_tools_are_offered_only_with_the_feature(admin, make_user, preserve, upstream):
