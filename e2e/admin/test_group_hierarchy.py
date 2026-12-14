@@ -18,7 +18,9 @@ admin on groups of its own.
 
 Since dev ca16f2c57 Groups is a tab of the Settings dialog. Since dev dbbb048d1 a group row is
 named by the group alone, the group editor's sections are tabs (8808e58a8), its delete button
-reads Delete group (0481ad7c2) and the Users tab's Members filter picks the inherited list.
+reads Delete group (0481ad7c2) and the Users tab's Members filter picks the inherited list. Since
+dev 550cc4512 each Permissions section lists its settings in one column, each followed by its
+description and notes, so a setting's note is read as the text between it and the next setting.
 
 The starting model test is red on dev 708e6642a: a model created through the API is not used as
 a group's default model until someone loads the model list (open-webui/open-webui#34987).
@@ -33,7 +35,10 @@ and drag tests red, subgroup deletion leaving subgroups top-level turns the midd
 group memberships ignoring parents turns the Users tab, shared model, starting model and open tab
 tests red, and the access refresh message not being sent turns the open tab test red. The skipped
 defaults test passes on dev 45f28636f; in a backend copy, the config without the instance's default
-to fall back on, or the model list ignoring read access, turns it red.
+to fall back on, or the model list ignoring read access, turns it red. The Permissions tab test,
+retargeted for 550cc4512, passes on dev 40dfd56cc and on 8184c14d0 before it; in a backend copy,
+the parent's permissions also keeping Knowledge Access, or no longer keeping Models Access, turn
+it red.
 
 A group's Users tab, showing its Members, and its Inherited list label an archived member
 Archived (open-webui/open-webui#36244, #36266). Discriminates: fails on the dev 812bb3864
@@ -406,6 +411,11 @@ def test_archived_members_are_labelled_in_the_users_tab_and_the_inherited_list(
     expect(active_inherited.get_by_text("Archived", exact=True)).to_have_count(0)
 
 
+def _shown_under(setting: str, text: str, next_setting: str) -> re.Pattern:
+    """`text` read below the setting `setting` and above `next_setting`, top to bottom."""
+    return re.compile(f"{re.escape(setting)}.*{re.escape(text)}.*{re.escape(next_setting)}", re.S)
+
+
 def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_enabled(
     open_groups_page, make_group, suffix
 ):
@@ -420,15 +430,15 @@ def test_the_permissions_tab_notes_inheritance_and_marks_what_a_parent_keeps_ena
     editing = _edit(admin_page, f"Leaf {suffix}")
     editing.get_by_role("tab", name="Permissions", exact=True).click()
     expect(editing.get_by_text(note)).to_be_visible()
-    models_access = editing.get_by_role("switch", name="Models Access")
-    expect(models_access).to_have_attribute("aria-checked", "false")
-    expect(
-        models_access.locator("xpath=ancestor::div[contains(@class, 'flex-col')][1]")
-    ).to_contain_text(kept)
-    knowledge_access = editing.get_by_role("switch", name="Knowledge Access")
-    expect(
-        knowledge_access.locator("xpath=ancestor::div[contains(@class, 'flex-col')][1]")
-    ).not_to_contain_text(kept)
+    expect(editing.get_by_role("switch", name="Models Access")).to_have_attribute(
+        "aria-checked", "false"
+    )
+    expect(editing, "Models Access is not marked as kept by the parent").to_have_text(
+        _shown_under("Models Access", kept, "Knowledge Access")
+    )
+    expect(editing, "Knowledge Access is marked though no parent enables it").not_to_have_text(
+        _shown_under("Knowledge Access", kept, "Prompts Access")
+    )
     admin_page.keyboard.press("Escape")
     expect(editing).to_be_hidden()
 
