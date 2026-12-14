@@ -106,12 +106,14 @@ the MCP test for both kinds (not listed); a Tether MCP server never connected fa
 (its tools do not load); a local command's relay stream left open after the session fails it for
 the local command (the process still runs after the reply).
 
-Archived people (open-webui/open-webui#36245, fix PR #36270): a reply that finishes after its
-person is archived is not announced to their device, a call the model makes after the archiving
-reaches neither the device's terminal nor its tool server, and the device's next update ends its
-connection at once. Red on dev 812bb3864 (the device is notified, the call reaches it, and it
-stays connected until the session check 15 seconds after it connected) until the fix (fix branch
-fix/archived-tether-access) merges. Passes on the fix branch.
+Archived people (open-webui/open-webui#36245, fixed by e4a0054f7): archiving a person while the
+model thinks stops their turn. The reply is marked done without the model's answer, the model is
+not asked again, their device hears nothing of the reply, and the model's call reaches neither the
+device's terminal nor its tool server. Archiving also ends the person's sessions, so the session
+check closes the device within 15 seconds and its session cannot connect it again. The reply and
+call tests fail on 378c08e8d, the commit before the fix, where the reply runs on and is announced
+and the call reaches the device. On dev 40dfd56cc, a session check that never closes a device
+fails the disconnect test.
 """
 
 from __future__ import annotations
@@ -166,6 +168,8 @@ LARGEST_WINDOW = 4 * 1024 * 1024
 LARGEST_BUFFERED = 16 * 1024 * 1024
 HOME = "/home/user"
 CWD = {"cwd": f"{HOME}/work", "home": HOME}
+# how often the server checks the session of a connected device
+SESSION_CHECK = 15
 
 
 def _terminal_entries(actor) -> list[dict]:
@@ -1096,35 +1100,63 @@ def _archive(admin, account) -> None:
     assert archived.status_code == 200 and archived.json()["archived_at"], archived.text
 
 
-def test_a_reply_that_finishes_after_its_person_is_archived_is_not_announced_to_their_device(
-    admin, make_user, connect_device, upstream
-):
-    """Regression test for #36245, fixed by #36270."""
-    owner = make_user()
-    tag = uuid.uuid4().hex[:8]
-    device = connect_device(owner, notifications=True)
-    prompt = f"question {tag}"
-    archived = threading.Event()
-    upstream.queue(reply.text(f"answer {tag}", match=reply.answering(prompt), hold=archived))
+def _stored_reply(admin, turn) -> dict:
+    with admin.client() as client:
+        stored = client.get(f"/api/v1/chats/{turn.chat_id}")
+    assert stored.status_code == 200, f"reading the chat as the admin failed: {stored.text}"
+    return stored.json()["chat"]["history"]["messages"].get(turn.assistant_message_id, {})
 
-    with owner.client() as client:
-        _set_notifications(client, True)
-        turn = send_message(client, prompt)
+
+def _archive_while_the_model_thinks(admin, owner, upstream, prompt: str, turn, thinking) -> dict:
+    """Archive `owner` once the model has the turn and holds its answer, and return the stored
+    reply once archiving stopped it; then let the model answer."""
     try:
         assert wait_until(lambda: _requests_for(upstream, prompt), 30), "the model was never asked"
         _archive(admin, owner)
+        stopped = wait_until(lambda: _stored_reply(admin, turn).get("done"), 15)
+        assert stopped, (
+            f"archiving the person left their running reply going (#36245): "
+            f"{_stored_reply(admin, turn)}"
+        )
     finally:
-        archived.set()
-    with admin.client() as client:
-        message = wait_for_reply(client, turn)
-    # the notification goes out right after the reply is stored; give it the time it takes
+        thinking.set()
+    # the model answers now; a turn that was not stopped would act on it within this time
     time.sleep(3)
+    return _stored_reply(admin, turn)
 
-    assert message["content"] == f"answer {tag}", f"the reply ended as {message}"
-    assert device.notifications == [], (
-        f"the device of an archived person was notified of the reply (#36245): "
-        f"{device.notifications}"
+
+def test_a_reply_running_when_its_person_is_archived_is_stopped_and_not_announced_to_their_device(
+    admin, make_user, connect_device, upstream
+):
+    """Regression test for #36245, fixed by e4a0054f7: archiving stops the person's running reply,
+    so the device that heard of their earlier reply hears nothing of this one."""
+    owner = make_user()
+    tag = uuid.uuid4().hex[:8]
+    device = connect_device(owner, notifications=True)
+    finished, running = f"first question {tag}", f"second question {tag}"
+    thinking = threading.Event()
+    upstream.queue(
+        reply.text(f"first answer {tag}", match=reply.answering(finished)),
+        reply.text(f"second answer {tag}", match=reply.answering(running), hold=thinking),
     )
+
+    with owner.client() as client:
+        _set_notifications(client, True)
+        ask(client, finished)
+        assert wait_until(lambda: device.notifications, 10), (
+            "the device heard nothing of the reply that finished before the archiving"
+        )
+        turn = send_message(client, running)
+    message = _archive_while_the_model_thinks(admin, owner, upstream, running, turn, thinking)
+
+    assert f"second answer {tag}" not in json.dumps(message), (
+        f"the model's answer landed in the reply after its person was archived: {message}"
+    )
+    asked = len(_requests_for(upstream, running))
+    assert asked == 1, f"the model was asked {asked} times for the reply that was stopped"
+    assert [notification["body"] for notification in device.notifications] == [
+        f"first answer {tag}"
+    ], f"the device of an archived person was notified (#36245): {device.notifications}"
 
 
 def _device_with_terminal(connect_device, owner, tag: str) -> tuple[TetherDevice, dict, str]:
@@ -1154,7 +1186,8 @@ def _device_with_tool_server(connect_device, owner, tag: str) -> tuple[TetherDev
 def test_a_device_gets_no_call_once_its_person_is_archived_while_the_model_thinks(
     admin, make_user, connect_device, upstream, connect, call
 ):
-    """Regression test for #36245, fixed by #36270."""
+    """Regression test for #36245, fixed by e4a0054f7: archiving stops the turn while the model
+    thinks, so its call never runs and the model is not asked again."""
     owner = make_user()
     tag = uuid.uuid4().hex[:8]
     device, options, called_path = connect(connect_device, owner, tag)
@@ -1168,45 +1201,47 @@ def test_a_device_gets_no_call_once_its_person_is_archived_while_the_model_think
 
     with owner.client() as client:
         turn = send_message(client, prompt, **options)
-    try:
-        assert wait_until(lambda: _requests_for(upstream, prompt), 30), (
-            "the turn never reached the model"
-        )
-        _archive(admin, owner)
-    finally:
-        thinking.set()
-    with admin.client() as client:
-        message = wait_for_reply(client, turn)
+    message = _archive_while_the_model_thinks(admin, owner, upstream, prompt, turn, thinking)
 
-    asked, answered = _requests_for(upstream, prompt)
-    offered = {tool["function"]["name"] for tool in asked.get("tools", [])}
+    requests = _requests_for(upstream, prompt)
+    offered = {tool["function"]["name"] for tool in requests[0].get("tools", [])}
     assert name in offered, f"the device's tool was never offered: {sorted(offered)}"
     assert device.requests_to(called_path) == [], (
         f"the model's call reached the device of an archived person (#36245): "
         f"{[entry.path for entry in device.requests_to(called_path)]}"
     )
-    results = _tool_results(answered)
-    assert len(results) == 1 and "error" in results[0], f"the model was told {results}"
-    assert message["content"] == f"could not {tag}", f"the reply ended as {message}"
+    assert len(requests) == 1, (
+        f"the model was asked {len(requests)} times, so the turn ran on after its person was "
+        f"archived (#36245): told {_tool_results(requests[-1])}"
+    )
+    assert f"could not {tag}" not in json.dumps(message), (
+        f"the turn went on to a reply after its person was archived: {message}"
+    )
 
 
-def test_a_device_of_an_archived_person_is_disconnected_at_its_next_update(
-    admin, make_user, connect_device
+def test_a_device_of_an_archived_person_is_disconnected_and_cannot_connect_again(
+    instance, admin, make_user, connect_device
 ):
-    """Regression test for #36245, fixed by #36270: the device stayed connected until the next
-    periodic session check, 15 seconds after it connected."""
+    """#36245: archiving ends the person's sessions, so the session check closes their device and
+    its session cannot connect it again."""
     owner = make_user()
     device = connect_device(owner)
     assert _devices(owner), "the device was never listed"
 
     _archive(admin, owner)
-    device.announce(["open_terminal"])
+    closed = device.wait_closed(SESSION_CHECK + 10)
+    with tether_device(instance.base_url, device.session["token"]) as again:
+        refused = again.wait_closed(10)
 
-    closed = device.wait_closed(5)
     assert closed is not None, (
-        "the device of an archived person stayed connected after its update (#36245)"
+        f"the device of an archived person was still connected {SESSION_CHECK + 10} seconds "
+        "after the archiving (#36245)"
     )
     assert closed[0] == 4001, f"the device was disconnected with {closed}"
+    assert again.ready is None, f"the archived person's session connected a device: {again.ready}"
+    assert refused is not None and refused[0] == 4001, (
+        f"the archived person's session connecting again was closed with {refused}"
+    )
 
 
 def _uploaded_file(request: DeviceRequest) -> tuple[str | None, bytes]:
