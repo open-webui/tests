@@ -1,15 +1,15 @@
 """Guard: the "What's New" dialog lists the five newest releases of CHANGELOG.md, each dated.
 
-`open_webui.env` turns every `## [version] - date` heading of CHANGELOG.md into an entry at
-import and the dialog an admin opens from Settings > General shows the newest five as `v<version>`
-with the date spelled out. A repeated version merges two releases and pulls an older one in, and
-anything around the brackets ends up in the version shown. Closing the dialog records the version
-the admin has seen.
+`open_webui.env` turns only the five newest `## [version] - date` headings of CHANGELOG.md into
+entries at import and the dialog an admin opens from Settings > General shows them as `v<version>`
+with the date spelled out. A repeated version among them merges two releases and leaves the
+dialog one release short, and anything around the brackets ends up in the version shown. Closing
+the dialog records the version the admin has seen.
 
 Twin of unit/config/test_changelog_boot_parse.py.
 
-Discriminates: passes on dev ef67cc3fa; in a backend copy whose CHANGELOG.md repeats the second
-heading the listing test fails (0.11.3 shows once and 0.11.0 is listed as well).
+Discriminates: passes on dev 40dfd56cc; in a backend copy whose CHANGELOG.md repeats the second
+heading the listing test fails (four releases are listed, 0.13.5 once).
 """
 
 from __future__ import annotations

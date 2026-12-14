@@ -1,19 +1,22 @@
-"""Guard: every release heading in CHANGELOG.md must survive the parse `open_webui.env` runs.
+"""Guard: every release heading in CHANGELOG.md must have the shape `open_webui.env` parses.
 
-env.py renders CHANGELOG.md to HTML with `markdown` and walks its h2 headings with BeautifulSoup,
-taking `text.split(' - ')[0][1:-1]` as the version and `[1]` as the date. The parse is unguarded:
-a heading without the ` - <date>` half raises IndexError inside `import open_webui.env`, which every
-backend module imports, so a release-note typo takes the application down before it can log
-anything. A repeated version silently drops one release from the "What's New" dialog, and
-anything around the brackets ends up in the version key.
+env.py keeps the file header and the five newest `## [` sections of CHANGELOG.md, renders them to
+HTML with `markdown` and walks their h2 headings with BeautifulSoup, taking
+`text.split(' - ')[0][1:-1]` as the version and `[1]` as the date. The parse is unguarded: a
+heading among those five without the ` - <date>` half raises IndexError inside
+`import open_webui.env`, which every backend module imports, so a release-note typo takes the
+application down before it can log anything. A repeated version among them silently drops one
+release from the "What's New" dialog, and anything around the brackets ends up in the version
+key. Older headings never reach the parse.
 
-The headings are found the way env.py finds them (h2 elements of the rendered markdown, so a
+The headings are found the way env.py walks them (h2 elements of the rendered markdown, so a
 setext heading counts and a fenced one does not). This sweeps every heading of the file: the
 integration and browser twins (integration/config/test_changelog_boot_parse.py) see only the
-five newest, which is all /api/changelog serves.
+five newest, which is all env.py reads and /api/changelog serves.
 
-Discriminates: passes on bbfa876af; a heading without its date fails the shape test, and a
-repeated or decorated version fails the duplicate and version tests.
+Discriminates: passes on dev 40dfd56cc; a heading without its date fails the shape test, on the
+newest heading and also on the sixth, with which the instance still boots and serves all five. A
+repeated version fails the duplicate test and a decorated one the shape and version tests.
 """
 
 from __future__ import annotations

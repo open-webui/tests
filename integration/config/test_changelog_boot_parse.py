@@ -1,18 +1,20 @@
 """Guard: the "What's New" notes are the five newest releases of CHANGELOG.md, one entry each.
 
-`open_webui.env` turns every `## [version] - date` heading of CHANGELOG.md into an entry at
-import, taking the bracketed part as the version and the rest as the date, and /api/changelog
-serves the newest five to the dialog, signed in or not. A repeated version merges two releases
-and pulls an older one in, anything around the brackets ends up in the version the dialog shows
-and a heading without its date stops the instance from booting.
+`open_webui.env` keeps only the five newest `## [version] - date` sections of CHANGELOG.md at
+import and turns each heading into an entry, taking the bracketed part as the version and the
+rest as the date, and /api/changelog serves those five to the dialog, signed in or not. A
+repeated version among them merges two releases and leaves the dialog one release short,
+anything around the brackets ends up in the version the dialog shows and a heading without its
+date stops the instance from booting.
 
 Twin of unit/config/test_changelog_boot_parse.py; its sweep over every heading of the file, most
-of which the endpoint never serves, stays there.
+of which the instance never reads, stays there.
 
-Discriminates: passes on dev ef67cc3fa; in a backend copy whose CHANGELOG.md repeats the second
-heading, or writes the newest one as `## [0.11.4] (hotfix) - 2026-09-21`, the first test fails
-(the served versions differ from the file's newest headings), and with the date dropped from the
-newest heading the instance exits during boot.
+Discriminates: passes on dev 40dfd56cc; in a backend copy whose CHANGELOG.md repeats the second
+heading the first test fails (four releases served, 0.13.5 once), with the newest one written as
+`## [0.14.0] (hotfix) - 2026-12-07` the first two fail (the served version reads
+`0.14.0] (hotfix`), and with the date dropped from the newest heading the instance exits during
+boot.
 """
 
 from __future__ import annotations
