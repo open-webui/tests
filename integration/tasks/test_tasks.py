@@ -203,12 +203,23 @@ def _history(actor: Actor, task_id: str) -> list[dict]:
     return _ok(_get(actor, task_id, "/history"))
 
 
-def _assignee_ids(actor: Actor, folder_id: str) -> list[str]:
+def _assignee_entries(actor: Actor, folder_id: str, query: str | None = None) -> list[dict]:
+    params = {"folder_id": folder_id, **({"query": query} if query else {})}
     with actor.client() as client:
-        return [
-            person["id"]
-            for person in _ok(client.get(f"{TASKS}/assignees", params={"folder_id": folder_id}))
-        ]
+        return _ok(client.get(f"{TASKS}/assignees", params=params))
+
+
+def _assignee_ids(actor: Actor, folder_id: str) -> list[str]:
+    return [person["id"] for person in _assignee_entries(actor, folder_id)]
+
+
+def _active_assignee_ids(actor: Actor, folder_id: str) -> list[str]:
+    """The people the picker offers: the entries not marked archived."""
+    return [
+        person["id"]
+        for person in _assignee_entries(actor, folder_id)
+        if not person.get("archived_at")
+    ]
 
 
 def _chat(actor: Actor, folder_id: str, task_id: str | None, title: str) -> httpx.Response:
@@ -1166,8 +1177,11 @@ def test_archived_and_pending_users_cannot_be_assigned_while_existing_archived_a
     unassigned = _task(owner, folder_id, f"Open task {tag}")
     _archive_user(admin, writer)
 
-    assert _assignee_ids(owner, folder_id) == [owner.id], (
+    assert _active_assignee_ids(owner, folder_id) == [owner.id], (
         "assignee picker still offers an archived or pending user (#36241)"
+    )
+    assert pending_user.id not in _assignee_ids(owner, folder_id), (
+        "the folder's assignee list contains a pending user (#36241)"
     )
 
     for ineligible, label in ((writer, "archived"), (pending_user, "pending")):
@@ -1221,18 +1235,27 @@ def test_an_archived_assignee_stays_on_their_tasks_marked_archived_and_teammates
     archived_at = _archive_user(admin, archived_assignee)
     _archive_user(admin, archived_without_tasks)
 
-    offered = _assignee_ids(teammate, folder_id)
+    listed_people = _assignee_entries(teammate, folder_id)
+    offered = [person["id"] for person in listed_people if not person.get("archived_at")]
     assert sorted(offered) == sorted([teammate.id, owner.id]), (
-        f"the assignee picker does not offer exactly the active writers (#36241, #36271): {offered}"
+        f"the assignee picker does not offer exactly the active writers (#36241, #36271): {listed_people}"
     )
-    with teammate.client() as client:
-        searched = _ok(
-            client.get(
-                f"{TASKS}/assignees",
-                params={"folder_id": folder_id, "query": f"Aaron Archived {tag}"},
-            )
-        )
-    assert searched == [], f"searching the assignee picker finds an archived user: {searched}"
+    # Without a search the folder's Assignee filter also gets the archived people still holding
+    # its tasks, marked archived (#36358); an archived person without tasks never shows up.
+    marked = {
+        person["id"]: person["archived_at"] for person in listed_people if person.get("archived_at")
+    }
+    assert marked == {archived_assignee.id: archived_at}, (
+        "the assignee list does not return exactly the archived person who holds a task, "
+        f"marked archived (#36358): {listed_people}"
+    )
+    for query in (f"Aaron Archived {tag}", f"Alex Unassigned {tag}"):
+        searched = _assignee_entries(teammate, folder_id, query)
+        assert searched == [], f"searching the assignee picker finds an archived user: {searched}"
+    searched_active = _assignee_entries(teammate, folder_id, f"Zara Active {tag}")
+    assert [person["id"] for person in searched_active] == [teammate.id], (
+        f"searching the assignee picker does not find an active writer: {searched_active}"
+    )
 
     # The Tasks view builds its Assignee filter and board columns from these assignees.
     listed = {task["id"]: task for task in _listed(teammate, folder_id=folder_id)}
