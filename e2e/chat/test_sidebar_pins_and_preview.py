@@ -2,14 +2,16 @@
 
 A pinned model opens a new chat with that model, and Shift-hover offers to unpin it; the pin is
 stored in the account's settings and survives a reload. A note pinned from the Notes page shows
-under Notes in the sidebar, opens on a click and leaves the sidebar when unpinned. Hovering a chat
-row shows a floating preview with the chat's title and messages, unless the account switched
-Chat Hover Previews off in its interface settings.
+under Notes in the sidebar, opens on a click and leaves the sidebar when unpinned. Notes and Canvas
+pinned to the sidebar before they became the one Library entry show as a single Library pin, which
+the user menu unpins for good. Hovering a chat row shows a floating preview with the chat's title
+and messages, unless the account switched Chat Hover Previews off in its interface settings.
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy each test fails when its behaviour is
 cut: the pinned model link not naming its model, the unpin button not saving the settings, the
 pinned note link not naming its note, the note's Unpin button not unpinning, the preview showing
-no messages and the preview ignoring the hover-preview setting.
+no messages and the preview ignoring the hover-preview setting. The Library pin test passes on dev
+035630ec0 and fails in its build patched by hand to read saved pins as they are (no Library pin).
 """
 
 from __future__ import annotations
@@ -24,11 +26,13 @@ from playwright.sync_api import Locator, Page, expect
 from harness import chat
 from harness import upstream as reply
 from harness.actors import Actor
+from harness.canvases import switch_canvas
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import open_chat_tab_from
 from utils.chat_ui import chat_input
 from utils.notes_page import note_row, open_row_menu
 from utils.tooltips import tooltip_button
+from utils.user_menu import menu_row, settings_item, user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -190,6 +194,50 @@ def test_an_unpinned_note_leaves_the_sidebar(page_for, noted):
     page.reload()
     expect(chat_input(page)).to_be_visible()
     expect(sidebar.get_by_role("link", name=title)).to_have_count(0)
+
+
+def _pinned_menu_items(actor: Actor) -> list[str]:
+    with actor.client() as client:
+        stored = client.get("/api/v1/users/user/settings")
+    stored.raise_for_status()
+    return stored.json()["ui"].get("pinnedMenuItems", [])
+
+
+def test_saved_notes_and_canvas_pins_show_as_one_library_pin_that_unpins_for_good(
+    page_for, admin, make_user, preserve
+):
+    """Since 8a0ea3d55 Notes and Canvas are the one Library entry, so pins saved before keep one."""
+    preserve("admin_config")
+    switch_canvas(admin, True, ENABLE_NOTES=True, ENABLE_CALENDAR=True)
+    account = make_user()
+    _save_ui_settings(account, {"pinnedMenuItems": ["notes", "canvas", "calendar"]})
+    page = page_for(account)
+    sidebar = _sidebar(page)
+    library = sidebar.get_by_role("link", name="Library", exact=True)
+    calendar = sidebar.get_by_role("link", name="Calendar", exact=True)
+
+    expect(calendar).to_be_visible()
+    expect(library, "the saved Notes and Canvas pins are not one Library pin").to_have_count(1)
+    for retired in ("Notes", "Canvas"):
+        expect(sidebar.get_by_role("link", name=retired, exact=True)).to_have_count(0)
+
+    user_menu_trigger(page).click()
+    expect(settings_item(page)).to_be_visible()
+    page.keyboard.down("Shift")
+    unpin = menu_row(page, "Library").get_by_role("menuitem", name="Unpin from Sidebar")
+    with page.expect_response(
+        lambda response: response.url.endswith("/api/v1/users/user/settings/update")
+    ) as unpinned:
+        unpin.click()
+    page.keyboard.up("Shift")
+    assert unpinned.value.ok, f"unpin Library: HTTP {unpinned.value.status}"
+
+    pins = _pinned_menu_items(account)
+    assert not {"library", "notes", "canvas"} & set(pins), f"Library is still pinned: {pins}"
+    assert "calendar" in pins, f"unpinning Library took Calendar along: {pins}"
+    page.reload()
+    expect(calendar).to_be_visible()
+    expect(library, "Library is back in the sidebar after a reload").to_have_count(0)
 
 
 FIRST_QUESTION = "what do owls eat?"

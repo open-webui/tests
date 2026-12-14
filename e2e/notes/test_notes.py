@@ -3,7 +3,8 @@
 A fresh account creates a note from the Notes page, gives it a title and types into the editor.
 The editor sends what is typed over the note's live document and the server stores it half a
 second later, so the test waits for the stored note before reloading. The reloaded editor shows
-the title and the text, and a note deleted from the list is gone from it after a reload too.
+the title and the text, and its Back button returns to the notes list (the Library's
+/library/notes since 8a0ea3d55), where a note deleted from the list is gone after a reload too.
 
 The writing test is red with Redis (`OWUI_TEST_REDIS=1`) on dev 0f5a58f5f: the server handles the
 editor's live updates concurrently, so an update that arrives early can cancel the save of a later
@@ -13,10 +14,13 @@ one and store its older text last, and the note keeps missing the last character
 Discriminates: passes on dev ac00d40e3; in a backend copy, with the live document's save handler
 not writing the note the wait for the stored text times out, and with
 `DELETE /api/v1/notes/{id}/delete` answering true without deleting the note stays in the list.
+The Back button step passes on dev 035630ec0 and fails in its build patched by hand so that
+Back goes home.
 """
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -62,7 +66,9 @@ def test_a_written_note_survives_a_reload_and_a_deleted_one_is_gone(page_for, ma
     expect(editor_page.get_by_role("textbox", name="Title")).to_have_value(TITLE)
     expect(editor_page.get_by_label("Write something...")).to_have_text(TEXT)
 
-    page.goto("/notes")
+    # the notes list is the Library's since 8a0ea3d55, and the note's Back button leads there
+    page.get_by_role("main").get_by_role("button", name="Back", exact=True).click()
+    expect(page).to_have_url(re.compile(r"^[a-z]+://[^/]+/library/notes$"))
     # wait for the Notes tab to hide the Home tab's Activity list before matching a row
     expect(
         page.get_by_role("main").get_by_role("button", name="New Note", exact=True)
