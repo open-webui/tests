@@ -9,18 +9,17 @@ after a confirmation and returns to the folder. The Tasks page lists under Assig
 gave the account and under Created what it made. A member of a folder shared for reading sees a
 task's page without anything to edit; a stranger is told the task is gone. A task changed by
 someone else changes in an open list without a reload. The folder delete dialog says how many
-tasks go with the folder. New Chat on a task starts a chat in its folder with the task in the
-message box, and the chat is then listed on the task. A task whose assignee was archived shows
+tasks go with the folder. New Chat on a task opens a chat tab in its folder with the task in the
+message box, and the chat is then listed on the task; a reading member's task page offers no New
+Chat. A task whose assignee was archived shows
 them as Archived, the Assignee filter still finds their tasks, and on the board grouped by assignee
 their column says Archived and takes no new task, while a teammate can take their tasks over
 (#36271). The values behind these steps are pinned by the integration twin,
 integration/tasks/test_tasks.py.
 
-Known bugs (dev 22fbeabe5, from 7de92922f): the folder owner gets no Delete for a task a member
+Known bug (dev 22fbeabe5, from 7de92922f): the folder owner gets no Delete for a task a member
 created, though the server lets them delete it
-(`test_the_folder_owner_may_delete_a_task_a_member_created`, #35708), and New Chat on a task
-starts a chat that is never linked to it (`test_a_chat_started_from_a_task_is_listed_on_it`,
-#35713).
+(`test_the_folder_owner_may_delete_a_task_a_member_created`, #35708).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 backend copies of it: task access always granted turned the stranger test red; Assigned to me
@@ -290,6 +289,8 @@ def test_a_reading_member_sees_a_task_read_only_and_a_stranger_sees_it_gone(page
     expect(
         page.get_by_role("tabpanel").get_by_role("button", name="More", exact=True)
     ).to_have_count(0)
+    expect(page.get_by_role("heading", name="Chats", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="New Chat", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name=re.compile(r"^Status for "))).to_have_count(0)
 
     page = page_for(stranger, path=f"/tasks/{task['id']}")
@@ -355,8 +356,8 @@ def test_the_folder_delete_dialog_says_how_many_tasks_go_with_it(page_for, make_
 
 
 def test_a_chat_started_from_a_task_is_listed_on_it(page_for, make_user, upstream, tasks_on):
-    """Known bug, see issue #35713: on dev 22fbeabe5 the folder page opened with ?task= sends the
-    new chat without the task (from 7de92922f, estimate), so it is never linked."""
+    """New Chat on a task opens a chat tab in the task's folder with the task's number, title and
+    description in the message box. The chat sent from it is listed on the task, linked to it."""
     owner = make_user()
     tag = _tag()
     folder_id = _folder(owner, f"Research {tag}")
@@ -367,9 +368,10 @@ def test_a_chat_started_from_a_task_is_listed_on_it(page_for, make_user, upstrea
     ).to_be_visible()
 
     page.get_by_role("button", name="New Chat", exact=True).click()
-    expect(page).to_have_url(re.compile(rf"/folders/{folder_id}\?"))
+    expect(page).to_have_url(re.compile(rf"/folders/{folder_id}$"))
     box = chat_input(page)
     expect(box).to_contain_text(f"#1 {task['title']}")
+    expect(box).to_contain_text("sqlite or postgres")
     prompt = f"#1 {task['title']}\n\nsqlite or postgres"
     upstream.queue(reply.text(f"Both work {tag}", match=reply.answering(prompt)))
     box.click()
