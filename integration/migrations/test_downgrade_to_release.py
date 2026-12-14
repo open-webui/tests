@@ -10,10 +10,14 @@ user was last on. Each data set starts empty on the checkout (SQLite, and an emb
 Postgres), gets these chats the way the web client sends and saves them, is taken down to
 v0.13.4's last revision with the manual command, and is then served by the v0.13.4 backend
 itself, which is what the release's web client reads. One more message on the release must
-continue the chat on its branch.
+continue the chat on its branch. An account the admin archived on the checkout stays unable to
+sign in on the release, while an active one signs in. Dev b6dc17f4d turned every archived account
+active again on the way down (open-webui/open-webui#36240, fix PR #36246).
 
 Discriminates: passes on dev f80a4f782 on SQLite and Postgres (40 tests). With the downgrade in a
-backend copy leaving out each chat's last stored message, 16 of the 20 SQLite tests fail.
+backend copy leaving out each chat's last stored message, 16 of the 20 SQLite tests fail. The
+archived account test passes on the fix (PR #36246) and fails on dev 2730fe125 on both engines
+(the archived account signs in on v0.13.4).
 """
 
 from __future__ import annotations
@@ -51,6 +55,14 @@ RELEASE = "v0.13.4"
 RELEASE_REVISION = "9f6c2a8d1b43"  # the last migration v0.13.4 ships
 ADMIN = {"name": "Ada Admin", "email": "admin@example.com", "password": "admin-pass-1"}
 CHATS = ("tooled", "edited", "regenerated", "foldered", "delegating", "subagent")
+ACCOUNTS = {
+    "active": {"name": "Ann Active", "email": "active@example.com", "password": "active-pass-1"},
+    "archived": {
+        "name": "Arlo Archived",
+        "email": "archived@example.com",
+        "password": "archived-pass-1",
+    },
+}
 
 TOOL_SOURCE = '''"""
 title: Weather
@@ -93,6 +105,7 @@ class Steps:
     listed_after: dict[str, set[str] | str]  # the same on the release
     release_version: str  # what the downgraded instance reports it runs
     continued: dict | str  # the regenerated chat after one more message on the release
+    signed_in: dict[str, httpx.Response]  # each added account signing in on the release
 
 
 # --- what the web client does -----------------------------------------------------------------
@@ -404,6 +417,16 @@ def _continue_on_release(
     return _opened(client, made.id)
 
 
+def _add_accounts_and_archive_one(client: httpx.Client) -> None:
+    added = {}
+    for name, account in ACCOUNTS.items():
+        response = client.post("/api/v1/auths/add", json={**account, "role": "user"})
+        assert response.status_code == 200, f"adding the {name} account failed: {response.text}"
+        added[name] = response.json()["id"]
+    archived = client.post(f"/api/v1/users/{added['archived']}/archive")
+    assert archived.status_code == 200, f"archiving the account failed: {archived.text}"
+
+
 def _sign_in(base_url: str) -> httpx.Client:
     signed_in = httpx.post(
         f"{base_url}/api/v1/auths/signin",
@@ -442,6 +465,7 @@ def steps(request, tmp_path_factory) -> Iterator[Steps]:
             chats, folder_id = _make_chats(checkout.base_url, upstream)
             with _sign_in(checkout.base_url) as client:
                 listed_before = _listed(client, folder_id)
+                _add_accounts_and_archive_one(client)
 
         downgraded = manual_alembic(
             data_dir, "downgrade", RELEASE_REVISION, database_url=settings.get("DATABASE_URL")
@@ -457,7 +481,17 @@ def steps(request, tmp_path_factory) -> Iterator[Steps]:
                     made.after = _opened(client, made.id)
                 release_version = client.get("/api/version").json().get("version")
                 continued = _continue_on_release(client, upstream, chats["regenerated"])
-        yield Steps(chats, folder_id, listed_before, listed_after, release_version, continued)
+            signed_in = {
+                name: httpx.post(
+                    f"{old.base_url}/api/v1/auths/signin",
+                    json={"email": account["email"], "password": account["password"]},
+                    timeout=60,
+                )
+                for name, account in ACCOUNTS.items()
+            }
+        yield Steps(
+            chats, folder_id, listed_before, listed_after, release_version, continued, signed_in
+        )
 
 
 # --- what the user sees on the release --------------------------------------------------------
@@ -599,3 +633,14 @@ def test_the_chat_takes_one_more_message_on_the_release(steps):
         != _unchanged_by_a_reply(history["messages"].get(message_id, {}))
     }
     assert not changed, f"the next message on {RELEASE} lost or changed messages: {changed}"
+
+
+def test_an_archived_account_stays_unable_to_sign_in_on_the_release(steps):
+    active = steps.signed_in["active"]
+    assert active.status_code == 200, (
+        f"an active account cannot sign in on {RELEASE}: {active.text}"
+    )
+    archived = steps.signed_in["archived"]
+    assert archived.status_code in (400, 401, 403), (
+        f"an account archived before the downgrade signs in on {RELEASE} ({archived.status_code})"
+    )
