@@ -104,6 +104,13 @@ decisions test; no validation fails every bad setup case; validating a setup not
 saved-as-typed test; resetting omitted engine settings fails the older client test; BM25 returning
 every tool fails the BM25 test.
 
+BM25 finds a tool when the search uses the singular of a word or acronym the tool has in the plural:
+"mooring" finds a tool about moorings, "id" finds "IDs" in a description and inside a camelCase
+tool name as OpenAPI servers name tools, while "news" and "new" stay apart
+(open-webui/open-webui#36086, fixed by open-webui/open-webui#36087). Discriminates: passes on the
+fix branch, fails on dev 2730fe125 (the singular searches find nothing); a backend copy that keeps
+only word-final plural acronyms together fails the `id` search (the camelCase tool is missed).
+
 Since 93ba628f3 (#32680, issue #32678) a picture the model draws after the user answered its
 `ask_user` question or approved or rejected a tool call is stored on the reply. Resolving the
 paused call saved the reply with empty fields that broke adding a file to it later in the turn,
@@ -1895,6 +1902,67 @@ def test_bm25_finds_a_tool_by_its_words_and_nothing_by_meaning_alone(
 
     assert found_names(by_word) == ["beacon_status"], by_word
     assert found_names(by_meaning) == [], by_meaning
+
+
+MARINA_TOOLS = '''
+class Tools:
+    async def list_moorings(self) -> str:
+        """List the moorings of the marina."""
+        return "none"
+
+    async def read_log_entries(self, day: str) -> str:
+        """Read the logbook entries of one day.
+
+        :param day: The day to read
+        """
+        return "none"
+
+    async def crew_roster(self) -> str:
+        """Show the crew IDs and profile URLs."""
+        return "none"
+
+    async def getVesselIDsByName(self, name: str) -> str:
+        """Look up the registry numbers of boats with this name.
+
+        :param name: Name of the boat
+        """
+        return "none"
+
+    async def harbour_news(self) -> str:
+        """Read the latest harbour news."""
+        return "calm"
+
+    async def open_new_berth(self, berth: str) -> str:
+        """Open a new berth at the pier.
+
+        :param berth: Name of the berth
+        """
+        return "opened"
+'''
+# each query and the tools a user expects BM25 to find for it
+SINGULAR_SEARCHES = {
+    "mooring": ["list_moorings"],
+    "moorings": ["list_moorings"],
+    "entry": ["read_log_entries"],
+    "url": ["crew_roster"],
+    "id": ["crew_roster", "getVesselIDsByName"],
+    "news": ["harbour_news"],
+    "new": ["open_new_berth"],
+}
+
+
+@pytest.mark.regression
+def test_bm25_finds_a_tool_by_the_singular_of_its_plural_words_and_acronyms(
+    desk_search, admin, make_user, upstream
+):
+    """open-webui/open-webui#36086: a singular word or acronym finds a tool that has the plural."""
+    desk_search(TOOL_SEARCH_ENGINE="bm25")
+    queries = list(SINGULAR_SEARCHES)
+    with python_tool(admin, MARINA_TOOLS) as tool_id, make_user().client() as client:
+        results = found_by(client, upstream, tool_id, *queries)
+
+    found = {query: sorted(found_names(result)) for query, result in zip(queries, results)}
+    assert found == SINGULAR_SEARCHES, found
 
 
 def test_embedding_search_finds_a_tool_by_meaning_with_the_documents_embedding_model(
