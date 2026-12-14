@@ -21,7 +21,9 @@ delete on every message turns the someone else's message test red, offering them
 author turns the admin test red (checked on dev ebc6add67), pinning with the old pinned state turns
 the pin test red and removing a reaction by adding it again turns the reaction test red. The
 keyboard test passes on the fix build (dev 1dd3793d4 with f0a1e2812) and fails on dev 3cda94d40
-(the Tab after the message lands on the next message's author name).
+(the Tab after the message lands on the next message's author name). The reaction test was
+retargeted for 2a48bc7ee, which names each emoji in the picker by its short code: passes on dev
+40dfd56cc.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action, message_tooltips
-from utils.menus import late_menu_entry
+from utils.emoji_picker import pick_emoji
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -180,8 +182,7 @@ def test_a_joined_reaction_counts_both_names_them_and_drops_as_each_removes_it(p
     member_page = _open_channel(page_for, member, channel_id)
 
     _message_tool(author_page, "who is coming on sunday?", "Add Reaction").click()
-    author_page.get_by_placeholder("Search all emojis").fill("rocket")
-    late_menu_entry(author_page.get_by_role("menu"), "1F680").click()
+    pick_emoji(author_page, "rocket")
     on_member = _message(member_page, "who is coming on sunday?")
     expect(on_member.get_by_role("button", name="rocket 1")).to_be_visible()
     on_member.get_by_role("button", name="rocket 1").click()

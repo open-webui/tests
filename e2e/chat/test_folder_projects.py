@@ -57,6 +57,8 @@ the first open) and passes on that build with the fix patched in by hand.
 Since 0.14.0 the folder Overview also edits its summary and description inline, shows collapsible
 sections for its chats, notes, default models and knowledge plus a right-hand rail with Go to links
 and subfolders, and navigates to each linked section or subfolder.
+The icon test was retargeted for 2a48bc7ee, which names each emoji in the picker by its short
+code: passes on dev 40dfd56cc.
 """
 
 from __future__ import annotations
@@ -75,8 +77,8 @@ from harness.knowledge_bases import knowledge_base
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import open_chat_tab_from
 from utils.chat_ui import expect_reply, send
+from utils.emoji_picker import pick_emoji
 from utils.folder_page import folder_chat, folder_page, folder_tab, show_folder_section
-from utils.menus import late_menu_entry
 from utils.sidebar_chats import chat_menu
 from utils.sidebar_chats import chat_row as sidebar_chat_row
 from utils.sidebar_folders import (
@@ -631,9 +633,8 @@ def test_a_folders_icon_and_background_image_show_and_are_stored(page_for, make_
     expect(background).to_have_count(0)
 
     page.get_by_label("Change folder icon").click()
-    page.get_by_placeholder("Search all emojis").fill("anchor")
     with page.expect_response(re.compile(f"/folders/{folder_id}/update$")) as saved:
-        late_menu_entry(page, "2693", exact=True).click()
+        pick_emoji(page, "anchor")
     assert saved.value.ok, saved.value.text()
     assert stored_folder(owner, folder_id)["meta"]["icon"] == "anchor"
     expect(page.get_by_label("Change folder icon").get_by_alt_text("anchor")).to_be_visible()

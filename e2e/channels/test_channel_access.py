@@ -17,7 +17,8 @@ Discriminates: passes on dev ebc6add67; in a frontend copy, enabling the input w
 access turns the read-only test red; in a backend copy, giving new members no `channel:created`
 event and no room turns the added member test red and keeping a removed member in the channel's room
 turns the removed member test red. The channel list test fails on dev c1f3b6fd1 (one refused
-request per load) and passes with the fix for #34820.
+request per load) and passes with the fix for #34820. The read-only test was retargeted for
+2a48bc7ee, which names each emoji in the picker by its short code: passes on dev 40dfd56cc.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from playwright.sync_api import Locator, Page, Request, expect
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from utils.channel_messages import message_action, message_tooltips
 from utils.chat_ui import chat_input, send
-from utils.menus import late_menu_entry
+from utils.emoji_picker import pick_emoji
 from utils.sidebar_channels import channels_section
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -102,8 +103,7 @@ def test_a_read_only_member_reads_live_but_cannot_post_reply_or_react(
     expect(reader_box).to_have_attribute("contenteditable", "false")
     on_writer = _message(writer_page, "the pool opens at eight")
     message_action(on_writer, "Add Reaction").click()
-    writer_page.get_by_placeholder("Search all emojis").fill("rocket")
-    late_menu_entry(writer_page.get_by_role("menu"), "1F680").click()
+    pick_emoji(writer_page, "rocket")
     on_reader = _message(reader_page, "the pool opens at eight")
     expect(on_reader.get_by_role("button", name="rocket 1")).to_be_disabled()
     assert "Reply in Thread" in message_tooltips(on_writer)
