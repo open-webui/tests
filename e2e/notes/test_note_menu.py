@@ -6,12 +6,13 @@ its formatting as HTML. Download as plain text saves what the editor holds under
 title, and the Markdown download keeps a table cell of two lines inside its row
 (open-webui/open-webui#31539, issue #31538). Upload files attaches a file to the note as a chip
 in its text, stored with the note and still there after a reload, and the chip's close
-button detaches it again. Delete asks for a confirmation, then goes to the Notes page where the
-note is no longer listed, and the API no longer finds it. Access in the note's menu opens Access
-Control, where an owner allowed to share notes adds a person or a group from the access list at
-Read or Write, changes the level or removes them, or makes the note public; each change is saved at
-once, and the other account then meets the note read-only, editable or not at all. Without the
-sharing permission the note's menu has no Access entry, in the editor and on the Notes page.
+button detaches it again. Delete asks for a confirmation, then goes to the Notes page (the
+Library's /library/notes since 8a0ea3d55) where the note is no longer listed, and the API no
+longer finds it. Access in the note's menu opens Access Control, where an owner allowed to share
+notes adds a person or a group from the access list at Read or Write, changes the level or removes
+them, or makes the note public; each change is saved at once, and the other account then meets the
+note read-only, editable or not at all. Without the sharing permission the note's menu has no
+Access entry, in the editor and on the Notes page.
 
 The table-cell download test is red with Redis (`OWUI_TEST_REDIS=1`) on dev 0f5a58f5f: the server
 handles the editor's live updates concurrently, so an update that arrives early can cancel the save
@@ -299,7 +300,8 @@ def test_delete_in_the_editor_removes_the_note_from_the_list_and_the_server(page
     page.get_by_role("dialog", name="Delete note?").get_by_role("button", name="Confirm").click()
 
     expect(page.get_by_text("Note deleted successfully")).to_be_visible()
-    expect(page).to_have_url(re.compile(r"/notes$"))
+    # the Notes page is the Library's notes section since 8a0ea3d55
+    expect(page).to_have_url(re.compile(r"/library/notes$"))
     cards = note_rows(page)
     expect(cards.filter(has_text=kept)).to_have_count(1)
     expect(cards.filter(has_text=doomed)).to_have_count(0)

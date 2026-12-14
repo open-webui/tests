@@ -1,11 +1,12 @@
 """Journey: pages open as tabs beside the chat, and a new chat opens Home with tabs of its own.
 
-Since 0.13.4 a page picked from the sidebar (Notes) or from the user menu (Workspace) opens in a tab
-of its own beside the chat that is open, which stays in its tab; picking the page again selects
-its tab instead of adding one. Calendar, Automations and the Playground open the same way from the
-user menu and, once pinned, from the sidebar, each showing its own content in its tab. A page
-dragged from the sidebar into the tab bar opens as a tab there, and onto the edge of the chat it
-opens in a pane beside it. A note or the home page linked in a reply opens the same way. New
+Since 0.13.4 a page picked from the sidebar (the Library, on its Notes) or from the user menu
+(Workspace) opens in a tab of its own beside the chat that is open, which stays in its tab; picking
+the page again selects its tab instead of adding one. Calendar, Automations and the Playground open
+the same way from the user menu and, once pinned, from the sidebar, each showing its own content in
+its tab. A page dragged from the sidebar into the tab bar opens as a tab there, and onto the edge of
+the chat it opens in a pane beside it. A note, the notes list or the home page linked in a reply
+opens the same way. New
 Chat opens Home, which keeps tabs of its own (since 063c00c80): the chat's page tabs stay with the
 chat and come back when it is reopened, and a page opened on Home is there again on the next New
 Chat. A folder keeps tabs of its own as well and, reopened from the sidebar after leaving it,
@@ -24,6 +25,10 @@ The new chat test passes on dev 5d2539555 and fails on dev cd1f6d570, before 063
 tabs of its own (the chat's Notes tab was carried onto Home). Its folder steps failed on dev
 5fc1b1b59, before ee7846286 made a folder reopened from outside come back as it was left (the
 folder's own tab was in front).
+
+Since 8a0ea3d55 the sidebar's Notes entry is Library, which opens the notes list at /library/notes
+in a tab named Notes, and a reply's link to /notes leads there too. The tests click Library and
+expect that exact address; all of them pass on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -48,6 +53,9 @@ from utils.sidebar_folders import folder_link
 from utils.user_menu import user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
+
+# since 8a0ea3d55 the notes list is a section of the Library, the old /notes leads there
+LIBRARY_NOTES = "/library/notes"
 
 CHAT = [
     {"role": "user", "content": "Which ferry crosses to the island?"},
@@ -79,10 +87,15 @@ def _open_chat(page_for, account) -> tuple[Page, str, str]:
     return page, chat_id, title
 
 
+def _library_link(page: Page) -> Locator:
+    """The sidebar's Library entry, which opens on the notes list in a tab named Notes."""
+    return page.get_by_role("link", name="Library", exact=True)
+
+
 def _expect_selected(page: Page, name: str, path: str) -> None:
-    """The tab `name` is selected and the address shows its page."""
+    """The tab `name` is selected and the address shows its page, `path` and nothing around it."""
     expect(_tab(page, name)).to_have_attribute("aria-selected", "true")
-    expect(page).to_have_url(re.compile(rf"{re.escape(path)}$"))
+    expect(page).to_have_url(re.compile(rf"^[a-z]+://[^/]+{re.escape(path)}$"))
 
 
 @contextmanager
@@ -172,8 +185,8 @@ def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat
     account = make_user(role="admin")
     page, chat_id, title = _open_chat(page_for, account)
 
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     _back_to_the_chat(page, chat_id, title)
 
     user_menu_trigger(page).click()
@@ -183,9 +196,9 @@ def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat
     _back_to_the_chat(page, chat_id, title)
 
     # a page already in a tab is selected again, not opened twice
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
-    # the chat, Notes and the workspace
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    # the chat, the Library and the workspace
     expect(_tabs(page).get_by_role("tab")).to_have_count(3)
 
 
@@ -295,7 +308,7 @@ def test_a_note_or_notes_page_linked_in_a_reply_opens_in_a_tab_beside_the_chat(
     page.get_by_role("region", name="Chat Conversation").get_by_role(
         "link", name="notes page", exact=True
     ).click()
-    _expect_selected(page, "Notes", "/notes")
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     _back_to_the_chat(page, chat_id, title)
 
 
@@ -304,8 +317,8 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
     the window to phone width covered the chat with an empty tabs panel."""
     account = make_user()
     page, chat_id, title = _open_chat(page_for, account)
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     _tabs(page).get_by_role("button", name="Close Notes", exact=True).click()
     expect(_tab(page, "Notes")).to_have_count(0)
     _expect_selected(page, title, f"/c/{chat_id}")
@@ -337,8 +350,8 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     assert created.status_code == 200, created.text
     folder_id = created.json()["id"]
     page, chat_id, title = _open_chat(page_for, account)
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     _tab(page, title).click()
 
     # since 063c00c80 Home keeps tabs of its own: the chat's pages stay with the chat
@@ -349,8 +362,8 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     expect(
         _tabs(page).get_by_role("tab"), "the chat's Notes tab was carried onto Home"
     ).to_have_count(1)
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
 
     page.get_by_role("button", name="Open Sidebar", exact=True).click()
     sidebar = page.get_by_role("navigation", name="Chat history")
@@ -373,14 +386,14 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     expect(_tab(page, "Notes"), "the Notes tab of Home was carried into the folder").to_have_count(
         0
     )
-    page.get_by_role("link", name="Notes", exact=True).click()
-    _expect_selected(page, "Notes", "/notes")
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     page.get_by_role("link", name="New Chat").first.click()
     expect(page).to_have_url(re.compile(r"/$"))
     # since ee7846286 a folder reopened from outside comes back as it was left, Notes in front
     folder_link(sidebar, folder_name).click()
     expect(_tab(page, "Notes"), "the folder lost the Notes tab opened in it").to_be_visible()
-    _expect_selected(page, "Notes", "/notes")
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
     expect(_tabs(page).get_by_role("tab")).to_have_count(2)
     _tab(page, folder_name).click()
     _expect_selected(page, folder_name, f"/folders/{folder_id}")

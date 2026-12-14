@@ -1,8 +1,9 @@
 """Journey: what an admin saves in Admin Settings > Features changes what every user gets.
 
-The Features switches there decide whether Notes and Calendar are in a user's menu, whether the
-sidebar has Channels and Folders and whether Settings has the Personalization tab of Memories; the
-two tests switch all five on and all five off at once and walk them on one page. Default Interface
+The Features switches there decide whether Notes (the Library entry, while Canvas is off) and
+Calendar are in a user's menu, whether the sidebar has Channels and Folders and whether Settings
+has the Personalization tab of Memories; the two tests switch all five on and all five off at once
+and walk them on one page. Default Interface
 Settings, in Admin Settings > Interface, sets the interface every account starts from, while an
 account's own choice still wins. Memory System Context switched off keeps a person's saved memories
 out of what the model is sent. A Response Watermark is appended to every reply a user copies. The
@@ -27,6 +28,8 @@ The interface default tests were retargeted for 2406ae70b, which folds the defau
 and shows their count only once a default is set.
 The Model Response Mode tests are red on dev 149d7289d, where every model reply in a channel fails
 (open-webui/open-webui#35543).
+Since 8a0ea3d55 Notes is the user menu's Library, which Canvas switched on shows as well, so the
+two feature tests switch Canvas off and look for Library; both pass on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -121,8 +124,10 @@ def settings_tab(name: str) -> Callable[[Page], Locator]:
     return locate
 
 
+# since 8a0ea3d55 the user menu's Library holds Notes and Canvas; with Canvas off it is Notes alone
+CANVAS_OFF = {"ENABLE_CANVAS": False}
 FEATURES = {
-    "Notes": ("ENABLE_NOTES", user_menu_link("Notes")),
+    "Notes": ("ENABLE_NOTES", user_menu_link("Library")),
     "Calendar": ("ENABLE_CALENDAR", user_menu_link("Calendar")),
     "Channels": ("ENABLE_CHANNELS", sidebar_section("Channels")),
     "Folders": ("ENABLE_FOLDERS", sidebar_section("Folders")),
@@ -142,7 +147,7 @@ def expect_every_feature(page: Page, offered: bool) -> None:
 
 def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
-    set_features(admin, **{setting: False for setting, _ in FEATURES.values()})
+    set_features(admin, **CANVAS_OFF, **{setting: False for setting, _ in FEATURES.values()})
     settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=True)
@@ -155,7 +160,7 @@ def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_us
 
 def test_every_feature_switched_off_is_withdrawn_from_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
-    set_features(admin, **{setting: True for setting, _ in FEATURES.values()})
+    set_features(admin, **CANVAS_OFF, **{setting: True for setting, _ in FEATURES.values()})
     settings = feature_settings(page_for(admin, path=FEATURES_PATH))
     for feature in FEATURES:
         set_switch(settings, feature, turn_on=False)

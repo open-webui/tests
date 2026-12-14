@@ -1,6 +1,6 @@
 """Regression: the user menu's pin buttons stayed after the window lost focus and kept a stale icon.
 
-Holding Shift with the user menu open shows a pin button beside Workspace, Notes and the other
+Holding Shift with the user menu open shows a pin button beside Workspace, Library and the other
 entries; it pins the entry to the sidebar or unpins it. Two bugs lived in that menu.
 
 Issue open-webui/open-webui#31840, fix `7e6c8d7b6` (PR open-webui/open-webui#31841): the buttons
@@ -14,7 +14,8 @@ from Sidebar right away, and back, with the menu still open.
 
 Discriminates: passes on the dev b859124f9 build; fails on that build with 7e6c8d7b6 reverted
 (the pin buttons are still shown after the window blurs) and with ecaa1a1bb reverted (the button
-keeps its icon and tooltip after a click).
+keeps its icon and tooltip after a click). Since 8a0ea3d55 the clicked button is Library's, which
+replaced Notes; it passes on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from utils.tooltips import wake_tooltips
-from utils.user_menu import settings_item
+from utils.user_menu import menu_row, settings_item
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -46,10 +47,6 @@ def page(page_for, make_user) -> Page:
     page.get_by_role("button", name="User menu").first.click()
     expect(settings_item(page)).to_be_visible()
     return page
-
-
-def _notes_row(page: Page) -> Locator:
-    return page.get_by_role("menu").locator(".user-menu-row").filter(has_text="Notes")
 
 
 def _pin_buttons(page: Page) -> Locator:
@@ -90,7 +87,8 @@ def test_pin_buttons_hide_when_the_window_loses_focus_while_shift_is_held(page):
 
 def test_a_clicked_pin_button_switches_its_icon_and_tooltip_at_once(page):
     page.keyboard.down("Shift")
-    button = _notes_row(page).locator("button")
+    # the Library entry replaced Notes (and Canvas) in 8a0ea3d55
+    button = menu_row(page, "Library").locator("button")
     expect(button).to_be_visible()
     first_tooltip = _tooltip_of(button)
     first_icon = button.inner_html()

@@ -7,8 +7,9 @@ page leaves an empty new chat that is temporary again, so a message sent there i
 either. Since da850248d the first message put an address in the address bar that a reload could
 not open, and the reload left a normal new chat whose messages were saved (#34049). Before the
 first message the address ends in `?temporary-chat=true`, which is what the reload goes by; a
-visit to another tab (Notes) and back, or a reload inside a folder, dropped that ending while the
-label still showed, so the next reload left a normal new chat (#34071). With it off,
+visit to another tab (Notes, in the Library since 8a0ea3d55) and back, or a reload inside a
+folder, dropped that ending while the label still showed, so the next reload left a normal new
+chat (#34071). With it off,
 the same message makes a saved chat. A temporary chat that has an answer can still be kept
 through the header's Save Chat button, and an account that turned on Temporary Chat by Default in
 its Interface settings starts every new chat temporary. A temporary chat offers no Fork chat
@@ -171,10 +172,12 @@ def test_a_temporary_chat_is_still_temporary_after_a_visit_to_notes_and_a_reload
 
     temporary_toggle(page).click()
     expect(temporary_label(page)).to_be_visible()
-    page.get_by_role("link", name="Notes", exact=True).click()
+    # since 8a0ea3d55 the sidebar's Library opens the notes list, in a tab named Notes
+    page.get_by_role("link", name="Library", exact=True).click()
     expect(page.get_by_role("tab", name="Notes", exact=True)).to_have_attribute(
         "aria-selected", "true"
     )
+    expect(page).to_have_url(re.compile(r"/library/notes$"))
     page.get_by_role("tab", name="Home", exact=True).click()
     expect(temporary_label(page)).to_be_visible()
     reload(page)

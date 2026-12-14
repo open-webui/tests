@@ -1,10 +1,11 @@
 """Journey: writing a note on a phone, from the drawer to the stored note and back to the list.
 
-On a 390 by 844 touch screen Notes opens from the sidebar drawer, and New Note opens a new note
-whose title field, editor and header buttons lie on the screen without scrolling sideways. A title
-and text typed there are stored, the note is listed on the Notes page and opens again from it with
-its text. The note's menu fits the screen, and so do its Download choices. Since da850248d Notes
-and the note open as a page tab in the phone's Tabs drawer, over the chat, and are found there.
+On a 390 by 844 touch screen Notes opens from the sidebar drawer's Library (its Notes entry
+before 8a0ea3d55), and New Note opens a new note whose title field, editor and header buttons lie
+on the screen without scrolling sideways. A title and text typed there are stored, the note is
+listed on the Notes page and opens again from it with its text. The note's menu fits the screen,
+and so do its Download choices. Since da850248d Notes and the note open as a page tab in the
+phone's Tabs drawer, over the chat, and are found there.
 
 Discriminates: passes on the ebc6add67 build apart from the Download choices test (red, see below).
 In a backend copy whose live note edits are never written to the note the writing test goes red; in
@@ -67,8 +68,9 @@ def phone(page_for, author) -> Page:
 def open_notes(page: Page) -> None:
     tap_on_screen(page.get_by_role("button", name="Open Sidebar").last)
     sidebar = page.get_by_role("navigation", name="Chat history")
-    tap_on_screen(sidebar.get_by_role("link", name="Notes"))
-    expect(page).to_have_url(re.compile(r"/notes$"))
+    # since 8a0ea3d55 the sidebar's Library holds Notes and opens on it
+    tap_on_screen(sidebar.get_by_role("link", name="Library", exact=True))
+    expect(page).to_have_url(re.compile(r"/library/notes$"))
 
 
 def new_note(page: Page) -> str:

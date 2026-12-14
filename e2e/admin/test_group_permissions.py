@@ -34,7 +34,9 @@ which hides the Access button from users without the sharing permission; it pass
 72d86c6b1 and fails on ac12b04aa^ (the outsider's note shows the button). Retargeted at Groups in
 Settings for dev 22fbeabe5, where all ten pass, the sidebar test included. Since dev d54a5e3bc the
 note's Access button is an entry in its Note Menu, where the notes sharing test looks for it; it
-passes on dev 40dfd56cc and fails in a backend copy that always grants notes sharing.
+passes on dev 40dfd56cc and fails in a backend copy that always grants notes sharing. Since dev
+8a0ea3d55 Notes is reached through the user menu's Library, which the two-group test looks for with
+Canvas off; it passes on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -75,10 +77,10 @@ def groups_page(make_user, page_for) -> Callable[[], Page]:
 def set_defaults(admin, preserve) -> Callable[..., None]:
     """`set_defaults(section={key: value})` saves default permissions; restored afterwards."""
     preserve("permissions", "admin_config")
+    # Canvas off: the user menu's Library, which holds both since 8a0ea3d55, then stands for Notes
+    features = {"ENABLE_NOTES": True, "ENABLE_CANVAS": False}
     with admin.client() as client:
-        enabled = client.post(
-            ADMIN_CONFIG, json={**client.get(ADMIN_CONFIG).json(), "ENABLE_NOTES": True}
-        )
+        enabled = client.post(ADMIN_CONFIG, json={**client.get(ADMIN_CONFIG).json(), **features})
     enabled.raise_for_status()
 
     def save(**sections: dict[str, bool]) -> None:
@@ -246,8 +248,8 @@ def test_a_member_of_two_groups_gets_notes_from_the_one_that_grants_it(
 
     save_group_switches(groups_page(), granting, {"Notes": True})
 
-    expect(user_menu_entry(page_for(in_both), "Notes")).to_be_visible()
-    expect(user_menu_entry(page_for(in_denying_only), "Notes")).to_have_count(0)
+    expect(user_menu_entry(page_for(in_both), "Library")).to_be_visible()
+    expect(user_menu_entry(page_for(in_denying_only), "Library")).to_have_count(0)
 
 
 def test_a_group_switching_file_upload_off_leaves_the_default_in_place(

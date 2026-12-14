@@ -2,13 +2,14 @@
 
 Export Config downloads every stored setting as JSON, with what the admin saved elsewhere in it.
 Import Config takes such a file back: an exported file with one setting changed is applied, so
-a feature it switches off leaves every user's menu, while the admin stays signed in. The export
-section downloads every account's chats as JSON, the accounts as CSV and, on SQLite, the
-database file itself.
+a feature it switches off leaves every user's menu (Notes, which is the user menu's Library
+while Canvas is off), while the admin stays signed in. The export section downloads every
+account's chats as JSON, the accounts as CSV and, on SQLite, the database file itself.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Export Config saves an empty
 object, whose All Chats export saves an empty list, whose Users export drops the rows and whose
-Import Config posts an empty config, every test but the database download fails.
+Import Config posts an empty config, every test but the database download fails. The import test
+looks for the Library entry since 8a0ea3d55 and passes on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -52,13 +53,16 @@ def save_admin_config(admin, **values) -> None:
     saved.raise_for_status()
 
 
-def notes_link(page: Page) -> Locator:
-    """The Notes entry of the user menu, opened once the menu's Settings entry is there."""
+def library_link(page: Page) -> Locator:
+    """The Library entry of the user menu, opened once the menu's Settings entry is there.
+
+    Since 8a0ea3d55 it holds Notes and Canvas, so with Canvas off it is there for Notes alone.
+    """
     expect(chat_input(page)).to_be_visible()
     page.get_by_role("button", name="User menu").first.click()
     menu = page.get_by_role("menu")
     expect(settings_item(page)).to_be_visible()
-    return menu.get_by_role("menuitem", name="Notes", exact=True)
+    return menu.get_by_role("menuitem", name="Library", exact=True)
 
 
 def test_export_config_downloads_what_the_admin_saved(page_for, admin, preserve):
@@ -77,9 +81,9 @@ def test_an_imported_config_switches_notes_off_for_users(
     page_for, admin, make_user, preserve, tmp_path
 ):
     preserve("admin_config")
-    save_admin_config(admin, ENABLE_NOTES=True)
+    save_admin_config(admin, ENABLE_NOTES=True, ENABLE_CANVAS=False)
     user_page = page_for(make_user())
-    expect(notes_link(user_page)).to_be_visible()
+    expect(library_link(user_page)).to_be_visible()
     page, settings = open_database_settings(page_for, admin)
     exported = json.loads(download(page, setting_button(settings, "Export Config")))
     edited = tmp_path / "config.json"
@@ -93,7 +97,7 @@ def test_an_imported_config_switches_notes_off_for_users(
     page.goto("/")
     expect(chat_input(page)).to_be_visible()
     user_page.reload()
-    expect(notes_link(user_page)).to_have_count(0)
+    expect(library_link(user_page), "Notes is still offered after the import").to_have_count(0)
 
 
 def test_all_chats_export_holds_every_accounts_chat(page_for, admin, make_user):

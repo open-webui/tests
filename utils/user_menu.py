@@ -18,6 +18,13 @@ def user_menu_trigger(page: Page) -> Locator:
     )
 
 
+def menu_row(page: Page, name: str) -> Locator:
+    """The open user menu's row of the entry `name`, where its pin button shows while Shift is
+    held."""
+    entry = page.get_by_role("menuitem", name=name, exact=True)
+    return page.get_by_role("menu").locator(".user-menu-row").filter(has=entry)
+
+
 def settings_item(page: Page) -> Locator:
     """The Settings entry inside the open user menu, a menuitem rather than a plain button now."""
     return page.get_by_role("menu").get_by_role("menuitem", name="Settings")
