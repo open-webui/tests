@@ -1,0 +1,886 @@
+"""Journey: canvases, the shared whiteboards people and models draw on together.
+
+Canvas (Admin Settings > Features > Canvas, `ENABLE_CANVAS`) is off by default; switched off, every
+canvas route answers 403, the live canvas does not open and the model is offered no canvas tools,
+and the canvases come back as they were when it is switched on again. A drawing made on one open
+page of a canvas reaches every other page that has it open, is saved, shows in the list's preview
+and starts the next page opened; search finds the canvas by its title, the text on its boxes and
+its arrow labels until it is deleted. Only the owner and people with write access change the live
+canvas, a reader whose grant is taken away stops getting it, and sharing a folder opens the
+canvases in it and in its subfolders, while creating a canvas in a folder needs write access to
+that folder. A canvas's refs show the title of a note, task, chat or person only to people who may
+read it. The model's `manage_canvas` tool turns a Mermaid flowchart into boxes and arrows laid out
+top to bottom without overlap, places a second diagram to the right of the first, opens the canvas
+it creates beside the chat, applies a batch of edits whole or not at all and acts with the rights
+of the person chatting. The list filters by what the account owns or was shared, by read or write
+access and by owner, sorts by title and dates with totals that match, and names only owners whose
+canvases the account may open. An admin lists every canvas only while admins bypass access control.
+
+Known bugs (dev bff833f38):
+- A reader whose grant is taken away keeps getting every live edit of a canvas they have open
+  (`test_a_reader_whose_grant_is_taken_away_stops_getting_the_live_canvas`, since 4095e2172):
+  the access update works out who lost access before it saves the new grants, so it finds nobody.
+- Boxes the model adds without a place are saved without one and pile up on top of each other in
+  the canvas's corner, though the tool says such boxes are laid out
+  (`test_the_model_draws_a_mermaid_flowchart_on_a_new_canvas_and_opens_it`, since 4095e2172).
+
+Discriminates: in backend copies, each of these turned its test red: never refusing a route with
+Canvas off; not saving the live canvas; checking read instead of write for live edits; dropping the
+folder grant; not checking note access for refs; dropping Mermaid labels; skipping a failed edit in
+a batch; dropping the tool's owner check on delete; leaving box text out of search. Saving the new
+grants before working out who lost access turns the revoked reader test green. The list carried no
+preview before 30bbeafd0, and deleting a canvas answered 500 from 4095e2172 until 45c424904.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+
+import httpx
+import pytest
+
+from harness.access import grant, make_group
+from harness.actors import Actor, admin_of, create_user
+from harness.canvases import (
+    CANVASES,
+    LiveCanvas,
+    create_canvas,
+    node_texts,
+    stored_elements,
+    switch_canvas,
+    wait_until_stored,
+)
+from harness.socket_client import SocketSession, connected
+from harness.tool_calls import offered_tools, run_tool
+
+pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
+
+CANVAS_TOOLS = {"search_canvases", "manage_canvas"}
+FOLDER_SHARING = {"sharing": {"folders": True}}
+REFUSED = (403, 404)
+# the server saves the live document half a second after the last edit
+QUIET_PERIOD = 2.0
+
+
+def _ok(response: httpx.Response) -> dict | list:
+    assert response.status_code == 200, (
+        f"{response.request.method} {response.request.url}: {response.status_code} {response.text}"
+    )
+    return response.json()
+
+
+def _tag() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+@pytest.fixture
+def canvas_on(admin, preserve):
+    preserve("admin_config")
+    switch_canvas(admin, True, ENABLE_FOLDERS=True)
+
+
+def _share(owner: Actor, canvas_id: str, *grants: dict) -> dict:
+    with owner.client() as client:
+        return _ok(
+            client.post(
+                f"{CANVASES}/{canvas_id}/access/update", json={"access_grants": list(grants)}
+            )
+        )
+
+
+def _readers_and_writers(*, readers=(), writers=()) -> list[dict]:
+    grants = [grant("user", account.id, "read") for account in (*readers, *writers)]
+    return grants + [grant("user", account.id, "write") for account in writers]
+
+
+def _get(actor: Actor, canvas_id: str) -> httpx.Response:
+    with actor.client() as client:
+        return client.get(f"{CANVASES}/{canvas_id}")
+
+
+def _rename(actor: Actor, canvas_id: str, title: str) -> httpx.Response:
+    with actor.client() as client:
+        return client.post(f"{CANVASES}/{canvas_id}/update", json={"title": title})
+
+
+def _delete(actor: Actor, canvas_id: str) -> httpx.Response:
+    with actor.client() as client:
+        return client.delete(f"{CANVASES}/{canvas_id}/delete")
+
+
+def _found(actor: Actor, query: str = "") -> list[str]:
+    """The ids of the canvases the list shows `actor` for a search."""
+    with actor.client() as client:
+        listed = _ok(client.get(f"{CANVASES}/search", params={"query": query} if query else {}))
+    return [canvas["id"] for canvas in listed["items"]]
+
+
+def _box(text: str, x: int = 0, y: int = 0) -> dict:
+    return {
+        "type": "text",
+        "shape": "rectangle",
+        "text": text,
+        "x": x,
+        "y": y,
+        "width": 160,
+        "height": 60,
+    }
+
+
+def _preview(actor: Actor, canvas_id: str) -> dict:
+    """The small drawing the canvas list shows `actor` for a canvas."""
+    with actor.client() as client:
+        listed = _ok(client.get(f"{CANVASES}/search"))
+    tile = next(canvas for canvas in listed["items"] if canvas["id"] == canvas_id)
+    return (tile.get("data") or {}).get("preview") or {}
+
+
+def _open(session: SocketSession, canvas_id: str) -> LiveCanvas:
+    page = LiveCanvas(session, canvas_id)
+    page.open()
+    return page
+
+
+def _is_refused(session: SocketSession, canvas_id: str) -> bool:
+    """Whether joining the canvas's live document gets no state within the quiet period."""
+    page = LiveCanvas(session, canvas_id)
+    page.join()
+    return page.first_state(QUIET_PERIOD) is None
+
+
+def test_switching_canvas_off_refuses_every_route_the_live_canvas_and_the_tools(
+    admin, make_user, upstream, preserve
+):
+    preserve("admin_config")
+    switch_canvas(admin, True)
+    owner = make_user()
+    canvas = create_canvas(owner, f"Survives the switch {_tag()}")
+    with owner.client() as client:
+        assert _ok(client.get("/api/config"))["features"]["enable_canvas"] is True
+        offered = offered_tools(client, upstream)
+    assert CANVAS_TOOLS <= offered, (
+        f"with Canvas on the model is not offered {CANVAS_TOOLS - offered}"
+    )
+
+    switch_canvas(admin, False)
+    canvas_path = f"{CANVASES}/{canvas['id']}"
+    routes = [
+        ("GET", f"{CANVASES}/search", None),
+        ("GET", f"{CANVASES}/owners", None),
+        ("POST", f"{CANVASES}/create", {"title": "while off"}),
+        ("GET", canvas_path, None),
+        ("GET", f"{canvas_path}/refs", None),
+        ("POST", f"{canvas_path}/update", {"title": "renamed while off"}),
+        ("POST", f"{canvas_path}/access/update", {"access_grants": []}),
+        ("DELETE", f"{canvas_path}/delete", None),
+    ]
+    for actor in (owner, admin):
+        with actor.client() as client:
+            assert _ok(client.get("/api/config"))["features"]["enable_canvas"] is False, (
+                "the app still offers Canvas after the admin switched it off"
+            )
+            answered = {
+                f"{method} {path}": client.request(method, path, json=body).status_code
+                for method, path, body in routes
+            }
+        open_routes = {route: code for route, code in answered.items() if code != 403}
+        assert not open_routes, (
+            f"with Canvas off these routes still answer {actor.role}: {open_routes}"
+        )
+    with connected(owner) as tab:
+        assert _is_refused(tab, canvas["id"]), "with Canvas off the canvas still opens live"
+    with owner.client() as client:
+        offered = offered_tools(client, upstream)
+    assert not CANVAS_TOOLS & offered, (
+        f"with Canvas off the model is still offered {CANVAS_TOOLS & offered}"
+    )
+
+    switch_canvas(admin, True)
+    kept = _ok(_get(owner, canvas["id"]))
+    assert kept["title"] == canvas["title"], f"the canvas changed while Canvas was off: {kept}"
+
+
+def test_a_drawing_reaches_open_pages_is_saved_and_found_until_the_canvas_is_deleted(
+    make_user, canvas_on
+):
+    owner = make_user()
+    tag = _tag()
+    canvas = create_canvas(owner, f"Checkout {tag}")
+    assert stored_elements(owner, canvas["id"]) == {"nodes": {}, "edges": {}}
+
+    with connected(owner) as first_tab, connected(owner) as second_tab:
+        drawing = _open(first_tab, canvas["id"])
+        watching = _open(second_tab, canvas["id"])
+        drawing.put("nodes", "gateway", _box(f"Payment gateway {tag}"))
+        drawing.put("nodes", "bank", _box("Bank", x=300))
+        drawing.put(
+            "edges", "pays", {"fromNode": "gateway", "toNode": "bank", "label": f"settles{tag}"}
+        )
+        seen = watching.wait_for(lambda elements: "pays" in elements["edges"])
+        stored = wait_until_stored(
+            owner, canvas["id"], lambda elements: "pays" in elements["edges"]
+        )
+
+    assert node_texts(seen) == {f"Payment gateway {tag}", "Bank"}, (
+        f"another open page of the canvas did not get the drawing: {seen}"
+    )
+    assert drawing.received_updates() == [], "the page that drew got its own edits back"
+    assert node_texts(stored) == {f"Payment gateway {tag}", "Bank"}, f"the canvas kept {stored}"
+    edge = stored["edges"].get("pays") or {}
+    assert (edge.get("fromNode"), edge.get("toNode"), edge.get("label")) == (
+        "gateway",
+        "bank",
+        f"settles{tag}",
+    ), f"the arrow was saved as {edge}"
+
+    preview = _preview(owner, canvas["id"])
+    tile_boxes = sorted(
+        (box["x"], box["y"], box["width"], box["height"]) for box in preview.get("boxes") or []
+    )
+    assert tile_boxes == [(0, 0, 160, 60), (300, 0, 160, 60)], (
+        f"the canvas list's preview does not show the two boxes where they are: {preview}"
+    )
+    assert len(preview.get("lines") or []) == 1, (
+        f"the canvas list's preview does not show the arrow: {preview}"
+    )
+
+    with connected(owner) as later_tab:
+        reopened = _open(later_tab, canvas["id"]).elements()
+    assert (
+        node_texts(reopened) == {f"Payment gateway {tag}", "Bank"} and "pays" in reopened["edges"]
+    ), f"a page opened later does not start from the drawing: {reopened}"
+
+    for query in (f"checkout {tag}", f"gateway {tag}", f"settles{tag}"):
+        assert _found(owner, query) == [canvas["id"]], (
+            f"searching {query!r} does not find the canvas"
+        )
+    assert _found(owner, f"{tag} elephant") == [], (
+        "a search with a word on no canvas still finds it"
+    )
+
+    _ok(_rename(owner, canvas["id"], f"Billing {tag}"))
+    assert _ok(_get(owner, canvas["id"]))["title"] == f"Billing {tag}"
+    assert _found(owner, f"billing {tag}") == [canvas["id"]], (
+        "the renamed canvas is not found by its name"
+    )
+    assert node_texts(stored_elements(owner, canvas["id"])) == {f"Payment gateway {tag}", "Bank"}, (
+        "renaming the canvas changed what is on it"
+    )
+
+    _ok(_delete(owner, canvas["id"]))
+    assert _get(owner, canvas["id"]).status_code == 404, "the deleted canvas still opens"
+    assert _found(owner, tag) == [], "the deleted canvas is still listed"
+
+
+def test_only_people_who_may_write_change_the_live_canvas(make_user, canvas_on):
+    owner, reader, writer, stranger = make_user(), make_user(), make_user(), make_user()
+    canvas = create_canvas(owner)
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader], writers=[writer]))
+
+    with (
+        connected(owner) as owners_tab,
+        connected(reader) as readers_tab,
+        connected(writer) as writers_tab,
+        connected(stranger) as strangers_tab,
+    ):
+        owners_page = _open(owners_tab, canvas["id"])
+        owners_page.put("nodes", "start", _box("Start"))
+        readers_page = _open(readers_tab, canvas["id"])
+        read = readers_page.wait_for(lambda elements: "start" in elements["nodes"])
+        writers_page = _open(writers_tab, canvas["id"])
+        writers_page.wait_for(lambda elements: "start" in elements["nodes"])
+        stranger_refused = _is_refused(strangers_tab, canvas["id"])
+
+        readers_page.put("nodes", "graffiti", _box("from the reader"))
+        LiveCanvas(strangers_tab, canvas["id"]).put("nodes", "intruder", _box("from a stranger"))
+        writers_page.put("nodes", "review", _box("Review"))
+        owners_page.wait_for(lambda elements: "review" in elements["nodes"])
+        stored = wait_until_stored(
+            owner, canvas["id"], lambda elements: "review" in elements["nodes"]
+        )
+        # long enough for a refused edit to arrive or be saved, had it been let through
+        time.sleep(QUIET_PERIOD)
+        on_owners_page = owners_page.elements()
+        stored = stored_elements(owner, canvas["id"])
+
+    assert "start" in read["nodes"], f"a reader who opens the canvas does not see it: {read}"
+    assert stranger_refused, "a stranger was let into the canvas's live document"
+    assert set(on_owners_page["nodes"]) == {"start", "review"}, (
+        f"the owner's open canvas shows {sorted(on_owners_page['nodes'])}: only the writer's edit "
+        "should reach it, never the reader's or a stranger's"
+    )
+    assert set(stored["nodes"]) == {"start", "review"}, (
+        f"the canvas was saved with {sorted(stored['nodes'])}: only the writer's edit belongs there"
+    )
+
+
+def test_a_reader_whose_grant_is_taken_away_stops_getting_the_live_canvas(make_user, canvas_on):
+    owner, removed, kept = make_user(), make_user(), make_user()
+    canvas = create_canvas(owner)
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[removed, kept]))
+
+    with (
+        connected(owner) as owners_tab,
+        connected(removed) as removed_tab,
+        connected(kept) as kept_tab,
+    ):
+        owners_page = _open(owners_tab, canvas["id"])
+        removed_page = _open(removed_tab, canvas["id"])
+        kept_page = _open(kept_tab, canvas["id"])
+        owners_page.put("nodes", "before", _box("while shared"))
+        removed_before = removed_page.wait_for(lambda elements: "before" in elements["nodes"])
+        kept_page.wait_for(lambda elements: "before" in elements["nodes"])
+        arrived_while_shared = len(removed_page.received_updates())
+
+        _share(owner, canvas["id"], *_readers_and_writers(readers=[kept]))
+        owners_page.put("nodes", "after", _box("after the change"))
+        kept_after = kept_page.wait_for(lambda elements: "after" in elements["nodes"])
+        # long enough for the edit to reach the removed reader too, had they stayed in the room
+        time.sleep(QUIET_PERIOD)
+        arrived_after = removed_page.received_updates()[arrived_while_shared:]
+
+    assert "before" in removed_before["nodes"], "a reader did not get live edits while shared"
+    assert "after" in kept_after["nodes"], "a reader who kept the grant stopped getting live edits"
+    assert arrived_after == [], (
+        "a reader whose grant was taken away still got the owner's edits in the open canvas"
+    )
+    assert _get(removed, canvas["id"]).status_code == 403
+    with connected(removed) as reopened_tab:
+        assert _is_refused(reopened_tab, canvas["id"]), (
+            "a reader whose grant was taken away can open the live canvas again"
+        )
+
+
+def _folder(owner: Actor, name: str, parent_id: str | None = None) -> str:
+    with owner.client() as client:
+        return _ok(client.post("/api/v1/folders/", json={"name": name, "parent_id": parent_id}))[
+            "id"
+        ]
+
+
+def test_a_folder_share_opens_its_canvases_and_creating_in_a_folder_needs_write_on_it(
+    admin, make_user, canvas_on
+):
+    owner, reader, writer, stranger = make_user(), make_user(), make_user(), make_user()
+    make_group(admin, [owner], FOLDER_SHARING)
+    tag = _tag()
+    folder_id = _folder(owner, f"Project {tag}")
+    with owner.client() as client:
+        _ok(
+            client.post(
+                f"/api/v1/folders/{folder_id}/access/update",
+                json={"access_grants": _readers_and_writers(readers=[reader], writers=[writer])},
+            )
+        )
+    canvas = create_canvas(owner, f"Plan {tag}", folder_id=folder_id)
+    nested = create_canvas(owner, f"Detail {tag}", folder_id=_folder(owner, "Inside", folder_id))
+    assert canvas["folder_id"] == folder_id and canvas["access_grants"] == []
+
+    for actor, may_edit in ((reader, False), (writer, True)):
+        for shown in (canvas, nested):
+            opened = _get(actor, shown["id"])
+            assert opened.status_code == 200, f"a folder {actor.name} cannot open {shown['title']}"
+            assert opened.json()["write_access"] is may_edit, (
+                f"the folder's {'writer' if may_edit else 'reader'} is told write_access "
+                f"{opened.json()['write_access']}"
+            )
+        assert set(_found(actor, tag)) == {canvas["id"], nested["id"]}, (
+            "the list does not show the folder's canvases to someone the folder is shared with"
+        )
+    assert _get(stranger, canvas["id"]).status_code == 403
+    assert _found(stranger, tag) == [], "the list shows a folder's canvases to a stranger"
+
+    assert _rename(reader, canvas["id"], "renamed by the reader").status_code == 403
+    _ok(_rename(writer, canvas["id"], f"Plan v2 {tag}"))
+    assert _delete(writer, canvas["id"]).status_code == 403, (
+        "a folder writer deleted the owner's canvas"
+    )
+    with connected(writer) as writers_tab:
+        _open(writers_tab, canvas["id"]).put("nodes", "step", _box(f"Step from the folder {tag}"))
+        stored = wait_until_stored(
+            owner, canvas["id"], lambda elements: "step" in elements["nodes"]
+        )
+    assert "step" in stored["nodes"], "a folder writer's live edit was not saved"
+
+    for outsider in (reader, stranger):
+        with outsider.client() as client:
+            refused = client.post(
+                f"{CANVASES}/create", json={"title": f"Sneaked in {tag}", "folder_id": folder_id}
+            )
+        assert refused.status_code in REFUSED, (
+            f"a canvas was created in a folder its creator may not write: {refused.text}"
+        )
+    assert _found(owner, f"sneaked {tag}") == [], "a refused canvas still ended up in the folder"
+
+    added = create_canvas(writer, f"Added by the writer {tag}", folder_id=folder_id)
+    assert _get(owner, added["id"]).status_code == 200, (
+        "the folder owner cannot open a canvas added to it"
+    )
+    assert added["id"] in _found(reader, tag), (
+        "a canvas added to the folder is hidden from its readers"
+    )
+
+
+def test_refs_show_only_what_the_viewer_may_read(admin, make_user, canvas_on):
+    switch_canvas(admin, True, ENABLE_FOLDERS=True, ENABLE_TASKS=True)
+    owner, reader = make_user(), make_user()
+    tag = _tag()
+    secret = {
+        "note": f"Salary review {tag}",
+        "task": f"Replace the vendor {tag}",
+        "chat": f"Private worries {tag}",
+    }
+    shared_title = f"Team handbook {tag}"
+    with owner.client() as client:
+        secret_note = _ok(
+            client.post(
+                "/api/v1/notes/create",
+                json={"title": secret["note"], "data": {"content": {"md": ""}}},
+            )
+        )
+        shared_note = _ok(
+            client.post(
+                "/api/v1/notes/create",
+                json={
+                    "title": shared_title,
+                    "data": {"content": {"md": ""}},
+                    "access_grants": [grant("user", reader.id, "read")],
+                },
+            )
+        )
+        task = _ok(
+            client.post(
+                "/api/v1/tasks/create",
+                json={"folder_id": _folder(owner, f"Private {tag}"), "title": secret["task"]},
+            )
+        )
+        chat = _ok(
+            client.post(
+                "/api/v1/chats/new",
+                json={"chat": {"title": secret["chat"], "messages": [], "history": {}}},
+            )
+        )
+    canvas = create_canvas(owner)
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader]))
+    pointed_at = {
+        "secret-note": ("note", secret_note["id"]),
+        "task": ("task", task["id"]),
+        "chat": ("chat", chat["id"]),
+        "shared-note": ("note", shared_note["id"]),
+        "person": ("user", reader.id),
+    }
+    with connected(owner) as tab:
+        page = _open(tab, canvas["id"])
+        for node_id, (kind, target_id) in pointed_at.items():
+            page.put(
+                "nodes",
+                node_id,
+                {"type": "ref", "ref": {"type": kind, "id": target_id}, "x": 0, "y": 0},
+            )
+        wait_until_stored(
+            owner, canvas["id"], lambda elements: len(elements["nodes"]) == len(pointed_at)
+        )
+
+    def refs(actor: Actor) -> dict:
+        with actor.client() as client:
+            return _ok(client.get(f"{CANVASES}/{canvas['id']}/refs"))
+
+    owners_refs, readers_refs = refs(owner), refs(reader)
+    owners_titles = {node_id: state.get("title") for node_id, state in owners_refs.items()}
+    assert owners_titles == {
+        "secret-note": secret["note"],
+        "task": secret["task"],
+        "chat": secret["chat"],
+        "shared-note": shared_title,
+        "person": reader.name,
+    }, f"the owner's canvas shows its refs as {owners_refs}"
+    readers_titles = {node_id: state.get("title") for node_id, state in readers_refs.items()}
+    assert readers_titles == {
+        "secret-note": None,
+        "task": None,
+        "chat": None,
+        "shared-note": shared_title,
+        "person": reader.name,
+    }, f"a reader of the canvas sees its refs as {readers_refs}"
+    leaked = [title for title in secret.values() if title in json.dumps(readers_refs)]
+    assert not leaked, f"the canvas shows a reader what they may not read: {leaked}"
+
+
+MERMAID = """flowchart TD
+    A[Client] --> B{Signed in?}
+    B -->|yes| C[API]
+    B -->|no| D[Sign-in page]"""
+# a second diagram on the same canvas, with Mermaid's `;` between statements
+SECOND_MERMAID = """flowchart TD
+    A-->B; A-->C"""
+
+
+def _tool(actor: Actor, upstream, name: str, **arguments) -> dict | list:
+    """What a builtin canvas tool returned when the scripted model called it for `actor`."""
+    with actor.client() as client:
+        return json.loads(run_tool(client, upstream, name, arguments))
+
+
+def _tab_opened(session: SocketSession, href: str, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for event in list(session.events):
+            data = event.get("data") or {}
+            if data.get("type") == "chat:tab:open" and (data.get("data") or {}).get("href") == href:
+                return True
+        time.sleep(0.05)
+    return False
+
+
+def _diagram(elements: dict[str, dict]) -> tuple[dict[str, str], set[tuple]]:
+    """Each node's shape by its text, and each edge as (from text, to text, label)."""
+    texts = {node_id: node.get("text") for node_id, node in elements["nodes"].items()}
+    shapes = {node.get("text"): node.get("shape") for node in elements["nodes"].values()}
+    edges = {
+        (texts.get(edge["fromNode"]), texts.get(edge["toNode"]), edge.get("label"))
+        for edge in elements["edges"].values()
+    }
+    return shapes, edges
+
+
+def _boxes(elements: dict[str, dict], node_ids) -> dict[str, tuple]:
+    """(left, top, right, bottom) of each node, by its text; None for a node without a place."""
+    boxes = {}
+    for node_id in node_ids:
+        node = elements["nodes"][node_id]
+        placed = all(
+            isinstance(node.get(key), (int, float)) for key in ("x", "y", "width", "height")
+        )
+        boxes[node["text"]] = (
+            (node["x"], node["y"], node["x"] + node["width"], node["y"] + node["height"])
+            if placed
+            else None
+        )
+    return boxes
+
+
+def _overlapping(boxes: dict[str, tuple]) -> list[tuple[str, str]]:
+    names = sorted(boxes)
+    return [
+        (first, second)
+        for index, first in enumerate(names)
+        for second in names[index + 1 :]
+        if boxes[first][0] < boxes[second][2]
+        and boxes[second][0] < boxes[first][2]
+        and boxes[first][1] < boxes[second][3]
+        and boxes[second][1] < boxes[first][3]
+    ]
+
+
+def test_the_model_draws_a_mermaid_flowchart_on_a_new_canvas_and_opens_it(
+    make_user, upstream, canvas_on
+):
+    owner = make_user()
+    title = f"Sign-in flow {_tag()}"
+
+    with connected(owner) as tab:
+        created = _tool(
+            owner,
+            upstream,
+            "manage_canvas",
+            method="create",
+            title=title,
+            operations=[{"action": "mermaid", "source": MERMAID}],
+        )
+        assert created.get("status") == "success", (
+            f"the model could not create the canvas: {created}"
+        )
+        opened = _tab_opened(tab, f"/canvases/{created['id']}")
+    assert opened, "the canvas the model created did not open beside the chat"
+
+    stored = stored_elements(owner, created["id"])
+    shapes, edges = _diagram(stored)
+    assert shapes == {
+        "Client": "rectangle",
+        "Signed in?": "diamond",
+        "API": "rectangle",
+        "Sign-in page": "rectangle",
+    }, f"the flowchart's boxes came out as {shapes}"
+    assert edges == {
+        ("Client", "Signed in?", None),
+        ("Signed in?", "API", "yes"),
+        ("Signed in?", "Sign-in page", "no"),
+    }, f"the flowchart's arrows came out as {edges}"
+    first = _boxes(stored, stored["nodes"])
+    assert None not in first.values(), f"the flowchart was saved without places: {first}"
+    assert first["Client"][3] <= first["Signed in?"][1], (
+        f"the flowchart does not run downwards: {first}"
+    )
+    for below in ("API", "Sign-in page"):
+        assert first["Signed in?"][3] <= first[below][1], (
+            f"{below} is not below its question: {first}"
+        )
+    assert not _overlapping(first), f"the flowchart's boxes overlap: {_overlapping(first)}"
+    assert _ok(_get(owner, created["id"]))["title"] == title
+    assert created["id"] in _found(owner), "the model's canvas is not in the owner's list"
+
+    api_id = next(node_id for node_id, node in stored["nodes"].items() if node.get("text") == "API")
+    with connected(owner) as tab:
+        page = _open(tab, created["id"])
+        updated = _tool(
+            owner,
+            upstream,
+            "manage_canvas",
+            method="update",
+            id=created["id"],
+            operations=[
+                {"action": "mermaid", "source": SECOND_MERMAID},
+                {
+                    "action": "add_node",
+                    "node": {"id": "cache", "text": "Cache", "shape": "cylinder"},
+                },
+                {"action": "add_node", "node": {"id": "queue", "text": "Queue"}},
+                {"action": "add_edge", "edge": {"fromNode": api_id, "toNode": "cache"}},
+                {"action": "add_edge", "edge": {"fromNode": api_id, "toNode": "queue"}},
+            ],
+        )
+        on_page = page.wait_for(lambda elements: {"cache", "queue"} <= set(elements["nodes"]))
+    assert updated.get("status") == "success", f"the model could not add to its canvas: {updated}"
+    landed = _diagram(on_page)[1]
+    assert {("API", "Cache", None), ("API", "Queue", None), ("A", "B", None)} <= landed, (
+        f"the model's edit did not land in the canvas the user has open: {landed}"
+    )
+
+    stored = stored_elements(owner, created["id"])
+    second_ids = [
+        node_id for node_id, node in stored["nodes"].items() if node.get("text") in ("A", "B", "C")
+    ]
+    second = _boxes(stored, second_ids)
+    assert None not in second.values(), f"the second diagram was saved without places: {second}"
+    for below in ("B", "C"):
+        assert second["A"][3] <= second[below][1], f"{below} is not below A: {second}"
+    assert not _overlapping(second), f"the second diagram's boxes overlap: {_overlapping(second)}"
+    first_right = max(box[2] for box in first.values())
+    assert min(box[0] for box in second.values()) >= first_right, (
+        f"the second diagram was not placed beside the first: {second} next to {first}"
+    )
+    # boxes the model adds without a place are laid out once saved, on free space
+    added = _boxes(stored, ["cache", "queue"])
+    unplaced = {text: stored["nodes"][text.lower()] for text, box in added.items() if box is None}
+    assert not unplaced, (
+        "boxes the model added without a place were saved without one, so the canvas piles "
+        f"them on top of each other at its corner: {unplaced}"
+    )
+    covered = _overlapping({**first, **second, **added})
+    assert not covered, f"the boxes the model added land on top of other boxes: {covered}"
+
+
+def test_the_models_canvas_edits_apply_whole_with_the_users_rights(make_user, upstream, canvas_on):
+    owner, reader, writer, stranger = make_user(), make_user(), make_user(), make_user()
+    tag = _tag()
+    canvas = create_canvas(owner, f"Roadmap {tag}")
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader], writers=[writer]))
+    added = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[{"action": "add_node", "node": {"id": "base", "text": f"Launch {tag}"}}],
+    )
+    assert added.get("status") == "success", added
+    before = stored_elements(owner, canvas["id"])
+
+    half_valid = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[
+            {"action": "add_node", "node": {"id": "half", "text": "Half done"}},
+            {"action": "add_edge", "edge": {"fromNode": "half", "toNode": "missing"}},
+        ],
+    )
+    assert "error" in half_valid, f"an edit with a broken operation was accepted: {half_valid}"
+    assert stored_elements(owner, canvas["id"]) == before, (
+        "an edit with a broken operation still changed part of the canvas"
+    )
+    broken_create = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Broken {tag}",
+        operations=[{"action": "add_node", "node": {"text": "fine"}}, {"action": "explode"}],
+    )
+    assert "error" in broken_create, (
+        f"a create with a broken operation was accepted: {broken_create}"
+    )
+    assert _found(owner, f"broken {tag}") == [], (
+        "a create with a broken operation left a canvas behind"
+    )
+
+    refused = _tool(
+        reader,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[{"action": "clear"}],
+    )
+    assert "error" in refused, f"the model changed a canvas for a reader: {refused}"
+    hidden = _tool(stranger, upstream, "manage_canvas", method="view", id=canvas["id"])
+    assert "error" in hidden and tag not in json.dumps(hidden), (
+        f"the model showed a stranger someone else's canvas: {hidden}"
+    )
+    assert stored_elements(owner, canvas["id"]) == before
+
+    viewed = _tool(reader, upstream, "manage_canvas", method="view", id=canvas["id"])
+    assert [node.get("text") for node in viewed.get("nodes", [])] == [f"Launch {tag}"], (
+        f"the model cannot read a canvas shared with the reader: {viewed}"
+    )
+    found = _tool(reader, upstream, "search_canvases", query=f"launch {tag}")
+    assert [entry.get("id") for entry in found] == [canvas["id"]], (
+        f"the model does not find the shared canvas by the text on it: {found}"
+    )
+    assert _tool(stranger, upstream, "search_canvases", query=tag) == [], (
+        "the model finds someone else's canvas for a stranger"
+    )
+
+    by_writer = _tool(
+        writer,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[{"action": "add_node", "node": {"id": "qa", "text": "QA"}}],
+    )
+    assert by_writer.get("status") == "success", (
+        f"the model could not edit for a writer: {by_writer}"
+    )
+    assert "qa" in stored_elements(owner, canvas["id"])["nodes"]
+    not_theirs = _tool(writer, upstream, "manage_canvas", method="delete", id=canvas["id"])
+    assert "error" in not_theirs, f"the model deleted the owner's canvas for a writer: {not_theirs}"
+    assert _get(owner, canvas["id"]).status_code == 200, "the owner's canvas is gone"
+
+    deleted = _tool(owner, upstream, "manage_canvas", method="delete", id=canvas["id"])
+    assert deleted.get("status") == "success", (
+        f"the model could not delete the owner's canvas: {deleted}"
+    )
+    assert _get(owner, canvas["id"]).status_code == 404, (
+        "the canvas the model deleted is still there"
+    )
+
+
+def _listing(actor: Actor, **params) -> tuple[list[str], int]:
+    """The titles the canvas list shows `actor` for these search parameters, and its total."""
+    with actor.client() as client:
+        listed = _ok(client.get(f"{CANVASES}/search", params=params))
+    return [canvas["title"] for canvas in listed["items"]], listed["total"]
+
+
+def _owners(actor: Actor) -> list[str]:
+    with actor.client() as client:
+        return [owner["id"] for owner in _ok(client.get(f"{CANVASES}/owners"))]
+
+
+def test_the_canvas_list_filters_sorts_and_counts_what_the_account_may_open(make_user, canvas_on):
+    me, reading_from, writing_with, unrelated = make_user(), make_user(), make_user(), make_user()
+    tag = _tag()
+    title = {name: f"{name} {tag}" for name in ("Charlie", "Alpha", "Delta", "Bravo", "Echo")}
+    charlie = create_canvas(me, title["Charlie"])
+    create_canvas(me, title["Alpha"])
+    delta = create_canvas(writing_with, title["Delta"])
+    _share(writing_with, delta["id"], *_readers_and_writers(writers=[me]))
+    bravo = create_canvas(reading_from, title["Bravo"])
+    _share(reading_from, bravo["id"], *_readers_and_writers(readers=[me]))
+    create_canvas(unrelated, title["Echo"])
+    title["Charlie"] = f"Charlie v2 {tag}"
+    _ok(_rename(me, charlie["id"], title["Charlie"]))
+
+    def shown(*names: str) -> tuple[list[str], int]:
+        return [title[name] for name in names], len(names)
+
+    expected = {
+        "newest change first": ({}, shown("Charlie", "Bravo", "Delta", "Alpha")),
+        "oldest change first": ({"direction": "asc"}, shown("Alpha", "Delta", "Bravo", "Charlie")),
+        "by title": (
+            {"order_by": "name", "direction": "asc"},
+            shown("Alpha", "Bravo", "Charlie", "Delta"),
+        ),
+        "by title, reversed": (
+            {"order_by": "name", "direction": "desc"},
+            shown("Delta", "Charlie", "Bravo", "Alpha"),
+        ),
+        "oldest first": (
+            {"order_by": "created_at", "direction": "asc"},
+            shown("Charlie", "Alpha", "Delta", "Bravo"),
+        ),
+        "created by you": ({"view_option": "created"}, shown("Charlie", "Alpha")),
+        "shared with you": ({"view_option": "shared"}, shown("Bravo", "Delta")),
+        "with write access": ({"permission": "write"}, shown("Charlie", "Delta", "Alpha")),
+        "read only": ({"permission": "read_only"}, shown("Bravo")),
+        "shared with you, write access": (
+            {"view_option": "shared", "permission": "write"},
+            shown("Delta"),
+        ),
+        "one owner": ({"owner_ids": [reading_from.id]}, shown("Bravo")),
+        "two owners": ({"owner_ids": [reading_from.id, writing_with.id]}, shown("Bravo", "Delta")),
+        "an owner whose canvases you may not open": ({"owner_ids": [unrelated.id]}, shown()),
+    }
+    answered = {case: _listing(me, query=tag, **params) for case, (params, _) in expected.items()}
+    wrong = {case: answered[case] for case, (_, want) in expected.items() if answered[case] != want}
+    assert not wrong, f"the canvas list shows (titles, total): {wrong}"
+
+    owners = _owners(me)
+    assert owners[0] == me.id and set(owners[1:]) == {reading_from.id, writing_with.id}, (
+        f"the owner filter offers {owners}: the account first, then whoever shared a canvas with it"
+    )
+    assert _owners(unrelated) == [unrelated.id], (
+        "the owner filter offers owners of canvases it may not open"
+    )
+    with me.client() as client:
+        too_many = client.get(
+            f"{CANVASES}/search", params={"owner_ids": [f"user-{n}" for n in range(51)]}
+        )
+        most = client.get(
+            f"{CANVASES}/search", params={"owner_ids": [f"user-{n}" for n in range(50)]}
+        )
+    assert too_many.status_code == 422, (
+        f"51 owners in one filter were accepted: {too_many.status_code}"
+    )
+    assert most.status_code == 200, f"50 owners in one filter were refused: {most.text}"
+
+
+# shares one boot with test_admin_shared_chat_access and test_tool_source_exposure
+RESTRICTED_ADMIN_ENV = {"ENABLE_ADMIN_CHAT_ACCESS": "false", "BYPASS_ADMIN_ACCESS_CONTROL": "false"}
+
+
+@pytest.mark.slow
+def test_an_admin_lists_everyones_canvases_only_while_admins_bypass_access_control(
+    admin, make_user, canvas_on, instance_with, preserve
+):
+    owner = make_user()
+    tag = _tag()
+    private = create_canvas(owner, f"Private {tag}")
+    assert _found(admin, tag) == [private["id"]], (
+        "by default an admin's list leaves out a user's canvas"
+    )
+    assert owner.id in _owners(admin), "by default an admin's owner filter leaves out a user"
+
+    restricted = instance_with(RESTRICTED_ADMIN_ENV)
+    preserve("admin_config", on=restricted)
+    restricted_admin = admin_of(restricted)
+    switch_canvas(restricted_admin, True)
+    sharing, keeping = create_user(restricted), create_user(restricted)
+    shared = create_canvas(sharing, f"Shared {tag}")
+    _share(sharing, shared["id"], *_readers_and_writers(readers=[restricted_admin]))
+    kept = create_canvas(keeping, f"Private {tag}")
+
+    assert _found(restricted_admin, tag) == [shared["id"]], (
+        "with BYPASS_ADMIN_ACCESS_CONTROL off an admin's list holds more than what was shared"
+    )
+    assert keeping.id not in _owners(restricted_admin), (
+        "with BYPASS_ADMIN_ACCESS_CONTROL off the owner filter offers an owner of nothing shared"
+    )
+    assert _get(restricted_admin, kept["id"]).status_code == 200, (
+        "an admin can no longer open a known canvas by its id with BYPASS_ADMIN_ACCESS_CONTROL off"
+    )
