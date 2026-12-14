@@ -35,6 +35,13 @@ fix/per-chat-agent-first-message, 6500bb347). The agent is `harness/fake_acp_age
 `opencode` by the terminal's setup script, so every new chat's machine has it.
 Discriminates: red on the dev c1f3b6fd1 build, where the folder chat is answered by the default
 model in place of the agent and the plain chat's message is never sent; green on the fix build.
+
+A path in a reply opens on the machine of the chat that wrote it (1334b9c74, b19b1906a). The
+model of a chat and the model of a New Chat tab beside it each write a log of the same name on
+their own chat's machine and name it in the reply. The side chat's path opens the side chat's
+log and the chat's path opens the chat's log, each in a tab of its own.
+Discriminates: passes on the dev 035630ec0 build, three runs; fails on the build of their parent
+4095e2172, where a path in a reply is plain text.
 """
 
 from __future__ import annotations
@@ -50,9 +57,11 @@ from harness import upstream as reply
 from harness.coding_agent import AGENT_SCRIPT, FAST, model_id
 from harness.terminal_server import read_grant
 from harness.terminals import create_template, share_template
-from utils.cached_chat import ask, attach, choose_terminal
-from utils.chat_surface import start_on_folder_page
+from utils.cached_chat import ask, attach, calling, choose_terminal
+from utils.chat_surface import main_chat, open_new_chat_tab, start_on_folder_page
 from utils.chat_ui import chat_input, last_reply, send
+from utils.file_browser import file_browser
+from utils.file_views import file_text
 from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -198,3 +207,56 @@ def test_an_agent_model_answers_the_first_message_of_a_new_chat(
     expect(last_reply(page), "the new chat's first message got no reply").to_contain_text(
         f"Agent heard: {plain} [model {FAST}", timeout=120_000
     )
+
+
+def test_a_path_in_a_side_chats_reply_opens_on_the_side_chats_own_machine(
+    page_for, make_user, admin, connect_terminals, terminals, upstream
+):
+    person = make_user()
+    tag = uuid.uuid4().hex[:8]
+    name = f"Per chat berths {tag}"
+    connection = connect_terminals(read_grant(person.id))
+    with admin.client() as client:
+        terminal_id = create_template(client, connection, name=name, scope="chat")["machine_id"]
+        share_template(client, terminal_id, read_grant(person.id))
+    log_name = f"berth-{tag}.txt"
+    log = f"/home/user/{log_name}"
+
+    page = page_for(person)
+    choose_terminal(page, name)
+    ask(
+        page,
+        upstream,
+        f"note the berth here {tag}",
+        calling("run_command", {"command": f"echo main quay > {log}", "wait": 10}),
+        reply.text(f"Noted in {log} here."),
+    )
+    expect(page).to_have_url(CHAT_URL)
+    main_id = CHAT_URL.search(page.url).group(1)
+    side = open_new_chat_tab(page)
+    ask(
+        side,
+        upstream,
+        f"note the berth aside {tag}",
+        calling("run_command", {"command": f"echo side slip > {log}", "wait": 10}),
+        reply.text(f"Noted in {log} aside."),
+    )
+    assert terminals.holding(log_name) == {
+        f"chat:{main_id}": "main quay\n",
+        f"chat:{side.chat_id}": "side slip\n",
+    }, "each chat's command did not write the log on that chat's own machine"
+
+    side.last_reply.get_by_role("button", name=log, exact=True).click()
+    opened = page.get_by_role("tab", name=log_name, selected=True)
+    expect(opened).to_be_visible()
+    expect(
+        file_text(file_browser(page)), "the side chat's path opened another machine's file"
+    ).to_contain_text("side slip")
+
+    main_chat(page).show()
+    main_chat(page).last_reply.get_by_role("button", name=log, exact=True).click()
+    expect(opened).to_be_visible()
+    expect(file_text(file_browser(page))).to_contain_text("main quay")
+    expect(
+        page.get_by_role("tab", name=log_name), "both machines' logs share one tab"
+    ).to_have_count(2)
