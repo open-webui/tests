@@ -24,19 +24,20 @@ parent, or a SCIM directory or an SSO sign-in drops them from it
 
 Creating or updating a task refuses assigning an archived or pending user, moving a task clears an
 archived assignee and editing other fields keeps an existing archived assignee unchanged (issue
-#36241, PR #36261, commit f85ff4fb7). `GET /api/v1/tasks/assignees` with `include_assigned=true`
-includes archived assignees who still have tasks in the folder with `archived_at` set and sorted
-after active assignees, while `include_assigned=false` omits them (issue #36271, PR #36287, commit
-c06a93d1a).
+#36241, PR #36261, commit f85ff4fb7). An archived assignee stays on their tasks, marked with
+`archived_at` in the folder's task list, which the Tasks view builds its Assignee filter and board
+columns from. The folder's tasks filter to them and a teammate can take their tasks over, while the
+assignee picker never offers them (issue #36271, e4a0054f7).
 
 Discriminates: journey, no fix. On dev 22fbeabe5 everything else passes, three runs in a row. In
 one backend copy: task access always granted turned the access, comments, move and model tool tests
 red; the Tasks switch never checked turned the switch test red; a folder delete keeping its tasks
 turned both folder delete cases red; assignees never cleared on a share change turned the share and
 folder move cases red; edits never written to the history turned the history test red. The archived
-and pending assignee tests pass with f85ff4fb7 (#36261) and c06a93d1a (#36287) and fail on dev
-812bb3864 (archived or pending users can be assigned, moving a task keeps an archived assignee and
-`include_assigned=true` omits archived assignees and `archived_at`).
+and pending assignee test passes with f85ff4fb7 (#36261) and fails on dev 812bb3864 (archived or
+pending users can be assigned and moving a task keeps an archived assignee). The archived assignee
+test passes on dev 40dfd56cc and fails on 378c08e8d, the commit before e4a0054f7 (the task list
+does not mark the archived assignee).
 """
 
 from __future__ import annotations
@@ -1195,80 +1196,70 @@ def test_archived_and_pending_users_cannot_be_assigned_while_existing_archived_a
     )
 
 
-def test_task_assignees_include_assigned_lists_archived_assignees_last_with_archived_at(
+def test_an_archived_assignee_stays_on_their_tasks_marked_archived_and_teammates_can_hand_them_on(
     admin, crew, make_user
 ):
     owner, _, _, _ = crew
     tag = _tag()
-    # Name archived assignees alphabetically before the active writer to prove ordering.
-    archived_assigned = make_user(name=f"Aaron Archived {tag}")
-    archived_unassigned = make_user(name=f"Alex Unassigned {tag}")
-    active_writer = make_user(name=f"Zara Active {tag}")
+    archived_assignee = make_user(name=f"Aaron Archived {tag}")
+    archived_without_tasks = make_user(name=f"Alex Unassigned {tag}")
+    teammate = make_user(name=f"Zara Active {tag}")
     folder_id = _folder(owner)
     _share(
         owner,
         folder_id,
         [
-            grant("user", archived_assigned.id, "read"),
-            grant("user", archived_assigned.id, "write"),
-            grant("user", archived_unassigned.id, "read"),
-            grant("user", archived_unassigned.id, "write"),
-            grant("user", active_writer.id, "read"),
-            grant("user", active_writer.id, "write"),
+            grant("user", person.id, permission)
+            for person in (archived_assignee, archived_without_tasks, teammate)
+            for permission in ("read", "write")
         ],
     )
-    assigned_task = _task(
-        owner, folder_id, f"Held by archived {tag}", assignee_id=archived_assigned.id
+    held_by_archived = _task(
+        owner, folder_id, f"Held by archived {tag}", assignee_id=archived_assignee.id
     )
-    active_task = _task(owner, folder_id, f"Held by active {tag}", assignee_id=active_writer.id)
-    archived_at = _archive_user(admin, archived_assigned)
-    _archive_user(admin, archived_unassigned)
+    held_by_teammate = _task(owner, folder_id, f"Held by active {tag}", assignee_id=teammate.id)
+    archived_at = _archive_user(admin, archived_assignee)
+    _archive_user(admin, archived_without_tasks)
 
-    with owner.client() as client:
-        without_archived = _ok(
+    offered = _assignee_ids(teammate, folder_id)
+    assert sorted(offered) == sorted([teammate.id, owner.id]), (
+        f"the assignee picker does not offer exactly the active writers (#36241, #36271): {offered}"
+    )
+    with teammate.client() as client:
+        searched = _ok(
             client.get(
                 f"{TASKS}/assignees",
-                params={"folder_id": folder_id, "include_assigned": "false"},
+                params={"folder_id": folder_id, "query": f"Aaron Archived {tag}"},
             )
         )
-        with_archived = _ok(
-            client.get(
-                f"{TASKS}/assignees",
-                params={"folder_id": folder_id, "include_assigned": "true"},
-            )
-        )
-        filtered = _ok(
-            client.get(
-                f"{TASKS}/assignees",
-                params={
-                    "folder_id": folder_id,
-                    "include_assigned": "true",
-                    "query": f"Aaron Archived {tag}",
-                },
-            )
-        )
+    assert searched == [], f"searching the assignee picker finds an archived user: {searched}"
 
-    assert [person["id"] for person in without_archived] == [owner.id, active_writer.id], (
-        f"include_assigned=false did not omit archived assignees (#36271): {without_archived}"
+    # The Tasks view builds its Assignee filter and board columns from these assignees.
+    listed = {task["id"]: task for task in _listed(teammate, folder_id=folder_id)}
+    assert set(listed) == {held_by_archived["id"], held_by_teammate["id"]}, (
+        f"the folder's task list is not the two tasks made in it: {listed}"
     )
-    assert [person["id"] for person in with_archived] == [
-        owner.id,
-        active_writer.id,
-        archived_assigned.id,
-    ], (
-        "include_assigned=true did not put active before archived assignees (#36271): "
-        f"{with_archived}"
+    shown = listed[held_by_archived["id"]]["assignee"]
+    assert (shown["id"], shown.get("archived_at")) == (archived_assignee.id, archived_at), (
+        "the folder's task list no longer shows the archived assignee marked archived, so the "
+        f"Assignee filter cannot offer them (#36271): {listed[held_by_archived['id']]}"
     )
-    assert archived_unassigned.id not in [person["id"] for person in with_archived], (
-        f"an archived user without tasks appeared in include_assigned=true: {with_archived}"
+    assert listed[held_by_teammate["id"]]["assignee"]["archived_at"] is None, (
+        f"an active assignee is marked archived: {listed[held_by_teammate['id']]}"
     )
-    by_id = {person["id"]: person for person in with_archived}
-    assert by_id[archived_assigned.id].get("archived_at") == archived_at, (
-        f"archived assignee is missing archived_at (#36271): {by_id[archived_assigned.id]}"
+    opened = _read(teammate, held_by_archived["id"])
+    assert opened["assignee"]["archived_at"] == archived_at, (
+        f"the task's own page does not mark its assignee archived (#36271): {opened}"
     )
-    assert by_id[owner.id].get("archived_at") is None
-    assert by_id[active_writer.id].get("archived_at") is None
-    assert [person["id"] for person in filtered] == [archived_assigned.id]
 
-    assert _read(owner, assigned_task["id"])["assignee"].get("archived_at") == archived_at
-    assert _read(owner, active_task["id"])["assignee"].get("archived_at") is None
+    assert _listed_ids(teammate, folder_id=folder_id, assignee_id=archived_assignee.id) == [
+        held_by_archived["id"]
+    ], "filtering the folder's tasks by the archived assignee does not find their task (#36271)"
+    handed_on = _ok(_update(teammate, held_by_archived["id"], assignee_id=teammate.id))
+    assert (handed_on["assignee_id"], handed_on["assignee"].get("archived_at")) == (
+        teammate.id,
+        None,
+    ), f"a teammate could not take over the archived assignee's task: {handed_on}"
+    assert _listed_ids(teammate, folder_id=folder_id, assignee_id=archived_assignee.id) == [], (
+        "the archived assignee still holds the task a teammate took over"
+    )

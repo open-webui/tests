@@ -10,8 +10,11 @@ gave the account and under Created what it made. A member of a folder shared for
 task's page without anything to edit; a stranger is told the task is gone. A task changed by
 someone else changes in an open list without a reload. The folder delete dialog says how many
 tasks go with the folder. New Chat on a task starts a chat in its folder with the task in the
-message box, and the chat is then listed on the task. The values behind these steps are pinned by
-the integration twin, integration/tasks/test_tasks.py.
+message box, and the chat is then listed on the task. A task whose assignee was archived shows
+them as Archived, the Assignee filter still finds their tasks, and on the board grouped by assignee
+their column says Archived and takes no new task, while a teammate can take their tasks over
+(#36271). The values behind these steps are pinned by the integration twin,
+integration/tasks/test_tasks.py.
 
 Known bugs (dev 22fbeabe5, from 7de92922f): the folder owner gets no Delete for a task a member
 created, though the server lets them delete it
@@ -24,7 +27,10 @@ backend copies of it: task access always granted turned the stranger test red; A
 ignored turned the Tasks page test red; task changes never sent to open pages turned the live list
 test red; the folder task count always 0 turned the folder delete dialog test red; the app config
 always offering Tasks turned the switch test red; the delete route keeping the task turned the
-create, rename and delete journey red.
+create, rename and delete journey red. The archived assignee test passes on dev 40dfd56cc and fails
+on 378c08e8d, the commit before e4a0054f7 (#36271), at each of its three checks with the ones
+before it left out: the task shows no Archived label, the Assignee filter leaves the archived
+assignee out and a task dropped on their board column is sent to the server.
 """
 
 from __future__ import annotations
@@ -382,3 +388,121 @@ def test_a_chat_started_from_a_task_is_listed_on_it(page_for, make_user, upstrea
     chat_link = page.get_by_role("tabpanel").get_by_role("link").filter(has_text=chats[0]["title"])
     expect(chat_link).to_be_visible()
     expect(chat_link).to_have_attribute("href", f"/c/{chats[0]['id']}")
+
+
+def _archive(admin: Actor, account: Actor) -> None:
+    with admin.client() as client:
+        archived = _ok(client.post(f"/api/v1/users/{account.id}/archive"))
+    assert archived["archived_at"] is not None, archived
+
+
+def _board_by_assignee(page: Page) -> Locator:
+    options = page.get_by_role("button", name="Display options", exact=True)
+    options.click()
+    page.get_by_role("menuitemradio", name="Board", exact=True).click()
+    columns = page.get_by_role("menu").get_by_role("menuitem", name=re.compile("^Columns"))
+    columns.hover()
+    page.get_by_role("menuitemradio", name="Assignee", exact=True).click()
+    expect(columns).to_contain_text("Assignee")
+    # a pick closes only its submenu; the button closes Display options
+    options.click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    return page.get_by_label("Task board", exact=True)
+
+
+def test_an_archived_assignee_shows_archived_is_found_by_the_filter_and_takes_no_new_tasks(
+    page_for, admin, crew, make_user
+):
+    """#36271: the Assignee filter left out an archived assignee who still had tasks, and the
+    board offered their column for new tasks without saying they were archived."""
+    owner, _, _, _ = crew
+    tag = _tag()
+    archived = make_user(name=f"Aaron Archived {tag}")
+    teammate = make_user(name=f"Zara Active {tag}")
+    folder_id = _folder(owner, f"Handover {tag}")
+    grants = [
+        grant("user", person.id, permission)
+        for person in (archived, teammate)
+        for permission in ("read", "write")
+    ]
+    with owner.client() as client:
+        _ok(
+            client.post(
+                f"/api/v1/folders/{folder_id}/access/update", json={"access_grants": grants}
+            )
+        )
+    held = _task(owner, folder_id, f"Held by archived {tag}", assignee_id=archived.id)
+    taken = _task(owner, folder_id, f"Held by active {tag}", assignee_id=teammate.id)
+    unassigned = _task(owner, folder_id, f"Nobody yet {tag}")
+    _archive(admin, archived)
+    archived_label = f"{archived.name} (Archived)"
+
+    page = page_for(teammate, path=f"/folders/{folder_id}")
+    _open_folder_tasks(page, folder_id, navigate=False)
+    expect(
+        _task_row(page, held["title"]).get_by_role("button", name=f"Assignee: {archived_label}"),
+        "#36271: the task does not show its assignee as archived",
+    ).to_be_visible()
+
+    filter_button = page.get_by_role("button", name="Filter", exact=True)
+    filter_button.click()
+    page.get_by_role("menu").get_by_role("menuitem", name="Assignee", exact=True).hover()
+    archived_option = page.get_by_role("menuitemcheckbox", name=archived_label, exact=True)
+    expect(
+        archived_option, "#36271: the Assignee filter leaves out the archived assignee"
+    ).to_be_visible()
+    archived_option.click()
+    filter_button.click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(_task_row(page, taken["title"])).to_have_count(0)
+    expect(_task_row(page, unassigned["title"])).to_have_count(0)
+    expect(_task_row(page, held["title"])).to_be_visible()
+    page.get_by_role("button", name="Clear filters", exact=True).click()
+    expect(_task_row(page, unassigned["title"])).to_be_visible()
+
+    board = _board_by_assignee(page)
+    archived_column = board.get_by_role("region", name=archived_label, exact=True)
+    teammate_column = board.get_by_role("region", name=teammate.name, exact=True)
+    expect(
+        archived_column.get_by_role("article"),
+        "#36271: the board column of the archived assignee does not say they are archived",
+    ).to_have_count(1)
+    expect(archived_column).to_contain_text(held["title"])
+    expect(teammate_column).to_contain_text(taken["title"])
+    card = board.get_by_role("article").filter(has_text=unassigned["title"])
+    sent = []
+    page.on(
+        "request",
+        lambda request: (
+            sent.append(request.post_data_json)
+            if request.method == "POST"
+            and request.url.endswith(f"/tasks/id/{unassigned['id']}/update")
+            else None
+        ),
+    )
+    card.drag_to(archived_column)
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith(f"/tasks/id/{unassigned['id']}/update")
+            and response.request.post_data_json == {"assignee_id": teammate.id}
+        )
+    ) as saved:
+        card.drag_to(teammate_column)
+    assert saved.value.status == 200, saved.value.text()
+    assert sent == [{"assignee_id": teammate.id}], (
+        f"a task dropped on the archived assignee's column was sent to the server: {sent}"
+    )
+    assert _stored(owner, unassigned["id"])["assignee_id"] == teammate.id
+    expect(teammate_column).to_contain_text(unassigned["title"])
+
+    archived_column.get_by_role("button", name=f"Assignee: {archived_label}").click()
+    expect(
+        page.get_by_role("menuitemradio", name=re.compile(re.escape(teammate.name)))
+    ).to_be_visible()
+    expect(
+        page.get_by_role("menuitemradio", name=re.compile(re.escape(archived.name)))
+    ).to_have_count(0)
+    page.get_by_role("menuitemradio", name=re.compile(re.escape(teammate.name))).click()
+    _wait_stored(owner, held["id"], "assignee_id", teammate.id)
+    expect(teammate_column).to_contain_text(held["title"])
+    expect(board.get_by_role("region", name=archived_label, exact=True)).to_have_count(0)
