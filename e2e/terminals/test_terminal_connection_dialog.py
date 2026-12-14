@@ -14,7 +14,8 @@ without a reload. The Edit dialog starts from what is stored each time it opens 
 connection's switch and the entries it does not show. Access gives the terminal to people and
 groups, Advanced sets where the tool list is read from and whether cookies are forwarded, and
 Delete asks first. A save the instance refuses is reported as "Failed to save machines"
-and stores nothing.
+and stores nothing. Since dev e4a0054f7 an open page leaves Admin Settings as soon as the admin
+role is taken away, so the refused save test takes it away while the save is on its way.
 
 The terminal is the fake from harness/terminal_server.py; a Terminals service is the same fake
 answering the template list. e2e/admin/test_terminal_connection_settings.py holds the two
@@ -33,10 +34,11 @@ the picked auth stored. The auth test: the key trimmed when stored; Session and 
 off the select (also the Terminals test); a typed ID replaced by a made-up one. The edit test:
 the dialog started from its last state; the switch reset on Save; a stored connection without
 an upload setting shown as Filesystem; the ID of a stored connection not locked. The refused
-save test: the failure not reported. The access test: the access list not stored. The
-Advanced test: Forward cookies not stored; the path not stored; the preview joining address
-and path whatever the path is. The delete test: Delete not asking. The list test: the address
-and New Machine fallbacks dropped.
+save test, on the dev 40dfd56cc build: the failure not reported (the toast taken out of the
+built page); a backend that stores the save before it refuses it. The access test: the access
+list not stored. The Advanced test: Forward cookies not stored; the path not stored; the
+preview joining address and path whatever the path is. The delete test: Delete not asking. The
+list test: the address and New Machine fallbacks dropped.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ import uuid
 from typing import Iterator
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from harness.instance import free_port
 from harness.listener import json_answer
@@ -441,11 +443,24 @@ def test_a_save_the_instance_refuses_is_reported_and_stores_nothing(
     page, section = open_terminals()
     dialog = edit_terminal(section, name)
     dialog.get_by_label("Name", exact=True).fill(_tagged("Dry dock"))
-
-    # another admin takes the admin role away while the dialog is open
-    _make_a_user(admin, admin_account)
     assert field_the_browser_refuses(dialog) is None, "the browser holds the save back itself"
-    dialog.get_by_role("button", name="Save", exact=True).click()
+
+    # an open page leaves Admin Settings once the role goes, so it goes while the save is on its way
+    def demote_on_the_way(route: Route) -> None:
+        if route.request.method == "POST":
+            _make_a_user(admin, admin_account)
+        route.continue_()
+
+    page.route(f"**{TERMINAL_SERVERS_CONFIG[1]}", demote_on_the_way)
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith(TERMINAL_SERVERS_CONFIG[1])
+        )
+    ) as saved:
+        dialog.get_by_role("button", name="Save", exact=True).click()
+    assert not saved.value.ok, (
+        f"the instance took the save of a demoted admin: {saved.value.text()}"
+    )
 
     expect(page.get_by_text("Failed to save machines")).to_be_visible()
     expect(page.get_by_text("Machines saved")).to_have_count(0)
