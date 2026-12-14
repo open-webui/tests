@@ -281,7 +281,7 @@ def test_a_knowledge_base_note_and_chat_attached_in_the_chat_only_append(
         page,
         upstream,
         "what should I pack?",
-        calling("view_note", {"note_id": note.json()["id"]}),
+        calling("manage_note", {"method": "view", "note_id": note.json()["id"]}),
         reply.text("A rain jacket."),
     )
     ask(
@@ -326,12 +326,12 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
         "find that note and change it",
         calling("search_notes", {"query": "Ferry"}),
         # since dev b34885efc the note tool edits only a note read in the same turn
-        calling("view_note", {"note_id": note_id}),
+        calling("manage_note", {"method": "view", "note_id": note_id}),
         calling(
             "manage_note",
             {"method": "update", "note_id": note_id, "content": "06:50 from pier 7"},
         ),
-        calling("view_note", {"note_id": note_id}),
+        calling("manage_note", {"method": "view", "note_id": note_id}),
         reply.text("Changed to 06:50."),
     )
     ask(
@@ -347,7 +347,7 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
     requests = chat_requests(upstream)
     assert_called_every(
         requests,
-        {"manage_note", "search_notes", "view_note", "search_chats"},
+        {"manage_note", "search_notes", "search_chats"},
     )
     assert "view_chat" in called_tools(requests[-1])
     assert "06:50 from pier 7" in tool_results(requests[-1]), tool_results(requests[-1])

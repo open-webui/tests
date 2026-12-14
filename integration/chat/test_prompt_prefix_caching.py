@@ -639,7 +639,7 @@ def test_chat_attached_knowledge_notes_and_chats_only_append(cached_setup, make_
         )
         chat.say(
             "what should I pack?",
-            calling("view_note", {"note_id": note.json()["id"]}),
+            calling("manage_note", {"method": "view", "note_id": note.json()["id"]}),
             reply.text("A rain jacket."),
         )
         chat.say(

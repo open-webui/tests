@@ -141,8 +141,8 @@ def test_asking_the_note_chat_to_enhance_rewrites_the_open_note(page_for, make_u
     enhanced = "Meeting on Tuesday. Bring the slides."
     upstream.queue(
         reply.tool_call(
-            "view_note",
-            {"note_id": note_id},
+            "manage_note",
+            {"method": "view", "note_id": note_id},
             call_id="call_view",
             match=reply.answering(ENHANCE_PROMPT),
         ),
@@ -375,7 +375,7 @@ def test_a_note_attached_in_the_composer_reaches_the_model(page_for, make_user, 
     answering = reply.answering(question)
     # File Context is off with native function calling, so the model opens the note with its tools
     upstream.queue(
-        reply.tool_call("view_note", {"note_id": note_id}, match=answering),
+        reply.tool_call("manage_note", {"method": "view", "note_id": note_id}, match=answering),
         reply.text("Skip the hazelnuts.", match=answering),
     )
     page = page_for(author)

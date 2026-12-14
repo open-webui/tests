@@ -55,7 +55,7 @@ CATEGORIES = {
     },
     "chats": {"search_chats", "view_chat"},
     "users": {"search_users"},
-    "notes": {"search_notes", "view_note", "manage_note"},
+    "notes": {"search_notes", "manage_note"},
     "knowledge": {
         "search_knowledge_bases",
         "query_knowledge_bases",

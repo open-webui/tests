@@ -4,8 +4,8 @@ Since 0.13.1 (bd6fc15be) a model's Preload files capability (File Context until 
 whether an attachment's text goes into the prompt up front or the model reads it through its builtin
 tools. Left unset it is off in native mode, where the model is offered the reader of that kind
 (`view_file` for an uploaded file or a knowledge base since c4ccae698, `view_chat` for a
-referenced chat, `view_note` for a note) and calling it returns the text. Ticked, the text goes into
-the prompt in native mode as well. Legacy function calling is out of scope. A model with Preload
+referenced chat, `manage_note` with `view` for a note) and calling it returns the text. Ticked,
+the text goes into the prompt in native mode as well. Legacy function calling is out of scope. A model with Preload
 files off and the matching builtin tool category off gets nothing on purpose (closed
 open-webui/open-webui#33818), so that pairing is not tested here.
 
@@ -52,7 +52,7 @@ READERS = {
     "file": "view_file",
     "collection": "view_file",
     "chat": "view_chat",
-    "note": "view_note",
+    "note": "manage_note",
 }
 
 
@@ -106,7 +106,7 @@ def attach_note(
         )
     assert created.status_code == 200, f"creating the note failed: {created.text}"
     note_id = created.json()["id"]
-    return {"type": "note", "id": note_id, "name": "Locker"}, {"note_id": note_id}
+    return {"type": "note", "id": note_id, "name": "Locker"}, {"method": "view", "note_id": note_id}
 
 
 ATTACH: dict[str, Callable[..., tuple[dict, dict]]] = {

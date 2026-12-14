@@ -40,7 +40,10 @@ import pytest
 
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.python_tools import EVERYONE_READS
+from harness import upstream as reply
+from harness.chat import ask
 from harness.tool_calls import (
+    offered_tool_specs,
     offered_tools,
     run_tool,
     without_citation_context,
@@ -497,7 +500,115 @@ def test_display_file_is_offered_only_with_knowledge_files_or_chat_files(attache
     assert shown_with == {"every knowledge base", "an attached knowledge base", "chat files"}, (
         f"display_file was offered with {sorted(shown_with)}"
     )
-    assert "view_note" in offered["only a note attached"]
+    assert "manage_note" in offered["only a note attached"]
+
+
+# --- a note attached to a model, with and without the Notes tools -----------------------------
+
+
+def stored_note_text(actor, note_id: str) -> str:
+    with actor.client() as client:
+        return client.get(f"/api/v1/notes/{note_id}").json()["data"]["content"]["md"]
+
+
+def note_titles(actor) -> set[str]:
+    with actor.client() as client:
+        return {note["title"] for note in client.get("/api/v1/notes/").json()}
+
+
+def view_then_update(actor, upstream, model: str, note_id: str, content: str) -> dict:
+    """What `manage_note` answered the update, after the model viewed the note in the same reply."""
+    prompt = f"view then rewrite the note ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("manage_note", {"method": "view", "note_id": note_id}, match=answering),
+        reply.tool_call(
+            "manage_note",
+            {"method": "update", "note_id": note_id, "content": content},
+            "call_2",
+            match=answering,
+        ),
+        reply.text("done", match=answering),
+    )
+    with actor.client() as client:
+        ask(client, prompt, model=model)
+    [*_, final] = [request for request in upstream.chat_requests() if answering(request)]
+    results = [entry["content"] for entry in reply.conversation(final) if entry["role"] == "tool"]
+    assert len(results) == 2, f"the model's two tool calls did not both run: {final['messages']}"
+    return json.loads(results[-1])
+
+
+def test_a_note_attached_without_the_notes_tools_can_only_be_viewed(attached, admin, upstream):
+    reader, note_id = attached["reader"], attached["note_id"]
+    note_only = [{"type": "note", "id": note_id, "name": "Lake note"}]
+    before = note_titles(reader)
+    with preset(admin, note_only, builtinTools={"notes": False}) as model:
+        with reader.client() as client:
+            specs = offered_tool_specs(client, upstream, model=model)
+        viewed = call(reader, upstream, "manage_note", model=model, method="view", note_id=note_id)
+        created = call(
+            reader,
+            upstream,
+            "manage_note",
+            model=model,
+            method="create",
+            title="Sneaky",
+            content="made by the model",
+        )
+        updated = view_then_update(reader, upstream, model, note_id, "rewritten by the model")
+
+    assert "search_notes" not in specs, f"the Notes tools were offered: {sorted(specs)}"
+    assert specs["manage_note"]["parameters"]["properties"]["method"]["enum"] == ["view"], (
+        f"manage_note offers more than viewing for an attached note: {specs['manage_note']}"
+    )
+    assert (viewed["title"], viewed["content"]) == ("Lake note", "herons at dusk"), viewed
+    assert created.get("code") == "read_only", f"the model created a note: {created}"
+    assert updated.get("code") == "read_only", f"the model edited an attached note: {updated}"
+    assert stored_note_text(reader, note_id) == "herons at dusk"
+    assert note_titles(reader) == before, "a note was created through a view-only model"
+
+
+def test_a_view_only_attached_note_model_still_refuses_notes_the_account_cannot_read(
+    attached, admin, make_user, upstream
+):
+    reader, owner = attached["reader"], make_user()
+    with owner.client() as client:
+        private = client.post(
+            "/api/v1/notes/create", json={"title": "Private", "data": {"content": {"md": "mine"}}}
+        ).json()["id"]
+    note_only = [{"type": "note", "id": attached["note_id"], "name": "Lake note"}]
+    with preset(admin, note_only, builtinTools={"notes": False}) as model:
+        refused = call(reader, upstream, "manage_note", model=model, method="view", note_id=private)
+
+    assert refused == {"error": "Access denied"}, f"a view-only model leaked a note: {refused}"
+
+
+def test_with_the_notes_tools_on_an_attached_note_model_has_the_full_manage_note(
+    attached, admin, upstream
+):
+    reader, note_id = attached["reader"], attached["note_id"]
+    note_only = [{"type": "note", "id": note_id, "name": "Lake note"}]
+    with preset(admin, note_only) as model:
+        with reader.client() as client:
+            specs = offered_tool_specs(client, upstream, model=model)
+        updated = view_then_update(reader, upstream, model, note_id, "rewritten by the model")
+        created = call(
+            reader,
+            upstream,
+            "manage_note",
+            model=model,
+            method="create",
+            title="Fresh note",
+            content="made by the model",
+        )
+
+    assert "search_notes" in specs, f"the Notes tools were not offered: {sorted(specs)}"
+    methods = specs["manage_note"]["parameters"]["properties"]["method"]["enum"]
+    assert sorted(methods) == ["create", "update", "view"], methods
+    assert updated.get("status") == "success", updated
+    assert stored_note_text(reader, note_id) == "rewritten by the model"
+    assert created.get("status") == "success", created
+    assert "Fresh note" in note_titles(reader)
 
 
 def test_a_readable_file_is_displayed_at_the_asked_page(library, file_reader, upstream):

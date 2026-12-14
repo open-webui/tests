@@ -1,15 +1,15 @@
 """Journey: the model searches, reads, writes and edits notes and reads earlier chats.
 
 The notes tools are offered while notes are switched on and the account may use them: a note
-the model writes is private to the account, `search_notes` and `view_note` see only notes the
+the model writes is private to the account, `search_notes` and `manage_note` with `view` see only notes the
 account owns or was granted, and `manage_note` (replacing `write_note` and `replace_note_content`
 in dev 222785d71) needs write access to update, edits only a note the
-model read with `view_note` in the same reply, and applies whole replacements or offset ranges,
+model viewed with `manage_note` in the same reply, and applies whole replacements or offset ranges,
 refusing a range whose expected text no longer matches. Since v0.12.4 it also finds and replaces
 exact text: a single match is replaced, several matches change nothing and come back with each
 position and its surroundings unless the model picks an occurrence or asks for every match, and
 a missing text or a find mixed with offsets is refused. Since v0.12.5 (b34885efc) a note can
-hold several pages: `view_note` reads one page by `page_id` or, without it, lists the pages;
+hold several pages: `manage_note` with `view` reads one page by `page_id` or, without it, lists the pages;
 `search_notes` names the page holding the match and links to it with `?page=`; and on a note
 with several pages `manage_note` edits only the named page, and refuses with
 `page_conflict` an edit without a page or of a page changed after the model read it. The chat
@@ -26,7 +26,7 @@ integration/notifications/test_notification_inbox.py).
 The scripted model calls each tool and the test reads the result it was sent back, and the
 stored note or chat.
 
-Discriminates: in a backend copy, `view_note` skipping its grant check turned the stranger test
+Discriminates: in a backend copy, `view` skipping its grant check turned the stranger test
 red; `_has_write_access_to_note` asking for read in place of write turned the reader edit test
 red; dropping the expected-text check turned the mismatch test red; dropping the read-first check
 turned the unread edit test red; applying ranges front to back turned the two-range test red;
@@ -36,7 +36,7 @@ barred-account test red; and for the text form, dropping the ambiguity check tur
 several-matches test red, ignoring occurrence or taking only the first match under replace_all
 turned the matching chosen-match case red, skipping a missing text turned text_not_found red,
 letting find win over start/end turned invalid_operation red, and refusing replace_text without
-find turned its two-range case red. For pages (dev 05e115366): `view_note` ignoring `page_id`
+find turned its two-range case red. For pages (dev 05e115366): `view` ignoring `page_id`
 turned the page read test red, `matching_page` always answering the first page turned the
 search test red, an edit without a page falling back to the first page turned the named-page
 test red, and skipping the read-revision check together with the revision sent with the write
@@ -65,7 +65,7 @@ from harness.tool_calls import offered_tools, run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
-NOTE_TOOLS = {"search_notes", "view_note", "manage_note"}
+NOTE_TOOLS = {"search_notes", "manage_note"}
 CHAT_TOOLS = {"search_chats", "view_chat"}
 DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
 NOTE_BODY = "Heron sightings: two by the reed bed, one on the jetty."
@@ -78,11 +78,11 @@ def call(actor, upstream, tool: str, **arguments):
 
 
 def edit(actor, upstream, note_id: str, **arguments):
-    """What `manage_note` returned when the model read the note with `view_note` first."""
+    """What `manage_note` returned when the model view the note first."""
     prompt = f"read then edit the note ({uuid.uuid4().hex[:8]})"
     answering = reply.answering(prompt)
     upstream.queue(
-        reply.tool_call("view_note", {"note_id": note_id}, match=answering),
+        reply.tool_call("manage_note", {"method": "view", "note_id": note_id}, match=answering),
         reply.tool_call(
             "manage_note",
             {"method": "update", "note_id": note_id, **arguments},
@@ -170,16 +170,19 @@ def test_search_honours_the_update_window_and_the_count(make_user, upstream):
     assert len(later) == 3
 
 
-def test_view_note_reads_own_and_granted_notes_only(make_user, upstream):
+def test_viewing_a_note_reads_own_and_granted_notes_only(make_user, upstream):
     owner, reader, stranger = make_user(), make_user(), make_user()
     note_id = create_note(owner, "Lake log", NOTE_BODY, [grant(reader, "read")])
 
-    viewed = call(reader, upstream, "view_note", note_id=note_id)
-    refused = call(stranger, upstream, "view_note", note_id=note_id)
+    viewed = call(reader, upstream, "manage_note", method="view", note_id=note_id)
+    refused = call(stranger, upstream, "manage_note", method="view", note_id=note_id)
 
     assert (viewed["title"], viewed["content"]) == ("Lake log", NOTE_BODY)
     assert refused == {"error": "Access denied"}, f"a stranger read someone's note: {refused}"
-    assert call(owner, upstream, "view_note", note_id="no-such-note") == {"error": "Note not found"}
+    assert call(owner, upstream, "manage_note", method="view", note_id="no-such-note") == {
+        "error": "Note not found",
+        "code": "not_found",
+    }
 
 
 def test_replacing_the_whole_note_keeps_the_title_unless_given(make_user, upstream):
@@ -360,11 +363,11 @@ def two_page_note(make_user) -> tuple:
     return owner, note_id, gulls
 
 
-def test_view_note_reads_one_page_or_lists_the_pages(two_page_note, upstream):
+def test_viewing_a_note_reads_one_page_or_lists_the_pages(two_page_note, upstream):
     owner, note_id, gulls = two_page_note
 
-    page = call(owner, upstream, "view_note", note_id=note_id, page_id=gulls)
-    whole = call(owner, upstream, "view_note", note_id=note_id)
+    page = call(owner, upstream, "manage_note", method="view", note_id=note_id, page_id=gulls)
+    whole = call(owner, upstream, "manage_note", method="view", note_id=note_id)
 
     assert (page["page_id"], page["page_title"]) == (gulls, "Gulls"), page
     assert page["content"] == "Gull count: forty on the breakwater.", page
@@ -402,7 +405,7 @@ def test_an_edit_of_a_page_changed_after_it_was_read_is_refused(two_page_note, u
     page_changed = threading.Event()
     arguments = {"note_id": note_id, "page_id": gulls}
     upstream.queue(
-        reply.tool_call("view_note", arguments, match=answering),
+        reply.tool_call("manage_note", {"method": "view", **arguments}, match=answering),
         reply.tool_call(
             "manage_note",
             {"method": "update", **arguments, "content": "stale rewrite"},
@@ -416,9 +419,9 @@ def test_an_edit_of_a_page_changed_after_it_was_read_is_refused(two_page_note, u
     try:
         with owner.client() as client:
             turn = send_message(client, prompt)
-            # the second request carries the view_note result, so the page has been read
+            # the second request carries the view result, so the page has been read
             read = wait_until(lambda: len(requests_answering(upstream, answering)) >= 2, 30.0)
-            assert read, "the model was never asked again after view_note"
+            assert read, "the model was never asked again after the view"
             write_page(owner, note_id, gulls, "edited by hand meanwhile")
             page_changed.set()
             wait_for_reply(client, turn)
