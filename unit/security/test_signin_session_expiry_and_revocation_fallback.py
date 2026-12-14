@@ -7,9 +7,10 @@ HTTP in integration/security/test_signin_session_expiry_and_revocation_fallback.
 
 This keeps the fallback for an ID token whose expiry cannot be read, which stays unit because a
 sign-in validates the ID token, so no session reached over HTTP can hold an unreadable one. It
-runs against a real OAuth session in an in-memory database and a local token endpoint.
+runs against a real OAuth session in an in-memory database and a local token endpoint. Since
+`e4a0054f7`, tokens are handed out only for an active account, so the session belongs to one.
 
-Discriminates: passes on dev ef67cc3fa; letting the ID token decode error escape the expiry
+Discriminates: passes on dev 40dfd56cc; letting the ID token decode error escape the expiry
 check makes the unreadable session come back as no token at all.
 """
 
@@ -50,9 +51,11 @@ def token_endpoint():
 
 @asynccontextmanager
 async def signed_in_session(owui_module, provider, *, expires_in: int, id_token: str):
-    """A real OAuthManager and one stored SSO session whose tokens live as long as asked."""
+    """A real OAuthManager and one stored SSO session of an active account, whose tokens live
+    as long as asked."""
     oauth = owui_module("open_webui.utils.oauth")
     oauth_sessions = owui_module("open_webui.models.oauth_sessions")
+    users = owui_module("open_webui.models.users")
     config = owui_module("open_webui.models.config").Config
 
     def register(registry):
@@ -69,7 +72,15 @@ async def signed_in_session(owui_module, provider, *, expires_in: int, id_token:
         "id_token": id_token,
         "expires_at": int(time.time()) + expires_in,
     }
-    async with memory_database(owui_module, oauth_sessions.OAuthSession, config):
+    async with memory_database(owui_module, users.User, oauth_sessions.OAuthSession, config):
+        account = await users.Users.insert_new_user(
+            id=ALICE,
+            name="Alice",
+            email="alice@example.com",
+            role="user",
+            oauth={"oidc": {"sub": "u1"}},
+        )
+        assert account is not None, "the session owner's account could not be created"
         with patch.dict(oauth.OAUTH_PROVIDERS, {"oidc": {"register": register}}, clear=True):
             manager = oauth.OAuthManager(app=app)
             stored = await oauth_sessions.OAuthSessions.create_session(
