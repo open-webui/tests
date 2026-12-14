@@ -441,8 +441,16 @@ def test_the_qr_code_holds_the_same_key_as_the_manual_entry(secured, open_page):
 
     qr_code = page.get_by_role("img", name="Authenticator setup QR code")
     expect(qr_code).to_be_visible()
-    pixels = cv2.imdecode(numpy.frombuffer(qr_code.screenshot(), numpy.uint8), cv2.IMREAD_COLOR)
-    uri, _, _ = cv2.QRCodeDetector().detectAndDecode(pixels)
+    qr_code.evaluate(
+        "image => image.decode().then(() => image.naturalWidth > 0 || Promise.reject())"
+    )
+    uri = ""
+    for _ in range(5):
+        pixels = cv2.imdecode(numpy.frombuffer(qr_code.screenshot(), numpy.uint8), cv2.IMREAD_COLOR)
+        uri, _, _ = cv2.QRCodeDetector().detectAndDecode(pixels)
+        if uri:
+            break
+        page.wait_for_timeout(300)
     page.get_by_text("Enter the key manually").click()
     manual_key = page.locator("details code").inner_text().strip()
 
