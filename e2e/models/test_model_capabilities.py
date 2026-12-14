@@ -11,13 +11,14 @@ Citations the reply shows no sources, neither the inline source chips nor the so
 With Usage ticked the provider is asked to report token counts (e2e/chat/test_reply_usage.py shows
 them). Without Image Generation the chat's Image switch is gone although the admin has image
 generation on. Without Memory a stored memory no longer reaches the model, as context or through the
-memory tools. Without Terminal a new chat drops the terminal picked before and the model is not
-handed it; the Terminal menu itself stays, as since 6ef26be29 picking a terminal also lists its
-agents as models. An unticked capability is no longer offered as a default feature, which since
-98f23b17a (#32963) lists only a capability whose global feature is on, so the test turns web search
-and image generation on first. File Upload, Web Search, Builtin Tools and the Time category are
-covered in e2e/models/test_model_editor.py, Status Updates in e2e/chat/test_status_updates.py; the
-Code Interpreter is legacy and left out.
+memory tools. The Title, Tags and Follow Up Generation switches show in the editor only while the
+matching task is on instance-wide, and unticking one is stored on the model. Without Terminal a new
+chat drops the terminal picked before and the model is not handed it; the Terminal menu itself
+stays, as since 6ef26be29 picking a terminal also lists its agents as models. An unticked capability
+is no longer offered as a default feature, which since 98f23b17a (#32963) lists only a capability
+whose global feature is on, so the test turns web search and image generation on first. File Upload,
+Web Search, Builtin Tools and the Time category are covered in e2e/models/test_model_editor.py,
+Status Updates in e2e/chat/test_status_updates.py; the Code Interpreter is legacy and left out.
 
 `test_unticking_file_context_keeps_the_file_text_out_and_offers_the_file_tools` is red now and then
 on dev 896056690: since de73bb830 the reply in a new chat sometimes stays blank until a reload
@@ -43,6 +44,9 @@ rename (c5c42fe3b, df6be8c3a), which calls the Terminal capability and the chat'
 Retargeted for 222785d71, which folds `add_memory` into `update_memory`, and c4ccae698, which
 replaces `view_knowledge_file` with `view_file` so `view_file` is also offered by the knowledge
 category when Preload files is on.
+
+The task switch tests pass on dev cb4b685bc (3 of 3); on its parent the editor has no such
+switches and the first fails.
 
 `test_unticking_terminal_drops_the_picked_terminal_from_a_new_chat` is red on dev 53d741157: with a
 machine picked, opening the model's link opens the model picker instead of selecting the model
@@ -81,6 +85,7 @@ from utils.model_editor import (
     section,
     sent_request,
     set_checkbox,
+    switches,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -385,3 +390,87 @@ def test_an_unticked_capability_is_not_offered_as_a_default_feature(
 
     expect(default_feature(editor, "Web Search")).to_have_count(0)
     expect(default_feature(editor, "Image Generation")).to_be_visible()
+
+
+TASK_SWITCHES = {
+    "Title Generation": ("ENABLE_TITLE_GENERATION", "title_generation"),
+    "Tags Generation": ("ENABLE_TAGS_GENERATION", "tags_generation"),
+    "Follow Up Generation": ("ENABLE_FOLLOW_UP_GENERATION", "follow_up_generation"),
+}
+
+
+def run_tasks(admin, *on: str) -> None:
+    """Turn the instance-wide tasks named `on` (labels) on and the other two off."""
+    with admin.client() as client:
+        current = client.get("/api/v1/system_model/config").json()
+        saved = client.post(
+            "/api/v1/system_model/config/update",
+            json={**current, **{key: label in on for label, (key, _) in TASK_SWITCHES.items()}},
+        )
+    assert saved.status_code == 200, saved.text
+
+
+def shown_task_switches(page: Page, model: dict) -> list[str]:
+    editor = open_editor(page, model)
+    features = switches(editor, "Features")
+    expect(features.get_by_role("switch", name="Vision", exact=True)).to_be_visible()
+    return [
+        label
+        for label in TASK_SWITCHES
+        if features.get_by_role("switch", name=label, exact=True).count()
+    ]
+
+
+def test_the_task_switches_show_in_the_editor_only_while_the_instance_task_is_on(
+    page_for, admin, builder, preset, preserve
+):
+    preserve("tasks")
+    page = page_for(builder, path=editor_path(preset))
+
+    run_tasks(admin)
+    assert shown_task_switches(page, preset) == []
+
+    run_tasks(admin, "Tags Generation")
+    assert shown_task_switches(page, preset) == ["Tags Generation"]
+
+    run_tasks(admin, "Title Generation", "Follow Up Generation")
+    assert shown_task_switches(page, preset) == ["Title Generation", "Follow Up Generation"]
+
+    run_tasks(admin, *TASK_SWITCHES)
+    editor = open_editor(page, preset)
+    assert shown_task_switches(page, preset) == list(TASK_SWITCHES)
+    features = switches(editor, "Features")
+    for label in TASK_SWITCHES:
+        expect(features.get_by_role("switch", name=label, exact=True)).to_have_attribute(
+            "aria-checked", "true"
+        )
+
+
+def test_unticking_a_task_switch_is_stored_on_the_model_and_shows_after_a_reload(
+    page_for, admin, builder, preset, preserve
+):
+    preserve("tasks")
+    run_tasks(admin, *TASK_SWITCHES)
+    page = page_for(builder, path=editor_path(preset))
+
+    editor = model_editor(page, preset)
+    set_checkbox(editor, "Features", "Tags Generation", False)
+    save(editor)
+
+    with builder.client() as client:
+        stored = client.get("/api/v1/models/model", params={"id": preset["id"]}).json()
+    capabilities = stored["meta"].get("capabilities") or {}
+    assert capabilities.get("tags_generation") is False, stored["meta"]
+    assert capabilities.get("title_generation", True) is True, stored["meta"]
+    assert capabilities.get("follow_up_generation", True) is True, stored["meta"]
+
+    features = switches(open_editor(page, preset), "Features")
+    expected = {
+        "Title Generation": "true",
+        "Tags Generation": "false",
+        "Follow Up Generation": "true",
+    }
+    for label, state in expected.items():
+        expect(features.get_by_role("switch", name=label, exact=True)).to_have_attribute(
+            "aria-checked", state
+        )
