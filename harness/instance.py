@@ -64,6 +64,7 @@ SHAREABLE_KINDS = (
     "WORKSPACE_TOOLS",
     "WORKSPACE_SKILLS",
     "NOTES",
+    "CANVAS",
     "FOLDERS",
 )
 

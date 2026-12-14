@@ -6,20 +6,27 @@ reader may open the canvas and its refs but not rename, share or delete it; the 
 rename it, but only the owner and an admin delete it. Every refused change leaves the owner's
 canvas as it was. Opening the canvas tells each account whether it may edit, which the canvas page
 shows as Read only, and the list shows a shared canvas to the reader and writer and never to a
-stranger.
+stranger. Sharing takes the Canvas sharing permission (`USER_PERMISSIONS_CANVAS_ALLOW_SHARING`,
+off by default since 3e890e2f1). Without it a user's share is refused and nobody gains access.
+Once the admin grants it, the same share goes through. An admin shares either way.
 
 Discriminates: dropping the owner check on delete in a backend copy turns the writer's delete
-rows red; the owner's and the admin's delete answered 500 from 4095e2172 until 45c424904.
+rows red; the owner's and the admin's delete answered 500 from 4095e2172 until 45c424904. In a
+backend copy that checks the Notes sharing permission for canvases again, as before 3e890e2f1,
+the refused share goes through and the permission test turns red. In one that checks a
+permission nobody holds, the share after the grant is refused and it turns red too.
 """
 
 from __future__ import annotations
 
 import uuid
 
+import httpx
 import pytest
 
-from harness.access import Shareable, attempts, cast_pool, create_shared, reads
-from harness.canvases import CANVASES, switch_canvas
+from harness.access import Shareable, attempts, cast_pool, create_shared, grant, make_group, reads
+from harness.actors import Actor
+from harness.canvases import CANVASES, create_canvas, switch_canvas
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -29,6 +36,7 @@ CANVAS = Shareable(
     access_path=f"{CANVASES}/{{id}}/access/update",
 )
 OWNERS_CANVAS = reads(f"{CANVASES}/{{id}}")
+DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
 
 REFUSED, ALLOWED = 403, 200
 READ = {"owner": ALLOWED, "stranger": REFUSED, "reader": ALLOWED, "writer": ALLOWED}
@@ -98,3 +106,53 @@ def test_each_account_is_told_whether_it_may_edit_and_sees_the_canvas_listed(via
     assert listed == {"owner": True, "reader": True, "writer": True, "stranger": False}, (
         f"the canvas list shows the shared canvas to: {listed}"
     )
+
+
+def _share_for_reading(owner: Actor, canvas_id: str, reader: Actor) -> httpx.Response:
+    with owner.client() as client:
+        return client.post(
+            f"{CANVASES}/{canvas_id}/access/update",
+            json={"access_grants": [grant("user", reader.id, "read")]},
+        )
+
+
+def _opens(actor: Actor, canvas_id: str) -> bool:
+    with actor.client() as client:
+        opened = client.get(f"{CANVASES}/{canvas_id}")
+    assert opened.status_code in (ALLOWED, REFUSED), opened.text
+    return opened.status_code == ALLOWED
+
+
+def test_a_user_shares_a_canvas_only_once_the_admin_grants_canvas_sharing(
+    admin, make_user, preserve
+):
+    preserve("permissions")
+    with admin.client() as client:
+        current = client.get(DEFAULT_PERMISSIONS)
+        assert current.status_code == 200, current.text
+        permissions = current.json()
+        permissions["sharing"]["canvas"] = False
+        saved = client.post(DEFAULT_PERMISSIONS, json=permissions)
+    assert saved.status_code == 200, saved.text
+    owner, reader = make_user(), make_user()
+    canvas = create_canvas(owner)
+
+    refused = _share_for_reading(owner, canvas["id"], reader)
+    assert refused.status_code == REFUSED, (
+        f"a user without Canvas sharing shared a canvas: {refused.status_code} {refused.text}"
+    )
+    assert not _opens(reader, canvas["id"]), "a refused share still let the reader open the canvas"
+
+    make_group(admin, [owner], {"sharing": {"canvas": True}})
+    shared = _share_for_reading(owner, canvas["id"], reader)
+    assert shared.status_code == ALLOWED, (
+        f"the admin granted Canvas sharing and the share was still refused: {shared.text}"
+    )
+    assert _opens(reader, canvas["id"]), "the reader cannot open the canvas shared with them"
+
+    admins_canvas = create_canvas(admin)
+    by_admin = _share_for_reading(admin, admins_canvas["id"], reader)
+    assert by_admin.status_code == ALLOWED, (
+        f"with Canvas sharing off for users an admin was refused sharing too: {by_admin.text}"
+    )
+    assert _opens(reader, admins_canvas["id"]), "the reader cannot open the admin's shared canvas"
