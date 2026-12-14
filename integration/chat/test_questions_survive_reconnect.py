@@ -244,6 +244,7 @@ def test_with_no_reconnect_within_a_minute_the_tool_hears_the_tab_is_gone(
 def test_ask_user_in_a_temporary_chat_is_asked_again_on_the_connection_that_resumes_it(
     make_user, upstream
 ):
+    """open-webui/open-webui#36369 (red on a busy server, dev 40dfd56cc)."""
     account = make_user()
     prompt = "which harbour? (temporary chat)"
     questions = {
