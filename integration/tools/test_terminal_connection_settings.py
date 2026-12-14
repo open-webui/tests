@@ -58,8 +58,8 @@ one, gets the person's files. Switched off, neither opens a tunnel and the machi
 work; coding agent turns are in integration/tools/test_mcp_host_and_tunnel.py. Switched off
 while a tunnel is open, the machine should be cut off once the setting is saved. On dev
 55b4ea435 the open tunnel keeps serving the machine until the person's next message on it,
-which closes it (red test, finding not filed yet). Switched on again, the next message opens a
-new one.
+which closes it (red test, open-webui/open-webui#36386). Switched on again, the next message
+opens a new one.
 
 Content Extraction (`content_extraction`, off by default, shown only while Open WebUI Access is
 on) sends the model's `read_file` of a document on the machine (PDF, Word) to the Content
@@ -733,7 +733,8 @@ def test_opening_a_terminal_tab_opens_a_tunnel_only_with_open_webui_access(
 def test_switching_open_webui_access_off_cuts_the_machine_off_open_webui_at_once(
     admin, terminal, tunnels, member, upstream
 ):
-    """Red on dev 55b4ea435: the open tunnel keeps serving the machine until the next message."""
+    """Red on dev 55b4ea435 (open-webui/open-webui#36386): the open tunnel keeps serving the
+    machine until the next message."""
     terminal_id = _connect(admin, terminal, member)
     uploaded = _uploaded_file(member)
     _chat_request(member, upstream, machine_id=terminal_id)
