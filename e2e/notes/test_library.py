@@ -206,6 +206,7 @@ def test_with_notes_and_canvas_off_no_library_is_offered(page_for, admin, make_u
 
 
 def test_library_picked_again_selects_its_tab_on_the_section_it_was_left_on(page_for, librarian):
+    """open-webui/open-webui#36397: Library picked again moved its tab from Canvas to Notes."""
     account, _, canvas_title = librarian
     chat_title = _unique("Ferry times")
     with account.client() as client:
