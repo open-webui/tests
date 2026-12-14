@@ -169,7 +169,9 @@ def _create_in_dialog(page: Page, title: str) -> None:
     dialog = page.get_by_role("dialog", name="New task")
     box = dialog.get_by_role("textbox", name="Task title")
     expect(box).to_be_focused()
-    box.fill(title)
+    page.wait_for_timeout(1000)  # bounded: the cursor must not move on a moment after opening
+    page.keyboard.type(title)
+    expect(box, "a title typed after the dialog opened missed Task title").to_have_value(title)
     dialog.get_by_role("button", name="Create task", exact=True).click()
     expect(dialog).to_be_hidden()
 
@@ -205,6 +207,8 @@ def test_the_tasks_switch_shows_tasks_in_the_menu_and_the_folder_only_when_on(
 def test_a_task_is_made_on_the_folder_page_then_renamed_moved_on_and_deleted(
     page_for, make_user, tasks_on
 ):
+    """Red on dev since 3a260eaf0 (open-webui/open-webui#36391): the New task dialog moves the
+    cursor from Task title to the description a moment after it opens."""
     owner = make_user()
     tag = _tag()
     folder_id = _folder(owner, f"Kitchen {tag}")
