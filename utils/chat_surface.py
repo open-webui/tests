@@ -271,6 +271,10 @@ def open_new_chat_tab(page: Page, place: str = SIDE_CHAT) -> ChatSurface:
     """Open an empty side chat with the New Chat tab shortcut."""
     before = _panel_ids_once_ready(page)
     beside = _page_chat_id(page)
+    # a saved chat shows before its tabs load, and until then the shortcut opens nothing
+    expect(page.get_by_role("button", name="New tab", exact=True).first).to_be_visible(
+        timeout=REPLY_TIMEOUT_MS
+    )
     page.keyboard.press("Control+Alt+O")
     return _new_panel(page, before, place, beside)
 
