@@ -436,6 +436,7 @@ def test_the_tag_filter_lists_items_with_any_picked_tag_and_an_empty_tag_the_unt
 def test_an_untagged_item_that_mentions_the_tag_in_its_text_is_not_listed_under_it(
     scene_of, kind
 ):
+    """Red for models on dev and v0.14.0, reported as open-webui/open-webui#36383."""
     scene = scene_of(kind)
 
     under_tag = _listed(scene, **{kind.tag_param: [scene.tags[0]]})
