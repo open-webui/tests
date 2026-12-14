@@ -28,13 +28,22 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
+import time
 
 import pytest
 from playwright.sync_api import Locator, expect
 
 from harness import upstream as reply
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface, main_chat
-from utils.chat_ui import conversation, expect_reply, last_reply, open_input_menu, send
+from utils.chat_ui import (
+    conversation,
+    expect_reply,
+    last_reply,
+    open_input_menu,
+    send,
+    stop_button,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -97,7 +106,8 @@ def _latest_request_messages(upstream) -> list[tuple[str, str]]:
 @pytest.mark.chat_surfaces(*EVERY_LASTING_PLACE)
 def test_a_fork_from_the_first_reply_holds_only_the_first_turn(two_turns, upstream):
     """In a side chat: open-webui/open-webui#34014; on dev e791cbdde and 782f4b705 the fork is
-    made but never opened (open-webui/open-webui#34182)."""
+    made but never opened (open-webui/open-webui#34182). Fails now and then when the fork lands
+    while the first reply's follow-ups are still being written (open-webui/open-webui#36382)."""
     chat = two_turns
     page = chat.page
     original_id = chat.chat_id
@@ -270,3 +280,98 @@ def test_a_document_removed_while_editing_a_question_stays_off_it_after_a_save(
     expect_reply(chat, "Rope and a lamp.")
     expect(_questions(chat).last).to_contain_text("what do I pack?")
     expect(_questions(chat).last.get_by_text("packing-list.txt")).to_have_count(0)
+
+
+FOLLOW_UP_MARKER = "Offer the traveller next questions"
+FOLLOW_UP_SECONDS = 4
+WAIT_TOAST = "Wait for the current response to finish before forking."
+
+
+@pytest.fixture
+def slow_follow_ups(admin, preserve):
+    preserve("tasks")
+    with admin.client() as client:
+        config = client.get("/api/v1/system_model/config").json()
+        config.update(
+            ENABLE_FOLLOW_UP_GENERATION=True,
+            FOLLOW_UP_GENERATION_PROMPT_TEMPLATE=(
+                f"{FOLLOW_UP_MARKER} as JSON follow_ups: {{{{MESSAGES:END:2}}}}"
+            ),
+        )
+        saved = client.post("/api/v1/system_model/config/update", json=config)
+        assert saved.status_code == 200, saved.text
+
+
+def test_a_finished_reply_forks_while_follow_ups_are_written(
+    page_for, make_user, upstream, slow_follow_ups
+):
+    """A fork right after a reply finishes opens at once, while the follow-up suggestions are
+    still being written; only a reply still streaming holds a fork back
+    (open-webui/open-webui#36382)."""
+    page = page_for(make_user())
+    upstream.queue(
+        reply.text(
+            '{"follow_ups": ["Is it by the sea?"]}',
+            match=reply.answering(FOLLOW_UP_MARKER),
+            delay=FOLLOW_UP_SECONDS,
+        ),
+        reply.text("Lisbon is the capital.", match=reply.answering("capital of Portugal")),
+    )
+    send(page, "What is the capital of Portugal?")
+    expect_reply(page, "Lisbon is the capital.")
+    expect(page).to_have_url(re.compile(r"/c/"))
+    original_url = page.url
+    shown_at = time.monotonic()
+
+    _shown(_whole_reply(conversation(page).locator(".chat-assistant").first)).get_by_role(
+        "button", name="Fork chat"
+    ).click()
+
+    expect(page, "the fork did not open while the follow-ups were written").not_to_have_url(
+        original_url, timeout=2000
+    )
+    expect(page.get_by_text(WAIT_TOAST)).to_have_count(0)
+    expect_reply(page, "Lisbon is the capital.")
+    assert time.monotonic() - shown_at < FOLLOW_UP_SECONDS
+
+
+def test_a_fork_of_an_earlier_reply_waits_while_the_next_reply_streams(
+    page_for, make_user, upstream
+):
+    """The other half of #36382: a reply still streaming holds a fork back."""
+    page = page_for(make_user())
+    upstream.queue(
+        reply.text("Lisbon is the capital.", match=reply.answering("capital of Portugal"))
+    )
+    send(page, "What is the capital of Portugal?")
+    expect_reply(page, "Lisbon is the capital.")
+    expect(page).to_have_url(re.compile(r"/c/"))
+    original_url = page.url
+
+    rest = threading.Event()
+    upstream.queue(
+        reply.text(
+            ["About ten ", "million people."],
+            match=reply.answering("how many people"),
+            hold=rest,
+            hold_after=1,
+        )
+    )
+    try:
+        send(page, "And how many people live there?")
+        expect(stop_button(page), "the second reply never started").to_be_visible()
+
+        first_reply = _shown(_whole_reply(conversation(page).locator(".chat-assistant").first))
+        first_reply.get_by_role("button", name="Fork chat").click()
+        expect(
+            page.get_by_text(WAIT_TOAST), "a fork was allowed while a reply streams"
+        ).to_be_visible()
+        expect(page).to_have_url(original_url)
+    finally:
+        rest.set()
+
+    expect_reply(page, "About ten million people.")
+    _shown(first_reply).get_by_role("button", name="Fork chat").click()
+    expect(page).not_to_have_url(original_url, timeout=5000)
+    expect_reply(page, "Lisbon is the capital.")
+    expect(conversation(page).get_by_text("million people")).to_have_count(0)
