@@ -51,16 +51,19 @@ right after it was used (#36266). The seat-limit banner compares the active acco
 license's seats in every view: a search and the Archived view keep it, and adding, archiving,
 unarchiving and deleting an account update it at once, as does the chat's own banner (#36268). The
 license server is outside the instance, so an init script adds the seat count to the config the
-page reads. An open page whose account is set back to pending shows the activation screen at once,
-and a pending account archived on that screen is sent to the sign-in page
-(open-webui/open-webui#36276, #36283).
+page reads. An open page whose account is set back to pending shows the activation screen at once
+(open-webui/open-webui#36276, #36283). A pending account archived on that screen is sent to the
+sign-in page, where signing in is refused (#36276). A pending account has no live connection, so
+its page finds out at its next heartbeat. That test runs on an instance of its own whose pages send
+one every 5 seconds, the shortest interval `WEBSOCKET_HEARTBEAT_INTERVAL` allows.
 
 Discriminates: each fails on the dev 812bb3864 build and passes on the build of its fix branch:
 fix/admin-users-show-filter (ce3712f63), fix/admin-archived-user-labels (68116b58f),
 fix/admin-seat-banner-refresh (a7fbf707c) and fix/pending-archived-redirect (db00b25d2). The
-archived pending account test also fails on fix/pending-archived-redirect, which sends that page
-to the sign-in page only about 30 seconds later. An active account archived or deleted with its
-page open is already signed out at once on dev, so it has no test here.
+archived pending account test instead passes on dev 40dfd56cc and on e4a0054f7, which took over
+#36283, and fails on 378c08e8d before it, where the page turns blank at its heartbeat. An active
+account archived or deleted with its page open is already signed out at once on dev, so it has no
+test here.
 """
 
 from __future__ import annotations
@@ -72,7 +75,7 @@ import httpx
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
-from harness.actors import Actor, lock_out, sign_in
+from harness.actors import Actor, create_user, lock_out, sign_in
 from utils.admin_areas import USERS, choose_user_action, open_users, user_row
 from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
@@ -468,6 +471,8 @@ SEAT_LIMIT = "Exceeded the number of seats in your license."
 ACTIVATION_PENDING = "Account Activation Pending"
 # the open page hears of the change over its live connection
 ACCESS_CHANGE_TIMEOUT_MS = 15_000
+# a pending account has no live connection, so its page checks again at each heartbeat
+QUICK_HEARTBEAT = {"WEBSOCKET_HEARTBEAT_INTERVAL": "5"}
 
 
 def _licensed_seats(seats: int) -> str:
@@ -576,23 +581,29 @@ def test_an_open_page_shows_the_activation_screen_once_its_account_is_set_to_pen
 
 
 @pytest.mark.regression
+@pytest.mark.slow
 def test_a_pending_account_archived_on_the_activation_screen_is_sent_to_sign_in(
-    admin, make_user, page_for
+    instance_with, page_for
 ):
-    """Regression test for #36276 (item 3), which #36283 is meant to fix: a pending account
-    archived while it looks at the activation screen stays on that screen (on #36283 for about
-    30 seconds)."""
-    account = make_user(role="pending")
+    """Regression test for #36276 (item 3), fixed by e4a0054f7: a pending account archived while
+    it looked at the activation screen got a blank page once that page found out."""
+    quick_heartbeat = instance_with(QUICK_HEARTBEAT)
+    account = create_user(quick_heartbeat, role="pending")
     page = page_for(account)
     expect(page.get_by_text(ACTIVATION_PENDING)).to_be_visible()
 
-    with admin.client() as client:
+    with quick_heartbeat.client() as client:
         lock_out(client, account, "archived")
 
     sign_in_button = page.get_by_role("button", name="Sign in", exact=True)
-    expect(sign_in_button, "the archived account stayed on the activation screen").to_be_visible(
+    expect(sign_in_button, "the archived account was not sent to sign in").to_be_visible(
         timeout=ACCESS_CHANGE_TIMEOUT_MS
     )
+    expect(page).to_have_url(re.compile(r"/auth"))
+    expect(page.get_by_text(ACTIVATION_PENDING)).to_be_hidden()
+
+    _sign_in(page, account.email, account.password)
+    expect(page.get_by_text(ACCESS_PROHIBITED), "the archived account signed in").to_be_visible()
     expect(page).to_have_url(re.compile(r"/auth"))
     expect(page.get_by_text(ACTIVATION_PENDING)).to_be_hidden()
 
