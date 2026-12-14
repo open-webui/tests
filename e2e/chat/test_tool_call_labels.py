@@ -4,22 +4,24 @@ New in 0.13.1 (2416b1fc0, renamed in e8c0ad85e, both titled `refac`). The Tool C
 switch in Admin Settings > Features is off by default; switched on and saved it stays on after
 a reload. A tool call the model labelled then shows its completed label where the reply would
 say "View Result from <tool>", also after the chat is opened again, and the tool name stays on the
-label as its hover text. Two labelled calls in a row show their labels, joined by a comma, in the
-group summary. A call whose label is unusable shows as before: a tool of the user's own reads
-"View Result from <tool>", and since dev 6e5f3fda3 one of Open WebUI's own tools shows its fixed
-label ("Checked the time"). The model's label still wins over the fixed one.
+label as its hover text. Once the reply is done, two labelled calls in a row show their labels,
+joined by a comma, in the group summary. A call whose label is unusable shows as before: a tool
+of the user's own reads "View Result from <tool>", and since dev 6e5f3fda3 one of Open WebUI's
+own tools shows its fixed label ("Checked the time"). The model's label still wins over the
+fixed one.
 
-Regression (open-webui/open-webui#33925): a group of three calls where the model left one call
-unlabelled dropped every label from its summary, which read "Exploring 3 read_tide_gauge" while
-the calls ran and "Explored 3 read_tide_gauge" after. The summary keeps the labels that exist,
-running and completed, and names the unlabelled call by its tool. Red on dev until the fix merges.
+Regression (open-webui/open-webui#33925, fixed in dedf9e65c, #33932): a group of three calls where
+the model left one call unlabelled dropped every label from its summary, which read "Exploring 3
+read_tide_gauge" while the calls ran and "Explored 3 read_tide_gauge" after. Since dev 98e90ab4a
+(#36307) the summary shows only the latest call while the calls run, so it reads that call's
+label, and once the reply is done it lists every label and names the unlabelled call by its tool.
 
 Discriminates: passes on dev e8c0ad85e. In a backend copy that never keeps the labels on the
 stored call the two label tests fail (the reply names the tool), and in one that never asks the
 model for labels the admin test fails at the tools the model is offered, the label tests with it;
-the unusable label control passes on both. The unlabelled call test fails on the dev 3c400952c
-build (the running summary reads "Exploring 3 read_tide_gauge") and passes with the group summary
-falling back to the tool name per unlabelled call.
+the unusable label control passes on both. The unlabelled call test passes on dev 40dfd56cc and
+on the 98e90ab4a build. It fails on the dev 3c400952c build (the running summary reads "Exploring
+3 read_tide_gauge") and on the e4a0054f7 build, whose running summary lists all three calls.
 
 The label tests run in the main chat and in a side chat, and the side variants are green on dev
 c15f28649 and on the side chat rework build (open-webui/open-webui#34064). The admin settings
@@ -204,9 +206,10 @@ def test_a_group_with_one_unlabelled_call_keeps_the_other_labels(
 
     summary = conversation(chat).get_by_role("button", name="Toggle details")
     try:
-        expect(summary).to_contain_text(NORTH["running"])
         expect(summary).to_contain_text(SOUTH["running"])
-        expect(summary).to_contain_text("read_tide_gauge")
+        # while the calls run the summary shows only the latest one
+        expect(summary).not_to_contain_text(NORTH["running"])
+        expect(summary).not_to_contain_text("read_tide_gauge")
     finally:
         release.touch()
 
