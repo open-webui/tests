@@ -25,8 +25,13 @@ several times longer for 1500 short chats than for one chat holding the same 300
 Export all (`/api/v1/chats/all`) was intentionally changed in 209ffacbf and effd532a9 (#35540
 closed) to load one full chat at a time to cap peak memory, so the test checks export all for
 completeness across all 1500 chats and times the four batched operations against one chat.
-Discriminates: passes on dev 3322195a9 (each batched step at most about three times the one-chat
-time), fails with 991bb4609 reverted (seven to eleven times), on SQLite.
+The timing runs on an instance of its own, as the admin's database export holds every chat on the
+instance. Each step counts its fastest of five runs, as a full garbage collection in the server
+holds up a request now and then by up to a third of a second. With the median of three on the
+shared instance, those pauses failed the export check on dev 40dfd56cc and 334cba5d7 alike.
+Discriminates: passes on dev 40dfd56cc on SQLite and Postgres (no batched step above three times
+the one-chat time, taken as at least 0.1s), fails in a backend copy that reads the messages one
+chat at a time (seven to fifteen times), on SQLite.
 
 Deleting chats leaves none of their words behind. Once a user deletes one chat, an archived chat
 from Archived Chats, all chats or a folder with its chats, or the admin deletes the account, the
@@ -79,6 +84,7 @@ import httpx
 import pytest
 
 from harness import upstream as reply
+from harness.actors import create_user
 from harness.chat import ask
 from harness.fat_chats import FAT_CHATS
 from harness.model_presets import preset_with_capabilities
@@ -342,6 +348,10 @@ MANY_CHATS = 1500
 # a step may take this many times as long for many chats as for one chat of the same messages
 SLOWER_AT_MOST = 3.5
 FLOOR_SECONDS = 0.1
+# a server pause or a busy runner only ever adds time, so each step counts its fastest run
+STEP_RUNS = 5
+# the admin's export holds every chat on the instance, so the timing gets an instance of its own
+TIMING_ENV = {"REGRESSION_THROWAWAY_INSTANCE": "many-chats-timing"}
 
 
 def conversation(title: str, turns: int, folder_id: str) -> dict:
@@ -388,6 +398,16 @@ def timed(step) -> tuple[float, object]:
     return statistics.median(took), result
 
 
+def fastest(step) -> tuple[float, object]:
+    """The fastest of `STEP_RUNS` runs of `step`, and what its last run returned."""
+    took = []
+    for _ in range(STEP_RUNS):
+        started = time.perf_counter()
+        result = step()
+        took.append(time.perf_counter() - started)
+    return min(took), result
+
+
 def message_counts(chats: list[dict]) -> dict[str, int]:
     return {chat["id"]: len(chat["chat"]["history"]["messages"]) for chat in chats}
 
@@ -407,9 +427,9 @@ def walk_the_chat_list(client: httpx.Client, folder_id: str) -> dict[str, tuple[
         assert listed.status_code == 200, listed.text[:500]
         return message_counts(listed.json())
 
-    steps = {"the folder's chats": timed(folder_chats)}
+    steps = {"the folder's chats": fastest(folder_chats)}
     archive_list, unarchive = [], []
-    for _ in range(3):
+    for _ in range(STEP_RUNS):
         assert client.post("/api/v1/chats/archive/all").is_success
         started = time.perf_counter()
         archived = client.get("/api/v1/chats/all/archived")
@@ -419,30 +439,32 @@ def walk_the_chat_list(client: httpx.Client, folder_id: str) -> dict[str, tuple[
         unarchive.append(time.perf_counter() - started)
         assert archived.status_code == 200, archived.text[:500]
         assert restored.status_code == 200 and restored.json() is True, restored.text
-    steps["the archive"] = (statistics.median(archive_list), message_counts(archived.json()))
-    steps["unarchive all"] = (statistics.median(unarchive), None)
+    steps["the archive"] = (min(archive_list), message_counts(archived.json()))
+    steps["unarchive all"] = (min(unarchive), None)
     return steps
 
 
 @pytest.mark.regression
-def test_many_chats_list_about_as_fast_as_one_chat_of_the_same_messages(admin, make_user):
-    one, many = make_user(), make_user()
+@pytest.mark.slow
+def test_many_chats_list_about_as_fast_as_one_chat_of_the_same_messages(instance_with):
+    timing = instance_with(TIMING_ENV)
+    one, many = create_user(timing), create_user(timing)
 
     def admin_export():
         exported = admin_client.get("/api/v1/chats/all/db")
         assert exported.status_code == 200, exported.text[:500]
         return message_counts(exported.json())
 
-    with admin.client() as admin_client:
-        before, _ = timed(admin_export)
+    with timing.client() as admin_client:
+        before, _ = fastest(admin_export)
         with one.client() as client:
             one_folder = create_folder(client)
             one_ids = import_conversations(client, 1, MANY_CHATS, one_folder)
-        with_one, _ = timed(admin_export)
+        with_one, _ = fastest(admin_export)
         with many.client() as client:
             many_folder = create_folder(client)
             many_ids = import_conversations(client, MANY_CHATS, 1, many_folder)
-        with_many, everything = timed(admin_export)
+        with_many, everything = fastest(admin_export)
 
     with one.client() as client:
         # export all intentionally streams one chat at a time to cap memory (209ffacbf, #35540)
