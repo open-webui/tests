@@ -55,6 +55,15 @@ automations fails with an error and the automation stays on, so runs resume once
 back. A run that is already going may finish, so the test checks the runs after the change. It
 passes on dev 40dfd56cc. In a backend copy, dropping the permission check before a run turned it
 red (the run called its tool, saved its state and asked the model).
+
+Since dev b7742cf20 code calls any built-in that needs no chat (`manage_note`, `notify`,
+`search_web`, `fetch_url`), as `builtin.<name>`, where it called only `fetch_url` before. A
+built-in that needs a chat is refused when the automation is saved, and so is one the owner's
+permissions or the admin's switches do not allow; a run that lost the permission fails and does
+nothing. The built-in tests pass on dev 55b4ea435 and fail on dc737338e, the commit before
+b7742cf20 (`builtin.manage_note` is refused as a tool nobody has). The `fetch_url` test passes on
+both. Note: `fetch_url` is now offered to code only while web search is on for the instance and
+the owner, where it worked without before.
 """
 
 from __future__ import annotations
@@ -76,6 +85,12 @@ from harness.chat import ask
 from harness.listener import text_answer
 from harness.python_tools import python_tool
 from harness.upstream import MOCK_MODEL_ID
+from harness.web_retrieval import (
+    LOCAL_WEB_FETCH,
+    save_web_settings,
+    serve_search_results,
+    web_settings_restored,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -706,6 +721,194 @@ def test_the_model_cannot_save_code_calling_a_tool_its_chat_does_not_have(owner,
 
     assert "error" in result and f"{tool_id}.slow_echo" in result["error"], result
     assert listed == [], "code calling a tool the chat does not have was saved"
+
+
+# --- built-in tools --------------------------------------------------------------------------
+
+CHAT_ONLY_BUILTINS = [
+    "ask_user",
+    "execute_code",
+    "run_program",
+    "generate_image",
+    "display_file",
+    "write_todos",
+    "timer",
+    "send_message",
+    "delegate_task",
+    "view_skill",
+    "search_tools",
+    "render_visualization",
+]
+PERMISSIONS = "/api/v1/users/default/permissions"
+ADMIN_CONFIG = "/api/v1/auths/admin/config"
+
+
+def _note_titles(client: httpx.Client) -> list[str]:
+    listed = client.get("/api/v1/notes/")
+    assert listed.status_code == 200, f"the notes list was not readable: {listed.text}"
+    return [note["title"] for note in listed.json()]
+
+
+def _set_notes(admin: Actor, *, allowed: bool = True, enabled: bool = True) -> None:
+    """The Notes permission of the default user group and the instance's Notes switch."""
+    with admin.client() as client:
+        permissions = client.get(PERMISSIONS).json()
+        permissions["features"]["notes"] = allowed
+        saved = client.post(PERMISSIONS, json=permissions)
+        assert saved.status_code == 200, saved.text
+        config = client.get(ADMIN_CONFIG).json()
+        saved = client.post(ADMIN_CONFIG, json={**config, "ENABLE_NOTES": enabled})
+        assert saved.status_code == 200, saved.text
+
+
+def _note_code(title: str) -> str:
+    return (
+        'made = await call_tool("builtin.manage_note", '
+        f'{{"method": "create", "title": {title!r}, "content": "Tide table for the week."}})\n'
+        'return {"state": made}'
+    )
+
+
+def test_code_creates_a_note_for_its_owner_through_the_builtin_tool(owner, admin):
+    title = f"Harbour tides {uuid.uuid4().hex[:6]}"
+    with owner.client() as client:
+        automation = _create(client, _note_code(title))
+        notes_before = _note_titles(client)
+        run = _run(client, automation["id"])
+        stored = _get(client, automation["id"])
+        notes_after = _note_titles(client)
+        [note_id] = [n["id"] for n in client.get("/api/v1/notes/").json() if n["title"] == title]
+        note = client.get(f"/api/v1/notes/{note_id}").json()
+    with admin.client() as client:
+        others_notes = _note_titles(client)
+
+    assert automation["data"]["action"]["tools"] == [
+        {
+            "namespace": "builtin",
+            "name": "manage_note",
+            "source": {"type": "builtin", "name": "manage_note"},
+        }
+    ], "the built-in the code calls was not approved when it was saved"
+    assert title not in notes_before
+    assert run["status"] == "success", run
+    assert notes_after.count(title) == 1, (
+        f"the run made {notes_after.count(title)} notes: {notes_after}"
+    )
+    assert note["user_id"] == owner.id, f"the note belongs to {note['user_id']}, not the owner"
+    assert "Tide table for the week." in json.dumps(note["data"]), note["data"]
+    assert title not in others_notes, "the note shows in another account's notes"
+    assert "error" not in json.dumps(stored["state"]).lower(), stored["state"]
+    assert note_id in json.dumps(stored["state"]), (
+        f"the code did not get the note back: {stored['state']}"
+    )
+
+
+def test_code_calling_a_builtin_that_needs_a_chat_is_refused_when_saved(owner):
+    with owner.client() as client:
+        allowed = _create(client, 'return await call_tool("builtin.get_current_timestamp", {})')
+        refused = {}
+        for name in CHAT_ONLY_BUILTINS + ["no_such_builtin"]:
+            answer = client.post(
+                "/api/v1/automations/create",
+                json=_form(f'return await call_tool("builtin.{name}", {{}})'),
+            )
+            refused[name] = (answer.status_code, answer.text)
+        kept = _create(client, "return None")
+        edit = _form('return await call_tool("builtin.ask_user", {"question": "ok?"})')
+        edit["name"] = kept["name"]
+        refused_edit = client.post(f"/api/v1/automations/{kept['id']}/update", json=edit)
+        listed = client.get("/api/v1/automations/list").json()["items"]
+        reread = _get(client, kept["id"])
+
+    wrong = {name: got for name, got in refused.items() if got[0] != 400}
+    assert not wrong, f"code calling a built-in that needs a chat was saved: {wrong}"
+    for name, (_, body) in refused.items():
+        assert f"builtin.{name}" in json.loads(body)["detail"], (
+            f"the refusal does not name the tool the code called: {body}"
+        )
+    assert refused_edit.status_code == 400, (
+        f"an edit calling a chat-only built-in was saved: {refused_edit.text}"
+    )
+    assert "builtin.ask_user" in refused_edit.json()["detail"]
+    assert reread["data"]["action"]["code"] == "return None"
+    assert {item["id"] for item in listed} == {allowed["id"], kept["id"]}, (
+        "a refused automation was saved"
+    )
+    assert allowed["data"]["action"]["tools"][0]["name"] == "get_current_timestamp"
+
+
+def test_a_builtin_the_owners_permissions_lack_is_refused_and_creates_nothing(
+    automations_for_users, admin, make_user, preserve
+):
+    preserve("admin_config", "permissions")
+    owner = make_user()
+    title = f"Not allowed {uuid.uuid4().hex[:6]}"
+    _set_notes(admin, allowed=False)
+    try:
+        with owner.client() as client:
+            refused_by_group = client.post(
+                "/api/v1/automations/create", json=_form(_note_code(title))
+            )
+            _set_notes(admin, allowed=True, enabled=False)
+            refused_by_switch = client.post(
+                "/api/v1/automations/create", json=_form(_note_code(title))
+            )
+            listed = client.get("/api/v1/automations/list").json()["items"]
+
+            # allowed when saved, then the admin takes Notes away before the run
+            _set_notes(admin, allowed=True)
+            automation = _create(client, _note_code(title))
+            _set_notes(admin, allowed=False)
+            while_refused = _run(client, automation["id"])
+            stored = _get(client, automation["id"])
+            _set_notes(admin, allowed=True)
+            titles_after_refused_run = _note_titles(client)
+            resumed = _run(client, automation["id"])
+            titles_after_resumed_run = _note_titles(client)
+    finally:
+        _delete_all(owner)
+
+    for refusal in (refused_by_group, refused_by_switch):
+        assert refusal.status_code in (400, 403), (
+            f"code calling a built-in the owner may not use was saved: {refusal.text}"
+        )
+        assert "builtin.manage_note" in refusal.text, (
+            f"the refusal does not name the tool: {refusal.text}"
+        )
+    assert listed == [], f"a refused automation was saved: {listed}"
+    assert while_refused["status"] == "error" and while_refused["error"], (
+        f"a run calling a built-in the owner lost access to did not fail: {while_refused}"
+    )
+    assert title not in titles_after_refused_run, (
+        "a run without the Notes permission still made a note"
+    )
+    assert stored["is_active"] is True, "the automation was switched off"
+    assert resumed["status"] == "success", f"the run did not resume once Notes was back: {resumed}"
+    assert titles_after_resumed_run.count(title) == 1, titles_after_resumed_run
+
+
+@pytest.mark.slow
+def test_fetch_url_still_works_from_code(instance_with, listener):
+    listener.route(
+        "GET", "/page", text_answer("<html><body><p>High water at noon.</p></body></html>")
+    )
+    fetching = instance_with(LOCAL_WEB_FETCH)
+    owner = create_user(fetching, role="admin")
+    code = 'page = await call_tool("builtin.fetch_url", {"url": args})\nreturn {"state": page}'
+    try:
+        with admin_of(fetching).client() as admin_client, web_settings_restored(admin_client):
+            save_web_settings(admin_client, **serve_search_results(listener, []))
+            with owner.client() as client:
+                automation = _create(client, code, args=f"{listener.base_url}/page")
+                run = _run(client, automation["id"])
+                stored = _get(client, automation["id"])
+    finally:
+        _delete_all(owner)
+
+    assert automation["data"]["action"]["tools"][0]["source"]["type"] == "builtin"
+    assert run["status"] == "success", run
+    assert "High water at noon." in json.dumps(stored["state"]), stored["state"]
+    assert listener.requests_to("/page"), "the page was never fetched"
 
 
 # --- the time limit --------------------------------------------------------------------------
