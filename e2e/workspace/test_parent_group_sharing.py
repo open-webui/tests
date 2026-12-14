@@ -23,6 +23,8 @@ Retargeted for 9d1b4ef36, whose prompt list no longer shows each prompt's comman
 prompt is found by its name in the list.
 Retargeted for ca16f2c57, which moves Groups into the Settings dialog: the group editor opens
 from the group's row there, and the editor test passes on dev 22fbeabe5.
+Retargeted for d54a5e3bc, which moves the note's Access button into its Note Menu: the member
+opens Access Control from there.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from harness.python_tools import EVERYONE_READS
 from utils import admin_areas
 from utils.chat_ui import chat_input, open_integrations_menu
 from utils.member_picker import pick_member
+from utils.note_menu import open_note_access
 from utils.notes_page import choose, note_rows
 from utils.page_tabs import expect_no_permission
 from utils.workspace_list import item_row
@@ -393,8 +396,7 @@ def test_a_subgroup_member_shares_a_note_with_a_members_only_parent(
         )
 
     page = page_for(author, path=f"/notes/{note_id}")
-    page.get_by_role("main").get_by_role("button", name="Access").click()
-    panel = page.get_by_role("dialog").filter(has_text="Access Control")
+    panel = open_note_access(page)
     panel.get_by_role("button", name="Add Access").click()
     picker = page.get_by_role("dialog").filter(has=page.get_by_role("button", name="Add"))
     picker.get_by_placeholder("Search").fill(parent_name)

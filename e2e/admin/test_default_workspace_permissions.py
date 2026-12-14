@@ -11,7 +11,8 @@ and each shows where a person meets it:
 - Import and Export of Models, Prompts, Tools and Skills: the section's create menu offers
   Import JSON (Import for skills) and Export JSON, and none when both are off.
 - Sharing of Models, Prompts, Knowledge, Tools, Skills and Notes: the item's Access dialog offers
-  Add Access; off, the item's page has no Access button, however Public Sharing is set.
+  Add Access; off, the item's page has no Access button (a note's menu no Access entry), however
+  Public Sharing is set.
 - Public Sharing of the same six: the Access dialog's visibility list offers Public next to
   Private; off, it lists Private only.
 - Allow Sharing With Users / Groups: the Add Access picker lists the users or the groups.
@@ -37,7 +38,10 @@ workspace tab tells the user they have no permission in place of sending them ho
 dev 99e7b89be. The tool the sharing tests create was made async for 2a01914ff (#35240), which
 refuses to save tools written with plain def; they pass on dev affe67b7d. The dialog was
 followed into Settings for ca16f2c57, which moved the Admin Panel's Groups into the Settings
-dialog; every test passes on dev 22fbeabe5.
+dialog; every test passes on dev 22fbeabe5. The sharing tests open a note's Access dialog from its
+Note Menu since d54a5e3bc, which turned the note's Access button into an entry there, and the
+"withdraws" test looks for that entry: it passes on dev 40dfd56cc and fails on notes in a backend
+copy that always grants notes sharing.
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
 from utils.access_control import visibility_choices
 from utils.admin_areas import GROUPS, default_permissions
+from utils.note_menu import note_access_entry
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -283,10 +288,17 @@ def open_item_page(page: Page, owner: Actor, kind: str) -> None:
     expect_item_page(page, kind)
 
 
+def access_entry(page: Page, kind: str) -> Locator:
+    """What opens the item's Access dialog: the page's Access button, or Access in a note's menu."""
+    if kind == "notes":
+        return note_access_entry(page)
+    return page.get_by_role("button", name="Access", exact=True)
+
+
 def access_dialog(page: Page, kind: str) -> Locator:
     """The Access dialog of the item page already open in `page`."""
     expect_item_page(page, kind)
-    page.get_by_role("button", name="Access", exact=True).click()
+    access_entry(page, kind).click()
     return page.get_by_role("dialog").filter(has_text="Access Control")
 
 
@@ -372,7 +384,7 @@ def test_sharing_switched_back_off_withdraws_the_access_button(
         else:
             expect_item_page(page, kind)
 
-        expect(page.get_by_role("button", name="Access", exact=True), kind).to_have_count(0)
+        expect(access_entry(page, kind), kind).to_have_count(0)
 
 
 GRANT_SWITCHES = {"users": "Allow Sharing With Users", "groups": "Allow Sharing With Groups"}

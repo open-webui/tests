@@ -1,4 +1,4 @@
-"""Journey: the note's menu and its Access button, as the owner uses them in the editor.
+"""Journey: the note's menu and its Access entry, as the owner uses them in the editor.
 
 Copy link puts the note's address on the clipboard, from the editor and from the Notes page, and
 the address opens the note. Copy to clipboard puts the note's Markdown there as plain text and
@@ -7,11 +7,11 @@ title, and the Markdown download keeps a table cell of two lines inside its row
 (open-webui/open-webui#31539, issue #31538). Upload files attaches a file to the note as a chip
 in its text, stored with the note and still there after a reload, and the chip's close
 button detaches it again. Delete asks for a confirmation, then goes to the Notes page where the
-note is no longer listed, and the API no longer finds it. The Access button opens Access Control,
-where an owner allowed to share notes adds a person or a group from the access list at Read or
-Write, changes the level or removes them, or makes the note public; each change is saved at once,
-and the other account then meets the note read-only, editable or not at all. Without the sharing
-permission the editor has no Access button and the note's menu on the Notes page no Access entry.
+note is no longer listed, and the API no longer finds it. Access in the note's menu opens Access
+Control, where an owner allowed to share notes adds a person or a group from the access list at
+Read or Write, changes the level or removes them, or makes the note public; each change is saved at
+once, and the other account then meets the note read-only, editable or not at all. Without the
+sharing permission the note's menu has no Access entry, in the editor and on the Notes page.
 
 The table-cell download test is red with Redis (`OWUI_TEST_REDIS=1`) on dev 0f5a58f5f: the server
 handles the editor's live updates concurrently, so an update that arrives early can cancel the save
@@ -33,6 +33,10 @@ select: they pass on dev b40891e0a, and a frontend copy of it whose menu never s
 turns the public test red. The no-access test was retargeted for ac12b04aa (#32979), which hides
 the Access button and menu entry from users without the sharing permission; it passes on dev
 72d86c6b1 and fails on ac12b04aa^ (both are there).
+
+Since dev d54a5e3bc the editor's Access button is an Access entry in the note's menu, where the
+access tests open it and the no-access test looks for it; they pass on dev 40dfd56cc, and the
+no-access test fails in a backend copy that always grants notes sharing.
 """
 
 from __future__ import annotations
@@ -53,7 +57,7 @@ from utils.chat_ui import chat_input
 from utils.clipboard import on_clipboard, read_text
 from utils.member_picker import pick_member
 from utils.note_content import note_files
-from utils.note_menu import open_note_menu
+from utils.note_menu import note_access_entry, open_note_access, open_note_menu
 from utils.notes_page import note_row, note_rows, open_row_menu
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -317,13 +321,6 @@ def sharer(make_user, admin) -> Actor:
     return owner
 
 
-def _open_access_panel(page: Page) -> Locator:
-    page.get_by_role("main").get_by_role("button", name="Access").click()
-    panel = page.get_by_role("dialog").filter(has_text="Access Control")
-    expect(panel).to_be_visible()
-    return panel
-
-
 def _add_access(page: Page, panel: Locator, name: str) -> None:
     panel.get_by_role("button", name="Add Access").click()
     picker = page.get_by_role("dialog").filter(has=page.get_by_role("button", name="Add"))
@@ -355,7 +352,7 @@ def test_adding_a_person_in_the_access_panel_shares_the_note_to_read(page_for, s
     note_id = _create_note(sharer, _unique("Minutes"), "we agreed on Friday")
     page, _ = _open_note(page_for, sharer, note_id, "we agreed on Friday")
 
-    panel = _open_access_panel(page)
+    panel = open_note_access(page)
     _add_access(page, panel, reader.name)
 
     expect(panel.get_by_role("combobox", name="Access level")).to_have_value("read")
@@ -367,7 +364,7 @@ def test_raising_a_person_to_write_lets_them_edit(page_for, sharer, make_user):
     writer = make_user()
     note_id = _create_note(sharer, _unique("Plan"), "draft plan")
     page, _ = _open_note(page_for, sharer, note_id, "draft plan")
-    panel = _open_access_panel(page)
+    panel = open_note_access(page)
     _add_access(page, panel, writer.name)
 
     panel.get_by_role("combobox", name="Access level").select_option("write")
@@ -387,7 +384,7 @@ def test_a_group_added_for_writing_lets_its_members_edit(page_for, sharer, make_
     group_name = fetched.json()["name"]
     note_id = _create_note(sharer, _unique("Rota"), "who cooks when")
     page, _ = _open_note(page_for, sharer, note_id, "who cooks when")
-    panel = _open_access_panel(page)
+    panel = open_note_access(page)
     _add_access(page, panel, group_name)
     expect(panel.get_by_text(group_name)).to_be_visible()
 
@@ -402,7 +399,7 @@ def test_removing_a_person_from_the_access_list_shuts_them_out(page_for, sharer,
     former = make_user()
     note_id = _create_note(sharer, _unique("Budget"), "numbers for the quarter")
     page, _ = _open_note(page_for, sharer, note_id, "numbers for the quarter")
-    panel = _open_access_panel(page)
+    panel = open_note_access(page)
     _add_access(page, panel, former.name)
     assert _stored_grants(sharer, note_id) == {("user", former.id, "read")}
 
@@ -420,7 +417,7 @@ def test_making_a_note_public_lets_any_account_read_it(page_for, sharer, make_us
     anyone = make_user()
     note_id = _create_note(sharer, _unique("Notice"), "office closed on Monday")
     page, _ = _open_note(page_for, sharer, note_id, "office closed on Monday")
-    panel = _open_access_panel(page)
+    panel = open_note_access(page)
 
     try:
         choose_visibility(panel, "Public")
@@ -451,8 +448,7 @@ def test_without_the_sharing_permission_the_note_offers_no_access(
     note_id = _create_note(owner, title, "just for me")
     page, _ = _open_note(page_for, owner, note_id, "just for me")
 
-    access = page.get_by_role("main").get_by_role("button", name="Access", exact=True)
-    expect(access).to_have_count(0)
+    expect(note_access_entry(page)).to_have_count(0)
 
     page.goto("/notes")
     menu = open_row_menu(page, note_row(page, title))

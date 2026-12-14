@@ -4,7 +4,7 @@ In Settings > Admin > Groups an admin opens a group, switches permissions in its
 and saves. Each section reaches the group's members and nobody else: Prompts Access with Import
 Prompts gives a member the Prompts workspace with Import JSON while an outsider is refused;
 Notes Sharing with Notes Public Sharing offers a member Add Access and Public on their own note
-while an outsider's note has no Access button; Allow Chat Controls gives a member the Controls
+while an outsider's note menu has no Access entry; Allow Chat Controls gives a member the Controls
 (in the chat input's Model controls) the defaults withdraw; Notes under Features reaches a member
 of a granting group even when their other group leaves it off. A group cannot take away what the
 defaults give: switching Allow File Upload off notes that the default stays enabled, and the
@@ -32,7 +32,9 @@ remain enabled" note the file upload test does; Reset to Defaults keeping the sw
 were turns the reset test red. The notes sharing test was retargeted for ac12b04aa (#32979),
 which hides the Access button from users without the sharing permission; it passes on dev
 72d86c6b1 and fails on ac12b04aa^ (the outsider's note shows the button). Retargeted at Groups in
-Settings for dev 22fbeabe5, where all ten pass, the sidebar test included.
+Settings for dev 22fbeabe5, where all ten pass, the sidebar test included. Since dev d54a5e3bc the
+note's Access button is an entry in its Note Menu, where the notes sharing test looks for it; it
+passes on dev 40dfd56cc and fails in a backend copy that always grants notes sharing.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from utils import admin_areas
 from utils.chat_controls import controls_entry
 from utils.chat_ui import chat_input, open_input_menu
 from utils.model_selector import model_options, select_model
+from utils.note_menu import note_access_entry, open_note_access
 from utils.page_tabs import expect_no_permission
 from utils.user_menu import settings_item
 
@@ -196,9 +199,7 @@ def _open_own_note(page_for, owner: Actor) -> Page:
 
 
 def _note_access_dialog(page_for, owner: Actor) -> Locator:
-    page = _open_own_note(page_for, owner)
-    page.get_by_role("button", name="Access", exact=True).click()
-    return page.get_by_role("dialog").filter(has_text="Access Control")
+    return open_note_access(_open_own_note(page_for, owner))
 
 
 def _visibility_choices(dialog: Locator) -> Locator:
@@ -219,7 +220,7 @@ def test_notes_sharing_with_public_reaches_the_members_and_not_an_outsider(
     expect(member_dialog.get_by_role("button", name="Add Access")).to_be_visible()
     expect(_visibility_choices(member_dialog)).to_have_text(["Private", "Public"])
     outsider_page = _open_own_note(page_for, outsider)
-    expect(outsider_page.get_by_role("button", name="Access", exact=True)).to_have_count(0)
+    expect(note_access_entry(outsider_page)).to_have_count(0)
 
 
 def test_chat_controls_withdrawn_by_default_come_back_for_the_members(

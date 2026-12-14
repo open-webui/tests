@@ -1,14 +1,14 @@
 """Journey: the Notes page, where a user imports notes, switches layouts and filters the list.
 
-Import txt/md in the New Note menu makes one note per file, titled after the file name and holding
-its text, and a Markdown file dropped onto the list does the same; any other kind of file is
-refused. The list switches between List and Grid in Display options, and the choice survives a
-reload; a note opens from either layout. The All, Created by you and Shared with you filters, with
-Write or Read Only under Access in the same Filter menu, keep the notes the account owns or was
-given at that level, and the choice survives a reload too. The Title column sorts the list both
-ways, holding Shift turns every note's menu into a delete button that deletes at once, and Create
-a new note in the global search opens a note holding what was typed there, once the confirm dialog
-it shows is accepted (since 0ffd86967).
+Import txt/md in the Actions menu (in the New Note menu before dev 71dae0210) makes one note per
+file, titled after the file name and holding its text, and a Markdown file dropped onto the list
+does the same; any other kind of file is refused. The list switches between List and Grid in
+Display options, and the choice survives a reload; a note opens from either layout. The All,
+Created by you and Shared with you filters, with Write or Read Only under Access in the same Filter
+menu, keep the notes the account owns or was given at that level, and the choice survives a reload
+too. The Title column sorts the list both ways, holding Shift turns every note's menu into a delete
+button that deletes at once, and Create a new note in the global search opens a note holding what
+was typed there, once the confirm dialog it shows is accepted (since 0ffd86967).
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, each test fails when its behaviour
 is cut: the import storing notes without their text (both import tests), the file type check
@@ -49,7 +49,6 @@ from harness.actors import Actor
 from utils.notes_page import (
     choose,
     expect_chosen,
-    new_note_menu,
     note_row,
     note_rows,
     open_header_menu,
@@ -123,7 +122,7 @@ def test_importing_txt_and_md_files_makes_a_note_of_each(page_for, make_user):
     page = page_for(author, path="/notes")
     expect(page.get_by_role("main").get_by_text("No Notes")).to_be_visible()
 
-    menu = new_note_menu(page)
+    menu = open_header_menu(page, "Actions")
     with page.expect_file_chooser() as chooser:
         menu.get_by_role("menuitem", name="Import txt/md").click()
     chooser.value.set_files(

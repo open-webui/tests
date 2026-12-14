@@ -32,10 +32,14 @@ passes on dev e8c0ad85e and fails on that build without the focus return. Closin
 gave the focus back to its Chat button in the same commit; since f80331e08 the chat is a box under
 an Expand button, and expanding or collapsing it with the keyboard drops the focus to the page
 (open-webui/open-webui#34798). That test is red on dev 99e7b89be until it is fixed.
+
+Since dev 71dae0210 every stored block carries an id of its own (`data-id`) for links to it, so the
+Formatting switch test compares the stored HTML without those ids.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime
 
@@ -52,6 +56,7 @@ from utils.tooltips import tooltip_button
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TITLE_PROMPT = "Generate a concise title summarizing the content"
+BLOCK_ID = re.compile(r' data-id="[0-9a-f-]+"')
 
 
 def _new_note(page: Page) -> str:
@@ -67,12 +72,18 @@ def _stored_note(author: Actor, note_id: str) -> dict:
         return client.get(f"/api/v1/notes/{note_id}").json()
 
 
+def _stored_content(author: Actor, note_id: str, field: str) -> str | None:
+    stored = _stored_note(author, note_id)["data"]["content"].get(field)
+    # since 71dae0210 every block carries an id of its own, for links to it
+    return BLOCK_ID.sub("", stored) if stored else stored
+
+
 def _wait_until_stored(author: Actor, note_id: str, field: str, expected: str) -> None:
     deadline = time.monotonic() + 15
-    stored = _stored_note(author, note_id)["data"]["content"].get(field)
+    stored = _stored_content(author, note_id, field)
     while stored != expected and time.monotonic() < deadline:
         time.sleep(0.2)
-        stored = _stored_note(author, note_id)["data"]["content"].get(field)
+        stored = _stored_content(author, note_id, field)
     assert stored == expected, f"the note stored {field} {stored!r} instead of {expected!r}"
 
 
