@@ -51,6 +51,7 @@ from harness.backends import wait_until
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import home_files_tab, open_files_tab, pick_terminal
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, expect_reply, send
+from utils.file_browser import rest_pointer
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -99,6 +100,8 @@ def _choose_action(browser: Locator, action: str) -> None:
 def _row_menu(browser: Locator, name: str) -> Locator:
     # a menu just used stays in the page while it fades out, beside the one opened next
     expect(_page(browser).get_by_role("menu")).to_have_count(0)
+    # a menu click leaves the pointer on a row, whose preview can open over the row asked for
+    rest_pointer(browser)
     row = browser.get_by_text(name, exact=True).locator(
         "xpath=ancestor::*[.//button[@aria-label='More']][1]"
     )
