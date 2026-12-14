@@ -11,10 +11,21 @@ Discriminates: passes on dev 1c7d79a6e; in a backend copy, the search ignoring `
 the filter test red, the 50 tag limit removed turned the limit test red, the search answer dropping
 the note's tags turned the journey test red, and a tag counted as used only by notes, so removing
 it from a note deleted it, turned the sharing test red.
+
+Since dev 71dae0210 a `#tag` written in a page's text tags the note, as in Obsidian: letters,
+digits, `_`, `-` and `/` for nesting, never digits alone, and never inside code, a heading mark
+or a web address. Taking it out of the text takes the tag off again, but never a tag added by
+hand, even one the text also named. A tag typed in the live editor, also by someone the note is
+shared with, tags the owner's note the same way. The search takes `tag:name`, which also finds
+the nested `name/child` tags. In backend copies of dev 55b4ea435, the update no longer removing
+text tags turns the text test red, the update also removing tags added by hand turns it red too,
+`tag:` matching only the exact tag turns it red, and text tags read only when the note is created
+turn the live test red.
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import httpx
@@ -22,6 +33,7 @@ import pytest
 
 from harness.access import grant
 from harness.actors import Actor
+from harness.socket_client import connected
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -197,3 +209,88 @@ def test_notes_and_chats_share_one_tag_and_its_colour(make_user):
         f"removing the tag from the note took it off the chat: {kept_on_chat}"
     )
     assert name in kept_on_account, f"removing the tag from the note deleted it: {kept_on_account}"
+
+
+def _tag_names(actor: Actor, note_id: str) -> set[str]:
+    with actor.client() as client:
+        return {tag["name"] for tag in _tag(client, "GET", f"/api/v1/notes/{note_id}/tags")}
+
+
+def _write(actor: Actor, note_id: str, text: str) -> None:
+    with actor.client() as client:
+        written = client.post(
+            f"/api/v1/notes/{note_id}/update", json={"data": {"content": {"md": text}}}
+        )
+    assert written.status_code == 200, written.text
+
+
+def test_tags_written_in_the_text_follow_the_text_and_tags_added_by_hand_stay(make_user):
+    owner = make_user()
+    suffix = uuid.uuid4().hex[:6]
+    nested, urgent, reviewed = f"project{suffix}/alpha", f"Urgent{suffix}", f"Reviewed{suffix}"
+    not_tags = (
+        "`#in-code` and #2026 and https://example.com/page#section\n\n"
+        "# Heading\n\n```\n#in-block\n```"
+    )
+    with owner.client() as client:
+        created = client.post(
+            "/api/v1/notes/create",
+            json={
+                "title": "Launch",
+                "data": {"content": {"md": f"Plan the #{nested} launch, #{urgent}.\n\n{not_tags}"}},
+            },
+        )
+    assert created.status_code == 200, created.text
+    note_id = created.json()["id"]
+
+    assert _tag_names(owner, note_id) == {nested, urgent}, (
+        "the tags written in the text are not exactly the note's tags"
+    )
+    with owner.client() as client:
+        found = {
+            query: _listed_ids(client, query=query)
+            for query in (f"tag:project{suffix}", f"tag:{nested}", f"tag:proj{suffix}", "tag:alpha")
+        }
+        _tag(client, "POST", f"/api/v1/notes/{note_id}/tags", name=reviewed)
+    assert {query: note_id in ids for query, ids in found.items()} == {
+        f"tag:project{suffix}": True,
+        f"tag:{nested}": True,
+        f"tag:proj{suffix}": False,
+        "tag:alpha": False,
+    }, "the tag: search does not find the note by its tag and the tag's parents only"
+
+    _write(owner, note_id, f"Plan the #{nested} launch, see #{reviewed.lower()}.")
+    assert _tag_names(owner, note_id) == {nested, reviewed}, (
+        "a tag taken out of the text stayed, or the hand-added tag was lost"
+    )
+
+    _write(owner, note_id, "Plan the launch.")
+    assert _tag_names(owner, note_id) == {reviewed}, (
+        "the text tags stayed after leaving the text, or the tag added by hand went with them"
+    )
+    with owner.client() as client:
+        assert note_id not in _listed_ids(client, query=f"tag:project{suffix}"), (
+            "the tag: search still finds the note after its tag left the text"
+        )
+
+
+def test_a_tag_typed_in_the_live_editor_tags_the_owners_note(make_user):
+    owner, writer = make_user(), make_user()
+    note_id = _create_note(
+        owner, "Packing", [grant("user", writer.id, "read"), grant("user", writer.id, "write")]
+    )
+    name = f"trip{uuid.uuid4().hex[:6]}"
+
+    with connected(writer) as tab:
+        tab.join_note(note_id)
+        tab.edit_note(note_id, f"Boots and a map #{name}")
+        deadline = time.monotonic() + 10
+        while name not in _tag_names(owner, note_id) and time.monotonic() < deadline:
+            time.sleep(0.2)
+
+    assert _tag_names(owner, note_id) == {name}, (
+        "a tag typed in the live editor did not tag the note"
+    )
+    with owner.client() as client:
+        counts = {tag["name"]: tag["count"] for tag in _tag(client, "GET", "/api/v1/notes/tags")}
+    assert counts == {name: 1}, f"the owner's tag filter does not offer the typed tag: {counts}"
