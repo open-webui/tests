@@ -21,10 +21,12 @@ the tunneled URL and local token to ACP agents advertising `mcpCapabilities.http
 agents. Calls through the tunnel run as the chat's user with only that chat's selected tools and
 built-ins, obey API key endpoint restrictions, reject other users and expire with -32001 once the
 turn ends. A collaborator replying in a shared agent chat never opens a tunnel as the owner, and
-agents without HTTP MCP support or machines without `/tunnel` still complete their turns. For
-machine templates, shared, user-scoped and model-scoped templates reuse one `/tunnel` socket across
-separate saved chats targeting the same machine instance (fix `15759fae3`, #36248 / #36249), while
-model-scoped templates isolate different models and chat-scoped templates keep one tunnel per chat.
+agents without HTTP MCP support or machines without `/tunnel` still complete their turns. So does
+an agent on a machine whose Open WebUI Access is off (new on dev in 2e9a4ec3a), which opens no
+tunnel and hands the agent no MCP server. For machine templates, shared, user-scoped and
+model-scoped templates reuse one `/tunnel` socket across separate saved chats targeting the same
+machine instance (fix `15759fae3`, #36248 / #36249), while model-scoped templates isolate
+different models and chat-scoped templates keep one tunnel per chat.
 
 Discriminates: passes on dev c4588285f. In a backend copy, each edit turned its test red:
 dropping Allow: POST on GET /api/v1/mcp (protocol test); dropping the AGENT_TOOLS filter
@@ -36,7 +38,8 @@ in acp.py (agent without HTTP MCP test); dropping the user_id != user.id check i
 and dropping check_api_key_endpoint in the tunnel auth path (endpoint restrictions test). The
 machine template tunnel reuse regression test (#36248 / #36249) passes on fix 15759fae3 and fails
 on dev 812bb3864 (opening a second `/tunnel` socket for a new saved chat on shared, user-scoped and
-model-scoped templates).
+model-scoped templates). On dev 55b4ea435, dropping the Open WebUI Access check in tunnel.py in a
+backend copy turns the agent without access test red (the turn opens a tunnel).
 """
 
 from __future__ import annotations
@@ -371,7 +374,12 @@ class FakeTunnelBridge:
 
 @contextlib.contextmanager
 def _tunnel_terminal(
-    admin, preserve, *people, providers: tuple[str, ...] = ("opencode",), mcp_http: bool = True
+    admin,
+    preserve,
+    *people,
+    providers: tuple[str, ...] = ("opencode",),
+    mcp_http: bool = True,
+    **settings,
 ) -> Iterator[tuple[FakeTerminalServer, ScriptedAgents, FakeTunnelBridge, str]]:
     preserve(TERMINAL_SERVERS_CONFIG)
     bridge = FakeTunnelBridge()
@@ -382,6 +390,7 @@ def _tunnel_terminal(
             agents = serving_agents(terminal, *providers, mcp_http=mcp_http)
             connection = terminal.connection()
             connection["config"]["access_grants"] = [read_grant(person.id) for person in people]
+            connection["config"].update(settings)
             with admin.client() as client:
                 configure_terminals(client, connection)
             try:
@@ -1147,6 +1156,30 @@ def test_agent_without_http_mcp_or_machine_without_tunnel_still_runs_cleanly(
     assert "tunnel" not in agents.starts[-1].options, agents.starts[-1].options
     assert "mcp_servers" not in agents.starts[-1].options, agents.starts[-1].options
     assert agents.starts[-1].requests("session/new")[-1]["mcpServers"] == []
+
+
+def test_without_open_webui_access_a_coding_agent_gets_no_tunnel_and_its_turn_runs(
+    admin, make_user, preserve
+):
+    person = make_user()
+
+    with _tunnel_terminal(admin, preserve, person, open_webui_access=False) as (
+        terminal,
+        agents,
+        _bridge,
+        terminal_id,
+    ):
+        with person.client() as client:
+            _, reply = _ask_agent(client, terminal_id, "work without open webui")
+        upgrades = [entry for entry in terminal.sessions if entry.path.split("?")[0] == "/tunnel"]
+
+    assert reply.get("content") == "Scripted agent heard: work without open webui", reply
+    assert upgrades == [], f"Open WebUI Access is off, yet the turn opened {len(upgrades)} tunnels"
+    run = agents.starts[-1]
+    assert "tunnel" not in run.options and "mcp_servers" not in run.options, run.options
+    assert run.requests("session/new")[-1]["mcpServers"] == [], (
+        "with Open WebUI Access off the agent was still handed Open WebUI's tools"
+    )
 
 
 def test_collaborator_in_shared_agent_chat_does_not_open_owners_tunnel(admin, make_user, preserve):

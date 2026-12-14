@@ -49,31 +49,77 @@ its first case; the `features.system` check dropped, the first two cases of the 
 and the status of `/api/config` ignored, its third; any answer to the shell check taken as an
 open shell, the failed-check test (and the `auto` tests); the five second limit on the check
 removed, the slow test; the note on `read_user_terminal` dropped, the `always` test.
+
+Two switches of the connection decide what passes between the machine and Open WebUI (new on dev
+in 2e9a4ec3a, in no release yet). Open WebUI Access (`open_webui_access`, on by default) lets
+commands and coding agents on the machine use Open WebUI as the person: a chat or a terminal tab
+on the machine opens a tunnel to its `/tunnel`, and a request sent through it, as `owui` sends
+one, gets the person's files. Switched off, neither opens a tunnel and the machine's tools still
+work; coding agent turns are in integration/tools/test_mcp_host_and_tunnel.py. Switched off
+while a tunnel is open, the machine should be cut off once the setting is saved. On dev
+55b4ea435 the open tunnel keeps serving the machine until the person's next message on it,
+which closes it (red test, finding not filed yet). Switched on again, the next message opens a
+new one.
+
+Content Extraction (`content_extraction`, off by default, shown only while Open WebUI Access is
+on) sends the model's `read_file` of a document on the machine (PDF, Word) to the Content
+Extraction Engine of Settings > Documents. The model gets the engine's text with `start_line`
+and `end_line` applied and the engine's line count, for an absolute path and for one relative to
+the machine's folder, from an external engine and from the default one. A text file (by its
+type, as source code, without an extension or under an extension Open WebUI does not know) reads
+as it is on the machine and never reaches the engine. A document over Max Upload Size or outside
+Allowed File Extensions never reaches the engine, and the model gets the machine's own reading,
+as with the switch off; so does a document the engine fails on. With the switch off, or on while
+Open WebUI Access is off, the machine reads every file itself.
+
+Discriminates: passes on dev 55b4ea435, the cut-off-at-once test aside. In a backend copy each
+edit turned the named tests red: the Open WebUI Access check dropped from the tunnel, the
+access-off chat and tab tests, the coding agent test and the switched-off-again test (the tunnel
+opens and stays open); access read as off when unset, the unset case of the access test;
+`read_file` never sent to the engine, every engine case and the failing engine case; Content
+Extraction applied with Open WebUI Access off, that case of the switch-off test; the text check
+before the engine dropped, the `Cargo.lock` case, and every file sent to the engine, all four
+text file cases; Allowed File Extensions or Max Upload Size ignored, its case; no machine reading
+after the engine is refused or fails, all three of those cases; the line range ignored, every
+case reading lines 2 to 3. With the connection's tunnels closed on a save with access off, the
+cut-off-at-once test passes.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import mimetypes
+import posixpath
+import struct
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from typing import Iterator
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from harness import sample_documents
 from harness import upstream as reply
 from harness.chat import ask
-from harness.listener import Answer, json_answer
+from harness.listener import Answer, Listener, json_answer
 from harness.plugins import installed_function
 from harness.socket_client import connected
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     FakeTerminalServer,
+    SessionEnded,
+    TerminalSession,
     configure_terminals,
     offered_cwd,
     read_grant,
     serving_terminal,
 )
+from harness.tool_calls import run_tool
+from harness.web_retrieval import RETRIEVAL_CONFIG
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -527,3 +573,474 @@ def test_a_shell_check_the_terminal_never_answers_does_not_hold_the_turn(
         answered.set()
 
     assert "run_command" in offered and not SHELL_TOOLS & offered.keys(), sorted(offered)
+
+
+# Open WebUI Access: the tunnel from the machine back to Open WebUI
+
+
+def _accept_tunnel(session: TerminalSession) -> None:
+    """Open Terminal's side of `/tunnel`: take Open WebUI's sign-in and report the tunnel ready."""
+    session.authenticated()
+    ready = {"type": "ready", "id": f"tunnel-{uuid.uuid4().hex[:6]}", "url": "http://127.0.0.1:1"}
+    session.send(json.dumps(ready))
+
+
+@pytest.fixture
+def tunnels(terminal) -> Iterator[None]:
+    """The terminal takes the tunnels Open WebUI opens to it; they are closed after the test."""
+    terminal.script_sessions(_accept_tunnel, "/tunnel")
+    yield
+    for tunnel in _tunnels(terminal):
+        with contextlib.suppress(SessionEnded, OSError):
+            tunnel.close()
+
+
+def _tunnels(server: FakeTerminalServer) -> list[TerminalSession]:
+    with server.lock:
+        return [session for session in server.sessions if session.path.split("?")[0] == "/tunnel"]
+
+
+def _packet(header: dict) -> bytes:
+    raw = json.dumps(header).encode()
+    return struct.pack("!I", len(raw)) + raw
+
+
+def _unpacked(message: bytes) -> tuple[dict, bytes]:
+    length = struct.unpack("!I", message[:4])[0]
+    return json.loads(message[4 : 4 + length]), message[4 + length :]
+
+
+def _answer_through(tunnel: TerminalSession, path: str, query: str) -> tuple[int, bytes] | None:
+    """Open WebUI's answer to a request a command on the machine sends through `tunnel`, as
+    `owui` does; None when it does not answer."""
+    stream = uuid.uuid4().hex
+    opening = {
+        "type": "http-open",
+        "stream": stream,
+        "method": "GET",
+        "path": path,
+        "query": query,
+        "headers": [["accept", "application/json"]],
+    }
+    status, body = None, b""
+    try:
+        tunnel.send(_packet(opening))
+        tunnel.send(_packet({"type": "end", "stream": stream}))
+        while True:
+            message = tunnel.receive(timeout=10)
+            if not isinstance(message, bytes):
+                continue
+            header, data = _unpacked(message)
+            if header.get("stream") != stream:
+                continue
+            if header["type"] == "http-response":
+                status = header["status"]
+            elif header["type"] == "data":
+                body += data
+            elif header["type"] == "end":
+                return status, body
+            else:
+                return None
+    except (SessionEnded, TimeoutError):
+        return None
+
+
+def _uploaded_file(actor) -> str:
+    """A file `actor` uploaded to Open WebUI; returns its name."""
+    name = f"tide-table-{uuid.uuid4().hex[:6]}.txt"
+    with actor.client() as client:
+        uploaded = client.post(
+            "/api/v1/files/",
+            params={"process": "false"},
+            files={"file": (name, b"High water 06:12", "text/plain")},
+        )
+    assert uploaded.status_code == 200, f"uploading {name} failed: {uploaded.text}"
+    return name
+
+
+def _files_listed_through(tunnel: TerminalSession) -> list[str] | None:
+    """The files Open WebUI lists for a command on the machine that asks through `tunnel`;
+    None when it does not answer or refuses."""
+    answer = _answer_through(tunnel, "/api/v1/files/", "content=false")
+    if answer is None or answer[0] != 200:
+        return None
+    return [entry["filename"] for entry in json.loads(answer[1])["items"]]
+
+
+def _save_settings(admin, terminal_id: str, **settings) -> None:
+    """Save the connection again with `settings` changed, as the admin's dialog does."""
+    with admin.client() as client:
+        stored = client.get(TERMINAL_SERVERS_CONFIG[0]).json()["MACHINE_CONNECTIONS"]
+        changed = [
+            {**entry, "config": {**entry["config"], **settings}}
+            if entry["id"] == terminal_id
+            else entry
+            for entry in stored
+        ]
+        configure_terminals(client, *changed)
+
+
+@pytest.mark.parametrize("setting", [{}, {"open_webui_access": True}], ids=["unset", "on"])
+def test_with_open_webui_access_a_command_on_the_machine_reaches_open_webui_as_the_person(
+    admin, terminal, tunnels, member, upstream, setting
+):
+    terminal_id = _connect(admin, terminal, member, **setting)
+    uploaded = _uploaded_file(member)
+
+    _chat_request(member, upstream, machine_id=terminal_id)
+
+    opened = _tunnels(terminal)
+    assert len(opened) == 1, f"a chat on the machine opened {len(opened)} tunnels to it"
+    listed = _files_listed_through(opened[0])
+    assert listed == [uploaded], (
+        f"a command on the machine asking for the person's files got {listed}, not [{uploaded}]"
+    )
+
+
+def test_without_open_webui_access_a_chat_on_the_machine_opens_no_tunnel(
+    admin, terminal, tunnels, member, upstream
+):
+    terminal_id = _connect(admin, terminal, member, open_webui_access=False)
+
+    request = _chat_request(member, upstream, machine_id=terminal_id)
+
+    assert "run_command" in _offered(request), "the machine's tools are gone with access off"
+    opened = _tunnels(terminal)
+    assert opened == [], f"Open WebUI Access is off, yet {len(opened)} tunnel opened to it"
+
+
+@pytest.mark.parametrize(("access", "expected"), [(True, 1), (False, 0)], ids=["on", "off"])
+def test_opening_a_terminal_tab_opens_a_tunnel_only_with_open_webui_access(
+    admin, terminal, tunnels, member, access, expected
+):
+    terminal.route("POST", "/api/terminals", json_answer({"id": "shell-1"}))
+    terminal_id = _connect(admin, terminal, member, open_webui_access=access)
+    uploaded = _uploaded_file(member)
+
+    with member.client() as client:
+        tab = client.post(f"/api/v1/machines/{terminal_id}/api/terminals", json={})
+
+    assert tab.status_code == 200, f"the terminal tab did not open: {tab.status_code} {tab.text}"
+    opened = _tunnels(terminal)
+    assert len(opened) == expected, (
+        f"with Open WebUI Access {'on' if access else 'off'} the tab opened {len(opened)} tunnels"
+    )
+    if access:
+        listed = _files_listed_through(opened[0])
+        assert listed == [uploaded], f"the tab's shell asking for the person's files got {listed}"
+
+
+def test_switching_open_webui_access_off_cuts_the_machine_off_open_webui_at_once(
+    admin, terminal, tunnels, member, upstream
+):
+    """Red on dev 55b4ea435: the open tunnel keeps serving the machine until the next message."""
+    terminal_id = _connect(admin, terminal, member)
+    uploaded = _uploaded_file(member)
+    _chat_request(member, upstream, machine_id=terminal_id)
+    [tunnel] = _tunnels(terminal)
+    assert _files_listed_through(tunnel) == [uploaded], "the tunnel did not serve the machine"
+
+    _save_settings(admin, terminal_id, open_webui_access=False)
+    # Open WebUI may close the tunnel shortly after the save
+    tunnel.ended.wait(5)
+
+    listed = _files_listed_through(tunnel)
+    assert listed is None, (
+        "Open WebUI Access was switched off and saved, yet a command on the machine still got "
+        f"the person's files from Open WebUI: {listed}"
+    )
+
+
+def test_access_switched_off_closes_the_tunnel_by_the_next_message_and_on_again_reopens_it(
+    admin, terminal, tunnels, member, upstream
+):
+    terminal_id = _connect(admin, terminal, member)
+    uploaded = _uploaded_file(member)
+    _chat_request(member, upstream, machine_id=terminal_id)
+    [tunnel] = _tunnels(terminal)
+    _save_settings(admin, terminal_id, open_webui_access=False)
+
+    request = _chat_request(member, upstream, machine_id=terminal_id)
+
+    assert "run_command" in _offered(request), "the machine's tools are gone with access off"
+    assert tunnel.ended.wait(10), "the tunnel opened while access was on stays open"
+    listed = _files_listed_through(tunnel)
+    assert listed is None, f"the machine still gets the person's files from Open WebUI: {listed}"
+    assert len(_tunnels(terminal)) == 1, "a new tunnel opened with access off"
+
+    _save_settings(admin, terminal_id, open_webui_access=True)
+    _chat_request(member, upstream, machine_id=terminal_id)
+
+    opened = _tunnels(terminal)
+    assert len(opened) == 2, f"with access back on, {len(opened) - 1} new tunnels opened"
+    listed = _files_listed_through(opened[-1])
+    assert listed == [uploaded], f"with access back on the machine got the files {listed}"
+
+
+# Content Extraction: read_file of a document goes to the Content Extraction Engine
+
+DOCUMENT_LINES = [
+    "Harbour log",
+    "North quay: 12 boats",
+    "South quay: 8 boats",
+    "Signed by the harbour master",
+]
+# Docling and the OCR engines answer in Markdown
+ENGINE_LINES = [
+    "# Harbour log",
+    "- North quay: 12 boats",
+    "- South quay: 8 boats",
+    "Signed by the harbour master",
+]
+DOCUMENT_TYPES = {
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+NO_FILE_LIMITS = {"FILE_MAX_SIZE": "", "ALLOWED_FILE_EXTENSIONS": []}
+
+
+def _read_file_operation() -> dict:
+    def query(name: str, kind: str, required: bool = False) -> dict:
+        return {"name": name, "in": "query", "required": required, "schema": {"type": kind}}
+
+    return {
+        "operationId": "read_file",
+        "description": "Read a file.",
+        "parameters": [
+            query("path", "string", required=True),
+            query("start_line", "integer"),
+            query("end_line", "integer"),
+        ],
+        "responses": {"200": {"description": "ok"}},
+    }
+
+
+FILES_SPEC = {**SPEC, "paths": {**SPEC["paths"], "/files/read": {"get": _read_file_operation()}}}
+
+
+def _pdf() -> bytes:
+    """The harbour log as a PDF as writers save it, marked binary in its second line."""
+    import pypdf
+
+    written = sample_documents.pdf(["\n".join(DOCUMENT_LINES)])
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(written))
+    saved = io.BytesIO()
+    writer.write(saved)
+    return saved.getvalue()
+
+
+def _document(kind: str) -> bytes:
+    return _pdf() if kind == "pdf" else sample_documents.docx(DOCUMENT_LINES)
+
+
+def _machine_reading(path: str) -> str:
+    """What the terminal's own read_file makes of a document."""
+    name = posixpath.basename(path)
+    return "".join(f"{name} line {number}, read on the machine\n" for number in range(1, 5))
+
+
+def _serve_files(server: FakeTerminalServer, files: dict[str, bytes]) -> None:
+    """The terminal holds `files` and serves them as Open Terminal does: `read_file` gives a text
+    file's lines and its own reading of a document, `/files/view` the file's bytes."""
+
+    def located(request) -> tuple[str, dict[str, list[str]]]:
+        query = parse_qs(urlsplit(request.path).query)
+        return posixpath.join(WORKDIR, query["path"][0]), query
+
+    def read(request) -> Answer:
+        path, query = located(request)
+        if path not in files:
+            return json_answer({"detail": "File not found"}, status=404)
+        try:
+            text = files[path].decode()
+        except UnicodeDecodeError:
+            text = _machine_reading(path)
+        lines = text.splitlines(keepends=True)
+        start = int(query.get("start_line", ["1"])[0])
+        end = int(query.get("end_line", [str(len(lines))])[0])
+        shown = "".join(lines[start - 1 : end])
+        return json_answer({"path": path, "total_lines": len(lines), "content": shown})
+
+    def view(request) -> Answer:
+        path, _ = located(request)
+        if path not in files:
+            return json_answer({"detail": "File not found"}, status=404)
+        kind = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        return 200, {"Content-Type": kind}, files[path]
+
+    server.route("GET", "/openapi.json", json_answer(FILES_SPEC))
+    server.route("GET", "/files/read", read)
+    server.route("GET", "/files/view", view)
+
+
+@pytest.fixture
+def documents(admin, preserve, listener):
+    """Settings > Documents with an external Content Extraction Engine, served by `listener`,
+    and no file limits; yields a function saving further document settings."""
+    preserve(RETRIEVAL_CONFIG)
+    listener.route(
+        "PUT", "/process", json_answer({"page_content": "\n".join(ENGINE_LINES), "metadata": {}})
+    )
+    client = admin.client()
+
+    def settings(**changes) -> None:
+        saved = client.post(RETRIEVAL_CONFIG[1], json=changes)
+        assert saved.status_code == 200, f"saving the document settings failed: {saved.text}"
+
+    settings(
+        CONTENT_EXTRACTION_ENGINE="external",
+        EXTERNAL_DOCUMENT_LOADER_URL=listener.base_url,
+        EXTERNAL_DOCUMENT_LOADER_API_KEY="loader-key",
+        PDF_LOADER_MODE="page",
+        **NO_FILE_LIMITS,
+    )
+    yield settings
+    client.close()
+
+
+LINES_TWO_TO_THREE = {"start_line": 2, "end_line": 3}
+ENGINE_LINES_TWO_TO_THREE = "".join(f"{line}\n" for line in ENGINE_LINES[1:3])
+
+
+def _read_file(actor, upstream, terminal_id: str, path: str, lines: dict) -> dict:
+    """What the model gets back when it reads `lines` of `path` on the machine."""
+    arguments = {"path": path, **lines}
+    with actor.client() as client:
+        sent_back = run_tool(client, upstream, "read_file", arguments, machine_id=terminal_id)
+    try:
+        return json.loads(sent_back)
+    except json.JSONDecodeError:
+        return {"unreadable": sent_back}
+
+
+def _shown(result: dict) -> tuple:
+    return result.get("content"), result.get("total_lines")
+
+
+def _engine_calls(engine: Listener) -> list:
+    return engine.requests_to("/process")
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "lines", "expected"),
+    [
+        ("pdf", f"{WORKDIR}/reports/harbour.pdf", LINES_TWO_TO_THREE, ENGINE_LINES_TWO_TO_THREE),
+        ("docx", "reports/harbour.docx", LINES_TWO_TO_THREE, ENGINE_LINES_TWO_TO_THREE),
+        ("pdf", f"{WORKDIR}/reports/harbour.pdf", {}, "\n".join(ENGINE_LINES)),
+    ],
+    ids=["pdf-absolute-path", "docx-relative-path", "pdf-whole-file"],
+)
+def test_with_content_extraction_the_model_reads_a_document_as_the_engine_extracted_it(
+    admin, terminal, member, upstream, documents, listener, kind, path, lines, expected
+):
+    document = _document(kind)
+    _serve_files(terminal, {posixpath.join(WORKDIR, path): document})
+    terminal_id = _connect(admin, terminal, member, content_extraction=True)
+
+    result = _read_file(member, upstream, terminal_id, path, lines)
+
+    assert _shown(result) == (expected, 4), (
+        f"read_file {lines} of the {kind} did not give those lines of the engine's text: {result}"
+    )
+    calls = _engine_calls(listener)
+    assert len(calls) == 1, f"the Content Extraction Engine was asked {len(calls)} times"
+    assert calls[0].body == document, f"the engine was not sent the {kind} as it is on the machine"
+    assert calls[0].headers.get("Content-Type") == DOCUMENT_TYPES[kind], calls[0].headers
+
+
+def test_with_content_extraction_and_the_default_engine_the_model_reads_the_pdf_text(
+    admin, terminal, member, upstream, documents, listener
+):
+    documents(CONTENT_EXTRACTION_ENGINE="")
+    path = f"{WORKDIR}/reports/harbour.pdf"
+    _serve_files(terminal, {path: _pdf()})
+    terminal_id = _connect(admin, terminal, member, content_extraction=True)
+
+    result = _read_file(member, upstream, terminal_id, path, LINES_TWO_TO_THREE)
+
+    assert _shown(result) == ("".join(f"{line}\n" for line in DOCUMENT_LINES[1:3]), 4), (
+        f"read_file of the PDF did not give lines 2 to 3 of its text: {result}"
+    )
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [{}, {"content_extraction": False}, {"content_extraction": True, "open_webui_access": False}],
+    # the dialog hides Content Extraction while Open WebUI Access is off
+    ids=["unset", "off", "on-with-open-webui-access-off"],
+)
+def test_without_content_extraction_the_machine_reads_the_document_itself(
+    admin, terminal, member, upstream, documents, listener, setting
+):
+    path = f"{WORKDIR}/reports/harbour.pdf"
+    _serve_files(terminal, {path: _pdf()})
+    terminal_id = _connect(admin, terminal, member, **setting)
+
+    result = _read_file(member, upstream, terminal_id, path, LINES_TWO_TO_THREE)
+
+    expected = "".join(_machine_reading(path).splitlines(keepends=True)[1:3])
+    assert _shown(result) == (expected, 4), (
+        f"read_file did not give the machine's own reading of lines 2 to 3: {result}"
+    )
+    assert _engine_calls(listener) == [], "the document went to the Content Extraction Engine"
+
+
+TEXT_FILE = "one = 1\ntwo = 2\nthree = 3\nfour = 4\nfive = 5\n"
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "build.py", "Dockerfile", "Cargo.lock"])
+def test_with_content_extraction_a_text_file_reads_as_it_is_on_the_machine(
+    admin, terminal, member, upstream, documents, listener, name
+):
+    path = f"{WORKDIR}/{name}"
+    _serve_files(terminal, {path: TEXT_FILE.encode()})
+    terminal_id = _connect(admin, terminal, member, content_extraction=True)
+
+    result = _read_file(member, upstream, terminal_id, path, LINES_TWO_TO_THREE)
+
+    assert _shown(result) == ("two = 2\nthree = 3\n", 5), (
+        f"read_file of {name} did not give lines 2 to 3 as they are on the machine: {result}"
+    )
+    assert _engine_calls(listener) == [], f"{name} went to the Content Extraction Engine"
+
+
+@pytest.mark.parametrize(
+    ("settings", "oversized", "engine_answer", "engine_calls"),
+    [
+        ({"FILE_MAX_SIZE": 1}, True, None, 0),
+        ({"ALLOWED_FILE_EXTENSIONS": ["docx", "txt"]}, False, None, 0),
+        ({}, False, json_answer({"detail": "engine down"}, status=500), 1),
+    ],
+    ids=["over-max-upload-size", "extension-not-allowed", "engine-fails"],
+)
+def test_with_content_extraction_a_document_the_engine_cannot_take_is_read_by_the_machine(
+    admin,
+    terminal,
+    member,
+    upstream,
+    documents,
+    listener,
+    settings,
+    oversized,
+    engine_answer,
+    engine_calls,
+):
+    documents(**settings)
+    if engine_answer:
+        listener.route("PUT", "/process", engine_answer)
+    path = f"{WORKDIR}/reports/harbour.pdf"
+    document = _pdf()
+    if oversized:
+        # past the 1 MB limit; a PDF reader ignores what follows its end
+        document += b"%" + b"\x00" * (1024 * 1024)
+    _serve_files(terminal, {path: document})
+    terminal_id = _connect(admin, terminal, member, content_extraction=True)
+
+    result = _read_file(member, upstream, terminal_id, path, LINES_TWO_TO_THREE)
+
+    expected = "".join(_machine_reading(path).splitlines(keepends=True)[1:3])
+    assert _shown(result) == (expected, 4), (
+        f"read_file did not give the machine's own reading of lines 2 to 3: {result}"
+    )
+    calls = _engine_calls(listener)
+    assert len(calls) == engine_calls, f"the Content Extraction Engine was asked {len(calls)} times"
