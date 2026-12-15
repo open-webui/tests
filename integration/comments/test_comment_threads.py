@@ -9,7 +9,9 @@ the author, the item's owner or an admin deletes one, and a deleted comment read
 its text. Replies and reactions read back with their counts, the mention list offers only active
 people who can open the item (61dd13b30, #36241 / PR #36250 hides archived accounts), and deleting
 the item takes its comments with it, so a new preset that takes a deleted one's id starts with an
-empty thread.
+empty thread. Since 4084dc79b canvases also take comments with board `position` (`x`, `y`) and
+optional `target_type='canvas_node'`: `anchored=True` returns positioned comments only, canvas
+comments appear in Activity and Inbox for authorized viewers, and strangers are refused.
 
 Discriminates: fails on v0.12.5 (the admin settings have no Comments switch); in a backend copy of
 v0.13.0, dropping the `comments.enable` check from `comment_resource` fails the switched-off
@@ -19,7 +21,9 @@ handler fails the edit and delete test, skipping the access check in the mention
 fails the mention test (the stranger is offered), storing a reply without its `parent_id` or
 answering every comment with no reactions fails the replies and reactions test, and
 `delete_resource_comments` keeping the comments fails the deletion test. On dev 812bb3864, the
-mention test fails (the archived reader is still offered) and passes with 61dd13b30 applied.
+mention test fails (the archived reader is still offered) and passes with 61dd13b30 applied. On dev
+5168c0b61, dropping `Comment.meta['position']` from the `anchored` filter in `list_comments` fails
+the canvas positioned comments test (`anchored=True` returns no positioned comments).
 """
 
 from __future__ import annotations
@@ -28,9 +32,12 @@ import uuid
 
 import pytest
 
+from harness.access import grant
 from harness.actors import admin_of, create_user
+from harness.canvases import CANVASES, create_canvas, switch_canvas
 from harness.comments import (
     COMMENTABLE,
+    COMMENTS,
     comment,
     delete,
     edit,
@@ -288,4 +295,228 @@ def test_deleting_the_item_deletes_its_comments(admin, make_user, comments_on):
 
     assert _contents(thread(owner, "model", model_id)) == [], (
         "a deleted preset's comments came back on a new preset with its id"
+    )
+
+
+def _post_comment(actor, payload: dict):
+    with actor.client() as client:
+        return client.post(f"{COMMENTS}/", json=payload)
+
+
+def _activity_items(actor) -> list[dict]:
+    with actor.client() as client:
+        listed = client.get("/api/v1/activity/", params={"limit": 50, "show": "comments"})
+    assert listed.status_code == 200, listed.text
+    return listed.json()["items"]
+
+
+def _inbox_items(actor) -> list[dict]:
+    with actor.client() as client:
+        listed = client.get("/api/v1/notifications/inbox", params={"limit": 50})
+    assert listed.status_code == 200, listed.text
+    return listed.json()["items"]
+
+
+def test_canvas_positioned_comments_filter_anchored_reach_activity_and_inbox_and_refuse_strangers(
+    admin, make_user, preserve
+):
+    preserve("admin_config")
+    switch_canvas(admin, True, ENABLE_COMMENTS=True, ENABLE_NOTIFICATIONS=True)
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    tag = uuid.uuid4().hex[:8]
+    canvas_title = f"Design board {tag}"
+    canvas = create_canvas(
+        owner,
+        canvas_title,
+        data={
+            "nodes": {
+                "box-1": {
+                    "type": "text",
+                    "shape": "rectangle",
+                    "text": "API Gateway",
+                    "x": 100,
+                    "y": 100,
+                    "width": 160,
+                    "height": 60,
+                }
+            },
+            "edges": {},
+        },
+    )
+    canvas_id = canvas["id"]
+    with owner.client() as client:
+        shared = client.post(
+            f"{CANVASES}/{canvas_id}/access/update",
+            json={"access_grants": [grant("user", reader.id, "read")]},
+        )
+    assert shared.status_code == 200, shared.text
+
+    general = _posted(
+        comment(owner, "canvas", canvas_id, f"General note {tag}"), "owner general canvas comment"
+    )
+    free_pin = _posted(
+        _post_comment(
+            reader,
+            {
+                "resource_type": "canvas",
+                "resource_id": canvas_id,
+                "content": f"Free pin {tag}",
+                "position": {"x": 140.5, "y": 220.0},
+            },
+        ),
+        "reader positioned canvas comment",
+    )
+    node_pin = _posted(
+        _post_comment(
+            reader,
+            {
+                "resource_type": "canvas",
+                "resource_id": canvas_id,
+                "content": f"Node pin {tag}",
+                "target_type": "canvas_node",
+                "target_id": "box-1",
+                "position": {"x": 0.5, "y": 0.25},
+            },
+        ),
+        "reader node-anchored canvas comment",
+    )
+
+    assert (free_pin["target_type"], free_pin["target_id"]) == (None, None)
+    assert (free_pin.get("meta") or {}).get("position") == {"x": 140.5, "y": 220.0}, free_pin
+    assert (node_pin["target_type"], node_pin["target_id"]) == ("canvas_node", "box-1")
+    assert (node_pin.get("meta") or {}).get("position") == {"x": 0.5, "y": 0.25}, node_pin
+
+    missing_node = _post_comment(
+        reader,
+        {
+            "resource_type": "canvas",
+            "resource_id": canvas_id,
+            "content": "Ghost node",
+            "target_type": "canvas_node",
+            "target_id": "no-such-node",
+            "position": {"x": 0.5, "y": 0.5},
+        },
+    )
+    assert missing_node.status_code == 404, (
+        "a comment on a missing canvas node was not refused: "
+        f"{missing_node.status_code} {missing_node.text}"
+    )
+
+    note_id = shared_item("note", owner, admin, [reader])
+    bad_position = _post_comment(
+        owner,
+        {
+            "resource_type": "note",
+            "resource_id": note_id,
+            "content": "Position on a note",
+            "position": {"x": 10.0, "y": 20.0},
+        },
+    )
+    assert bad_position.status_code == 422, (
+        "a position on a non-canvas resource was accepted: "
+        f"{bad_position.status_code} {bad_position.text}"
+    )
+
+    all_comments = thread(reader, "canvas", canvas_id)
+    assert all_comments.status_code == 200, all_comments.text
+    assert [entry["id"] for entry in all_comments.json()["items"]] == [
+        general["id"],
+        free_pin["id"],
+        node_pin["id"],
+    ], f"the canvas thread did not list all three comments: {all_comments.json()}"
+
+    with reader.client() as client:
+        anchored_resp = client.get(
+            f"{COMMENTS}/",
+            params={"resource_type": "canvas", "resource_id": canvas_id, "anchored": "true"},
+        )
+    assert anchored_resp.status_code == 200, anchored_resp.text
+    anchored_items = anchored_resp.json()["items"]
+    assert [entry["id"] for entry in anchored_items] == [free_pin["id"], node_pin["id"]], (
+        f"anchored=True did not return only positioned canvas comments: {anchored_items}"
+    )
+    assert general["id"] not in {entry["id"] for entry in anchored_items}
+
+    for actor, label in ((owner, "owner"), (reader, "reader")):
+        canvas_activity = [
+            entry
+            for entry in _activity_items(actor)
+            if entry["type"] == "comment.created"
+            and (entry.get("object") or {}).get("type") == "canvas"
+            and (entry.get("object") or {}).get("id") == canvas_id
+        ]
+        assert canvas_activity, f"the {label}'s activity feed missed the canvas comments"
+        activity_by_actor = {
+            (entry.get("actor") or {}).get("id"): entry for entry in canvas_activity
+        }
+        assert {owner.id, reader.id} <= set(activity_by_actor), (
+            f"the {label}'s activity feed omitted canvas comments: {canvas_activity}"
+        )
+        # consecutive comments by the same actor on one canvas collapse into one row with count
+        reader_row = activity_by_actor[reader.id]
+        assert reader_row["object"] == {"type": "canvas", "id": canvas_id, "title": canvas_title}
+        assert reader_row["count"] == 2, reader_row
+        assert reader_row["data"]["comment_id"] == node_pin["id"], reader_row
+        assert (reader_row["data"].get("target_type"), reader_row["data"].get("target_id")) == (
+            "canvas_node",
+            "box-1",
+        ), reader_row
+
+    stranger_activity = [
+        entry
+        for entry in _activity_items(stranger)
+        if (entry.get("object") or {}).get("id") == canvas_id
+    ]
+    assert stranger_activity == [], (
+        f"a stranger's activity feed leaked comments on a private canvas: {stranger_activity}"
+    )
+
+    owners_inbox = {
+        entry["object_id"]: entry
+        for entry in _inbox_items(owner)
+        if entry["resource_type"] == "canvas" and entry["resource_id"] == canvas_id
+    }
+    assert {free_pin["id"], node_pin["id"]} <= set(owners_inbox), (
+        f"the owner's inbox missed the reader's canvas comments: {owners_inbox}"
+    )
+    for posted in (free_pin, node_pin):
+        entry = owners_inbox[posted["id"]]
+        assert entry["event_type"] == "comment.created", entry
+        assert (entry.get("actor") or {}).get("id") == reader.id, entry
+        assert entry["preview"] == posted["content"], entry
+    assert not any(entry["resource_id"] == canvas_id for entry in _inbox_items(reader)), (
+        "the commenter got an inbox entry for their own canvas comment"
+    )
+    assert not any(entry["resource_id"] == canvas_id for entry in _inbox_items(stranger)), (
+        "a stranger got an inbox entry for a private canvas comment"
+    )
+
+    with stranger.client() as client:
+        stranger_anchored = client.get(
+            f"{COMMENTS}/",
+            params={"resource_type": "canvas", "resource_id": canvas_id, "anchored": "true"},
+        )
+    refused = {
+        "list": thread(stranger, "canvas", canvas_id).status_code,
+        "anchored": stranger_anchored.status_code,
+        "post": comment(stranger, "canvas", canvas_id, "stranger").status_code,
+        "post_positioned": _post_comment(
+            stranger,
+            {
+                "resource_type": "canvas",
+                "resource_id": canvas_id,
+                "content": "stranger pin",
+                "position": {"x": 1.0, "y": 2.0},
+            },
+        ).status_code,
+        "read": read(stranger, node_pin["id"]).status_code,
+        "reply": reply(stranger, node_pin["id"], "stranger reply").status_code,
+        "react": react(stranger, node_pin["id"], "👀").status_code,
+        "mentions": mentions(stranger, "canvas", canvas_id, "").status_code,
+    }
+    assert refused == dict.fromkeys(refused, NOT_FOUND), (
+        f"a stranger got into a canvas's comments: {refused}"
+    )
+    assert len(thread(owner, "canvas", canvas_id).json()["items"]) == 3, (
+        "a stranger's refused request altered the canvas's comment thread"
     )

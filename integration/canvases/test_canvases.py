@@ -5,16 +5,20 @@ canvas route answers 403, the live canvas does not open and the model is offered
 and the canvases come back as they were when it is switched on again. A drawing made on one open
 page of a canvas reaches every other page that has it open, is saved, shows in the list's preview
 and starts the next page opened; search finds the canvas by its title, the text on its boxes and
-its arrow labels until it is deleted. Only the owner and people with write access change the live
-canvas, a reader whose grant is taken away stops getting it, and sharing a folder opens the
-canvases in it and in its subfolders, while creating a canvas in a folder needs write access to
-that folder. A canvas's refs show the title of a note, task, chat or person only to people who may
-read it. The model's `manage_canvas` tool turns a Mermaid flowchart into boxes and arrows laid out
-top to bottom without overlap, places a second diagram to the right of the first, opens the canvas
-it creates beside the chat, applies a batch of edits whole or not at all and acts with the rights
-of the person chatting. The list filters by what the account owns or was shared, by read or write
-access and by owner, sorts by title and dates with totals that match, and names only owners whose
-canvases the account may open. An admin lists every canvas only while admins bypass access control.
+its arrow labels until it is deleted. Live cursor updates (`ydoc:awareness:update`) relay to
+authorized viewers in the canvas room with server-enforced user ids and reject non-readers. Only
+the owner and people with write access change the live canvas, a reader whose grant is taken away
+stops getting it, and sharing a folder opens the canvases in it and in its subfolders, while
+creating a canvas in a folder needs write access to that folder. A canvas's refs show the title of
+a note, task, chat or person only to people who may read it. The model's `manage_canvas` tool turns
+a Mermaid flowchart into boxes and arrows laid out top to bottom without overlap, places a second
+diagram to the right of the first, opens the canvas it creates beside the chat, applies a batch of
+edits whole or not at all, renders PNG screenshots of a whole canvas or a selective `ids` subset
+while refusing empty canvases and unknown ids, and acts with the rights of the person chatting.
+Attaching a canvas to a chat sends its content in retrieval context only to accounts with read
+access. The list filters by what the account owns or was shared, by read or write access and by
+owner, sorts by title and dates with totals that match, and names only owners whose canvases the
+account may open. An admin lists every canvas only while admins bypass access control.
 
 Known bugs (dev bff833f38):
 - A reader whose grant is taken away keeps getting every live edit of a canvas they have open
@@ -27,20 +31,27 @@ Known bugs (dev bff833f38):
 Discriminates: in backend copies, each of these turned its test red: never refusing a route with
 Canvas off; not saving the live canvas; checking read instead of write for live edits; dropping the
 folder grant; not checking note access for refs; dropping Mermaid labels; skipping a failed edit in
-a batch; dropping the tool's owner check on delete; leaving box text out of search. Saving the new
-grants before working out who lost access turns the revoked reader test green. The list carried no
-preview before 30bbeafd0, and deleting a canvas answered 500 from 4095e2172 until 45c424904.
+a batch; dropping the tool's owner check on delete; leaving box text out of search; ignoring `ids`
+and missing-id validation in `manage_canvas` `screenshot` (dev 5168c0b61); dropping
+`has_canvas_access` in `get_sources_from_items` for attached canvases (stranger leaks content); and
+dropping the room membership check in `yjs_awareness_update` (non-reader cursor reaches viewers).
+Saving the new grants before working out who lost access turns the revoked reader test green. The
+list carried no preview before 30bbeafd0, and deleting a canvas answered 500 from 4095e2172 until
+45c424904.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import struct
 import time
 import uuid
 
 import httpx
 import pytest
 
+from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.actors import Actor, admin_of, create_user
 from harness.canvases import (
@@ -52,6 +63,8 @@ from harness.canvases import (
     switch_canvas,
     wait_until_stored,
 )
+from harness.chat import ask
+from harness.model_presets import preset_with_capabilities
 from harness.socket_client import SocketSession, connected
 from harness.tool_calls import offered_tools, run_tool
 
@@ -886,3 +899,279 @@ def test_an_admin_lists_everyones_canvases_only_while_admins_bypass_access_contr
     assert _get(restricted_admin, kept["id"]).status_code == 200, (
         "an admin can no longer open a known canvas by its id with BYPASS_ADMIN_ACCESS_CONTROL off"
     )
+
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _screenshot(actor: Actor, upstream, canvas_id: str, ids: list[str] | None = None):
+    """Have the model call `manage_canvas(method='screenshot')`; return (tool text, image URLs)."""
+    prompt = f"screenshot canvas ({_tag()})"
+    arguments: dict = {"method": "screenshot", "id": canvas_id}
+    if ids is not None:
+        arguments["ids"] = ids
+    mentioned = reply.mentioning(prompt)
+    upstream.queue(
+        reply.tool_call("manage_canvas", arguments, match=mentioned),
+        reply.text("seen", match=mentioned),
+    )
+    with actor.client() as client:
+        ask(client, prompt)
+    requests = [request for request in upstream.chat_requests() if mentioned(request)]
+    assert len(requests) >= 2, f"manage_canvas screenshot did not send a follow-up: {requests}"
+    messages = reply.conversation(requests[-1])
+    tool_texts = [entry["content"] for entry in messages if entry["role"] == "tool"]
+    assert tool_texts, f"manage_canvas screenshot produced no tool message: {messages}"
+    images = [
+        part["image_url"]["url"]
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for part in message["content"]
+        if part.get("type") == "image_url"
+    ]
+    return tool_texts[-1], images
+
+
+def _png_dimensions(data_url: str) -> tuple[bytes, int, int]:
+    prefix = "data:image/png;base64,"
+    assert data_url.startswith(prefix), f"screenshot is not a PNG data URL: {data_url[:60]!r}"
+    raw = base64.b64decode(data_url.removeprefix(prefix))
+    assert raw[:8] == PNG_MAGIC and len(raw) >= 24, "screenshot payload is not a valid PNG"
+    width, height = struct.unpack(">II", raw[16:24])
+    return raw, width, height
+
+
+def test_manage_canvas_screenshot_returns_an_image_filters_by_ids_and_refuses_empty_or_unknown(
+    make_user, upstream, canvas_on
+):
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    tag = _tag()
+    empty = create_canvas(owner, f"Empty {tag}")
+    canvas = create_canvas(owner, f"Wide board {tag}")
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader]))
+    populated = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[
+            {"action": "add_node", "node": {"id": "left", **_box(f"Left {tag}", x=0, y=0)}},
+            {"action": "add_node", "node": {"id": "right", **_box(f"Right {tag}", x=2000, y=0)}},
+            {
+                "action": "add_edge",
+                "edge": {"id": "bridge", "fromNode": "left", "toNode": "right", "label": "link"},
+            },
+        ],
+    )
+    assert populated.get("status") == "success", populated
+
+    _, full_images = _screenshot(owner, upstream, canvas["id"])
+    assert len(full_images) == 1, f"expected one image for a populated canvas: {full_images}"
+    full_bytes, full_w, full_h = _png_dimensions(full_images[0])
+    assert full_w > 0 and full_h > 0 and full_w > full_h * 2, (
+        f"full screenshot of wide board had unexpected dimensions: {full_w}x{full_h}"
+    )
+
+    _, reader_images = _screenshot(reader, upstream, canvas["id"])
+    assert len(reader_images) == 1, f"a reader could not screenshot the canvas: {reader_images}"
+    _png_dimensions(reader_images[0])
+
+    _, subset_images = _screenshot(owner, upstream, canvas["id"], ids=["left"])
+    assert len(subset_images) == 1, f"selective ids screenshot returned no image: {subset_images}"
+    subset_bytes, sub_w, sub_h = _png_dimensions(subset_images[0])
+    assert subset_bytes != full_bytes and (sub_w / sub_h) < (full_w / full_h) / 2, (
+        f"selective ids=['left'] did not frame only the node: "
+        f"subset={sub_w}x{sub_h} vs full={full_w}x{full_h}"
+    )
+
+    _, edge_images = _screenshot(owner, upstream, canvas["id"], ids=["bridge"])
+    assert len(edge_images) == 1, f"selective edge id screenshot returned no image: {edge_images}"
+    _png_dimensions(edge_images[0])
+
+    unknown_text, unknown_images = _screenshot(
+        owner, upstream, canvas["id"], ids=["left", "no-such-id"]
+    )
+    unknown = json.loads(unknown_text)
+    assert "error" in unknown and "no-such-id" in unknown["error"], (
+        f"unknown node/edge id was not refused: {unknown}"
+    )
+    assert unknown_images == [], f"unknown id still sent an image: {unknown_images}"
+
+    empty_text, empty_images = _screenshot(owner, upstream, empty["id"])
+    assert "error" in json.loads(empty_text), f"an empty canvas screenshot succeeded: {empty_text}"
+    assert empty_images == [], f"an empty canvas sent an image: {empty_images}"
+
+    stranger_text, stranger_images = _screenshot(stranger, upstream, canvas["id"])
+    assert "error" in json.loads(stranger_text), (
+        f"a stranger screenshotted someone else's canvas: {stranger_text}"
+    )
+    assert stranger_images == [], f"a stranger received a canvas image: {stranger_images}"
+
+
+def test_attaching_a_canvas_to_a_chat_sends_its_content_only_to_accounts_with_access(
+    admin, make_user, upstream, canvas_on
+):
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    tag = _tag()
+    title = f"Pipeline {tag}"
+    canvas = create_canvas(owner, title)
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader]))
+    populated = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[
+            {"action": "add_node", "node": {"id": "ingest", **_box(f"Ingest {tag}", x=0, y=0)}},
+            {"action": "add_node", "node": {"id": "vault", **_box(f"Vault {tag}", x=300, y=0)}},
+            {
+                "action": "add_edge",
+                "edge": {"fromNode": "ingest", "toNode": "vault", "label": f"seals-{tag}"},
+            },
+        ],
+    )
+    assert populated.get("status") == "success", populated
+
+    def ask_with_canvas(actor: Actor, model_id: str, attachment_name: str) -> str:
+        prompt = f"summarise this canvas ({_tag()})"
+        answering = reply.answering(prompt)
+        upstream.queue(reply.text("summarised", match=answering))
+        with actor.client() as client:
+            ask(
+                client,
+                prompt,
+                model=model_id,
+                chat_files=[{"type": "canvas", "id": canvas["id"], "name": attachment_name}],
+            )
+        requests = [request for request in upstream.chat_requests() if answering(request)]
+        assert requests, f"the provider never received {prompt!r}"
+        return json.dumps(requests[0]["messages"])
+
+    with preset_with_capabilities(admin, {"file_context": True}) as model_id:
+        for actor, label in ((owner, "owner"), (reader, "reader")):
+            sent = ask_with_canvas(actor, model_id, title)
+            for expected in (title, f"Ingest {tag}", f"Vault {tag}", f"seals-{tag}"):
+                assert expected in sent, (
+                    f"attaching the canvas as {label} left {expected!r} out of retrieval context"
+                )
+
+        stranger_sent = ask_with_canvas(stranger, model_id, "unrelated")
+        leaked = [
+            secret
+            for secret in (title, f"Ingest {tag}", f"Vault {tag}", f"seals-{tag}")
+            if secret in stranger_sent
+        ]
+        assert not leaked, (
+            f"attaching an unshared canvas leaked another user's content to a stranger: {leaked}"
+        )
+
+
+def _wait_for_cursor(received: list[dict], check, timeout: float = 10.0) -> dict | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for payload in list(received):
+            if check(payload):
+                return payload
+        time.sleep(0.05)
+    return None
+
+
+def test_live_cursor_broadcasts_to_authorized_viewers_and_rejects_non_readers(make_user, canvas_on):
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    canvas = create_canvas(owner, f"Cursors {_tag()}")
+    _share(owner, canvas["id"], *_readers_and_writers(readers=[reader]))
+    document_id = f"canvas:{canvas['id']}"
+
+    with (
+        connected(owner) as owners_tab,
+        connected(reader) as readers_tab,
+        connected(stranger) as strangers_tab,
+    ):
+        owners_cursors: list[dict] = []
+        readers_cursors: list[dict] = []
+        strangers_cursors: list[dict] = []
+        owners_tab.client.on("ydoc:awareness:update", owners_cursors.append)
+        readers_tab.client.on("ydoc:awareness:update", readers_cursors.append)
+        strangers_tab.client.on("ydoc:awareness:update", strangers_cursors.append)
+
+        _open(owners_tab, canvas["id"])
+        _open(readers_tab, canvas["id"])
+        assert _is_refused(strangers_tab, canvas["id"]), (
+            "a stranger was let into the canvas room before sending a cursor"
+        )
+
+        owners_tab.call(
+            "ydoc:awareness:update", {"document_id": document_id, "update": {"x": 120, "y": 240}}
+        )
+        seen_move = _wait_for_cursor(
+            readers_cursors,
+            lambda payload: (
+                payload.get("document_id") == document_id
+                and payload.get("update") == {"x": 120, "y": 240}
+            ),
+        )
+        assert seen_move == {
+            "document_id": document_id,
+            "user_id": owner.id,
+            "update": {"x": 120, "y": 240},
+        }, f"the reader did not receive the owner's cursor position: {readers_cursors}"
+        assert owners_cursors == [], f"the sender got their own cursor back: {owners_cursors}"
+
+        owners_tab.call("ydoc:awareness:update", {"document_id": document_id, "update": None})
+        seen_clear = _wait_for_cursor(
+            readers_cursors,
+            lambda payload: (
+                payload.get("document_id") == document_id and payload.get("update") is None
+            ),
+        )
+        assert seen_clear == {
+            "document_id": document_id,
+            "user_id": owner.id,
+            "update": None,
+        }, f"the reader did not receive the owner's cursor clear: {readers_cursors}"
+
+        readers_tab.call(
+            "ydoc:awareness:update",
+            {"document_id": document_id, "user_id": owner.id, "update": {"x": 45, "y": 80}},
+        )
+        seen_reader = _wait_for_cursor(
+            owners_cursors,
+            lambda payload: (
+                payload.get("document_id") == document_id
+                and payload.get("update") == {"x": 45, "y": 80}
+            ),
+        )
+        assert seen_reader == {
+            "document_id": document_id,
+            "user_id": reader.id,
+            "update": {"x": 45, "y": 80},
+        }, f"the reader's cursor did not carry their authenticated user id: {owners_cursors}"
+
+        strangers_tab.call(
+            "ydoc:awareness:update", {"document_id": document_id, "update": {"x": 999, "y": 999}}
+        )
+        owners_tab.call(
+            "ydoc:awareness:update", {"document_id": document_id, "update": {"x": 50, "y": 60}}
+        )
+        assert (
+            _wait_for_cursor(
+                readers_cursors,
+                lambda payload: payload.get("update") == {"x": 50, "y": 60},
+            )
+            is not None
+        ), "the owner's follow-up cursor never arrived"
+        # long enough for a stranger's cursor to arrive too, had the server let it through
+        time.sleep(0.5)
+
+        assert strangers_cursors == [], (
+            f"a non-reader received cursor broadcasts for an unshared canvas: {strangers_cursors}"
+        )
+        assert not any(
+            payload.get("user_id") == stranger.id or payload.get("update") == {"x": 999, "y": 999}
+            for payload in owners_cursors + readers_cursors
+        ), (
+            "a non-reader's cursor broadcast reached viewers in the canvas room: "
+            f"owner={owners_cursors}, reader={readers_cursors}"
+        )

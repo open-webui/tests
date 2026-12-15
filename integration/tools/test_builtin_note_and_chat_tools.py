@@ -1,16 +1,16 @@
 """Journey: the model searches, reads, writes and edits notes and reads earlier chats.
 
-The notes tools are offered while notes are switched on and the account may use them: a note
-the model writes is private to the account, `search_notes` and `manage_note` with `view` see only notes the
-account owns or was granted, and `manage_note` (replacing `write_note` and `replace_note_content`
-in dev 222785d71) needs write access to update, edits only a note the
+The notes tools are offered while notes are switched on and the account may use them: a note the
+model writes is private to the account, `search_notes` and `manage_note` with `view` see only notes
+the account owns or was granted, and `manage_note` (replacing `write_note` and
+`replace_note_content` in dev 222785d71) needs write access to update, edits only a note the
 model viewed with `manage_note` in the same reply, and applies whole replacements or offset ranges,
 refusing a range whose expected text no longer matches. Since v0.12.4 it also finds and replaces
 exact text: a single match is replaced, several matches change nothing and come back with each
 position and its surroundings unless the model picks an occurrence or asks for every match, and
 a missing text or a find mixed with offsets is refused. Since v0.12.5 (b34885efc) a note can
-hold several pages: `manage_note` with `view` reads one page by `page_id` or, without it, lists the pages;
-`search_notes` names the page holding the match and links to it with `?page=`; and on a note
+hold several pages: `manage_note` with `view` reads one page by `page_id` or, without it, lists the
+pages; `search_notes` names the page holding the match and links to it with `?page=`; and on a note
 with several pages `manage_note` edits only the named page, and refuses with
 `page_conflict` an edit without a page or of a page changed after the model read it. The chat
 tools search and read the account's own earlier chats and never the one being answered. Since
@@ -21,7 +21,12 @@ messages are counted as text. The limit is a positive whole number, a save that 
 keeps it and the env var seeds a fresh instance. Since 0.13.4 `search_users` finds people by name
 or email, sorted by name, leaves out accounts still pending and gives each person's mention token
 for the model to copy into its reply (the inbox entry it raises is in
-integration/notifications/test_notification_inbox.py).
+integration/notifications/test_notification_inbox.py). Since b2fcf30ab
+`manage_note(method='create')` inside a folder chat places the new note in that folder when the
+caller has write access to the folder, making it visible to folder members, and keeps it private
+otherwise. Since c300080bc a note chat still offers `search_notes` and `manage_note` (and no other
+built-ins) when the model turns `builtin_tools` off, while still honouring the user's Notes
+permission.
 
 The scripted model calls each tool and the test reads the result it was sent back, and the
 stored note or chat.
@@ -45,7 +50,11 @@ e8c0ad85e): never reading the limit turned the cut and empty-message tests red, 
 `len(content)` without the text fallback turned the empty-message test red, the field without
 `gt=0, strict=True` turned the 0, -5 and "500" cases red, dropping the keep-when-omitted pop
 turned the omitted-save test red and the env default ignored turned the env test red. For
-`search_users` (dev 485103cde): searching every role turned the search test red.
+`search_users` (dev 485103cde): searching every role turned the search test red. On dev 5168c0b61:
+dropping `has_folder_write_access` in `manage_note` `create` turned the folder-chat note test red
+(the downgraded user still dropped a note into the folder), and removing `is_note_chat` from
+`if use_builtin_tools or is_note_chat:` in `process_chat_payload` turned the note-chat tool test
+red (the note chat offered no tools with `builtin_tools` off).
 """
 
 from __future__ import annotations
@@ -58,9 +67,11 @@ import uuid
 import pytest
 
 from harness import upstream as reply
+from harness.access import make_group
 from harness.backends import wait_until
 from harness.chat import ask, send_message, wait_for_reply
 from harness.chat_history import seed_chat
+from harness.model_presets import preset_with_capabilities
 from harness.tool_calls import offered_tools, run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -457,6 +468,203 @@ def test_the_notes_tools_follow_the_notes_permission(make_user, upstream, admin,
 
     assert not NOTE_TOOLS & offered, f"an account barred from notes was offered {offered}"
     assert CHAT_TOOLS <= offered
+
+
+def _create_note_in_chat(actor, upstream, title: str, body: str, **chat_options):
+    prompt = f"create a note ({uuid.uuid4().hex[:8]})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(
+            "manage_note",
+            {"method": "create", "title": title, "content": body},
+            match=answering,
+        ),
+        reply.text("done", match=answering),
+    )
+    with actor.client() as client:
+        turn, _ = ask(client, prompt, **chat_options)
+    [*_, final] = requests_answering(upstream, answering)
+    results = [entry["content"] for entry in reply.conversation(final) if entry["role"] == "tool"]
+    assert results, f"manage_note create never ran: {final['messages']}"
+    return turn, json.loads(results[-1])
+
+
+def test_creating_a_note_in_a_folder_chat_places_it_in_that_folder_only_with_write_access(
+    admin, make_user, upstream, preserve
+):
+    preserve("admin_config")
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG)
+        assert current.status_code == 200, current.text
+        saved = client.post(ADMIN_CONFIG, json={**current.json(), "ENABLE_FOLDERS": True})
+    assert saved.status_code == 200, saved.text
+
+    owner, reader, writer, stranger = make_user(), make_user(), make_user(), make_user()
+    make_group(admin, [owner], {"sharing": {"folders": True}})
+    tag = uuid.uuid4().hex[:8]
+    with owner.client() as client:
+        folder = client.post("/api/v1/folders/", json={"name": f"Fieldwork {tag}"})
+        assert folder.status_code == 200, folder.text
+        folder_id = folder.json()["id"]
+        shared = client.post(
+            f"/api/v1/folders/{folder_id}/access/update",
+            json={
+                "access_grants": [
+                    grant(reader, "read"),
+                    grant(writer, "read"),
+                    grant(writer, "write"),
+                ]
+            },
+        )
+        assert shared.status_code == 200, shared.text
+
+    _, owner_created = _create_note_in_chat(
+        owner, upstream, f"Owner log {tag}", NOTE_BODY, folder_id=folder_id
+    )
+    assert owner_created["status"] == "success", owner_created
+    assert owner_created["folder_id"] == folder_id, (
+        f"a note created in the owner's folder chat did not land in the folder: {owner_created}"
+    )
+    owner_note_id = owner_created["id"]
+    assert stored_note(owner, owner_note_id)["folder_id"] == folder_id
+    for member, label in ((reader, "reader"), (writer, "writer")):
+        with member.client() as client:
+            opened = client.get(f"/api/v1/notes/{owner_note_id}")
+        assert opened.status_code == 200, f"folder {label} cannot read folder note: {opened.text}"
+        assert opened.json()["data"]["content"]["md"] == NOTE_BODY
+    with stranger.client() as client:
+        assert client.get(f"/api/v1/notes/{owner_note_id}").status_code == 403
+
+    writer_turn, writer_created = _create_note_in_chat(
+        writer, upstream, f"Writer log {tag}", "Water level rising.", folder_id=folder_id
+    )
+    assert writer_created["status"] == "success", writer_created
+    assert writer_created["folder_id"] == folder_id, (
+        f"a note created by a folder writer did not land in the folder: {writer_created}"
+    )
+    writer_note_id = writer_created["id"]
+    assert stored_note(writer, writer_note_id)["folder_id"] == folder_id
+    for member, label in ((owner, "owner"), (reader, "reader")):
+        with member.client() as client:
+            opened = client.get(f"/api/v1/notes/{writer_note_id}")
+        assert opened.status_code == 200, f"folder {label} cannot read writer's note: {opened.text}"
+    with stranger.client() as client:
+        assert client.get(f"/api/v1/notes/{writer_note_id}").status_code == 403
+
+    # Downgrade writer to read-only on the folder; their existing folder chat must not write into it
+    with owner.client() as client:
+        downgraded = client.post(
+            f"/api/v1/folders/{folder_id}/access/update",
+            json={"access_grants": [grant(reader, "read"), grant(writer, "read")]},
+        )
+    assert downgraded.status_code == 200, downgraded.text
+
+    _, private_created = _create_note_in_chat(
+        writer,
+        upstream,
+        f"Private after downgrade {tag}",
+        "Personal draft.",
+        chat_id=writer_turn.chat_id,
+        parent_id=writer_turn.assistant_message_id,
+    )
+    assert private_created["status"] == "success", private_created
+    assert private_created["folder_id"] is None, (
+        "a user without folder write access placed a created note into the folder: "
+        f"{private_created}"
+    )
+    private_note_id = private_created["id"]
+    assert stored_note(writer, private_note_id)["folder_id"] is None
+    for other, label in ((owner, "folder owner"), (reader, "folder reader")):
+        with other.client() as client:
+            refused = client.get(f"/api/v1/notes/{private_note_id}")
+        assert refused.status_code == 403, (
+            f"{label} could read a note created without folder write access: {refused.status_code}"
+        )
+
+
+def test_a_note_chat_keeps_note_tools_when_the_model_turns_builtin_tools_off(
+    admin, make_user, upstream, preserve
+):
+    preserve("permissions")
+    account = make_user()
+    note_id = create_note(account, "Field log", NOTE_BODY)
+    with account.client() as client:
+        note_chat = client.get(f"/api/v1/notes/{note_id}/chat")
+    assert note_chat.status_code == 200, note_chat.text
+    note_chat_id = note_chat.json()["id"]
+
+    with preset_with_capabilities(admin, {"builtin_tools": False}) as no_builtins:
+        with account.client() as client:
+            regular = offered_tools(client, upstream, model=no_builtins)
+        assert not (NOTE_TOOLS | CHAT_TOOLS) & regular, (
+            f"a regular chat on a model without builtin_tools was offered {sorted(regular)}"
+        )
+
+        prompt = f"check tools in note chat ({uuid.uuid4().hex[:8]})"
+        answering = reply.answering(prompt)
+        upstream.queue(reply.text("done", match=answering))
+        with account.client() as client:
+            first_turn, _ = ask(client, prompt, model=no_builtins, chat_id=note_chat_id)
+        [first_request] = requests_answering(upstream, answering)
+        offered_in_note_chat = {
+            tool["function"]["name"] for tool in first_request.get("tools") or []
+        }
+        assert offered_in_note_chat == NOTE_TOOLS, (
+            "a note chat with builtin_tools off should offer only the note tools, "
+            f"got {sorted(offered_in_note_chat)}"
+        )
+
+        edit_prompt = f"update this note ({uuid.uuid4().hex[:8]})"
+        edit_match = reply.answering(edit_prompt)
+        upstream.queue(
+            reply.tool_call(
+                "manage_note", {"method": "view", "note_id": note_id}, match=edit_match
+            ),
+            reply.tool_call(
+                "manage_note",
+                {
+                    "method": "update",
+                    "note_id": note_id,
+                    "content": "Updated from note chat.",
+                },
+                "call_2",
+                match=edit_match,
+            ),
+            reply.text("updated", match=edit_match),
+        )
+        with account.client() as client:
+            second_turn, _ = ask(
+                client,
+                edit_prompt,
+                model=no_builtins,
+                chat_id=note_chat_id,
+                parent_id=first_turn.assistant_message_id,
+            )
+        assert (
+            stored_note(account, note_id)["data"]["content"]["md"] == "Updated from note chat."
+        ), "manage_note in a note chat with builtin_tools off did not update the note"
+
+        with admin.client() as client:
+            current = client.get(DEFAULT_PERMISSIONS).json()
+            barred = {**current, "features": {**current["features"], "notes": False}}
+            client.post(DEFAULT_PERMISSIONS, json=barred).raise_for_status()
+
+        barred_prompt = f"still have note tools? ({uuid.uuid4().hex[:8]})"
+        barred_match = reply.answering(barred_prompt)
+        upstream.queue(reply.text("no tools", match=barred_match))
+        with account.client() as client:
+            ask(
+                client,
+                barred_prompt,
+                model=no_builtins,
+                chat_id=note_chat_id,
+                parent_id=second_turn.assistant_message_id,
+            )
+        [barred_request] = requests_answering(upstream, barred_match)
+        offered_barred = {tool["function"]["name"] for tool in barred_request.get("tools") or []}
+        assert not NOTE_TOOLS & offered_barred, (
+            f"an account barred from notes kept note tools in a note chat: {sorted(offered_barred)}"
+        )
 
 
 # --- chats --------------------------------------------------------------------------------------
