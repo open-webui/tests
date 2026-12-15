@@ -3,7 +3,8 @@
 `/query/collection` searches several collections and merges the hits into one list of at most
 `k`; with hybrid search and enriched texts, BM25 also reads each chunk's file name, so a file
 named for a word outranks a file that only mentions it once. The admin removes one file's
-entries from a collection, rebuilds every memory, knowledge and file vector in the background
+entries from a collection, inspects the vector collections and their paginated chunks, rebuilds
+every memory, knowledge and file vector in the background
 after changing the embedding provider (watching status and stopping or rejecting overlapping runs),
 empties the upload folder and resets the vector store, which also drops every knowledge base.
 Each maintenance route is refused to users. The resets run on an instance of this module's own.
@@ -13,7 +14,9 @@ test red; `get_enriched_texts` returning the bare chunk text turned the file nam
 delete route filtering on another hash turned the delete test red; skipping `knowledge_files` in
 `reindex_all_vectors` turned the background reindex rebuild test red; removing the 409 guard in
 `start_reindex` or switching `stop_reindex` to `get_verified_user` turned the running-reindex
-test red; and the vector store reset leaving knowledge bases in place turned the reset test red.
+test red; `list_collections` returning None or skipping `_is_safe_collection_name` turned the
+vector collections inspector test red; and the vector store reset leaving knowledge bases in place
+turned the reset test red.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from harness.web_retrieval import RETRIEVAL_CONFIG
 EMBEDDING_CONFIG = ("/api/v1/retrieval/embedding", "/api/v1/retrieval/embedding/update")
 REINDEX = "/api/v1/retrieval/reindex"
 REINDEX_STOP = "/api/v1/retrieval/reindex/stop"
+VECTOR_COLLECTIONS = "/api/v1/retrieval/vector/collections"
 
 pytestmark = [
     pytest.mark.journey,
@@ -366,6 +370,148 @@ def test_a_running_reindex_rejects_a_second_start_and_stops_cleanly(
             )
             _wait_for_reindex_status(follow_up_progress, "done")
         _wait_until_reindex_idle(admin_client)
+
+
+def test_an_admin_inspects_vector_collections_and_pages_their_chunks(own, admin_client):
+    member = create_user(own)
+    tag = uuid.uuid4().hex[:8]
+    file_name = f"inspector-{tag}.txt"
+    file_text = f"Gannets dive off the headland {tag}."
+    kb_name = f"Coastline log {tag}"
+    kb_text = f"Puffins nest in the cliff burrows {tag}."
+    memory_text = f"Tide turns at seven {tag}."
+    paged_name = f"paged-{tag}.txt"
+    # 55 distinct ~950-character paragraphs so the default 1000-char splitter yields over 50 chunks
+    paged_text = "\n\n".join(
+        f"Section {index:02d} {tag} " + (f"marker-{index:02d} " * 85) for index in range(55)
+    )
+
+    with member.client() as member_client:
+        refused_list = member_client.get(VECTOR_COLLECTIONS)
+        refused_detail = member_client.get(f"{VECTOR_COLLECTIONS}/any-collection")
+        added_memory = member_client.post("/api/v1/memories/add", json={"content": memory_text})
+        assert added_memory.status_code == 200, f"adding memory failed: {added_memory.text}"
+
+    assert refused_list.status_code in (401, 403), (
+        f"regular user listed vector collections: {refused_list.status_code} {refused_list.text}"
+    )
+    assert refused_detail.status_code in (401, 403), (
+        f"regular user read a vector collection: {refused_detail.status_code} {refused_detail.text}"
+    )
+
+    file_id = upload(admin_client, file_name, file_text)
+    paged_file_id = upload(admin_client, paged_name, paged_text)
+    try:
+        with knowledge_base(admin_client, kb_name) as knowledge_id:
+            kb_file_id = add_text_file(admin_client, knowledge_id, f"cliff-{tag}.txt", kb_text)
+
+            listed = admin_client.get(VECTOR_COLLECTIONS)
+            assert listed.status_code == 200, f"listing vector collections failed: {listed.text}"
+            overview = listed.json()
+            assert overview["supported"] is True, overview
+            assert isinstance(overview["vector_db"], str) and overview["vector_db"], overview
+
+            by_name = {item["name"]: item for item in overview["items"]}
+            file_collection = f"file-{file_id}"
+            memory_collection = f"user-memory-{member.id}"
+            paged_collection = f"file-{paged_file_id}"
+            assert by_name.get(file_collection) == {
+                "name": file_collection,
+                "type": "file",
+                "label": file_name,
+            }, f"file collection missing or mislabelled: {by_name.get(file_collection)}"
+            assert by_name.get(knowledge_id) == {
+                "name": knowledge_id,
+                "type": "knowledge",
+                "label": kb_name,
+            }, f"knowledge collection missing or mislabelled: {by_name.get(knowledge_id)}"
+            assert by_name.get(memory_collection) == {
+                "name": memory_collection,
+                "type": "memory",
+                "label": member.name,
+            }, f"memory collection missing or mislabelled: {by_name.get(memory_collection)}"
+            assert by_name.get(paged_collection) == {
+                "name": paged_collection,
+                "type": "file",
+                "label": paged_name,
+            }, f"paged file collection missing or mislabelled: {by_name.get(paged_collection)}"
+
+            file_page = admin_client.get(
+                f"{VECTOR_COLLECTIONS}/{file_collection}", params={"page": 1}
+            )
+            assert file_page.status_code == 200, file_page.text
+            file_body = file_page.json()
+            assert file_body["has_more"] is False, file_body
+            assert file_body["items"], f"file collection returned no chunks: {file_body}"
+            assert any(
+                file_text in item["text"] and item["metadata"].get("file_id") == file_id
+                for item in file_body["items"]
+            ), f"uploaded file chunk or metadata missing: {file_body}"
+
+            kb_page = admin_client.get(f"{VECTOR_COLLECTIONS}/{knowledge_id}", params={"page": 1})
+            assert kb_page.status_code == 200, kb_page.text
+            kb_body = kb_page.json()
+            assert kb_body["has_more"] is False, kb_body
+            assert kb_body["items"], f"knowledge collection returned no chunks: {kb_body}"
+            assert any(
+                kb_text in item["text"] and item["metadata"].get("file_id") == kb_file_id
+                for item in kb_body["items"]
+            ), f"knowledge chunk or metadata missing: {kb_body}"
+
+            mem_page = admin_client.get(
+                f"{VECTOR_COLLECTIONS}/{memory_collection}", params={"page": 1}
+            )
+            assert mem_page.status_code == 200, mem_page.text
+            mem_body = mem_page.json()
+            assert mem_body["has_more"] is False, mem_body
+            assert mem_body["items"], f"memory collection returned no chunks: {mem_body}"
+            assert any(
+                memory_text in item["text"] and isinstance(item["metadata"], dict)
+                for item in mem_body["items"]
+            ), f"memory chunk missing: {mem_body}"
+
+            first_page = admin_client.get(
+                f"{VECTOR_COLLECTIONS}/{paged_collection}", params={"page": 1}
+            )
+            assert first_page.status_code == 200, first_page.text
+            first_body = first_page.json()
+            assert len(first_body["items"]) == 50, (
+                f"expected 50 chunks on page 1, got {len(first_body['items'])}"
+            )
+            assert first_body["has_more"] is True, (
+                f"expected has_more=True on a >50-chunk collection: {first_body['has_more']}"
+            )
+
+            second_page = admin_client.get(
+                f"{VECTOR_COLLECTIONS}/{paged_collection}", params={"page": 2}
+            )
+            assert second_page.status_code == 200, second_page.text
+            second_body = second_page.json()
+            assert second_body["items"], "expected remaining chunks on page 2"
+            assert second_body["has_more"] is False, second_body
+            first_ids = {item["id"] for item in first_body["items"]}
+            second_ids = {item["id"] for item in second_body["items"]}
+            assert first_ids.isdisjoint(second_ids), (
+                f"page 1 and page 2 repeated chunk ids: {first_ids & second_ids}"
+            )
+
+            with member.client() as member_client:
+                refused_existing = member_client.get(
+                    f"{VECTOR_COLLECTIONS}/{file_collection}", params={"page": 1}
+                )
+            assert refused_existing.status_code in (401, 403), (
+                f"regular user read an existing collection: "
+                f"{refused_existing.status_code} {refused_existing.text}"
+            )
+
+            unsafe = admin_client.get(f"{VECTOR_COLLECTIONS}/bad!name", params={"page": 1})
+            assert unsafe.status_code == 404, (
+                f"unsafe collection name was not rejected with 404: "
+                f"{unsafe.status_code} {unsafe.text}"
+            )
+    finally:
+        admin_client.delete(f"/api/v1/files/{file_id}")
+        admin_client.delete(f"/api/v1/files/{paged_file_id}")
 
 
 def test_resetting_the_uploads_removes_the_stored_files(own, admin_client):

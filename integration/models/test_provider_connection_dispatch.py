@@ -17,6 +17,9 @@
 * Only the model listing honoured a disabled OpenAI API; a direct chat request still went out.
 * Ollama's OpenAI-compatible chat endpoint refused an assistant tool-call turn without a
   `content` key, which OpenAI clients send back after a tool call, with a 400 (#34441).
+* OpenAI embeddings and responses fell back to connection 0 when asked for a model no connection
+  listed, and `/openai/audio/speech` did not refuse when the OpenAI API or its connection was
+  disabled (`b9f35170a`, #36405).
 
 Twin of unit/models/test_provider_connection_dispatch.py. The pipe's unused `models={}` default
 and the disabled `get_all_models` early return (its callee refuses the same way) had no
@@ -29,7 +32,9 @@ reaches the provider, the continuation carries the pipe's seed, the listings ans
 provider gets `llama3.tuned`, the pulled model is a 400, the new model is missing and the
 disabled request is not refused. The embeddings prefix test passes on dev f36490bf2 and fails
 with c901bc39d reverted (the provider gets `acme.embedder`). The tool-call turn test fails on
-dev fcff23152 for the omitted case (a 400) and passes with the fix for #34441.
+dev fcff23152 for the omitted case (a 400) and passes with the fix for #34441. The unknown-model
+and disabled-speech tests pass on dev 5168c0b61 and fail with b9f35170a reverted (unknown models
+fall back to connection 0 and disabled speech does not answer 503).
 """
 
 from __future__ import annotations
@@ -378,6 +383,90 @@ def test_a_disabled_openai_api_refuses_a_direct_chat_request(admin, make_user, p
         "the disabled OpenAI connection was still contacted: "
         f"{[(sent.method, sent.path) for sent in upstream.requests]}"
     )
+
+
+def test_unknown_models_on_embeddings_and_responses_do_not_fall_back_to_connection_zero(
+    admin, preserve, listener, upstream
+):
+    # #36405, fix b9f35170a: unknown models on embeddings and responses fell back to connection 0
+    preserve(OPENAI_CONFIG)
+    tag = uuid.uuid4().hex[:8]
+    response_model = f"responder-{tag}"
+    listener.route("GET", "/v1/models", json_answer({"data": [{"id": response_model}]}))
+    listener.route(
+        "POST",
+        "/v1/responses",
+        json_answer(
+            {"id": f"resp-{tag}", "object": "response", "model": response_model, "output": []}
+        ),
+    )
+
+    with installed_function(admin, EMPTY_PIPE) as pipe_id, admin.client() as client:
+        _add_openai_connection(client, f"{listener.base_url}/v1")
+        listed = _listed_ids(client)
+        assert response_model in listed and pipe_id in listed
+
+        before_embeddings = len(upstream.requests_to("/embeddings"))
+        before_responses = len(upstream.requests_to("/responses"))
+
+        known_response = client.post(
+            "/openai/responses", json={"model": response_model, "input": "hello"}
+        )
+        unknown_response = client.post(
+            "/openai/responses", json={"model": f"ghost-{tag}", "input": "hello"}
+        )
+        # pipe_id is in MODELS so /api/embeddings reaches OpenAI dispatch with no owning connection
+        unknown_embedding = client.post(
+            "/api/embeddings", json={"model": pipe_id, "input": ["hello"]}
+        )
+
+    assert known_response.status_code == 200, known_response.text
+    assert len(listener.requests_to("/v1/responses")) == 1
+    assert unknown_response.status_code == 404, (
+        f"unknown model on /openai/responses was not refused with 404: "
+        f"{unknown_response.status_code} {unknown_response.text}"
+    )
+    assert f"ghost-{tag}" in unknown_response.json().get("detail", ""), unknown_response.text
+    assert len(upstream.requests_to("/responses")) == before_responses, (
+        "unknown model on /openai/responses fell back to connection 0"
+    )
+    assert len(listener.requests_to("/v1/responses")) == 1, (
+        "unknown model on /openai/responses was forwarded to the second connection"
+    )
+    assert unknown_embedding.status_code == 404, (
+        f"unknown OpenAI model on /api/embeddings was not refused with 404: "
+        f"{unknown_embedding.status_code} {unknown_embedding.text}"
+    )
+    assert pipe_id in unknown_embedding.json().get("detail", ""), unknown_embedding.text
+    assert len(upstream.requests_to("/embeddings")) == before_embeddings, (
+        "unknown OpenAI model on /api/embeddings fell back to connection 0"
+    )
+
+
+def test_openai_speech_is_refused_when_the_api_or_connection_is_disabled(admin, preserve):
+    # #36405, fix b9f35170a: /openai/audio/speech did not check ENABLE_OPENAI_API or enable=False
+    preserve(OPENAI_CONFIG)
+    tag = uuid.uuid4().hex[:8]
+    speech_body = {"model": "tts-1", "input": f"disabled speech check {tag}", "voice": "alloy"}
+
+    with admin.client() as client:
+        _save_openai(client, ENABLE_OPENAI_API=False)
+        api_off = client.post("/openai/audio/speech", json=speech_body)
+
+        _save_openai(client, ENABLE_OPENAI_API=True)
+        _add_openai_connection(client, "https://api.openai.com/v1", enable=False)
+        conn_off = client.post("/openai/audio/speech", json=speech_body)
+
+    assert api_off.status_code == 503, (
+        f"speech with ENABLE_OPENAI_API=False did not return 503: "
+        f"{api_off.status_code} {api_off.text}"
+    )
+    assert "disabled" in api_off.json().get("detail", "").lower(), api_off.text
+    assert conn_off.status_code == 503, (
+        f"speech with disabled OpenAI connection did not return 503: "
+        f"{conn_off.status_code} {conn_off.text}"
+    )
+    assert "disabled" in conn_off.json().get("detail", "").lower(), conn_off.text
 
 
 def test_a_disabled_ollama_api_refuses_a_chat_request(admin, preserve, listener):

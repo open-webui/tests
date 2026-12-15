@@ -64,6 +64,12 @@ An archived account's targets are called for nothing (#36243, fixed by #36256): 
 channel message that @mentions them nor for their calendar reminder, while an active account's
 targets are. Both tests fail on dev 812bb3864 (the archived account's target is called) and pass
 with 055b028a1.
+
+Microsoft Teams Workflows URLs (`environment.api.powerplatform.com` and `logic.azure.com`)
+receive an Adaptive Card alongside the raw event JSON, while classic Teams connector URLs
+(`webhook.office.com`) keep the legacy MessageCard format (#28889, fixed by af8c3b8c0, #36192).
+That test passes on dev 5168c0b61 and fails with af8c3b8c0 reverted (Workflows URLs receive only
+raw event JSON without an Adaptive Card).
 """
 
 from __future__ import annotations
@@ -682,3 +688,127 @@ def test_an_archived_users_calendar_reminder_is_not_sent(allowed_notifications, 
     time.sleep(2)
     delivered = [request.json() for request in listener.requests_to("/archived-reminder")]
     assert delivered == [], f"the archived user's reminder was sent: {delivered}"
+
+
+# Microsoft Teams Workflows Adaptive Cards vs classic connector MessageCard
+
+
+def _assert_adaptive_card(payload: dict, *, expected_event: str | None) -> None:
+    assert payload.get("type") == "message", f"missing Adaptive Card envelope: {payload}"
+    attachments = payload.get("attachments")
+    assert isinstance(attachments, list) and len(attachments) == 1, payload
+    attachment = attachments[0]
+    assert attachment.get("contentType") == "application/vnd.microsoft.card.adaptive", attachment
+    assert attachment.get("contentUrl") is None, attachment
+    card = attachment.get("content") or {}
+    assert card.get("$schema") == "http://adaptivecards.io/schemas/adaptive-card.json", card
+    assert card.get("type") == "AdaptiveCard", card
+    assert card.get("version") == "1.4", card
+    blocks = card.get("body")
+    assert isinstance(blocks, list) and len(blocks) >= 2, card
+    assert all(
+        block.get("type") == "TextBlock" and block.get("wrap") is True for block in blocks
+    ), blocks
+    assert blocks[0].get("weight") == "Bolder" and blocks[0].get("text"), blocks[0]
+    assert blocks[-1].get("isSubtle") is True, blocks[-1]
+    assert "(" in blocks[-1].get("text", "") and ")" in blocks[-1].get("text", ""), blocks[-1]
+
+    texts = [block["text"] for block in blocks]
+    if expected_event is not None:
+        assert f"Event: {expected_event}" in texts, f"event line missing from card: {texts}"
+        # title, description, event line, app name + version
+        assert len(blocks) >= 4, f"expected title, description, event and footer blocks: {blocks}"
+    else:
+        assert not any(text.startswith("Event:") for text in texts), (
+            f"unexpected Event line in card without event: {texts}"
+        )
+
+
+@pytest.mark.regression
+def test_teams_workflows_webhooks_receive_adaptive_cards_and_classic_keeps_message_card(
+    allowed_notifications, listener
+):
+    # #28889, #36192 (af8c3b8c0): Power Automate / Logic Apps get Adaptive Card + raw event JSON
+    power_path = (
+        "/default.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/test"
+    )
+    logic_path = "/prod-01.westus.logic.azure.com/workflows/test/triggers/manual/paths/invoke"
+    classic_path = "/example.webhook.office.com/webhookb2/legacy"
+    target_path = "/default.environment.api.powerplatform.com/workflows/user-target"
+    for path in (power_path, logic_path, classic_path, target_path):
+        listener.route("POST", path, json_answer({}))
+
+    admin = admin_of(allowed_notifications)
+    created_ids: list[str] = []
+    with admin.client() as client:
+        try:
+            for name, path in (
+                ("Power Automate", power_path),
+                ("Logic Apps", logic_path),
+                ("Classic Teams", classic_path),
+            ):
+                created = client.post(
+                    EVENT_WEBHOOKS,
+                    json={
+                        "name": name,
+                        "url": f"{listener.base_url}{path}",
+                        "events": ["user.created"],
+                    },
+                )
+                assert created.status_code == 200, created.text
+                created_ids.append(created.json()["id"])
+
+            account = create_user(allowed_notifications)
+            assert _wait_for(
+                lambda: all(
+                    listener.requests_to(path) for path in (power_path, logic_path, classic_path)
+                )
+            ), (
+                "not every Teams webhook received the user.created event: "
+                f"power={len(listener.requests_to(power_path))}, "
+                f"logic={len(listener.requests_to(logic_path))}, "
+                f"classic={len(listener.requests_to(classic_path))}"
+            )
+        finally:
+            for webhook_id in created_ids:
+                client.delete(f"{EVENT_WEBHOOKS}/{webhook_id}")
+
+    [classic_delivered] = listener.requests_to(classic_path)
+    classic = classic_delivered.json()
+    assert classic.get("@type") == "MessageCard", classic
+    assert classic.get("@context") == "http://schema.org/extensions", classic
+    assert "attachments" not in classic, f"classic Teams URL received Adaptive Card: {classic}"
+    sections = classic.get("sections") or []
+    assert len(sections) == 1 and sections[0].get("activityTitle"), classic
+    assert sections[0].get("text"), classic
+    assert {"name": "event", "value": "user.created"} in sections[0].get("facts", []), classic
+
+    for path in (power_path, logic_path):
+        [delivered] = listener.requests_to(path)
+        body = delivered.json()
+        _assert_adaptive_card(body, expected_event="user.created")
+        card_texts = [block["text"] for block in body["attachments"][0]["content"]["body"]]
+        assert card_texts[0] == sections[0]["activityTitle"], card_texts
+        assert sections[0]["text"] in card_texts, card_texts
+        assert (body["event"], body["resource"], body["operation"]) == (
+            "user.created",
+            "user",
+            "created",
+        ), body
+        assert body["subject"] == {"type": "user", "id": account.id}, body
+        assert body["actor"]["id"] == admin.id, body
+        assert body["data"] == {"role": "user"}, body
+
+    # A notification target without an `event` key still gets an Adaptive Card plus raw fields
+    with account.client() as client:
+        created_target = client.post(
+            TARGETS,
+            json={"id": "teams", "config": {"url": f"{listener.base_url}{target_path}"}},
+        )
+        assert created_target.status_code == 200, created_target.text
+        tested = client.post(f"{TARGETS}/teams/test")
+    assert tested.status_code == 200 and tested.json() == {"ok": True}, tested.text
+    [target_delivered] = listener.requests_to(target_path)
+    target_body = target_delivered.json()
+    _assert_adaptive_card(target_body, expected_event=None)
+    assert target_body["action"] == "test" and target_body["user_id"] == account.id, target_body
