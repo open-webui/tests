@@ -68,3 +68,23 @@ def connection_dialog(page: Page, heading: str) -> Locator:
     dialog = page.get_by_role("dialog").filter(has=page.get_by_role("heading", name=heading))
     expect(dialog).to_be_visible()
     return dialog
+
+
+def model_id_field(dialog: Locator) -> Locator:
+    """The Model IDs allowlist combobox under Advanced in Add/Edit Connection."""
+    return dialog.get_by_role("combobox", name="Add model", exact=True)
+
+
+def model_id_suggestions(dialog: Locator) -> Locator:
+    """The suggestion listbox for `dialog`'s Model IDs combobox."""
+    listbox_id = model_id_field(dialog).get_attribute("aria-controls")
+    assert listbox_id, "Model IDs combobox has no aria-controls"
+    return dialog.page.locator(f'[id="{listbox_id}"]')
+
+
+def add_model_id(dialog: Locator, model_id: str) -> None:
+    """Type `model_id` into the Model IDs combobox and add it with Enter."""
+    field = model_id_field(dialog)
+    field.fill(model_id)
+    field.press("Enter")
+    expect(dialog.get_by_role("button", name=model_id, exact=True)).to_be_visible()

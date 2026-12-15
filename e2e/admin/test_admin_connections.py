@@ -27,7 +27,8 @@ prefix). In a frontend build without the verified models' suggestions and the En
 allowlist tests go red (no suggestions; the dialog saves on Enter). In a frontend build of dev
 30f3f6a8f whose OpenAI API switch saves the stored state, the switch test goes red.
 Retargeted for 792dcb2ff, which adds a connection through a menu of kinds and moves the
-OpenAI-Compatible and Ollama switches under Advanced.
+OpenAI-Compatible and Ollama switches under Advanced, and for b94518d7a / b185d6c02, which
+replaces the Model IDs input and datalist with a Tags combobox and suggestion listbox.
 """
 
 from __future__ import annotations
@@ -45,12 +46,15 @@ from harness.ollama_provider import OLLAMA_CONFIG, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, attach, sse
 from utils.admin_connections import (
     add_connection,
+    add_model_id,
     admin_connections,
     api_switch,
     connection_dialog,
     connection_row,
     is_ollama_save,
     is_openai_save,
+    model_id_field,
+    model_id_suggestions,
     open_admin_connections,
 )
 from utils.chat_ui import chat_input, expect_reply, send
@@ -133,9 +137,7 @@ def test_an_added_connection_lists_only_its_allowed_models_under_the_prefix(
     form.get_by_role("button", name="Advanced").click()
     form.get_by_role("textbox", name="Prefix ID").fill(prefix)
     for allowed in ("alpha", "beta"):
-        form.get_by_placeholder("Add a model ID").fill(allowed)
-        form.get_by_role("button", name="Add", exact=True).click()
-        expect(form.get_by_text(allowed, exact=True)).to_be_visible()
+        add_model_id(form, allowed)
     form.get_by_placeholder("Add a tag...").fill(tag)
     form.get_by_placeholder("Add a tag...").press("Enter")
     with page.expect_response(is_openai_save):
@@ -281,11 +283,6 @@ def verified_dialog(page: Page, listener: Listener, url: str) -> Locator:
     return form
 
 
-def suggested_models(form: Locator) -> list[str]:
-    field = form.get_by_placeholder("Add a model ID")
-    return field.evaluate("(input) => [...(input.list?.options ?? [])].map((o) => o.value)")
-
-
 def test_the_verified_models_are_suggested_for_the_allowlist(
     page_for, make_user, preserve, listener
 ):
@@ -296,16 +293,29 @@ def test_the_verified_models_are_suggested_for_the_allowlist(
     form = add_connection(admin_connections(page), CHAT_COMPLETIONS)
     form.get_by_label("URL", exact=True).fill(f"{listener.base_url}/v1")
     form.get_by_role("button", name="Advanced").click()
-    assert suggested_models(form) == [], "models were suggested before the connection was verified"
+
+    field = model_id_field(form)
+    suggestions = model_id_suggestions(form)
+    field.click()
+    expect(field, "models were suggested before the connection was verified").to_have_attribute(
+        "aria-expanded", "false"
+    )
+    expect(suggestions).to_have_count(0)
+
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text("Server connection verified")).to_be_visible()
 
-    assert suggested_models(form) == list(SERVED_MODELS)
+    field.click()
+    expect(field).to_have_attribute("aria-expanded", "true")
+    expect(suggestions.get_by_role("option")).to_have_text(list(SERVED_MODELS))
 
-    form.get_by_placeholder("Add a model ID").fill("beta")
-    form.get_by_role("button", name="Add", exact=True).click()
-    expect(form.get_by_text("beta", exact=True)).to_be_visible()
-    assert suggested_models(form) == ["alpha", "gamma"]
+    suggestions.get_by_role("option", name="beta", exact=True).click()
+    expect(form.get_by_role("button", name="beta", exact=True)).to_be_visible()
+    expect(suggestions).to_have_count(0)
+
+    field.press("ArrowDown")
+    expect(field).to_have_attribute("aria-expanded", "true")
+    expect(suggestions.get_by_role("option")).to_have_text(["alpha", "gamma"])
 
 
 def test_enter_in_the_model_field_does_not_save_the_connection(
@@ -317,8 +327,9 @@ def test_enter_in_the_model_field_does_not_save_the_connection(
     page = page_for(make_user(role="admin"), path=CONNECTIONS)
     form = verified_dialog(page, listener, url)
 
-    form.get_by_placeholder("Add a model ID").fill("alpha")
-    form.get_by_placeholder("Add a model ID").press("Enter")
+    add_model_id(form, "alpha")
+    # A second Enter on the empty field must not submit the dialog either.
+    model_id_field(form).press("Enter")
 
     expect(form).to_be_visible()
     assert saved_openai_connection(admin, url) is None, "Enter in the model field saved the dialog"
