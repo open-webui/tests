@@ -11,6 +11,11 @@ open-webui/open-webui#32341): a page signed in on the form without a reload reco
 signed-out state it loaded with, the server dropped that connection as soon as the open chat
 joined its room, and the page reconnected in a loop until reloaded.
 
+Another pins open-webui/open-webui#36064: a message sent after the network came back but before
+the socket reconnected went out without the page's session, so the server offered the model no
+builtin tools ("Tool not found"), the page showed no reply and no Stop until a reload. The test
+keeps the socket from reconnecting until the message is out, then lets it back in.
+
 Every test but the sign-in one runs in the main chat and in a side chat
 (`utils/chat_surface.py`); the sign-in test is about the sign-in page's sockets. On dev
 c15f28649 the two tests of a reply that went on while offline are red in a side chat, which had
@@ -18,17 +23,21 @@ no Regenerate under the reply (open-webui/open-webui#34014, fix PR open-webui/op
 
 Discriminates: passes on dev ebc6add67; every test fails on a build whose socket does not
 reconnect. The sign-in test passes on the dev 5032e834e build and fails on that build with
-c92bc089b reverted (over 300 more sockets in the 5 s after reconnecting).
+c92bc089b reverted (over 300 more sockets in the 5 s after reconnecting). The reconnecting send
+test passes on the build of fix b5decbdf3 and fails on the dev 33db18ddc build in both places (no
+builtin tools offered).
 """
 
 from __future__ import annotations
 
 import re
+import threading
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from harness import upstream as reply
+from harness.backends import wait_until
 from harness.inflight import SLOW_PIECES, wait_until_no_reply_runs
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
@@ -40,6 +49,7 @@ from utils.chat_ui import (
     stop_button,
     typing_cursor,
 )
+from utils.model_editor import offered_tool_names
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -49,6 +59,16 @@ RECONNECTED = "Reconnected"
 RECONNECT_TIMEOUT_MS = 15_000
 WHOLE_REPLY = "".join(SLOW_PIECES).strip()
 PROMPT = "tell me a long story"
+# while `holdSocket` is set, each socket the page opens fails at once, as before the network is back
+HOLD_SOCKET = """(() => {
+    window.WebSocket = new Proxy(window.WebSocket, {
+        construct: (target, args) => {
+            const socket = new target(...args);
+            if (window.holdSocket) socket.close();
+            return socket;
+        }
+    });
+})();"""
 
 
 @pytest.fixture
@@ -110,6 +130,61 @@ def test_a_reply_that_finished_while_offline_shows_whole(chat_for, make_user, up
 
     expect(chat_page.page.get_by_text(RECONNECTED)).to_be_visible(timeout=RECONNECT_TIMEOUT_MS)
     _expect_whole_and_finished(chat_page)
+
+
+@pytest.mark.regression
+def test_a_message_sent_while_reconnecting_keeps_its_builtin_tools(chat_for, make_user, upstream):
+    account = make_user()
+    chat = chat_for(account, init_script=HOLD_SOCKET)
+    upstream.queue(reply.text("Hello there.", match=reply.answering("hello")))
+    send(chat, "hello")
+    expect_reply(chat, "Hello there.")
+    chat_id = chat.chat_id
+
+    question = "what time is it now?"
+    answer_released = threading.Event()
+    chat_for.held.append(answer_released)
+    upstream.queue(
+        reply.tool_call("get_current_timestamp", {}, match=reply.answering(question)),
+        reply.text(SLOW_PIECES, hold=answer_released, match=reply.answering(question)),
+    )
+    chat.page.evaluate("window.holdSocket = true")
+    chat.page.context.set_offline(True)
+    expect(chat.page.get_by_text(CONNECTION_LOST)).to_be_visible()
+    chat.page.context.set_offline(False)
+    send(chat, question)
+
+    def asked() -> list[dict]:
+        return [body for body in upstream.chat_requests() if reply.answering(question)(body)]
+
+    assert wait_until(lambda: len(asked()) == 2, REPLY_TIMEOUT_MS / 1000), (
+        f"the provider got {len(asked())} of the 2 requests for the message sent while reconnecting"
+    )
+    offered = offered_tool_names(asked()[0])
+    assert "get_current_timestamp" in offered, (
+        f"the message sent while reconnecting was offered no builtin tools: {sorted(offered)}"
+    )
+    tool_results = [entry["content"] for entry in asked()[1]["messages"] if entry["role"] == "tool"]
+    assert any("current_timestamp" in result for result in tool_results), (
+        f"the builtin tool did not run for the message sent while reconnecting: {tool_results}"
+    )
+
+    chat.page.evaluate("window.holdSocket = false")
+    expect(chat.page.get_by_text(RECONNECTED)).to_be_visible(timeout=RECONNECT_TIMEOUT_MS)
+    expect(stop_button(chat)).to_be_visible()  # the reply had not started yet
+    answer_released.set()
+    _expect_whole_and_finished(chat)
+
+    with account.client() as client:
+        stored = client.get(f"/api/v1/chats/{chat_id}")
+    assert stored.status_code == 200, stored.text
+    messages = stored.json()["chat"]["history"]["messages"].values()
+    asked_ids = [message["id"] for message in messages if message.get("content") == question]
+    assert asked_ids, "the message sent while reconnecting was not saved in the chat"
+    answers = [message for message in messages if message.get("parentId") in asked_ids]
+    assert any(
+        message.get("done") and WHOLE_REPLY in message.get("content", "") for message in answers
+    ), f"the chat did not save the whole reply to the message sent while reconnecting: {answers}"
 
 
 @pytest.mark.regression
