@@ -46,6 +46,8 @@ Retargeted for 67863f310, which moves the default features into Features under t
 enabled in new chats", with the names of their capabilities.
 Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
 Retargeted for 325e066a6, which folds calculate_timestamp into get_current_timestamp.
+Retargeted for 792e3a2f0, which places the new chat's suggestions inside the Home widgets list, so
+the prompt suggestion is scoped to the Suggested list.
 """
 
 from __future__ import annotations
@@ -339,7 +341,9 @@ def test_a_prompt_suggestion_shows_on_the_new_chat_and_sends(page_for, builder, 
 
     open_chat_on(page, preset)
     upstream.queue(reply.text("At noon.", match=reply.answering(content)))
-    page.get_by_role("listitem").filter(has_text=title).click()
+    page.get_by_role("list", name="Suggested").get_by_role("listitem").filter(
+        has_text=title
+    ).click()
 
     expect_reply(page, "At noon.")
     sent = next(filter(reply.answering(content), upstream.chat_requests()))

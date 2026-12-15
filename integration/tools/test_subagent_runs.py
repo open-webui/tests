@@ -25,7 +25,8 @@ context left off the task, the default prompt dropped, the delegation tool left 
 kit, the internal marker dropped, the file check removed, the empty-task check removed, the limit
 forced to one or to none. The chat list test and the automation limit test were retargeted on
 dev 9d19883f1, where the chat limit test had turned red because a chat's sub-agents no longer
-wait for a place.
+wait for a place. `DEFAULT_PROMPT_START` was retargeted after dev ac43aee1b changed "sub-agent" to
+"subagent" in the default prompt.
 
 `test_a_subagent_run_has_no_client_address_for_the_ip_placeholders` is a regression test: a
 sub-agent's request filled the client IP header placeholders (#33833) with 127.0.0.1, the address
@@ -53,7 +54,7 @@ from harness.tool_calls import without_hidden_calls
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 SUBAGENTS = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
-DEFAULT_PROMPT_START = "You are a sub-agent working on a specific task"
+DEFAULT_PROMPT_START = "You are a subagent working on a specific task"
 CONCURRENT_ENV = {"ENABLE_SUBAGENTS": "true", "SUBAGENTS_MAX_CONCURRENT": "1"}
 SCHEDULE = "DTSTART:20990101T090000\nRRULE:FREQ=DAILY"
 
@@ -108,7 +109,7 @@ def test_the_subagent_gets_the_task_with_its_context_and_no_way_to_delegate_agai
             {"task": task, "context": "the ledger is in March"},
             match=reply.answering(prompt),
         ),
-        reply.text("Ledger checked.", match=reply.answering(task)),
+        reply.text("Ledger checked.", match=delegated(task)),
         reply.text("Handed over.", match=reply.answering(prompt)),
     )
     with make_user().client() as client:
@@ -116,10 +117,12 @@ def test_the_subagent_gets_the_task_with_its_context_and_no_way_to_delegate_agai
     wait_for_report(upstream, task)
 
     [sub] = [r for r in upstream.chat_requests() if delegated(task)(r)]
-    parent = upstream.chat_requests()[0]
+    parent = [r for r in upstream.chat_requests() if reply.answering(prompt)(r)][0]
     system, user = sub["messages"][0], reply.conversation(sub)[-1]
     assert system["role"] == "system"
-    assert system["content"].startswith(DEFAULT_PROMPT_START)
+    assert system["content"].startswith(DEFAULT_PROMPT_START), (
+        f"subagent system prompt did not start with the default prompt: {system['content']!r}"
+    )
     assert user["content"] == f"{task}\n\n## Context\nthe ledger is in March"
     assert {"delegate_task", "timer"} <= offered(parent)
     assert not {"delegate_task", "timer"} & offered(sub), (

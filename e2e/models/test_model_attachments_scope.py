@@ -219,9 +219,10 @@ def test_the_prompt_suggestion_shows_only_on_its_models_new_chat(page_for, make_
     reader = make_user()
     page = page_for(reader, path=chat_path(models.master))
     chat_on(page, models.master)
-    expect(page.get_by_role("listitem").filter(has_text="Lockers")).to_be_visible()
+    suggested = page.get_by_role("list", name="Suggested")
+    expect(suggested.get_by_role("listitem").filter(has_text="Lockers")).to_be_visible()
 
     open_chat_on(page, models.clerk)
     default_title = default_suggestion_title(reader)
-    expect(page.get_by_role("listitem").filter(has_text=default_title)).to_be_visible()
-    expect(page.get_by_role("listitem").filter(has_text="Lockers")).to_have_count(0)
+    expect(suggested.get_by_role("listitem").filter(has_text=default_title)).to_be_visible()
+    expect(suggested.get_by_role("listitem").filter(has_text="Lockers")).to_have_count(0)

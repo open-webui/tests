@@ -612,7 +612,7 @@ def _browser_tab_stream(person, terminal, terminal_id: str) -> str:
     with person.client() as client:
         opened = client.post(f"/api/v1/machines/{terminal_id}/browser/sessions", json={})
     assert opened.status_code == 200, f"opening a Browser tab failed: {opened.text}"
-    return f"browser/view/{tab['id']}/{opened.json()['token']}/ws"
+    return f"browser/view/{tab['id']}/{opened.json()['token']}/stream"
 
 
 @pytest.mark.parametrize("leaving", sorted(LEAVING))

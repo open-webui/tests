@@ -67,7 +67,8 @@ DELEGATION = {"delegate_task", "timer"}
 PARENT_PROMPT = "You are the harbour master."
 # the chat's system prompt, sent the way the web UI sends it
 PARENT_SYSTEM = [{"role": "system", "content": PARENT_PROMPT}]
-BUILT_IN_PROMPT = "You are a sub-agent working on a specific task"
+# worded "sub-agent" before dev ac43aee1b
+BUILT_IN_PROMPT = "You are a subagent working on a specific task"
 
 
 def _configure(admin, **settings) -> None:
@@ -284,7 +285,9 @@ def test_an_empty_system_prompt_gives_the_sub_agent_the_built_in_one(
 
     [sub_agent] = _sub_agent_requests(upstream, task)
     [system] = _system_messages(sub_agent)
-    assert system.startswith(f"{PARENT_PROMPT}\n{BUILT_IN_PROMPT}")
+    assert system.startswith(f"{PARENT_PROMPT}\n{BUILT_IN_PROMPT}"), (
+        f"empty SUBAGENTS_SYSTEM_PROMPT did not use the built-in prompt: {system}"
+    )
 
 
 def test_the_max_output_cuts_a_long_answer_before_it_reaches_the_parent(

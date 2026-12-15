@@ -60,7 +60,8 @@ sub-agent, the sub-agent left out of the running tasks, the report not stored, s
 metadata or under the wrong reply, the report never continuing the chat, a pending report dropped,
 the cap ignored, never released, applied to the unlimited setting or to a limit of zero, the stop
 not reaching the task, the failure not reported, the concurrent limit applied to background work
-and the parent's id mixed up between chats. Passes on dev 9d19883f1 without the switch.
+and the parent's id mixed up between chats. Passes on dev 9d19883f1 without the switch, and on dev
+5168c0b61 after ac43aee1b dropped the hyphen from the cancelled error text.
 
 Regression open-webui/open-webui#35056: deleting a folder with its chats, or all chats, left
 their sub-agents running, and a running one kept the only background slot, so the next
@@ -1023,7 +1024,7 @@ def test_a_stopped_background_subagent_is_reported_as_interrupted_and_the_chat_c
     assert "The subagent was interrupted before completing." in report["content"]
     assert "never used" not in report["content"]
     assert sub_reply["done"] is True
-    assert sub_reply["error"] == {"content": "Sub-agent cancelled."}
+    assert sub_reply["error"] == {"content": "Subagent cancelled."}
 
 
 def test_a_failing_background_subagent_is_reported_with_its_error(

@@ -1,36 +1,42 @@
-"""Journey: a Browser tab's pages load through Open WebUI with a token of its own and no sign-in.
+"""Journey: a Browser tab's sockets and a file preview's frame load through Open WebUI with a
+signed token of their own and no sign-in.
 
 Opening, reading or changing a Browser tab answers with the terminal's tab and a token. The
-page never gets the terminal's own token: Open WebUI hands out one it signed, and the tab's
-frame loads `/api/v1/machines/<id>/browser/view/<tab>/<token>/...` with it, without a session,
-since a sandboxed frame has none. Open WebUI then asks the terminal with the terminal's token,
-the connection's key and the person's id and chat, and passes on only the frame's accept,
-origin, preflight, last-event-id and range headers; a terminal that takes the person's session
-and cookies gets those of the request that opened the tab. The token opens that one tab on
-that one terminal for as long as its person may use the terminal: after the account is deleted
-or set to pending it answers 401, and after the terminal is unshared or switched off or the chat
-is deleted the terminal is not asked any more. The frame's origin is opaque, so these paths skip
-Open WebUI's own CORS answers and the terminal's reach the frame. The tab's three sockets (`ws`,
-`stream`, `vnc`) are relayed both ways, text and binary; any other name is refused, a terminal
-that refuses the socket ends it with 4004 (401, 403, 404) or 1011, and an open socket ends
-within the 10 s re-check once its person lost the terminal or the account. The page tells a
-viewer taken over by another window (4000) from a lost connection by the close code, so the
-terminal's code has to reach it; on dev it gets 1011 (red, see the close-code test).
+page never gets the terminal's own token: Open WebUI hands out one it signed, and Chrome
+streams connect to `/api/v1/machines/<id>/browser/view/<tab>/<token>/stream` and `/vnc` with
+it, without a session. Proxy mode HTTP and the old `/ws` proxy socket are gone (689fcb79a,
+#36415): HTTP requests with a Browser tab's token are refused with 403 and `/ws` is refused
+with 403, and neither reaches the terminal. A file preview link minted by `POST files/preview`
+on a template terminal still loads over HTTP through `/browser/view/files/<token>/<path>`
+(read-only: GET, HEAD, OPTIONS; writes answer 405), passing on only the frame's accept,
+origin, preflight, last-event-id and range headers and skipping Open WebUI's own CORS answers
+so the terminal's reach the opaque-origin frame. Open WebUI asks the terminal with the
+terminal's token (for tabs), the connection's key and the person's id and chat; a terminal
+that takes the person's session and cookies gets those of the request that opened the tab. The
+token opens that one tab on that one terminal for as long as its person may use the terminal:
+after the account is deleted or set to pending it stops working (403 on sockets, 401 on HTTP),
+and after the terminal is unshared or switched off or the chat is deleted the terminal is not
+asked any more. The tab's two sockets (`stream`, `vnc`) are relayed both ways, text and binary;
+any other name (`ws` included) is refused, a terminal that refuses the socket ends it with 4004
+(401, 403, 404) or 1011, a terminal that closes an open viewer with 4000 passes 4000 on to the
+page (open-webui/open-webui#34095), and an open socket ends within the 10 s re-check once its
+person lost the terminal or the account.
 
 The terminal is the fake of `harness/terminal_server.py`.
 
-Discriminates: on dev c15f28649, in a backend copy: passing the terminal's answer on unchanged,
-or asking the terminal with the page's token in place of the terminal's, fails every test here;
-forwarding none of the frame's headers fails the header test and the CORS test; dropping the
-server check of a token fails the other-tab test, dropping the session check that and the
-socket-name test, an account not checked for its role the account test; resolving the terminal
-without the token's chat fails the lost-access test (deleted chat) and the header test; running
-the app's CORS answers on view paths fails the CORS test; relaying any socket name fails the
-socket-name test; closing every refused socket with 1011 fails the 401, 403 and 404 cases; a
-re-check that never ends the relay fails the open-socket test, and so does opening a tab's
-socket as the admin (it opens again after the access is gone); asking the terminal for a frame
-or a socket without the cookies the tab was opened with fails the sign-in test. The close-code
-test is red on dev and passes with the terminal's 4xxx close code passed on to the page.
+Discriminates: on dev 5168c0b61, in a backend copy: passing the terminal's answer on unchanged,
+or asking the terminal with the page's token in place of the terminal's, fails every tab test
+here; allowing HTTP on Browser tab tokens fails the token test; forwarding none of the frame's
+headers fails the file-preview header test and the CORS test; dropping the server check of a
+token fails the other-tab test, dropping the session check fails that and the socket-name test,
+and an account not checked for its role fails the account test; resolving the terminal without
+the token's chat fails the lost-access test (deleted chat) and the file-preview header test;
+running the app's CORS answers on view paths fails the CORS test; relaying `ws` or any other
+socket name fails the socket-name test; closing every refused socket with 1011 fails the 401,
+403 and 404 cases; closing every ended viewer with 1011 fails the close-code test; a re-check
+that never ends the relay fails the open-socket test, and so does opening a tab's socket as
+the admin (it opens again after the access is gone); asking the terminal for a socket without
+the cookies the tab was opened with fails the sign-in test.
 """
 
 from __future__ import annotations
@@ -61,6 +67,8 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 KEY = "sk-browser-view"
 EXPIRED = (401, "Browser session expired")
+DENIED = (403, "Browser access denied")
+READ_ONLY = (405, "File preview tokens are read-only")
 # the socket re-check runs every 10 s
 RECHECK_BOUND_SECONDS = 20
 BINARY_FRAME = b"\xff\xd8\xff\x00jpeg"
@@ -102,7 +110,7 @@ def _page(tab_id: str) -> str:
 
 @pytest.fixture
 def terminal():
-    """A fake terminal whose Browser tabs each serve a page under `frame/http/example.com/`."""
+    """A fake terminal whose Browser tabs run in Chrome mode."""
     with serving_terminal() as server:
         server.route("GET", "/openapi.json", json_answer({"openapi": "3.1.0", "paths": {}}))
 
@@ -113,12 +121,13 @@ def terminal():
                 "token": _capability(tab_id),
                 "url": "http://example.com/",
                 "title": f"Tab {tab_id}",
-                "mode": "proxy",
-                "chrome_available": False,
+                "mode": "chrome",
             }
             server.route("GET", f"/browser/sessions/{tab_id}", json_answer(tab))
             server.route(
-                "PATCH", f"/browser/sessions/{tab_id}", json_answer({**tab, "mode": "chrome"})
+                "PATCH",
+                f"/browser/sessions/{tab_id}",
+                json_answer({**tab, "title": f"Renamed {tab_id}"}),
             )
             server.route(
                 "GET",
@@ -147,6 +156,36 @@ def share_terminal(admin, preserve, terminal):
     return share
 
 
+@pytest.fixture
+def share_preview_terminal(admin, preserve, terminal):
+    """`share_preview_terminal(*people)`: a template machine on the fake terminal."""
+    preserve(TERMINAL_SERVERS_CONFIG)
+
+    def share(*people) -> str:
+        template_id = str(uuid.uuid4())
+        template = {"id": template_id, "data": {"name": "Preview", "scope": "user"}}
+        terminal.route("GET", "/api/v1/terminals/templates", json_answer([template]))
+        terminal.route("GET", f"/api/v1/terminals/templates/{template_id}", json_answer(template))
+        grants = [read_grant(person.id) for person in people]
+        connection = terminal.connection(
+            key=KEY,
+            auth_type="bearer",
+            server_type="orchestrator",
+            config={"access_grants": grants},
+        )
+        machine_id = f"template:{connection['id']}:{template_id}"
+        with admin.client() as client:
+            configure_terminals(client, connection)
+            shared = client.post(
+                f"/api/v1/machines/templates/{machine_id}/access",
+                json={"access_grants": grants},
+            )
+        assert shared.status_code == 200, f"sharing the template machine failed: {shared.text}"
+        return machine_id
+
+    return share
+
+
 def _open_tab(person, terminal_id: str) -> Tab:
     """Open a Browser tab in a saved chat of the person, as the Browser tab of a chat does."""
     with person.client() as client:
@@ -161,12 +200,43 @@ def _open_tab(person, terminal_id: str) -> Tab:
     return Tab(terminal_id, answer["id"], answer["token"], chat_id, answer)
 
 
+def _open_preview(person, machine_id: str) -> tuple[str, str]:
+    """Mint a file preview link in a saved chat of the person, as FilePreview does."""
+    with person.client() as client:
+        chat_id = seed_chat(client, [{"role": "user", "content": "preview the file"}])[0]
+        minted = client.post(
+            f"/api/v1/machines/{machine_id}/files/preview",
+            headers={"X-Session-Id": chat_id},
+        )
+    assert minted.status_code == 200, f"minting the file preview link failed: {minted.text}"
+    return minted.json()["url"], chat_id
+
+
 def _signed_out(instance) -> httpx.Client:
     return httpx.Client(base_url=instance.base_url, timeout=60.0)
 
 
 def _socket_url(person, tab: Tab, kind: str, token: str | None = None) -> str:
     return person.base_url.replace("http://", "ws://", 1) + tab.view(kind, token)
+
+
+def _ping_stream(
+    person, tab: Tab, token: str | None = None, *, headers: dict[str, str] | None = None
+) -> str:
+    url = _socket_url(person, tab, "stream", token)
+    with connect(url, proxy=None, open_timeout=10, additional_headers=headers) as socket:
+        socket.send(FIRST_MESSAGE)
+        socket.send("ping")
+        return socket.recv(timeout=10)
+
+
+def _refuse_socket(url: str) -> int | str:
+    try:
+        with connect(url, proxy=None, open_timeout=10) as socket:
+            closed = close_of(socket, timeout=5)
+        return f"opened, then {closed}"
+    except InvalidStatus as error:
+        return error.response.status_code
 
 
 def _answer(response) -> tuple[int, str | None]:
@@ -187,6 +257,20 @@ def _view_requests(terminal) -> list[str]:
         ]
 
 
+def _file_requests(terminal) -> list[str]:
+    with terminal.lock:
+        return [
+            f"{entry.method} {entry.path}"
+            for entry in terminal.received
+            if entry.path.startswith("/files/serve/")
+        ]
+
+
+def _socket_paths(terminal) -> list[str]:
+    with terminal.lock:
+        return [session.path for session in terminal.sessions]
+
+
 def test_the_page_gets_a_token_of_open_webui_for_a_tab_and_never_the_terminals_own(
     instance, make_user, share_terminal, terminal
 ):
@@ -199,7 +283,9 @@ def test_the_page_gets_a_token_of_open_webui_for_a_tab_and_never_the_terminals_o
 
     with person.client() as client:
         read = client.get(f"{sessions}/{tab.id}", headers=chat)
-        changed = client.patch(f"{sessions}/{tab.id}", headers=chat, json={"mode": "chrome"})
+        changed = client.patch(
+            f"{sessions}/{tab.id}", headers=chat, json={"title": f"Renamed {tab.id}"}
+        )
         listed = client.get(sessions, headers=chat)
     assert read.status_code == 200, read.text
     assert changed.status_code == 200, changed.text
@@ -214,36 +300,44 @@ def test_the_page_gets_a_token_of_open_webui_for_a_tab_and_never_the_terminals_o
         assert {**answer, "token": tab.capability} == {
             **tab.answer,
             "token": tab.capability,
-            "mode": "chrome" if step == "changing" else "proxy",
+            "title": f"Renamed {tab.id}" if step == "changing" else f"Tab {tab.id}",
         }, f"{step} the tab changed more than its token: {answer}"
     with _signed_out(instance) as frame:
         for step, answer in answers.items():
             terminal.clear()
-            loaded = frame.get(tab.view("frame/http/example.com/", answer["token"]))
-            assert (loaded.status_code, loaded.text) == (200, _page(tab.id)), (
-                f"the token from {step} the tab did not load its page: "
-                f"{loaded.status_code} {loaded.text}"
+            echoed = _ping_stream(person, tab, answer["token"])
+            assert echoed == "ping", (
+                f"the token from {step} the tab did not open its stream: {echoed!r}"
             )
-            assert _view_requests(terminal) == [f"GET {tab.upstream('frame/http/example.com/')}"], (
-                f"the terminal was asked for {_view_requests(terminal)} with the token "
-                f"from {step} the tab"
+            assert _socket_paths(terminal) == [tab.upstream("stream")], (
+                f"the terminal opened {_socket_paths(terminal)} with the token from {step} the tab"
+            )
+            terminal.clear()
+            proxy_page = frame.get(tab.view("frame/http/example.com/", answer["token"]))
+            assert _answer(proxy_page) == DENIED, (
+                f"a Browser tab token still loaded an HTTP page after Proxy mode was removed: "
+                f"{_answer(proxy_page)}"
+            )
+            assert _view_requests(terminal) == [], (
+                f"the terminal was asked over HTTP for a Browser tab: {_view_requests(terminal)}"
             )
 
 
-def test_the_terminal_is_asked_as_the_tabs_person_with_only_the_frames_own_headers(
-    instance, make_user, share_terminal, terminal
+def test_a_file_preview_asks_the_terminal_as_its_person_with_only_the_frames_own_headers(
+    instance, make_user, share_preview_terminal, terminal
 ):
     person = make_user()
-    tab = _open_tab(person, share_terminal(person)["id"])
+    machine_id = share_preview_terminal(person)
+    preview_url, chat_id = _open_preview(person, machine_id)
     tag = uuid.uuid4().hex[:8]
     part = (206, {"Content-Type": "video/mp4", "Content-Range": "bytes 0-3/9"}, b"\x00\x01\x02\x03")
-    terminal.route("GET", tab.upstream("frame/http/example.com/clip.mp4"), part)
-    terminal.route("POST", tab.upstream("frame/http/example.com/form"), text_answer(f"sent {tag}"))
+    terminal.route("GET", "/files/serve/clip.mp4", part)
+    terminal.route("POST", "/files/serve/clip.mp4", text_answer(f"sent {tag}"))
     terminal.clear()
 
     with _signed_out(instance) as frame:
         clip = frame.get(
-            tab.view("frame/http/example.com/clip.mp4"),
+            f"{preview_url}clip.mp4",
             params={"quality": tag},
             headers={
                 "Accept": "video/*",
@@ -257,7 +351,7 @@ def test_the_terminal_is_asked_as_the_tabs_person_with_only_the_frames_own_heade
             },
         )
         posted = frame.post(
-            tab.view("frame/http/example.com/form"),
+            f"{preview_url}clip.mp4",
             content=f"field={tag}",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
@@ -266,12 +360,10 @@ def test_the_terminal_is_asked_as_the_tabs_person_with_only_the_frames_own_heade
         f"the terminal's partial answer arrived as {clip.status_code} {clip.content!r}"
     )
     assert clip.headers["content-range"] == "bytes 0-3/9", dict(clip.headers)
-    assert (posted.status_code, posted.text) == (200, f"sent {tag}"), (
-        f"the frame's form post answered {posted.status_code} {posted.text}"
-    )
-    asked, form = [entry for entry in terminal.received if entry.path.startswith("/browser/view/")]
-    assert asked.path == f"{tab.upstream('frame/http/example.com/clip.mp4')}?quality={tag}", (
-        f"the terminal was asked for {asked.path}"
+    assert _answer(posted) == READ_ONLY, f"a file preview token accepted a write: {_answer(posted)}"
+    [asked] = [entry for entry in terminal.received if entry.path.startswith("/files/serve/")]
+    assert (asked.method, asked.path) == ("GET", f"/files/serve/clip.mp4?quality={tag}"), (
+        f"the terminal was asked for {asked.method} {asked.path}"
     )
     sent = {
         name: asked.headers.get(name)
@@ -284,24 +376,20 @@ def test_the_terminal_is_asked_as_the_tabs_person_with_only_the_frames_own_heade
         "last-event-id": f"event-{tag}",
         "authorization": f"Bearer {KEY}",
     }, f"the terminal was asked with {sent}"
-    assert (asked.headers.get("x-user-id"), asked.headers.get("x-session-id")) == (
-        person.id,
-        tab.chat_id,
-    ), f"the terminal was asked as {asked.headers}"
+    assert (
+        asked.headers.get("x-user-id"),
+        asked.headers.get("x-session-id"),
+        asked.headers.get("x-terminal-chat-id"),
+    ) == (person.id, chat_id, chat_id), f"the terminal was asked as {asked.headers}"
     assert tag not in json.dumps({**asked.headers, "last-event-id": ""}) and not asked.cookies, (
         f"a header or cookie of the page reached the terminal: {asked.headers}"
     )
-    assert (form.method, form.body, form.headers.get("content-type")) == (
-        "POST",
-        f"field={tag}".encode(),
-        "application/x-www-form-urlencoded",
-    ), f"the frame's form post reached the terminal as {form}"
 
 
-def test_a_frame_reaches_the_terminal_with_the_sign_in_its_tab_was_opened_with(
-    instance, make_user, share_terminal, terminal
+def test_a_tabs_socket_reaches_the_terminal_with_the_sign_in_its_tab_was_opened_with(
+    make_user, share_terminal, terminal
 ):
-    """A terminal that takes the person's own session and cookies gets both for the frame too."""
+    """A terminal that takes the person's own session and cookies gets both for the tab's socket."""
     person = make_user()
     tab_terminal = share_terminal(person, auth_type="session", forward_cookies=True)
     tag = uuid.uuid4().hex[:8]
@@ -316,32 +404,33 @@ def test_a_frame_reaches_the_terminal_with_the_sign_in_its_tab_was_opened_with(
     tab = Tab(tab_terminal["id"], opened.json()["id"], opened.json()["token"], chat_id, {})
     terminal.clear()
 
-    with _signed_out(instance) as frame:
-        loaded = frame.get(
-            tab.view("frame/http/example.com/"), headers={"Cookie": f"sso=frame-{tag}"}
-        )
-    socket_url = instance.base_url.replace("http://", "ws://", 1) + tab.view("stream")
-    with connect(socket_url, proxy=None, open_timeout=10) as socket:
-        socket.send(FIRST_MESSAGE)
-        socket.send("ping")
-        echoed = socket.recv(timeout=10)
-
-    assert (loaded.status_code, loaded.text) == (200, _page(tab.id)), (
-        f"the tab's page did not load: {loaded.status_code} {loaded.text}"
+    echoed = _ping_stream(
+        person,
+        tab,
+        headers={
+            "Cookie": f"sso=socket-{tag}",
+            "Authorization": f"Bearer socket-{tag}",
+            "X-User-Id": f"someone-{tag}",
+            "X-Page-Header": f"page-{tag}",
+        },
     )
-    [asked] = [entry for entry in terminal.received if entry.path.startswith("/browser/view/")]
+
     [viewer] = terminal.sessions
     assert echoed == "ping", f"the tab's socket did not relay: {echoed!r}"
-    signed_in = {
-        "page": (asked.headers.get("authorization"), asked.cookies.get("sso")),
-        "socket": (
-            viewer.headers.get("authorization"),
-            viewer.headers.get("cookie", "").partition("sso=")[2].split(";")[0],
-        ),
-    }
-    assert signed_in == dict.fromkeys(signed_in, (f"Bearer {person.token}", f"opened-{tag}")), (
-        f"the terminal was asked for the tab's frame with {signed_in}"
+    assert viewer.path == tab.upstream("stream"), f"the terminal opened {viewer.path}"
+    signed_in = (
+        viewer.headers.get("authorization"),
+        viewer.headers.get("cookie", "").partition("sso=")[2].split(";")[0],
+        viewer.headers.get("x-user-id"),
+        viewer.headers.get("x-session-id"),
     )
+    assert signed_in == (f"Bearer {person.token}", f"opened-{tag}", person.id, chat_id), (
+        f"the terminal was asked for the tab's socket with {signed_in}"
+    )
+    assert all(
+        f"{label}-{tag}" not in json.dumps(viewer.headers)
+        for label in ("socket", "someone", "page")
+    ), f"a header or cookie of the page's socket reached the terminal: {viewer.headers}"
 
 
 def test_a_token_opens_only_its_own_tab_on_its_own_terminal(
@@ -357,31 +446,42 @@ def test_a_token_opens_only_its_own_tab_on_its_own_terminal(
     tab = _open_tab(person, first["id"])
     other_tab = _open_tab(person, first["id"])
     twin = Tab(second["id"], tab.id, tab.token, tab.chat_id, tab.answer)
-    page = "frame/http/example.com/"
     resigned = tab.token[:-4] + ("AAAA" if not tab.token.endswith("AAAA") else "BBBB")
+    bad_targets = {
+        "another tab's token": (tab, other_tab.token),
+        "a token used for another tab": (other_tab, tab.token),
+        "a token used on another terminal": (twin, None),
+        "a token with another signature": (tab, resigned),
+        "the person's session token": (tab, person.token),
+    }
 
+    terminal.clear()
+    own = _ping_stream(person, tab)
+    others_own = _ping_stream(person, other_tab)
+    assert (own, others_own) == ("ping", "ping"), (
+        f"the tabs' own tokens failed: {own!r} {others_own!r}"
+    )
+    assert _socket_paths(terminal) == [tab.upstream("stream"), other_tab.upstream("stream")]
+
+    terminal.clear()
+    refused_sockets = {
+        label: _refuse_socket(_socket_url(person, target, "stream", token))
+        for label, (target, token) in bad_targets.items()
+    }
     with _signed_out(instance) as frame:
-        own = frame.get(tab.view(page))
-        others_own = frame.get(other_tab.view(page))
-        terminal.clear()
-        refused = {
-            "another tab's token": frame.get(tab.view(page, other_tab.token)),
-            "a token used for another tab": frame.get(other_tab.view(page, tab.token)),
-            "a token used on another terminal": frame.get(twin.view(page)),
-            "a token with another signature": frame.get(tab.view(page, resigned)),
-            "the person's session token": frame.get(tab.view(page, person.token)),
+        refused_http = {
+            label: _answer(frame.get(target.view("frame/http/example.com/", token)))
+            for label, (target, token) in bad_targets.items()
         }
 
-    assert (own.status_code, own.text) == (200, _page(tab.id)), f"{own.status_code} {own.text}"
-    assert (others_own.status_code, others_own.text) == (200, _page(other_tab.id)), (
-        f"the second tab's own token did not load it: {others_own.status_code} {others_own.text}"
+    assert refused_sockets == dict.fromkeys(bad_targets, 403), (
+        f"a token opened more than its tab over WebSocket: {refused_sockets}"
     )
-    answers = {label: _answer(response) for label, response in refused.items()}
-    assert answers == dict.fromkeys(refused, EXPIRED), (
-        f"a token opened more than its tab: {answers}"
+    assert refused_http == dict.fromkeys(bad_targets, EXPIRED), (
+        f"an invalid token did not answer 401 over HTTP: {refused_http}"
     )
-    assert _view_requests(terminal) == [], (
-        f"the terminal was asked for a refused token: {_view_requests(terminal)}"
+    assert not terminal.sessions and not terminal.received, (
+        f"the terminal was asked for a refused token: {terminal.sessions} {terminal.received}"
     )
 
 
@@ -391,35 +491,46 @@ def test_a_token_stops_working_once_its_person_is_deleted_or_set_to_pending(
     kept, deleted, pending = make_user(), make_user(), make_user()
     terminal_id = share_terminal(kept, deleted, pending)["id"]
     tabs = {
-        "kept": _open_tab(kept, terminal_id),
-        "deleted": _open_tab(deleted, terminal_id),
-        "pending": _open_tab(pending, terminal_id),
+        "kept": (kept, _open_tab(kept, terminal_id)),
+        "deleted": (deleted, _open_tab(deleted, terminal_id)),
+        "pending": (pending, _open_tab(pending, terminal_id)),
     }
-    page = "frame/http/example.com/"
 
+    before = {label: _ping_stream(person, tab) for label, (person, tab) in tabs.items()}
+    with admin.client() as client:
+        removing = client.delete(f"/api/v1/users/{deleted.id}")
+        demoting = client.post(f"/api/v1/users/{pending.id}/update", json={"role": "pending"})
+    assert removing.status_code == 200, f"deleting the account failed: {removing.text}"
+    assert demoting.status_code == 200, f"demoting the account failed: {demoting.text}"
+    terminal.clear()
+    kept_after = _ping_stream(*tabs["kept"])
+    refused_sockets = {
+        label: _refuse_socket(_socket_url(person, tab, "stream"))
+        for label, (person, tab) in tabs.items()
+        if label != "kept"
+    }
     with _signed_out(instance) as frame:
-        before = {label: frame.get(tab.view(page)).status_code for label, tab in tabs.items()}
-        with admin.client() as client:
-            removing = client.delete(f"/api/v1/users/{deleted.id}")
-            demoting = client.post(f"/api/v1/users/{pending.id}/update", json={"role": "pending"})
-        assert removing.status_code == 200, f"deleting the account failed: {removing.text}"
-        assert demoting.status_code == 200, f"demoting the account failed: {demoting.text}"
-        terminal.clear()
-        after = {label: _answer(frame.get(tab.view(page))) for label, tab in tabs.items()}
+        refused_http = {
+            label: _answer(frame.get(tab.view("frame/http/example.com/")))
+            for label, (_, tab) in tabs.items()
+            if label != "kept"
+        }
 
-    assert before == dict.fromkeys(tabs, 200), f"the tabs did not load to begin with: {before}"
-    assert after == {
-        "kept": (200, _page(tabs["kept"].id)),
-        "deleted": EXPIRED,
-        "pending": EXPIRED,
-    }, f"the tabs answered {after} after one account was deleted and one set to pending"
-    assert _view_requests(terminal) == [f"GET {tabs['kept'].upstream(page)}"], (
-        f"the terminal was asked for {_view_requests(terminal)}"
+    assert before == dict.fromkeys(tabs, "ping"), f"the tabs did not open to begin with: {before}"
+    assert kept_after == "ping", f"the kept person's tab stopped working: {kept_after!r}"
+    assert refused_sockets == {"deleted": 403, "pending": 403}, (
+        f"the tabs answered {refused_sockets} after one account was deleted and one set to pending"
     )
+    assert refused_http == {"deleted": EXPIRED, "pending": EXPIRED}, (
+        f"HTTP view answered {refused_http} after account deletion and demotion"
+    )
+    assert _socket_paths(terminal) == [tabs["kept"][1].upstream("stream")] and not _view_requests(
+        terminal
+    ), f"the terminal was asked for {_socket_paths(terminal)} {_view_requests(terminal)}"
 
 
 def test_a_token_does_not_outlive_its_persons_access_to_the_terminal_or_the_chat(
-    admin, instance, make_user, preserve, terminal
+    admin, make_user, preserve, terminal
 ):
     kept, unshared, chatless, switched_off = (make_user() for _ in range(4))
     preserve(TERMINAL_SERVERS_CONFIG)
@@ -434,48 +545,51 @@ def test_a_token_does_not_outlive_its_persons_access_to_the_terminal_or_the_chat
     with admin.client() as client:
         configure_terminals(client, shared, retiring)
     tabs = {
-        "kept": _open_tab(kept, shared["id"]),
-        "unshared": _open_tab(unshared, shared["id"]),
-        "chat deleted": _open_tab(chatless, shared["id"]),
-        "switched off": _open_tab(switched_off, retiring["id"]),
+        "kept": (kept, _open_tab(kept, shared["id"])),
+        "unshared": (unshared, _open_tab(unshared, shared["id"])),
+        "chat deleted": (chatless, _open_tab(chatless, shared["id"])),
+        "switched off": (switched_off, _open_tab(switched_off, retiring["id"])),
     }
-    page = "frame/http/example.com/"
 
-    with _signed_out(instance) as frame:
-        before = {label: frame.get(tab.view(page)).status_code for label, tab in tabs.items()}
-        with admin.client() as client:
-            still_shared = {
-                **shared,
-                "config": {"access_grants": [read_grant(kept.id), read_grant(chatless.id)]},
-            }
-            configure_terminals(client, still_shared, {**retiring, "enabled": False})
-        with chatless.client() as client:
-            deleting = client.delete(f"/api/v1/chats/{tabs['chat deleted'].chat_id}")
-        assert deleting.status_code == 200, f"deleting the chat failed: {deleting.text}"
-        terminal.clear()
-        after = {label: _answer(frame.get(tab.view(page))) for label, tab in tabs.items()}
+    before = {label: _ping_stream(person, tab) for label, (person, tab) in tabs.items()}
+    with admin.client() as client:
+        still_shared = {
+            **shared,
+            "config": {"access_grants": [read_grant(kept.id), read_grant(chatless.id)]},
+        }
+        configure_terminals(client, still_shared, {**retiring, "enabled": False})
+    with chatless.client() as client:
+        deleting = client.delete(f"/api/v1/chats/{tabs['chat deleted'][1].chat_id}")
+    assert deleting.status_code == 200, f"deleting the chat failed: {deleting.text}"
+    terminal.clear()
+    kept_after = _ping_stream(*tabs["kept"])
+    refused = {
+        label: _refuse_socket(_socket_url(person, tab, "stream"))
+        for label, (person, tab) in tabs.items()
+        if label != "kept"
+    }
 
-    assert before == dict.fromkeys(tabs, 200), f"the tabs did not load to begin with: {before}"
-    assert after == {
-        "kept": (200, _page(tabs["kept"].id)),
-        "unshared": (404, f"Machine '{shared['id']}' not found"),
-        "chat deleted": (403, "Chat access denied"),
-        "switched off": (404, f"Machine '{retiring['id']}' not found"),
-    }, f"the tabs answered {after} after their people lost the terminal or the chat"
-    assert _view_requests(terminal) == [f"GET {tabs['kept'].upstream(page)}"], (
-        f"the terminal was asked for {_view_requests(terminal)}"
+    assert before == dict.fromkeys(tabs, "ping"), f"the tabs did not open to begin with: {before}"
+    assert kept_after == "ping", f"the kept person's tab stopped working: {kept_after!r}"
+    assert refused == {"unshared": 403, "chat deleted": 403, "switched off": 403}, (
+        f"the tabs answered {refused} after their people lost the terminal or the chat"
     )
+    assert _socket_paths(terminal) == [tabs["kept"][1].upstream("stream")] and not _view_requests(
+        terminal
+    ), f"the terminal was asked for {_socket_paths(terminal)} {_view_requests(terminal)}"
 
 
 def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_open_webui(
-    instance, make_user, share_terminal, terminal
+    instance, make_user, share_preview_terminal, terminal
 ):
     person = make_user()
-    tab = _open_tab(person, share_terminal(person)["id"])
-    page = "frame/http/example.com/"
+    machine_id = share_preview_terminal(person)
+    preview_url, _ = _open_preview(person, machine_id)
     allowed = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST"}
-    terminal.route("OPTIONS", tab.upstream(page), (204, allowed, b""))
-    terminal.route("GET", tab.upstream(page), (200, {**allowed, "Content-Type": "text/html"}, b""))
+    terminal.route("OPTIONS", "/files/serve/page.html", (204, allowed, b""))
+    terminal.route(
+        "GET", "/files/serve/page.html", (200, {**allowed, "Content-Type": "text/html"}, b"")
+    )
     terminal.route("GET", "/files/cwd", json_answer({"cwd": "/home/user"}))
     preflight = {
         "Origin": "null",
@@ -485,22 +599,20 @@ def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_ope
 
     with _signed_out(instance) as frame:
         terminal.clear()
-        asked_first = frame.options(tab.view(page), headers=preflight)
-        loaded = frame.get(tab.view(page), headers={"Origin": "null"})
-        view_requests = _view_requests(terminal)
+        asked_first = frame.options(f"{preview_url}page.html", headers=preflight)
+        loaded = frame.get(f"{preview_url}page.html", headers={"Origin": "null"})
+        file_requests = _file_requests(terminal)
         [upstream_preflight] = [entry for entry in terminal.received if entry.method == "OPTIONS"]
         terminal.clear()
-        elsewhere = frame.options(
-            f"/api/v1/machines/{tab.terminal_id}/files/cwd", headers=preflight
-        )
+        elsewhere = frame.options(f"/api/v1/machines/{machine_id}/files/cwd", headers=preflight)
         asked_elsewhere = [entry.path for entry in terminal.received]
 
     assert elsewhere.headers.get("access-control-allow-credentials") and not asked_elsewhere, (
         "Open WebUI did not answer a preflight outside the view paths itself: "
         f"{elsewhere.status_code} {dict(elsewhere.headers)}, terminal asked for {asked_elsewhere}"
     )
-    assert view_requests == [f"OPTIONS {tab.upstream(page)}", f"GET {tab.upstream(page)}"], (
-        f"the terminal was asked for {view_requests}"
+    assert file_requests == ["OPTIONS /files/serve/page.html", "GET /files/serve/page.html"], (
+        f"the terminal was asked for {file_requests}"
     )
     sent = {name: upstream_preflight.headers.get(name.lower()) for name in preflight}
     assert sent == preflight, f"the frame's preflight reached the terminal as {sent}"
@@ -519,7 +631,7 @@ def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_ope
     assert asked_first.status_code == 204, f"the preflight answered {asked_first.status_code}"
 
 
-@pytest.mark.parametrize("kind", ["ws", "stream", "vnc"])
+@pytest.mark.parametrize("kind", ["stream", "vnc"])
 def test_a_tabs_socket_is_relayed_both_ways_to_the_terminal(
     make_user, share_terminal, terminal, kind
 ):
@@ -565,7 +677,7 @@ def test_a_tabs_socket_is_relayed_both_ways_to_the_terminal(
     }, f"the terminal's socket was opened with {sent}"
 
 
-def test_only_a_tabs_three_sockets_open_and_only_with_its_own_token(
+def test_only_a_tabs_two_sockets_open_and_only_with_its_own_token(
     make_user, share_terminal, terminal
 ):
     person = make_user()
@@ -573,30 +685,24 @@ def test_only_a_tabs_three_sockets_open_and_only_with_its_own_token(
     tab, other_tab = _open_tab(person, terminal_id), _open_tab(person, terminal_id)
     terminal.clear()
 
-    with connect(_socket_url(person, tab, "stream"), proxy=None, open_timeout=10) as socket:
-        socket.send(FIRST_MESSAGE)
-        socket.send("ping")
-        opened = socket.recv(timeout=10)
-    opened_on_terminal = [session.path for session in terminal.sessions]
+    opened = _ping_stream(person, tab)
+    opened_on_terminal = _socket_paths(terminal)
     terminal.clear()
-    refused = {}
-    for label, url in {
-        "another socket name": _socket_url(person, tab, "events"),
-        "the shell's path": _socket_url(person, tab, "api/terminals/shell"),
-        "another tab's token": _socket_url(person, tab, "stream", other_tab.token),
-        "the person's session token": _socket_url(person, tab, "stream", person.token),
-    }.items():
-        try:
-            with connect(url, proxy=None, open_timeout=10) as socket:
-                closed = close_of(socket, timeout=5)
-            refused[label] = f"opened, then {closed}"
-        except InvalidStatus as error:
-            refused[label] = error.response.status_code
+    refused = {
+        label: _refuse_socket(url)
+        for label, url in {
+            "the removed proxy socket": _socket_url(person, tab, "ws"),
+            "another socket name": _socket_url(person, tab, "events"),
+            "the shell's path": _socket_url(person, tab, "api/terminals/shell"),
+            "another tab's token": _socket_url(person, tab, "stream", other_tab.token),
+            "the person's session token": _socket_url(person, tab, "stream", person.token),
+        }.items()
+    }
 
     assert opened == "ping" and opened_on_terminal == [tab.upstream("stream")], (
         f"the tab's stream did not open: {opened!r}, terminal sockets {opened_on_terminal}"
     )
-    assert refused == dict.fromkeys(refused, 403), f"a socket outside the tab's three: {refused}"
+    assert refused == dict.fromkeys(refused, 403), f"a socket outside the tab's two: {refused}"
     assert not terminal.sessions and not terminal.received, (
         f"the terminal was asked for a refused socket: {terminal.sessions} {terminal.received}"
     )
@@ -628,9 +734,8 @@ def test_a_tabs_socket_the_terminal_refuses_ends_with_the_code_for_its_status(
 def test_a_viewer_the_terminal_closes_ends_with_the_terminals_code(
     make_user, share_terminal, terminal
 ):
-    """Red on dev c15f28649 and on 0.13.3: the page gets 1011 whatever the terminal's code, so
-    a Chrome tab shown in two windows is taken back and forth between them without end
-    (open-webui/open-webui#34095)."""
+    """The terminal's 4000 close code reaches the page so a Chrome tab opened in two windows
+    stops instead of taking focus back and forth (open-webui/open-webui#34095, c5c42fe3b)."""
     person = make_user()
     tab = _open_tab(person, share_terminal(person)["id"])
 
@@ -705,14 +810,11 @@ def test_an_open_tab_socket_ends_once_its_person_lost_the_terminal_or_the_accoun
             for label, (_, tab) in tabs.items()
             if label != "kept"
         }
-        reopened = {}
-        for label in ("unshared", "pending"):
-            person, tab = tabs[label]
-            try:
-                with connect(_socket_url(person, tab, "stream"), proxy=None, open_timeout=10):
-                    reopened[label] = "opened"
-            except InvalidStatus as error:
-                reopened[label] = error.response.status_code
+        reopened = {
+            label: _refuse_socket(_socket_url(person, tab, "stream"))
+            for label, (person, tab) in tabs.items()
+            if label != "kept"
+        }
 
     assert live_before == dict.fromkeys(tabs, True), f"the sockets did not relay: {live_before}"
     assert reopened == {"unshared": 403, "pending": 403}, (

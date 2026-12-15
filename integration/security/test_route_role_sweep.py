@@ -32,6 +32,9 @@ of `test_a_terminal_browser_frame_wants_a_browser_ticket` red, and no ticket che
 On dev 40dfd56cc, booting the sweep's instance without `ENABLE_RUNTIMES` turns
 `test_every_declared_route_is_served` red (the runtimes routes are missing), and importing
 `get_verified_user` as `get_admin_user` in the runtimes router turns the user sweep red.
+On dev 5168c0b61, dropping the `artifact_view` type check in `get_artifact_page` turns the session
+case of `test_an_artifact_frame_wants_an_artifact_ticket` red, and removing the token check turns
+both red.
 """
 
 from __future__ import annotations
@@ -68,6 +71,7 @@ INVALID_BODY = b'"not the body this route wants"'
 REFUSED = {401, 403}
 
 BROWSER_VIEW = "/api/v1/machines/{server_id}/browser/view/{sid}/{browser_token}/{path}"
+ARTIFACT_VIEW = "/api/v1/artifacts/view/{token}/{path}"
 
 # Routes that need no account, by (method, path): why.
 PUBLIC_ROUTES = {
@@ -107,6 +111,7 @@ PUBLIC_ROUTES = {
         (method, BROWSER_VIEW): "a terminal browser frame; the path carries a signed ticket"
         for method in ("GET", "POST", "PUT", "PATCH", "DELETE")
     },
+    ("GET", ARTIFACT_VIEW): "a sandboxed artifact frame, the path carries a signed ticket",
 }
 
 # Routes whose role the dependency chain does not tell, by (method, path): how they check.
@@ -270,7 +275,7 @@ def hidden_routes(classified) -> set[tuple[str, str]]:
 
 
 def classify_source_routes(backend: Path):
-    """`({(METHOD, path): (router module, role)}, hidden routes)` for every route the source declares.
+    """Return `({(METHOD, path): (router module, role)}, hidden routes)` from the backend source.
 
     Hidden routes are the ones declared with `include_in_schema=False`."""
     main_tree = ast.parse((backend / "open_webui" / "main.py").read_text(encoding="utf-8"))
@@ -399,6 +404,20 @@ def test_a_terminal_browser_frame_wants_a_browser_ticket(sweep_instance, ticket)
         }
 
     assert set(statuses.values()) <= REFUSED, f"a {ticket} ticket was let through: {statuses}"
+
+
+@pytest.mark.parametrize("ticket", ["forged", "session"])
+def test_an_artifact_frame_wants_an_artifact_ticket(sweep_instance, ticket):
+    """Neither a made-up ticket nor an admin's own session token opens an artifact frame."""
+    admin = admin_of(sweep_instance)
+    path = ARTIFACT_VIEW.format(
+        token=admin.token if ticket == "session" else "not-a-ticket",
+        path="index.html",
+    )
+    with admin.client() as client:
+        status = client.get(path).status_code
+
+    assert status in REFUSED, f"a {ticket} ticket was let through: HTTP {status}"
 
 
 def test_every_declared_route_is_served(source_routes, live_routes):
