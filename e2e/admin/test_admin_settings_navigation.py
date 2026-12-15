@@ -3,10 +3,11 @@
 An admin opens Settings from the chat and finds, in the tab list named Admin, the admin tabs in
 three named groups, in this order, since dev 3572930d3: System (General, Authentication, Users,
 Groups, Features, System Model, Interface, Analytics, Database), AI (Connections, Models,
-Sub-agents) and Capabilities (Integrations, Documents, Web Search, Images & Videos, Audio,
+Subagents) and Capabilities (Integrations, Documents, Web Search, Images & Videos, Audio,
 Functions, then Code Execution and Pipelines behind a Legacy row that opens on a click, since dev
 aae047766). Users, Groups and Functions joined the groups when the admin pages moved into Settings
-(dev ca16f2c57) and Tasks became System Model in dev 0481ad7c2. A person without the admin role
+(dev ca16f2c57), Tasks became System Model in dev 0481ad7c2 and Sub-agents became Subagents in dev
+ac43aee1b. A person without the admin role
 gets no Admin section and none of its tabs. Since dev 7ed2cb56a (open-webui/open-webui#33064) the
 personal and the admin tabs sit apart, Personal and Admin. Since dev 5b7e1255c
 (open-webui/open-webui#35436) the Admin section is a group holding one tab list per heading, each
@@ -23,8 +24,8 @@ clears the dirty state so switching tabs does not prompt.
 
 Discriminates: in a frontend build with the group map back to the earlier grouping (Interface,
 Audio and Images under an Experience heading, Integrations and Documents among the system tabs),
-the admin test goes red on the headings and their order. Retargeted for 0481ad7c2 and passes on
-dev 22fbeabe5. The address tests fail on dev 22fbeabe5 (the address reads / after the load) and
+the admin test goes red on the headings and their order. Retargeted for ac43aee1b and passes on
+dev 5168c0b61. The address tests fail on dev 22fbeabe5 (the address reads / after the load) and
 pass with the #35728 fix. The unsaved-changes guard test passes on dev c4588285f.
 """
 
@@ -61,7 +62,7 @@ ADMIN_NAVIGATION = [
     "AI",
     "Connections",
     "Models",
-    "Sub-agents",
+    "Subagents",
     "Capabilities",
     "Integrations",
     "Documents",
@@ -84,7 +85,7 @@ ADMIN_TAB_LISTS = {
         "Analytics",
         "Database",
     ],
-    "AI": ["Connections", "Models", "Sub-agents"],
+    "AI": ["Connections", "Models", "Subagents"],
     "Capabilities": [
         "Integrations",
         "Documents",
@@ -139,7 +140,7 @@ def test_a_person_without_the_admin_role_sees_no_admin_tabs(page_for, make_user)
     for admin_tab in (
         "Authentication",
         "Users",
-        "Sub-agents",
+        "Subagents",
         "Functions",
         "Pipelines",
         "Analytics",

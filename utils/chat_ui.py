@@ -148,8 +148,9 @@ def expect_split_screen(chat: Chat) -> None:
 
 
 def artifacts_pane(page: Page) -> Locator:
-    """The open Artifacts tab; a side chat's own reads "Artifacts · <its title>" (a14385816)."""
-    return page.get_by_role("tabpanel", name="Artifacts")
+    """The open Preview tab (named Artifacts before 8cd2d2e63); a side chat's own reads
+    "Preview · <its title>" (a14385816)."""
+    return page.get_by_role("tabpanel", name=re.compile(r"^Preview(?: · |$)"))
 
 
 def stop_button(chat: Chat) -> Locator:
