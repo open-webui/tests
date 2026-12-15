@@ -27,8 +27,9 @@ tabs of its own (the chat's Notes tab was carried onto Home). Its folder steps f
 folder's own tab was in front).
 
 Since 8a0ea3d55 the sidebar's Notes entry is Library, which opens the notes list at /library/notes
-in a tab named Notes, and a reply's link to /notes leads there too. The tests click Library and
-expect that exact address; all of them pass on dev 035630ec0.
+in a tab named Notes, and a reply's link to /notes leads there too. Since 9638439e2 an open chat
+keeps its own /c/<id> address while a page tab is in front, whereas Home and a folder still show
+the page tab's address. All six tests pass on dev 5168c0b61.
 """
 
 from __future__ import annotations
@@ -93,7 +94,7 @@ def _library_link(page: Page) -> Locator:
 
 
 def _expect_selected(page: Page, name: str, path: str) -> None:
-    """The tab `name` is selected and the address shows its page, `path` and nothing around it."""
+    """The tab `name` is selected and the address shows `path` and nothing around it."""
     expect(_tab(page, name)).to_have_attribute("aria-selected", "true")
     expect(page).to_have_url(re.compile(rf"^[a-z]+://[^/]+{re.escape(path)}$"))
 
@@ -101,7 +102,7 @@ def _expect_selected(page: Page, name: str, path: str) -> None:
 @contextmanager
 def _calendar_automations_and_playground(account):
     """Each of the three pages with something of the account's own to show: an event today, an
-    automation and the playground's message box. Yields (label, path, content) rows.
+    automation and the playground's message box. Yields (label, content) rows.
     """
     event_title = f"Harbour tour {uuid.uuid4().hex[:8]}"
     noon = dt.datetime.combine(dt.date.today(), dt.time(12)).astimezone()
@@ -131,11 +132,10 @@ def _calendar_automations_and_playground(account):
         assert automation.status_code == 200, automation.text
     try:
         yield [
-            ("Calendar", "/calendar", lambda panel: panel.get_by_role("button", name=event_title)),
-            ("Automations", "/automations", lambda panel: panel.get_by_text(automation_name)),
+            ("Calendar", lambda panel: panel.get_by_role("button", name=event_title)),
+            ("Automations", lambda panel: panel.get_by_text(automation_name)),
             (
                 "Playground",
-                "/playground",
                 lambda panel: panel.get_by_role("textbox", name="Enter a user message here"),
             ),
         ]
@@ -184,20 +184,28 @@ def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat
     # an admin's user menu offers the workspace whatever the default permissions say
     account = make_user(role="admin")
     page, chat_id, title = _open_chat(page_for, account)
+    chat_path = f"/c/{chat_id}"
 
     _library_link(page).click()
-    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    # since 9638439e2 an open chat keeps its own address while a page tab is in front
+    _expect_selected(page, "Notes", chat_path)
+    _expect_page_content(
+        page, "Notes", lambda panel: panel.get_by_role("textbox", name="Search Notes")
+    )
     _back_to_the_chat(page, chat_id, title)
 
     user_menu_trigger(page).click()
     page.get_by_role("menu").get_by_role("menuitem", name="Workspace").click()
     # /workspace redirects an admin to /workspace/models, renaming the tab to Models
-    _expect_selected(page, "Models", "/workspace/models")
+    _expect_selected(page, "Models", chat_path)
+    _expect_page_content(
+        page, "Models", lambda panel: panel.get_by_role("textbox", name="Search Models")
+    )
     _back_to_the_chat(page, chat_id, title)
 
     # a page already in a tab is selected again, not opened twice
     _library_link(page).click()
-    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    _expect_selected(page, "Notes", chat_path)
     # the chat, the Library and the workspace
     expect(_tabs(page).get_by_role("tab")).to_have_count(3)
 
@@ -209,10 +217,11 @@ def test_calendar_automations_and_the_playground_open_from_the_user_menu_in_tabs
     account = make_user(role="admin")
     with _calendar_automations_and_playground(account) as pages:
         page, chat_id, title = _open_chat(page_for, account)
-        for label, path, content in pages:
+        chat_path = f"/c/{chat_id}"
+        for label, content in pages:
             user_menu_trigger(page).click()
             page.get_by_role("menu").get_by_role("menuitem", name=label, exact=True).click()
-            _expect_selected(page, label, path)
+            _expect_selected(page, label, chat_path)
             _expect_page_content(page, label, content)
             _back_to_the_chat(page, chat_id, title)
         # the chat and the three pages
@@ -233,12 +242,13 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
         )
     assert pinned.status_code == 200, pinned.text
     with _calendar_automations_and_playground(account) as pages:
-        (calendar, calendar_path, calendar_content), automations, playground = pages
+        (calendar, calendar_content), automations, playground = pages
         page, chat_id, title = _open_chat(page_for, account)
+        chat_path = f"/c/{chat_id}"
 
-        label, path, content = playground
+        label, content = playground
         page.get_by_role("link", name=label, exact=True).click()
-        _expect_selected(page, label, path)
+        _expect_selected(page, label, chat_path)
         _expect_page_content(page, label, content)
         _back_to_the_chat(page, chat_id, title)
 
@@ -252,11 +262,11 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
         ).to_be_visible()
         expect(page.get_by_role("tablist", name="Tabs")).to_have_count(1)
         _tab(page, calendar).click()
-        _expect_selected(page, calendar, calendar_path)
+        _expect_selected(page, calendar, chat_path)
         _expect_page_content(page, calendar, calendar_content)
         _back_to_the_chat(page, chat_id, title)
 
-        label, path, content = automations
+        label, content = automations
         chat_area = page.get_by_role("tabpanel", name=title, exact=True).bounding_box()
         _drag_to(
             page,
@@ -302,13 +312,18 @@ def test_a_note_or_notes_page_linked_in_a_reply_opens_in_a_tab_beside_the_chat(
         "button", name=re.compile(re.escape(note_title))
     ).click()
 
-    _expect_selected(page, note_title, f"/notes/{note_id}")
+    chat_path = f"/c/{chat_id}"
+    _expect_selected(page, note_title, chat_path)
+    _expect_page_content(
+        page, note_title, lambda panel: panel.get_by_text("Rain jacket, ferry tickets.")
+    )
     _back_to_the_chat(page, chat_id, title)
 
     page.get_by_role("region", name="Chat Conversation").get_by_role(
         "link", name="notes page", exact=True
     ).click()
-    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    _expect_selected(page, "Notes", chat_path)
+    _expect_page_content(page, "Notes", lambda panel: panel.get_by_text(note_title))
     _back_to_the_chat(page, chat_id, title)
 
 
@@ -318,7 +333,7 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
     account = make_user()
     page, chat_id, title = _open_chat(page_for, account)
     _library_link(page).click()
-    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    _expect_selected(page, "Notes", f"/c/{chat_id}")
     _tabs(page).get_by_role("button", name="Close Notes", exact=True).click()
     expect(_tab(page, "Notes")).to_have_count(0)
     _expect_selected(page, title, f"/c/{chat_id}")
@@ -351,7 +366,7 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     folder_id = created.json()["id"]
     page, chat_id, title = _open_chat(page_for, account)
     _library_link(page).click()
-    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    _expect_selected(page, "Notes", f"/c/{chat_id}")
     _tab(page, title).click()
 
     # since 063c00c80 Home keeps tabs of its own: the chat's pages stay with the chat

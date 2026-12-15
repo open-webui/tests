@@ -3,27 +3,28 @@
 The terminal here is scripted, so each state can be set: a terminal without live updates lists
 its ports only when the tab reads them, so Refresh on the start page is what brings a new server
 in and takes a stopped one out; a session the terminal fails to hand back shows the terminal's
-words with Retry, which reads it again; a terminal whose Chrome does not start leaves the tab in
-Proxy mode, and picking Chrome says "Chrome failed. Switched to Proxy." with the terminal's
-reason; a tab whose session the terminal refuses to end is put back with the error, while one
-the terminal no longer knows closes; and an open tab tells the terminal every minute that it is
-still there. In Chrome mode a viewer the terminal refuses as expired says "Browser session
-expired. Reopen this tab.", and one that keeps breaking off is tried three times before the tab
-goes to Proxy mode with "Chrome connection failed.".
+words with Retry, which reads it again; a terminal whose Chrome does not start shows the terminal's
+reason with Reopen browser when creating the session fails and with Retry when upgrading an older
+Proxy-mode session to Chrome fails, never falling back to Proxy or offering Proxy in the menu; a
+tab whose session the terminal refuses to end is put back with the error, while one the terminal no
+longer knows closes; and an open tab tells the terminal every minute that it is still there. A
+Chrome viewer the terminal refuses as expired says "Browser session expired. Reopen this tab." and
+is not tried again, and one that keeps breaking off is tried three times before stopping with
+"Chrome connection failed.".
 
 The Desktop tab on such a terminal: a desktop that does not start shows the terminal's reason
 with Retry, a screen stream that ends is opened again after two seconds with "Reconnecting…",
 and one the terminal closes as refused says "Desktop access denied. Reopen this tab." and is
 not opened again.
 
-Discriminates: passes on the dev c15f28649 build. Each of these edits of a frontend copy turns
-its test red: Refresh doing nothing; Retry doing nothing; the fallback to Proxy not announced, a
-failed Chrome not switched back; a tab whose session was not ended left closed, a session the
-terminal no longer knows counted as a failed close, no ending asked for; no sign of life each
-minute; a refused viewer tried again; the viewer given up after two tries; Retry on the Desktop
-doing nothing, the terminal's reason not shown; a refused screen opened again, an ended one not.
-Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
-tests follow it and pass on the dev 5d2539555 build.
+Discriminates: passes on the dev 5168c0b61 build (since dev 689fcb79a / #36415 removed Browser
+Proxy mode, and since dev 164992796 renamed the unsaved chat tab to Home). Each of these edits of
+a frontend copy turns its test red: Refresh doing nothing; Retry or Reopen browser doing nothing;
+an older Proxy-mode session not upgraded to Chrome or Proxy kept in Browser options; a tab whose
+session was not ended left closed, a session the terminal no longer knows counted as a failed
+close, no ending asked for; no sign of life each minute; a refused viewer tried again; the viewer
+given up after two tries or still retrying after three; Retry on the Desktop doing nothing, the
+terminal's reason not shown; a refused screen opened again, an ended one not.
 """
 
 from __future__ import annotations
@@ -48,9 +49,8 @@ from utils.browser_tab import (
     NO_SERVERS,
     add_tab,
     browser_view,
-    choose_option,
-    chosen_options,
     open_browser_tab,
+    open_options,
     port_row,
     ports_heading,
     tab,
@@ -61,7 +61,7 @@ from utils.page_tabs import HOME_CHAT_TAB
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
-CHROME_FAILED = "Chrome failed. Switched to Proxy."
+CHROME_CONNECTION_FAILED = "Chrome connection failed."
 SESSION_EXPIRED = "Browser session expired. Reopen this tab."
 DESKTOP_DENIED = "Desktop access denied. Reopen this tab."
 VIEWER_TRIES = 3
@@ -75,13 +75,13 @@ class ScriptedBrowser:
 
     terminal: FakeTerminalServer
     tag: str
-    chrome_available: bool = False
     ports: list[dict] = field(default_factory=list)
     # set to an answer to have the terminal fail that call
+    create_answer: tuple | None = None
     read_answer: tuple | None = None
     chrome_answer: tuple | None = None
     end_answer: tuple | None = None
-    mode: str = "proxy"
+    mode: str = "chrome"
     changes: list[dict] = field(default_factory=list)
 
     @property
@@ -95,7 +95,6 @@ class ScriptedBrowser:
             "url": "",
             "title": "",
             "mode": self.mode,
-            "chrome_available": self.chrome_available,
         }
 
     def _changed(self, request) -> tuple:
@@ -111,7 +110,11 @@ class ScriptedBrowser:
         features = {"browser": True, "desktop": True}
         serve("GET", "/api/config", json_answer({"features": features}))
         serve("GET", "/ports", lambda _request: json_answer({"ports": self.ports}))
-        serve("POST", "/browser/sessions", lambda _request: json_answer(self.session()))
+        serve(
+            "POST",
+            "/browser/sessions",
+            lambda _request: self.create_answer or json_answer(self.session()),
+        )
         serve(
             "GET",
             self.session_path,
@@ -201,35 +204,49 @@ def test_a_session_the_terminal_fails_to_hand_back_offers_retry(scripted):
     expect(page.get_by_text(f"the browser is restarting {browser.tag}")).to_have_count(0)
 
 
-def test_a_chrome_that_does_not_start_leaves_the_tab_in_proxy_mode_and_says_why(scripted):
-    page, browser = scripted(chrome_available=True)
-    browser.chrome_answer = json_answer({"detail": f"Chromium crashed {browser.tag}"}, 409)
-    view = open_browser_tab(page)
-    expect(view.get_by_text(NO_SERVERS)).to_be_visible()
-    assert chosen_options(page, view) == ["Proxy"], (
-        f"with a Chrome that did not start these options are ticked: {chosen_options(page, view)}"
-    )
-    expect(view.get_by_role("alert")).to_have_count(0)
-    assert [change for change in browser.changes if "mode" in change] == [
-        {"mode": "chrome"},
-        {"mode": "proxy"},
-    ], f"opening the tab asked the terminal for these modes: {browser.changes}"
+def test_a_chrome_that_does_not_start_shows_the_terminals_reason_and_offers_retry(scripted):
+    page, browser = scripted(mode="proxy")
+    browser.create_answer = json_answer({"detail": f"Chrome is not installed {browser.tag}"}, 503)
+    add_tab(page, "Browser")
 
-    choose_option(page, view, "Chrome")
-    expect(view.get_by_role("alert")).to_have_text(
-        f"{CHROME_FAILED} Chromium crashed {browser.tag}"
+    failed = page.get_by_role("tabpanel", name="Browser", exact=True)
+    expect(failed).to_contain_text(f"Chrome is not installed {browser.tag}")
+    expect(failed.get_by_role("button", name="Reopen browser")).to_be_visible()
+    expect(failed.get_by_role("button", name="Retry")).to_have_count(0)
+    expect(browser_view(page)).to_have_count(0)
+
+    # an older terminal opens the session in Proxy mode; failing the Chrome upgrade offers Retry
+    browser.create_answer = None
+    browser.chrome_answer = json_answer({"detail": f"Chromium crashed {browser.tag}"}, 409)
+    failed.get_by_role("button", name="Reopen browser").click()
+
+    expect(failed).to_contain_text(f"Chromium crashed {browser.tag}")
+    expect(failed.get_by_role("button", name="Retry")).to_be_visible()
+    expect(failed.get_by_role("button", name="Reopen browser")).to_have_count(0)
+    expect(browser_view(page)).to_have_count(0)
+    assert [change for change in browser.changes if "mode" in change] == [{"mode": "chrome"}], (
+        f"opening the tab asked the terminal for these modes: {browser.changes}"
     )
-    assert chosen_options(page, view) == ["Proxy"], (
-        f"after Chrome failed these options are ticked: {chosen_options(page, view)}"
-    )
-    assert browser.mode == "proxy", "the terminal was left in Chrome mode"
 
     browser.chrome_answer = None
-    choose_option(page, view, "Chrome")
-    expect(view.get_by_role("alert")).to_have_count(0)
-    assert chosen_options(page, view)[0] == "Chrome", (
-        f"with Chrome starting these options are ticked: {chosen_options(page, view)}"
+    failed.get_by_role("button", name="Retry").click()
+    view = browser_view(page)
+    expect(view).to_be_visible()
+    expect(view.get_by_text(NO_SERVERS)).to_be_visible()
+    expect(page.get_by_text(f"Chromium crashed {browser.tag}")).to_have_count(0)
+    assert browser.mode == "chrome", f"the terminal was left in {browser.mode} mode"
+    assert [change for change in browser.changes if "mode" in change] == [
+        {"mode": "chrome"},
+        {"mode": "chrome"},
+    ], f"retrying asked the terminal for these modes: {browser.changes}"
+
+    menu = open_options(page, view)
+    expect(menu.get_by_role("menuitemradio", name="Balanced")).to_have_attribute(
+        "aria-checked", "true"
     )
+    expect(menu.get_by_role("menuitemradio", name="Proxy")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
 
 
 def test_a_tab_whose_session_the_terminal_does_not_end_is_put_back(scripted):
@@ -282,24 +299,25 @@ def _viewer_streams(browser: ScriptedBrowser) -> list:
 
 
 def test_a_chrome_viewer_the_terminal_refuses_as_expired_says_so(scripted):
-    page, browser = scripted(chrome_available=True)
+    page, browser = scripted()
     browser.terminal.refuse_sessions(404, "/browser/view/*")
     view = open_browser_tab(page)
 
     expect(view.get_by_role("alert")).to_have_text(SESSION_EXPIRED)
-    assert chosen_options(page, view)[0] == "Chrome", (
-        f"a refused viewer left these options ticked: {chosen_options(page, view)}"
-    )
+    expect(view.get_by_role("status")).to_have_count(0)
+    assert browser.mode == "chrome", f"a refused viewer left the terminal in {browser.mode} mode"
+    # a refused viewer is not asked for again: the next try would come one second later
+    page.wait_for_timeout(2000)
     refused = [
         entry for entry in browser.terminal.received if entry.path.startswith("/browser/view/")
     ]
     assert len(refused) == 1, f"the refused viewer was tried {len(refused)} times"
 
 
-def test_a_chrome_viewer_that_keeps_breaking_off_is_tried_three_times_then_the_tab_goes_to_proxy(
+def test_a_chrome_viewer_that_keeps_breaking_off_is_tried_three_times_then_says_it_failed(
     scripted,
 ):
-    page, browser = scripted(chrome_available=True)
+    page, browser = scripted()
 
     def break_off(session) -> None:
         session.drop()
@@ -307,16 +325,20 @@ def test_a_chrome_viewer_that_keeps_breaking_off_is_tried_three_times_then_the_t
     browser.terminal.script_sessions(break_off, "/browser/view/*")
     view = open_browser_tab(page)
 
-    expect(view.get_by_role("alert")).to_have_text(
-        f"{CHROME_FAILED} Chrome connection failed.", timeout=20_000
-    )
+    expect(view.get_by_role("alert")).to_have_text(CHROME_CONNECTION_FAILED, timeout=20_000)
+    expect(view.get_by_role("status")).to_have_count(0)
     assert len(_viewer_streams(browser)) == VIEWER_TRIES, (
         f"the viewer was opened {len(_viewer_streams(browser))} times before the tab gave up"
     )
-    assert chosen_options(page, view) == ["Proxy"], (
-        f"after the viewer failed these options are ticked: {chosen_options(page, view)}"
+    assert browser.mode == "chrome", f"after the viewer failed the terminal was in {browser.mode}"
+    assert not [change for change in browser.changes if "mode" in change], (
+        f"after the viewer failed the tab asked for these modes: {browser.changes}"
     )
-    assert browser.mode == "proxy", "the terminal was left in Chrome mode"
+    # once the viewer gives up it stops retrying: a fourth try would come four seconds later
+    page.wait_for_timeout(5000)
+    assert len(_viewer_streams(browser)) == VIEWER_TRIES, (
+        f"the viewer kept retrying after failing: {len(_viewer_streams(browser))} streams"
+    )
 
 
 def _desktop(page: Page):

@@ -61,12 +61,12 @@ def default_suggestions(admin):
     save(before["default_prompt_suggestions"], before.get("default_prompt_suggestions_i18n"))
 
 
-def suggestion(page: Page, text: str) -> Locator:
-    return page.get_by_role("listitem").filter(has_text=text)
+def suggestions(page: Page, heading: str = "Suggested") -> Locator:
+    return page.get_by_role("list", name=heading, exact=True).get_by_role("listitem")
 
 
-def suggestions(page: Page) -> Locator:
-    return page.get_by_role("list").get_by_role("listitem")
+def suggestion(page: Page, text: str, heading: str = "Suggested") -> Locator:
+    return suggestions(page, heading=heading).filter(has_text=text)
 
 
 def type_into_input(page: Page, text: str) -> None:
@@ -93,6 +93,7 @@ def test_text_that_matches_no_suggestion_leaves_none(page_for, make_user, defaul
     default_suggestions([TIDES, KNOTS])
     page = page_for(make_user())
     expect(page.get_by_text("Suggested", exact=True)).to_be_visible()
+    expect(suggestions(page)).to_have_count(2)
 
     type_into_input(page, "zzzzqqqqxxxx")
 
@@ -167,8 +168,8 @@ def test_a_browser_in_another_language_sees_the_suggestions_for_it(
     default_suggestions([TIDES], {"de-DE": {"suggestion_prompts": [GERMAN]}})
 
     german = page_for(make_user(), locale="de-DE")
-    expect(suggestion(german, "Gezeiten")).to_be_visible()
-    expect(suggestion(german, "Tide table")).to_have_count(0)
+    expect(suggestion(german, "Gezeiten", heading="Vorgeschlagen")).to_be_visible()
+    expect(suggestion(german, "Tide table", heading="Vorgeschlagen")).to_have_count(0)
 
     english = page_for(make_user(), locale="en-US")
     expect(suggestion(english, "Tide table")).to_be_visible()
