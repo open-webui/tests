@@ -3,7 +3,7 @@
 The tool a person switches on under Integrations is the tool the sub-agent gets, and one left
 off stays out of its reach. The sub-agent's own chat never shows in the sidebar or its search,
 not for the account that delegated and not for another. A chat shared by link shows the reader
-the "Sub-agent finished" row the owner sees, which opens to the answer.
+the "Subagent finished" row the owner sees, which opens to the answer.
 
 Since dev 8522af2d6 the reply that delegates ends while the sub-agent works and its report comes
 back as that row, which the model then answers, so the tests wait for that answer. The search for
@@ -182,8 +182,8 @@ def report_of(task: str):
 
 
 def finished_row(page: Page, task: str) -> Locator:
-    """The row the sub-agent's report leaves in the chat, "Sub-agent finished · <task>"."""
-    name = re.compile(rf"^{re.escape(f'Sub-agent finished · {task}')}")
+    """The row the subagent's report leaves in the chat, "Subagent finished · <task>"."""
+    name = re.compile(rf"^{re.escape(f'Subagent finished · {task}')}")
     return conversation(page).get_by_role("button", name=name)
 
 

@@ -378,7 +378,7 @@ def test_the_commands_the_model_runs_are_listed_with_their_output_and_state_unti
         page,
         upstream,
         f"start the chart jobs {tag}",
-        calling("run_command", {"command": waiting}),
+        calling("run_command", {"command": waiting, "background": True}),
         calling("run_command", {"command": finished, "wait": 10}),
         reply.text("Both are started."),
     )
