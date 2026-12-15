@@ -9,10 +9,19 @@ of `response.completed` and its usage. An API client can also call the connectio
 streaming, or through the `/openai/responses` proxy. The tests at
 test_stream_event_handling.py pin single repairs on the same path; these walk whole replies.
 
+Regression open-webui/open-webui#36123 (fix PR open-webui/open-webui#36124): an API client or a
+filter puts prompt cache markers (`cache_control`) on messages, tool calls, tool results and
+tools so a gateway such as LiteLLM knows where to cache the prompt. The Responses request was
+rebuilt without most of them, so the gateway could not cache where the client asked. They now
+stay on the matching input item, content part or tool, and a tool result's marker also goes on
+its item, where a gateway reads it. A request without markers is sent as before.
+
 Discriminates: in a backend copy, dropping the system prompt fails the payload test, leaving a
 tool in the Chat Completions shape fails the tool test, ignoring `response.reasoning_text.delta`
 fails the reasoning test, skipping url citations fails the citation test, and a non-streamed
-result returned unconverted fails the API client test.
+result returned unconverted fails the API client test. The cache marker test fails on dev
+24b0acc88 (the gateway gets no marker) and in a fix copy that leaves a tool result's marker
+inside its output, and passes on the fix.
 """
 
 from __future__ import annotations
@@ -34,6 +43,8 @@ MODEL = responses_api.RESPONSES_MODEL
 SYSTEM_PROMPT = "Answer like a pirate."
 FIRST_USAGE = {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14}
 SECOND_USAGE = {"input_tokens": 20, "output_tokens": 2, "total_tokens": 22}
+MARK = {"type": "ephemeral"}
+LONG_MARK = {"type": "ephemeral", "ttl": "1h"}
 
 
 @pytest.fixture
@@ -290,6 +301,106 @@ def test_an_api_client_gets_a_non_streamed_result_in_chat_completions_shape(resp
     assert sent["max_output_tokens"] == 30
     assert sent["tool_choice"] == {"type": "function", "name": "lookup"}
     assert sent["tools"] == [{"type": "function", **lookup, "strict": False}]
+
+
+def _without_markers(value):
+    if isinstance(value, dict):
+        return {
+            key: _without_markers(item) for key, item in value.items() if key != "cache_control"
+        }
+    if isinstance(value, list):
+        return [_without_markers(item) for item in value]
+    return value
+
+
+@pytest.mark.regression
+def test_prompt_cache_markers_from_an_api_client_reach_the_gateway(responses):
+    provider, client = responses
+    lookup = {"name": "lookup", "parameters": {"type": "object"}}
+    marked_request = {
+        "model": MODEL,
+        "stream": False,
+        "messages": [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "find 7", "cache_control": LONG_MARK}],
+            },
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "checking", "cache_control": MARK}],
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "lookup", "arguments": '{"id": 7}'},
+                        "cache_control": MARK,
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": [{"type": "text", "text": "seven", "cache_control": MARK}],
+            },
+            {"role": "user", "content": "and now?", "cache_control": MARK},
+        ],
+        "tools": [{"type": "function", "function": lookup, "cache_control": MARK}],
+    }
+    answer = {
+        "id": "resp_9",
+        "model": MODEL,
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}],
+        "usage": FIRST_USAGE,
+    }
+    provider.answer(json_answer(answer), json_answer(answer))
+
+    for request in (marked_request, _without_markers(marked_request)):
+        answered = client.post("/api/chat/completions", json=request)
+        assert answered.status_code == 200, answered.text
+    marked, unmarked = provider.sent()
+
+    expected = [
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "find 7", "cache_control": LONG_MARK}],
+        },
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "checking", "cache_control": MARK}],
+        },
+        {
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "lookup",
+            "arguments": '{"id": 7}',
+            "cache_control": MARK,
+        },
+        # a gateway reads a tool result's marker on the item, not inside its output
+        {
+            "type": "function_call_output",
+            "call_id": "c1",
+            "output": [{"type": "text", "text": "seven", "cache_control": MARK}],
+            "cache_control": MARK,
+        },
+        {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "and now?"}],
+            "cache_control": MARK,
+        },
+    ]
+    sent_input = responses_api.conversation(marked)
+    assert sent_input == expected, (
+        "a prompt cache marker the client set was dropped or moved on the way to the gateway, "
+        f"so the gateway cannot cache that part of the prompt (#36123); it got {sent_input!r}"
+    )
+    assert marked["tools"] == [
+        {"type": "function", **lookup, "strict": False, "cache_control": MARK}
+    ]
+    assert responses_api.conversation(unmarked) == _without_markers(expected)
+    assert unmarked["tools"] == [{"type": "function", **lookup, "strict": False}]
 
 
 def test_the_responses_proxy_forwards_a_request_and_its_answer(responses):
