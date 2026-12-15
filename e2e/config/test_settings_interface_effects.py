@@ -37,6 +37,8 @@ off click saves nothing) and passes with the fix for #33935. The plain-HTTP Auto
 dev 241c8c0e4 (no message, the switch shows on) and passes with the fix for #33935. The Copy
 Formatted Text test fails on dev 241c8c0e4 (the HTML holds the raw Markdown) and passes with the fix
 for #33934.
+Retargeted for 792e3a2f0, which places the new chat's suggestions inside the Home widgets list, so
+the suggestion locator is scoped to the Suggested list.
 """
 
 from __future__ import annotations
@@ -583,7 +585,11 @@ def one_suggestion(admin):
 
 
 def suggestion(page: Page) -> Locator:
-    return page.get_by_role("listitem").filter(has_text="Tide table")
+    return (
+        page.get_by_role("list", name="Suggested", exact=True)
+        .get_by_role("listitem")
+        .filter(has_text="Tide table")
+    )
 
 
 def test_insert_suggestion_prompt_fills_the_input_instead_of_sending(

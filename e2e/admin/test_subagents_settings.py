@@ -28,7 +28,8 @@ ignored; the tab tests fail when the max output is not stored, when a default di
 environment variable is ignored. The model test was
 retargeted for 8d0ff76f2, whose Sub-agents switch sits in the editor's Builtin Tools section:
 it passes on dev 76ad6f97c (3 of 3) and fails in a build of it whose save leaves the builtin
-tools as loaded.
+tools as loaded. Retargeted for ac43aee1b, which renamed the "Enable sub-agents" and "Sub-agents"
+switches to "Enable subagents" and "Subagents": passes on dev 5168c0b61 (5 of 5).
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from conftest import AppConfig
+from e2e.conftest import APP_LOADED
 from harness import upstream as reply
 from harness.actors import admin_of
 from harness.python_tools import EVERYONE_READS
@@ -72,21 +75,22 @@ FROM_THE_ENVIRONMENT = {
 
 
 def _tab(page: Page) -> Locator:
-    """The Sub-agents settings dialog already open in `page`."""
+    """The Subagents settings dialog already open in `page`."""
     settings = page.get_by_role("dialog")
-    expect(settings.get_by_role("switch", name="Enable sub-agents")).to_be_visible()
+    expect(settings.get_by_role("switch", name="Enable subagents")).to_be_visible()
     return settings
 
 
 def _open_tab(page: Page) -> Locator:
-    """The Sub-agents settings, freshly loaded from the server."""
+    """The Subagents settings, freshly loaded from the server."""
     page.goto("/admin/settings/subagents")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     return _tab(page)
 
 
 def _fields(settings: Locator) -> dict[str, Locator]:
     return {
-        "ENABLE_SUBAGENTS": settings.get_by_role("switch", name="Enable sub-agents"),
+        "ENABLE_SUBAGENTS": settings.get_by_role("switch", name="Enable subagents"),
         "SUBAGENTS_MAX_CONCURRENT": settings.get_by_label("Max concurrent"),
         "SUBAGENTS_MAX_ASYNC": settings.get_by_label("Max background"),
         "SUBAGENTS_MAX_ITERATIONS": settings.get_by_label("Max iterations"),
@@ -134,6 +138,7 @@ def _ask_here(page: Page, question: str, upstream) -> dict:
 def _ask_in_new_chat(page: Page, question: str, upstream, *, model: str = MOCK_MODEL_ID) -> dict:
     """The request the provider got for `question`, asked in a chat of its own."""
     page.goto(f"/?models={model}")
+    page.wait_for_function(APP_LOADED, timeout=AppConfig().navigation_timeout)
     return _ask_here(page, question, upstream)
 
 
@@ -208,8 +213,8 @@ def test_the_limits_show_only_while_sub_agents_are_on(page_for, make_user, admin
 
     fields["ENABLE_SUBAGENTS"].click()
     for name in list(fields)[1:]:
-        expect(fields[name], f"{name} did not show once sub-agents were on").to_be_visible()
-    expect(settings.get_by_role("switch", name="Enable background sub-agents")).to_have_count(0)
+        expect(fields[name], f"{name} did not show once subagents were on").to_be_visible()
+    expect(settings.get_by_role("switch", name=re.compile(r"background", re.I))).to_have_count(0)
 
     fields["ENABLE_SUBAGENTS"].click()
     for name in list(fields)[1:]:
@@ -299,7 +304,7 @@ def test_unticking_sub_agents_in_a_models_editor_withdraws_delegation_from_that_
         make_user(role="admin"), path=f"/workspace/models/edit?id={model_with_delegation}"
     )
     editor = admin_page.get_by_role("main")
-    subagents_tick = section(editor, "Builtin Tools").get_by_role("switch", name="Sub-agents")
+    subagents_tick = section(editor, "Builtin Tools").get_by_role("switch", name="Subagents")
     expect(subagents_tick).to_have_attribute("aria-checked", "true")
     subagents_tick.click()
     admin_page.get_by_role("button", name="Save & Update").click()
