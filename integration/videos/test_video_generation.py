@@ -33,6 +33,16 @@ out of the workflow (prompt and frame rate tests), the connection's frame rate l
 test), the starting image never uploaded (image test), the workflow's fps node ignored when
 counting frames (frame rate test), a workflow without a video reported as done (no video test)
 and Save Video's output ignored (prompt and image tests).
+
+New in 1f46e4a05: ComfyUI reference-to-video uploads multiple `image_urls`, `video_urls` and
+`audio_urls` to ComfyUI's input folder, binds them in order into mapped Load Image, Load Video and
+Load Audio nodes, and prunes unfulfilled loader nodes together with their downstream links.
+Discriminates (reference-to-video tests): on dev 5168c0b61, the upload/binding/pruning test passes
+and goes red in a backend copy when `comfyui_video_generations` uploads only images or when
+`_apply_workflow_nodes` drops loader pruning. The reference-audio MIME/extension test is red on dev
+5168c0b61 because `get_image_file_item` uses `.lstrip('data:')` instead of `.removeprefix('data:')`
+(mangling `audio/x-wav` to `udio/x-wav` and `.png`) and turns green in a backend copy with
+`.removeprefix('data:')`.
 """
 
 from __future__ import annotations
@@ -48,6 +58,7 @@ import pytest
 from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.chat import ask
+from harness.comfyui import PNG as SECOND_PICTURE
 from harness.comfyui import SAVE_NODE, FakeComfyUI, serving
 from harness.image_engines import PNG_BASE64
 from harness.listener import json_answer
@@ -75,6 +86,11 @@ PERMISSIONS = "/api/v1/users/default/permissions"
 VIDEO_PERMISSION = {"features": {"video_generation": True}}
 VIDEO_ON = {"video_generation": True}
 PICTURE = base64.b64decode(PNG_BASE64)
+REF_VIDEO = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41" + b"\x00" * 32
+REF_AUDIO = (
+    b"RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+    b"\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x00\x00\x00"
+)
 
 
 def tag() -> str:
@@ -155,7 +171,15 @@ def offered_tools(client: httpx.Client, upstream, **options) -> set[str]:
 
 
 def upload_picture(client: httpx.Client) -> str:
-    uploaded = client.post("/api/v1/files/", files={"file": ("first.png", PICTURE, "image/png")})
+    return upload_file(client, "first.png", PICTURE, "image/png")
+
+
+def upload_file(client: httpx.Client, filename: str, data: bytes, content_type: str) -> str:
+    uploaded = client.post(
+        "/api/v1/files/",
+        params={"process": "false"},
+        files={"file": (filename, data, content_type)},
+    )
     assert uploaded.status_code == 200, uploaded.text
     return uploaded.json()["id"]
 
@@ -676,3 +700,170 @@ def test_a_comfyui_workflow_that_saves_no_video_tells_the_model(videos, upstream
     assert fake.queued, "ComfyUI never ran the workflow"
     assert "error" in json.loads(result), f"the model was not told the video failed: {result}"
     assert videos_on(stored) == [], f"a workflow without a video stored one: {stored['files']}"
+
+
+def reference_video_workflow() -> dict:
+    """A ComfyUI reference-to-video workflow mapping two image, two video and two audio loaders."""
+    graph = video_workflow()
+    graph["53"] = {"class_type": "LoadImage", "inputs": {"image": "second.png"}}
+    graph["58"] = {"class_type": "LoadVideo", "inputs": {"file": "ref1.mp4"}}
+    graph["59"] = {"class_type": "LoadVideo", "inputs": {"file": "ref2.mp4"}}
+    graph["60"] = {"class_type": "LoadAudio", "inputs": {"audio": "voice1.wav"}}
+    graph["61"] = {"class_type": "LoadAudio", "inputs": {"audio": "voice2.wav"}}
+    graph["55"]["inputs"].update(
+        {
+            "ref_image_1": ["52", 0],
+            "ref_image_2": ["53", 0],
+            "ref_video_1": ["58", 0],
+            "ref_video_2": ["59", 0],
+            "ref_audio_1": ["60", 0],
+            "ref_audio_2": ["61", 0],
+        }
+    )
+    return graph
+
+
+def reference_nodes() -> list[dict]:
+    """Node mappings for `reference_video_workflow()` matching the connection modal's keys."""
+    return [
+        {"type": "prompt", "key": "text", "node_ids": ["6"]},
+        {"type": "model", "key": "unet_name", "node_ids": ["37"]},
+        {"type": "image", "key": "image", "node_ids": ["52", "53"]},
+        {"type": "video", "key": "file", "node_ids": ["58", "59"]},
+        {"type": "audio", "key": "audio", "node_ids": ["60", "61"]},
+        {"type": "width", "key": "width", "node_ids": ["55"]},
+        {"type": "height", "key": "height", "node_ids": ["55"]},
+        {"type": "length", "key": "length", "node_ids": ["55"]},
+        {"type": "fps", "key": "fps", "node_ids": ["57"]},
+    ]
+
+
+def test_a_comfyui_reference_video_uploads_all_media_and_prunes_unused_loaders(
+    videos, upstream, filmmaker
+):
+    fake = FakeComfyUI(video=VIDEO, keep_upload_names=True)
+    with serving(fake):
+        connection = comfyui_connection(
+            fake,
+            nodes=reference_nodes(),
+            workflow=json.dumps(reference_video_workflow()),
+            seconds=4,
+        )
+        videos(connection)
+        with filmmaker.client() as client:
+            first_image_id = upload_file(client, "char.png", PICTURE, "image/png")
+            second_image_id = upload_file(client, "bg.png", SECOND_PICTURE, "image/png")
+            video_id = upload_file(client, "motion.mp4", REF_VIDEO, "video/mp4")
+            audio_id = upload_file(client, "voice.wav", REF_AUDIO, "audio/wav")
+
+            full_prompt = f"combine character and voice {tag()}"
+            stored, result = make_video(
+                client,
+                upstream,
+                full_prompt,
+                image_urls=[
+                    f"/api/v1/files/{first_image_id}/content",
+                    f"/api/v1/files/{second_image_id}/content",
+                ],
+                video_urls=[f"/api/v1/files/{video_id}/content"],
+                audio_urls=[f"/api/v1/files/{audio_id}/content"],
+            )
+            assert_playable_video_on(client, stored, result)
+            first_run_uploads = list(fake.uploaded_files)
+
+            sparse_prompt = f"single image without video or audio {tag()}"
+            sparse_stored, sparse_result = make_video(
+                client,
+                upstream,
+                sparse_prompt,
+                image_urls=[f"/api/v1/files/{first_image_id}/content"],
+            )
+            assert_playable_video_on(client, sparse_stored, sparse_result)
+            second_run_uploads = fake.uploaded_files[len(first_run_uploads) :]
+
+    assert [upload["data"] for upload in first_run_uploads] == [
+        PICTURE,
+        SECOND_PICTURE,
+        REF_VIDEO,
+        REF_AUDIO,
+    ], "not all reference files were uploaded to ComfyUI in order"
+    assert all(upload["type"] == "input" for upload in first_run_uploads), first_run_uploads
+    assert first_run_uploads[0]["content_type"] == "image/png", first_run_uploads[0]
+    assert str(first_run_uploads[0]["filename"]).endswith(".png"), first_run_uploads[0]
+    assert first_run_uploads[1]["content_type"] == "image/png", first_run_uploads[1]
+    assert str(first_run_uploads[1]["filename"]).endswith(".png"), first_run_uploads[1]
+    assert first_run_uploads[2]["content_type"] == "video/mp4", first_run_uploads[2]
+    assert str(first_run_uploads[2]["filename"]).endswith(".mp4"), first_run_uploads[2]
+
+    full_graph = workflow_run_for(fake, full_prompt)
+    assert full_graph["52"]["inputs"]["image"] == first_run_uploads[0]["filename"], full_graph["52"]
+    assert full_graph["53"]["inputs"]["image"] == first_run_uploads[1]["filename"], full_graph["53"]
+    assert full_graph["58"]["inputs"]["file"] == first_run_uploads[2]["filename"], full_graph["58"]
+    assert full_graph["60"]["inputs"]["audio"] == first_run_uploads[3]["filename"], full_graph["60"]
+    assert "59" not in full_graph, (
+        f"unfulfilled second video loader stayed in the workflow: {full_graph['59']}"
+    )
+    assert "61" not in full_graph, (
+        f"unfulfilled second audio loader stayed in the workflow: {full_graph['61']}"
+    )
+    full_links = full_graph["55"]["inputs"]
+    assert full_links["ref_image_1"] == ["52", 0], full_links
+    assert full_links["ref_image_2"] == ["53", 0], full_links
+    assert full_links["ref_video_1"] == ["58", 0], full_links
+    assert full_links["ref_audio_1"] == ["60", 0], full_links
+    assert "ref_video_2" not in full_links, (
+        f"dangling link to pruned video loader stayed on downstream node: {full_links}"
+    )
+    assert "ref_audio_2" not in full_links, (
+        f"dangling link to pruned audio loader stayed on downstream node: {full_links}"
+    )
+
+    assert [upload["data"] for upload in second_run_uploads] == [PICTURE], second_run_uploads
+    sparse_graph = workflow_run_for(fake, sparse_prompt)
+    assert sparse_graph["52"]["inputs"]["image"] == second_run_uploads[0]["filename"]
+    for unused_node in ("53", "58", "59", "60", "61"):
+        assert unused_node not in sparse_graph, (
+            f"unfulfilled loader node {unused_node} stayed in the workflow: "
+            f"{sparse_graph[unused_node]}"
+        )
+    sparse_links = sparse_graph["55"]["inputs"]
+    assert sparse_links["ref_image_1"] == ["52", 0], sparse_links
+    for pruned_link in ("ref_image_2", "ref_video_1", "ref_video_2", "ref_audio_1", "ref_audio_2"):
+        assert pruned_link not in sparse_links, (
+            f"dangling link {pruned_link} stayed on downstream node: {sparse_links}"
+        )
+
+
+def test_a_comfyui_reference_audio_upload_keeps_its_audio_mime_type_and_extension(
+    videos, upstream, filmmaker
+):
+    """open-webui/open-webui#36442: red on dev 5168c0b61 because `get_image_file_item` uses
+    `.lstrip('data:')`, stripping the leading `'a'` from every `audio/*` MIME type
+    (`audio/x-wav` -> `udio/x-wav`) and uploading reference audio as `.png`."""
+    fake = FakeComfyUI(video=VIDEO, keep_upload_names=True)
+    with serving(fake):
+        connection = comfyui_connection(
+            fake,
+            nodes=reference_nodes(),
+            workflow=json.dumps(reference_video_workflow()),
+            seconds=4,
+        )
+        videos(connection)
+        with filmmaker.client() as client:
+            audio_id = upload_file(client, "voice.wav", REF_AUDIO, "audio/wav")
+            make_video(
+                client,
+                upstream,
+                f"dub the narration {tag()}",
+                audio_urls=[f"/api/v1/files/{audio_id}/content"],
+            )
+
+    [audio_upload] = fake.uploaded_files
+    assert str(audio_upload["content_type"]).startswith("audio/"), (
+        f"ComfyUI received a corrupted audio content type: {audio_upload['content_type']!r} "
+        f"(filename {audio_upload['filename']!r})"
+    )
+    assert str(audio_upload["filename"]).endswith(".wav"), (
+        f"ComfyUI received reference audio with the wrong file extension: "
+        f"{audio_upload['filename']!r} (content type {audio_upload['content_type']!r})"
+    )

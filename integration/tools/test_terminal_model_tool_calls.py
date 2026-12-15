@@ -28,6 +28,17 @@ available tools" check dropped (one case each of the unusable tool list test); Y
 read (YAML test, both cases); the Terminal capability ignored (capability test). The
 timed-out test is red on dev c15f28649 and on v0.13.3 (the error is empty) and passes with the
 timeout's name used as the error text.
+
+New in d86a546e0: `manage_browser`, `manage_terminal` and `manage_desktop` get an optional boolean
+`open` parameter (stripped before reaching the machine), emit `chat:tab:open` on `method="create"`
+unless `open=False` (and on `view`/`update` or `manage_desktop` only when `open=True` without an
+error), are the only machine tools exposed on `/api/v1/mcp?turn=<turn>` during a coding-agent turn,
+and `manage_terminal` is excluded from subagent and automation turns.
+Discriminates (these tests): pass on dev 5168c0b61. In a backend copy, each edit turned its test
+red: dropping the machine tab tools block or the `MACHINE_TAB_TOOLS` filter in `routers/mcp.py`
+(coding-agent MCP tab tools test); ignoring `open_tab` or dropping `chat:tab:open` emission in
+`utils/tools.py` (tab auto-open test); and dropping the `manage_terminal` exclusion for automation
+and internal turns in `utils/tools.py` (subagent and automation exclusion test).
 """
 
 from __future__ import annotations
@@ -39,13 +50,21 @@ import uuid
 from contextlib import ExitStack
 from typing import Iterator
 
+import httpx
 import pytest
 
+from harness import automations
 from harness import upstream as reply
+from harness.access import make_group
 from harness.actors import admin_of, create_user
-from harness.chat import send_message, wait_for_reply
+from harness.agent_carrier import MODEL, AgentRun, serving_agents
+from harness.backends import wait_until
+from harness.chat import ask, send_message, wait_for_reply
+from harness.coding_agent import model_id
+from harness.comfyui import PNG
 from harness.listener import json_answer
 from harness.model_presets import preset_with_capabilities
+from harness.socket_client import connected
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     FakeTerminalServer,
@@ -53,6 +72,7 @@ from harness.terminal_server import (
     read_grant,
     serving_terminal,
 )
+from integration.tools.test_mcp_host_and_tunnel import FakeTunnelBridge, _rpc
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -435,3 +455,406 @@ def test_a_model_with_the_terminal_capability_off_gets_nothing_of_a_picked_termi
 def _texts(upstream, prompt: str) -> list[str]:
     [request] = _requests_answering(upstream, prompt)
     return [str(entry.get("content")) for entry in request["messages"]]
+
+
+SUBAGENTS_CONFIG = ("/api/v1/configs/subagents", "/api/v1/configs/subagents")
+TAB_TOOL_NAMES = {"manage_browser", "manage_terminal", "manage_desktop"}
+
+
+def _post_op(operation_id: str, properties: dict[str, dict], required: list[str] = ()) -> dict:
+    schema: dict = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = list(required)
+    return {
+        "operationId": operation_id,
+        "description": f"Run {operation_id}.",
+        "requestBody": {"required": True, "content": {"application/json": {"schema": schema}}},
+        "responses": {"200": {"description": "ok"}},
+    }
+
+
+def _tab_spec() -> dict:
+    return {
+        "openapi": "3.0.0",
+        "info": {"title": "terminal", "version": "1"},
+        "paths": {
+            "/execute": {"post": _run_command()},
+            "/files/read": {
+                "get": {
+                    "operationId": "read_file",
+                    "description": "Read a file.",
+                    "parameters": [
+                        {
+                            "name": "path",
+                            "in": "query",
+                            "required": True,
+                            "schema": {"type": "string"},
+                        }
+                    ],
+                    "responses": {"200": {"description": "ok"}},
+                }
+            },
+            "/terminal": {
+                "post": _post_op(
+                    "manage_terminal",
+                    {
+                        "method": {"type": "string"},
+                        "session_id": {"type": "string"},
+                    },
+                    required=["method"],
+                )
+            },
+            "/browser": {
+                "post": _post_op(
+                    "manage_browser",
+                    {
+                        "method": {"type": "string"},
+                        "session_id": {"type": "string"},
+                        "url": {"type": "string"},
+                    },
+                    required=["method"],
+                )
+            },
+            "/desktop": {
+                "post": _post_op(
+                    "manage_desktop",
+                    {"action": {"type": "string"}},
+                    required=["action"],
+                )
+            },
+        },
+    }
+
+
+def _serve_tab_tools(
+    server: FakeTerminalServer,
+    *,
+    terminal_session: str = "term-sess-1",
+    browser_session: str = "browser-sess-1",
+    browser_url: str = "https://example.com/app",
+) -> None:
+    server.route("GET", "/openapi.json", json_answer(_tab_spec()))
+    server.route("GET", "/files/cwd", json_answer({"cwd": HOME, "home": HOME}))
+    server.route("GET", "/files/read", json_answer({"content": AGENTS_MD}))
+    server.route("POST", "/execute", json_answer({"output": "ran"}))
+    server.route("POST", "/terminal", json_answer({"session_id": terminal_session}))
+    server.route(
+        "POST",
+        "/browser",
+        json_answer({"session_id": browser_session, "url": browser_url}),
+    )
+
+    def handle_desktop(request):
+        body = json.loads(request.body or b"{}")
+        if body.get("action") == "fail":
+            return json_answer({"detail": "desktop unavailable"}, status=500)
+        return (200, {"Content-Type": "image/png"}, PNG)
+
+    server.route("POST", "/desktop", handle_desktop)
+
+
+def _offered_schemas(upstream, prompt: str) -> dict[str, dict]:
+    request = _requests_answering(upstream, prompt)[0]
+    return {
+        tool["function"]["name"]: tool["function"].get("parameters") or {}
+        for tool in request.get("tools") or []
+    }
+
+
+def test_machine_tab_tools_open_tabs_on_create_and_respect_the_open_flag(
+    admin, preserve, member, upstream
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    prompt = _prompt()
+    answering = reply.mentioning(prompt)
+    upstream.queue(
+        reply.tool_call("manage_terminal", {"method": "create"}, "c1", match=answering),
+        reply.tool_call("manage_browser", {"method": "create"}, "c2", match=answering),
+        reply.tool_call(
+            "manage_terminal", {"method": "create", "open": False}, "c3", match=answering
+        ),
+        reply.tool_call(
+            "manage_browser", {"method": "create", "open": False}, "c4", match=answering
+        ),
+        reply.tool_call(
+            "manage_browser",
+            {"method": "view", "session_id": "browser-sess-1"},
+            "c5",
+            match=answering,
+        ),
+        reply.tool_call(
+            "manage_browser",
+            {"method": "view", "session_id": "browser-sess-1", "open": True},
+            "c6",
+            match=answering,
+        ),
+        reply.tool_call("manage_desktop", {"action": "screenshot"}, "c7", match=answering),
+        reply.tool_call(
+            "manage_desktop", {"action": "screenshot", "open": True}, "c8", match=answering
+        ),
+        reply.tool_call("manage_desktop", {"action": "fail", "open": True}, "c9", match=answering),
+        reply.text("Tabs updated.", match=answering),
+    )
+
+    with serving_terminal() as server:
+        _serve_tab_tools(server)
+        terminal_id = _connect(admin, server, member)
+        with member.client() as client, connected(member) as tab:
+            turn = send_message(client, prompt, machine_id=terminal_id, session_id=tab.sid)
+            message = wait_for_reply(client, turn)
+            tab.wait_for(turn.chat_id, "chat:completion", done=True)
+            tab_events = [
+                event["data"]
+                for event in tab.events_of(turn.chat_id)
+                if event.get("type") == "chat:tab:open"
+            ]
+        machine_calls = [
+            json.loads(req.body or b"{}")
+            for path in ("/terminal", "/browser", "/desktop")
+            for req in server.requests_to(path)
+        ]
+
+    assert message.get("content") == "Tabs updated.", message
+    schemas = _offered_schemas(upstream, prompt)
+    for name in TAB_TOOL_NAMES:
+        open_prop = (schemas[name].get("properties") or {}).get("open")
+        assert open_prop and open_prop.get("type") == "boolean", (
+            f"{name} was not offered with a boolean open parameter: {schemas[name]}"
+        )
+    for name in ("run_command", "read_file"):
+        assert "open" not in (schemas[name].get("properties") or {}), (
+            f"non-tab tool {name} should not get an open parameter: {schemas[name]}"
+        )
+    assert len(machine_calls) == 9, f"expected 9 machine tool calls, got {len(machine_calls)}"
+    assert all("open" not in body for body in machine_calls), (
+        f"the open flag leaked to the machine: {machine_calls}"
+    )
+    assert tab_events == [
+        {
+            "kind": "terminal",
+            "machine_id": terminal_id,
+            "session_id": "term-sess-1",
+            "url": None,
+        },
+        {
+            "kind": "browser",
+            "machine_id": terminal_id,
+            "session_id": "browser-sess-1",
+            "url": "https://example.com/app",
+        },
+        {
+            "kind": "browser",
+            "machine_id": terminal_id,
+            "session_id": "browser-sess-1",
+            "url": "https://example.com/app",
+        },
+        {
+            "kind": "desktop",
+            "machine_id": terminal_id,
+            "session_id": None,
+            "url": None,
+        },
+    ], f"unexpected chat:tab:open events: {tab_events}"
+
+
+def test_a_coding_agent_turn_exposes_machine_tab_tools_over_mcp_and_opens_tabs(
+    admin, preserve, member
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    bridge = FakeTunnelBridge()
+    bridge.start_http()
+    observed: dict = {}
+
+    try:
+        with serving_terminal() as server:
+            _serve_tab_tools(
+                server,
+                terminal_session="term-agent-1",
+                browser_session="browser-agent-1",
+                browser_url="https://example.com/agent",
+            )
+            server.script_sessions(bridge.serve_tunnel, "/tunnel")
+            agents = serving_agents(server, "opencode", mcp_http=True)
+            terminal_id = _connect(admin, server, member)
+
+            def exercise_tab_tools(run: AgentRun, _params: dict) -> None:
+                servers = run.requests("session/new")[-1].get("mcpServers") or []
+                observed["mcp_servers"] = servers
+                if not servers:
+                    run.say("No MCP server.")
+                    return
+                mcp = servers[0]
+                url = mcp["url"]
+                headers = {h["name"]: h["value"] for h in mcp.get("headers") or []}
+                with httpx.Client(timeout=30) as tunneled:
+                    listed = _rpc(tunneled, url, "tools/list", request_id=1, headers=headers).json()
+                    observed["tools"] = {
+                        tool["name"]: tool for tool in (listed.get("result") or {}).get("tools", [])
+                    }
+                    observed["calls"] = [
+                        _rpc(
+                            tunneled,
+                            url,
+                            "tools/call",
+                            {"name": name, "arguments": args},
+                            request_id=idx,
+                            headers=headers,
+                        ).json()
+                        for idx, (name, args) in enumerate(
+                            [
+                                ("manage_terminal", {"method": "create"}),
+                                ("manage_browser", {"method": "create"}),
+                                ("manage_terminal", {"method": "create", "open": False}),
+                                ("manage_browser", {"method": "create", "open": False}),
+                            ],
+                            start=2,
+                        )
+                    ]
+                run.say("Agent tabs handled.")
+
+            agents.turn = exercise_tab_tools
+            with member.client() as client, connected(member) as tab:
+                turn = send_message(
+                    client,
+                    "open tabs for me",
+                    model=model_id(terminal_id, MODEL),
+                    machine_id=terminal_id,
+                    session_id=tab.sid,
+                )
+                reply_msg = wait_for_reply(client, turn, timeout=60.0)
+                tab.wait_for(turn.chat_id, "chat:completion", done=True)
+                tab_events = [
+                    event["data"]
+                    for event in tab.events_of(turn.chat_id)
+                    if event.get("type") == "chat:tab:open"
+                ]
+                standalone = _rpc(client, "/api/v1/mcp", "tools/list", request_id=1).json()
+            machine_calls = [
+                json.loads(req.body or b"{}")
+                for path in ("/terminal", "/browser")
+                for req in server.requests_to(path)
+            ]
+    finally:
+        bridge.close()
+
+    assert reply_msg.get("content") == "Agent tabs handled.", reply_msg
+    listed_tools = observed.get("tools") or {}
+    assert TAB_TOOL_NAMES <= set(listed_tools), (
+        f"coding agent turn missed machine tab tools: {sorted(listed_tools)}"
+    )
+    assert "run_command" not in listed_tools and "read_file" not in listed_tools, (
+        f"coding agent turn exposed non-tab machine tools: {sorted(listed_tools)}"
+    )
+    for name in TAB_TOOL_NAMES:
+        open_prop = (listed_tools[name]["inputSchema"].get("properties") or {}).get("open")
+        assert open_prop and open_prop.get("type") == "boolean", (
+            f"{name} on /api/v1/mcp?turn= lacked boolean open schema: {listed_tools[name]}"
+        )
+    for call_resp in observed["calls"]:
+        result = call_resp.get("result") or {}
+        assert not result.get("isError"), f"MCP tab tool call failed: {call_resp}"
+    assert all("open" not in body for body in machine_calls), (
+        f"the open flag leaked over MCP to the machine: {machine_calls}"
+    )
+    assert tab_events == [
+        {
+            "kind": "terminal",
+            "machine_id": terminal_id,
+            "session_id": "term-agent-1",
+            "url": None,
+        },
+        {
+            "kind": "browser",
+            "machine_id": terminal_id,
+            "session_id": "browser-agent-1",
+            "url": "https://example.com/agent",
+        },
+    ], f"unexpected chat:tab:open events from coding agent turn: {tab_events}"
+    standalone_names = {tool["name"] for tool in standalone["result"]["tools"]}
+    assert not (TAB_TOOL_NAMES & standalone_names), (
+        "standalone /api/v1/mcp without ?turn= exposed machine tab tools: "
+        f"{sorted(standalone_names)}"
+    )
+
+
+def test_manage_terminal_is_excluded_from_subagent_and_automation_turns(
+    admin, preserve, make_user, upstream
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    preserve(SUBAGENTS_CONFIG)
+    with admin.client() as client:
+        current = client.get(SUBAGENTS_CONFIG[0]).json()
+        saved = client.post(SUBAGENTS_CONFIG[1], json={**current, "ENABLE_SUBAGENTS": True})
+    assert saved.status_code == 200, saved.text
+
+    person = make_user()
+    make_group(admin, [person], {"features": {"automations": True}})
+    tag = uuid.uuid4().hex[:8]
+    lead_prompt = f"check workspace {tag}"
+    sub_task = f"inspect subagent tools {tag}"
+    auto_prompt = f"inspect automation tools {tag}"
+    upstream.queue(
+        reply.tool_call(
+            "delegate_task",
+            {"task": sub_task, "background": False},
+            match=reply.answering(lead_prompt),
+        ),
+        reply.text("Subagent done.", match=reply.answering(sub_task)),
+        reply.text("Lead done.", match=reply.answering(lead_prompt)),
+        reply.text("Automation done.", match=reply.mentioning(auto_prompt)),
+    )
+
+    with serving_terminal() as server:
+        _serve_tab_tools(server)
+        terminal_id = _connect(admin, server, person)
+
+        with person.client() as client:
+            _, lead_reply = ask(client, lead_prompt, machine_id=terminal_id, timeout=60)
+            assert lead_reply.get("content") == "Lead done.", lead_reply
+
+            automation = automations.create(
+                client,
+                automations.form(
+                    auto_prompt,
+                    name=f"Tab Check {tag}",
+                    is_active=False,
+                    rrule=automations.FUTURE_DAILY,
+                    machine={"server_id": terminal_id},
+                ),
+            )
+            try:
+                started = client.post(f"/api/v1/automations/{automation['id']}/run")
+                assert started.status_code == 200, started.text
+                runs: list[dict] = []
+
+                def finished() -> bool:
+                    nonlocal runs
+                    runs = client.get(f"/api/v1/automations/{automation['id']}/runs").json()
+                    return bool(runs) and runs[0]["status"] != "running"
+
+                assert wait_until(finished, 60.0), f"automation run never finished: {runs}"
+                assert runs[0]["status"] == "success", runs[0]
+            finally:
+                client.delete(f"/api/v1/automations/{automation['id']}/delete")
+
+    lead_tools = _offered(upstream, lead_prompt)
+    sub_tools = _offered(upstream, sub_task)
+    auto_requests = [req for req in upstream.chat_requests() if reply.mentioning(auto_prompt)(req)]
+    assert auto_requests, "automation never asked the model"
+    auto_tools = {tool["function"]["name"] for tool in auto_requests[0].get("tools") or []}
+
+    assert {"run_command", "manage_terminal", "manage_browser", "manage_desktop"} <= lead_tools, (
+        f"normal chat did not get all machine tools: {sorted(lead_tools)}"
+    )
+    assert "manage_terminal" not in sub_tools, (
+        f"subagent turn was offered manage_terminal: {sorted(sub_tools)}"
+    )
+    assert {"run_command", "manage_browser", "manage_desktop"} <= sub_tools, (
+        f"subagent turn lost non-terminal machine tools: {sorted(sub_tools)}"
+    )
+    assert "manage_terminal" not in auto_tools, (
+        f"automation turn was offered manage_terminal: {sorted(auto_tools)}"
+    )
+    assert {"run_command", "manage_browser", "manage_desktop"} <= auto_tools, (
+        f"automation turn lost non-terminal machine tools: {sorted(auto_tools)}"
+    )

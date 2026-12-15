@@ -24,6 +24,15 @@ wake-up tests fail because `process_pending_internal_messages` filters only
 starting a reply; adding `'process'` there makes all nine tests pass, after which dropping the
 `status == 'killed'` return in `insert_process_message` fails the killed/deleted-chat test and
 returning early on `status in (None, 'running')` fails the dropped-stream test.
+
+New in ac43aee1b / 57d4c7858: while a background command is running, `watch_process` emits
+`chat:children` to the chat owner, `GET /api/v1/chats/{id}/children` lists a `type='process'` entry
+with the command for the chat owner only (never for a shared chat reader or stranger), the initial
+reply reports `has_upcoming_reply=True`, and the entry disappears once the command exits or is
+killed. Discriminates (these checks): pass on dev 5168c0b61; in a backend copy, dropping the
+`Chats.is_chat_owner` check in `routers/chats.py`, dropping the `chat:children` emit in
+`watch_process`, or omitting `list_processes` from `has_upcoming_reply` in `utils/subagents.py`
+each turns the tracked background command children test red.
 """
 
 from __future__ import annotations
@@ -38,9 +47,11 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from harness import upstream as reply
+from harness.access import grant
 from harness.backends import wait_until
 from harness.chat import ask, send_message, wait_for_reply
 from harness.listener import json_answer
+from harness.socket_client import connected as socket_connected
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
     FakeTerminalServer,
@@ -656,8 +667,22 @@ def test_a_killed_or_deleted_chat_background_command_does_not_wake_a_reply(
             kill_turn = send_message(client, kill_prompt, machine_id=terminal_id)
             assert connected[killed_id].wait(TURN_WAIT), "status stream never opened for killed job"
             wait_for_reply(client, kill_turn)
+            running_children = client.get(f"/api/v1/chats/{kill_turn.chat_id}/children")
+            assert running_children.status_code == 200, running_children.text
+            assert [
+                (child["type"], child["title"], child["status"])
+                for child in running_children.json()
+            ] == [("process", f"task {killed_id}", "running")], running_children.json()
             gates[killed_id].set()
             assert ended[killed_id].wait(TURN_WAIT), "killed status stream never ended"
+            removed_from_children = wait_until(
+                lambda: client.get(f"/api/v1/chats/{kill_turn.chat_id}/children").json() == [],
+                PROCESS_TURN_WAIT,
+            )
+            assert removed_from_children, (
+                "killed background command stayed in /children after exiting: "
+                f"{client.get(f'/api/v1/chats/{kill_turn.chat_id}/children').json()}"
+            )
 
             current_process["id"] = deleted_id
             delete_turn = send_message(client, delete_prompt, machine_id=terminal_id)
@@ -691,3 +716,157 @@ def test_a_killed_or_deleted_chat_background_command_does_not_wake_a_reply(
     assert _requests(upstream, _process_report_of(deleted_id)) == [], (
         "a background command for a deleted chat woke a follow-up reply"
     )
+
+
+def _share_chat_with(client, chat_id: str, *readers) -> str:
+    shared = client.post(f"/api/v1/chats/{chat_id}/share", json={"share_mode": "continue"})
+    assert shared.status_code == 200, f"sharing the chat failed: {shared.text}"
+    saved = client.post(
+        f"/api/v1/chats/shared/{chat_id}/access/update",
+        json={
+            "access_grants": [grant("user", reader.id, "read") for reader in readers],
+            "share_mode": "continue",
+        },
+    )
+    assert saved.status_code == 200, f"saving shared chat access failed: {saved.text}"
+    return shared.json()["share_id"]
+
+
+def test_a_running_background_command_shows_in_chat_children_only_for_the_owner_until_it_exits(
+    admin, make_user, terminal, upstream
+):
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    tag = uuid.uuid4().hex[:8]
+    process_id = f"proc-{tag}"
+    command = f"make package-{tag}"
+
+    terminal.route(
+        "POST",
+        "/execute",
+        json_answer(
+            {
+                "id": process_id,
+                "command": command,
+                "status": "running",
+                "next_offset": 0,
+                "log_path": f"/tmp/{process_id}.log",
+            }
+        ),
+    )
+
+    finish_process = threading.Event()
+    ws_connected = threading.Event()
+
+    def stream_process(session: TerminalSession) -> None:
+        session.authenticated()
+        ws_connected.set()
+        assert finish_process.wait(TURN_WAIT), "test never released the background process"
+        session.send(
+            json.dumps({"output": [{"data": "packaged\n"}], "status": "done", "exit_code": 0})
+        )
+        session.close()
+
+    terminal.script_sessions(stream_process, path="/execute/*")
+    terminal_id = _connect(admin, terminal, owner)
+
+    prompt = f"build the package {tag}"
+    upstream.queue(
+        _run(match=reply.answering(prompt)),
+        reply.text("Packaging started.", match=reply.answering(prompt)),
+        reply.text("Package ready.", match=_process_report_of(process_id)),
+    )
+
+    try:
+        with (
+            owner.client() as owner_client,
+            reader.client() as reader_client,
+            stranger.client() as stranger_client,
+            socket_connected(owner) as owner_tab,
+            socket_connected(reader) as reader_tab,
+        ):
+            created = owner_client.post(
+                "/api/v1/chats/new", json={"chat": {"title": f"Build {tag}"}}
+            )
+            assert created.status_code == 200, created.text
+            chat_id = created.json()["id"]
+            share_id = _share_chat_with(owner_client, chat_id, reader)
+
+            turn = send_message(
+                owner_client,
+                prompt,
+                chat_id=chat_id,
+                machine_id=terminal_id,
+                session_id=owner_tab.sid,
+            )
+            assert ws_connected.wait(TURN_WAIT), "Open WebUI never opened the status stream"
+            wait_for_reply(owner_client, turn)
+            children_event = owner_tab.wait_for(chat_id, "chat:children", timeout=PROCESS_TURN_WAIT)
+            initial_done = owner_tab.wait_for(
+                chat_id, "chat:completion", timeout=PROCESS_TURN_WAIT, done=True
+            )
+
+            owner_children = owner_client.get(f"/api/v1/chats/{chat_id}/children")
+            assert owner_children.status_code == 200, owner_children.text
+            active_children = owner_children.json()
+
+            reader_chat = reader_client.get(f"/api/v1/chats/share/{share_id}")
+            assert reader_chat.status_code == 200, (
+                f"shared chat reader could not read the shared chat: {reader_chat.text}"
+            )
+            reader_children = reader_client.get(f"/api/v1/chats/{chat_id}/children")
+            assert reader_children.status_code == 200, reader_children.text
+            stranger_children = stranger_client.get(f"/api/v1/chats/{chat_id}/children")
+            assert stranger_children.status_code == 200, stranger_children.text
+            reader_events = [
+                event
+                for event in reader_tab.events_of(chat_id)
+                if event.get("type") == "chat:children"
+            ]
+
+            finish_process.set()
+            _, follow_up = _wait_for_process_reply(
+                owner_client, chat_id, process_id, PROCESS_TURN_WAIT
+            )
+            assert follow_up is not None and follow_up.get("content", "").endswith(
+                "Package ready."
+            ), f"the follow-up reply did not finish: {follow_up}"
+
+            after_children = owner_client.get(f"/api/v1/chats/{chat_id}/children")
+            assert after_children.status_code == 200, after_children.text
+            finished_children = after_children.json()
+            follow_up_done = owner_tab.wait_for(
+                chat_id,
+                "chat:completion",
+                timeout=PROCESS_TURN_WAIT,
+                done=True,
+                has_upcoming_reply=False,
+            )
+    finally:
+        finish_process.set()
+
+    assert children_event.get("type") == "chat:children", children_event
+    assert initial_done["data"].get("has_upcoming_reply") is True, (
+        f"initial reply did not report an upcoming reply while the command was running: "
+        f"{initial_done}"
+    )
+    assert len(active_children) == 1, f"expected one running process child, got {active_children}"
+    [entry] = active_children
+    assert entry["type"] == "process", entry
+    assert entry["title"] == command, entry
+    assert entry["status"] == "running", entry
+    assert entry["due_at"] is None, entry
+    assert isinstance(entry["id"], str) and entry["id"], entry
+    assert isinstance(entry["created_at"], int) and entry["created_at"] > 0, entry
+    assert reader_children.json() == [], (
+        f"shared chat reader saw the owner's background process: {reader_children.json()}"
+    )
+    assert stranger_children.json() == [], (
+        f"another user saw the owner's background process: {stranger_children.json()}"
+    )
+    assert reader_events == [], (
+        f"shared chat reader received chat:children socket events: {reader_events}"
+    )
+    assert finished_children == [], (
+        f"finished background command stayed in /children: {finished_children}"
+    )
+    assert follow_up_done["data"].get("has_upcoming_reply") is False, follow_up_done

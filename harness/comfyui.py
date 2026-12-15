@@ -48,10 +48,12 @@ def workflow(save_node_class: str = "SaveImage") -> dict:
 class FakeComfyUI:
     """Queues every prompt as done at once and serves one generated image, or `video`."""
 
-    def __init__(self, video: bytes | None = None) -> None:
+    def __init__(self, video: bytes | None = None, *, keep_upload_names: bool = False) -> None:
         self.video = video
+        self.keep_upload_names = keep_upload_names
         self.queued: list[dict] = []
         self.uploads: list[bytes] = []
+        self.uploaded_files: list[dict[str, object]] = []
         self.base_url = ""
         self.sockets: dict[str, web.WebSocketResponse] = {}
 
@@ -89,8 +91,19 @@ class FakeComfyUI:
 
     async def upload(self, request: web.Request) -> web.Response:
         form = await request.post()
-        self.uploads.append(form["image"].file.read())
-        return web.json_response({"name": "input.png"})
+        part = form["image"]
+        data = part.file.read()
+        self.uploads.append(data)
+        self.uploaded_files.append(
+            {
+                "filename": part.filename,
+                "content_type": part.content_type,
+                "type": form.get("type"),
+                "data": data,
+            }
+        )
+        name = part.filename if self.keep_upload_names and part.filename else "input.png"
+        return web.json_response({"name": name})
 
 
 @contextlib.contextmanager
