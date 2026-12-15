@@ -29,10 +29,12 @@ close the active one (Ctrl+W, never the conversation). They do nothing while a m
 is open or with Keyboard Shortcuts switched off; Desktop (Ctrl+Alt+D) does nothing on a terminal
 without a desktop and Comments (Ctrl+Shift+Y) needs comments switched on. New Chat Tab
 (Ctrl+Alt+O) opens a new chat beside the conversation, since d7b3d08b4 also without the side
-chat permission, as only `/side` hands that chat the conversation so far. A tab closed while its
-session is still starting closes once the start ends, so the test lets the Browser tab start
-first: where Open Terminal has Chrome, the switch to Chrome mode takes up to its 15 s startup
-limit on a slow runner. When the file browser is in a Git repository, the Git panel under the
+chat permission, as only `/side` hands that chat the conversation so far. Since 689fcb79a (#36415)
+and Open Terminal 0.19 removed Browser Proxy mode, a terminal without a working Chrome offers no
+Browser, so Ctrl+Shift+B (both ignored without the browser capability and opening and closing a
+Browser tab with it) runs against the scripted terminals in the capability test. Since 023fb5b43
+the New tab menu places Voice Note after Browser and Desktop and adds New Note after New Chat when
+Notes are enabled. When the file browser is in a Git repository, the Git panel under the
 tabs shows a changed file's diff, stages and commits it, and the commit shows in its History and
 on the disk; the undo then takes that commit back, the last step of the same test.
 
@@ -186,8 +188,6 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 CHAT = HOME_CHAT_TAB
 # how the tab lists here name the Files tab on the home, named Home like the chat's tab
 FILES = f"{HOME_TAB} (files)"
-# Open Terminal gives a Chrome that does not answer 15 s before it falls back to Proxy mode
-BROWSER_START_MS = 45_000
 
 
 @pytest.fixture
@@ -660,26 +660,21 @@ def test_the_workspace_shortcuts_open_step_through_and_close_tabs(terminal_page)
     page.keyboard.press("Control+Alt+N")
     _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
     _selected(page, "Untitled-1")
-    page.keyboard.press("Control+Shift+B")
-    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1", "Browser"]])
-    _selected(page, "Browser")
-    # a close waits until the tab's session has started, so start it before Ctrl+W below
-    expect(browser_view(page)).to_be_visible(timeout=BROWSER_START_MS)
 
     page.keyboard.press("Control+Shift+BracketLeft")
-    _selected(page, "Untitled-1")
+    _selected(page, SHELL_TAB)
     page.keyboard.press("Control+Shift+BracketRight")
-    _selected(page, "Browser")
+    _selected(page, "Untitled-1")
     page.keyboard.press("Control+Shift+BracketRight")
     _selected(page, home_chat_tab(page))
     # the conversation never closes, and this terminal offers no desktop
     page.keyboard.press("Control+W")
     page.keyboard.press("Control+Alt+D")
     page.keyboard.press("Control+Shift+BracketLeft")
-    _selected(page, "Browser")
-    _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1", "Browser"]])
-    page.keyboard.press("Control+W")
+    _selected(page, "Untitled-1")
     _expect_panes(page, [[CHAT, FILES, SHELL_TAB, "Untitled-1"]])
+    page.keyboard.press("Control+W")
+    _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
 
 
 def test_workspace_shortcuts_do_nothing_while_a_menu_or_a_dialog_is_open(terminal_page):
@@ -1512,6 +1507,21 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
     everything = {"terminal": True, "browser": True, "desktop": True, "git": True, "events": True}
     plain = scripted_terminal("Plain", person, features={})
     workstation = scripted_terminal("Workstation", person, features=everything)
+    browser_session = {
+        "id": "tab-workstation",
+        "token": "tok-workstation",
+        "url": "",
+        "title": "",
+        "mode": "chrome",
+    }
+    workstation.route("GET", "/ports", json_answer({"ports": []}))
+    workstation.route("POST", "/browser/sessions", json_answer(browser_session))
+    workstation.route("GET", "/browser/sessions/tab-workstation", json_answer(browser_session))
+    workstation.route("PATCH", "/browser/sessions/tab-workstation", json_answer(browser_session))
+    workstation.route(
+        "DELETE", "/browser/sessions/tab-workstation", json_answer({"status": "closed"})
+    )
+    workstation.script_sessions(lambda _session: None, "/browser/view/*")
     locked = scripted_terminal(
         "Locked", person, features={"terminal": False, "git": False, "events": False}
     )
@@ -1525,9 +1535,16 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
     page.keyboard.press("Control+Backslash")
     expect(chat_input(page)).to_be_visible()
     expect(files.get_by_text("plain-notes.md", exact=True)).to_be_visible()
-    _expect_new_tab_entries(page, ["Files", "New File", "New Terminal", "Voice Note", "New Chat"])
+    _expect_new_tab_entries(
+        page, ["Files", "New File", "New Terminal", "Voice Note", "New Chat", "New Note"]
+    )
+    page.keyboard.press("Control+Shift+B")
+    _expect_panes(page, [[CHAT], [FILES]])
     # a terminal that does not say it has Git is never asked about a repository
     assert not plain.requests_to("/git/status"), "a terminal without Git was asked for its status"
+    assert not plain.requests_to("/browser/sessions"), (
+        "a terminal without Browser was asked for a session"
+    )
 
     _pick_another_terminal(page, "Plain", "Workstation")
     expect(files.get_by_text("workstation-notes.md", exact=True)).to_be_visible()
@@ -1538,19 +1555,37 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
             "Git",
             "New File",
             "New Terminal",
-            "Voice Note",
             "Browser",
             "Desktop",
+            "Voice Note",
             "New Chat",
+            "New Note",
         ],
     )
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("main")
     _wait_until(lambda: _watched(workstation))
     assert _watched(workstation), "the terminal with live updates was not asked for them"
+    home_files_tab(page).click()
+    page.keyboard.press("Control+Shift+B")
+    _expect_panes(page, [[CHAT], [FILES, "Browser"]])
+    _selected(page, "Browser")
+    expect(browser_view(page)).to_be_visible()
+    page.keyboard.press("Control+W")
+    _expect_panes(page, [[CHAT], [FILES]])
+    _wait_until(
+        lambda: any(
+            entry.method == "DELETE"
+            for entry in workstation.requests_to("/browser/sessions/tab-workstation")
+        )
+    )
+    assert any(
+        entry.method == "DELETE"
+        for entry in workstation.requests_to("/browser/sessions/tab-workstation")
+    ), "closing the Browser tab never ended its session"
 
     _pick_another_terminal(page, "Workstation", "Locked")
     expect(files.get_by_text("locked-notes.md", exact=True)).to_be_visible()
-    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat"])
+    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat", "New Note"])
     expect(git).to_have_count(0)
     assert not locked.requests_to("/git/status"), "a terminal with Git off was asked for its status"
     assert not _watched(locked), "a terminal with live updates off was asked for them"
@@ -1558,7 +1593,7 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
     # a terminal whose configuration cannot be read still shows its files
     _pick_another_terminal(page, "Locked", "Silent")
     expect(files.get_by_text("silent-notes.md", exact=True)).to_be_visible()
-    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat"])
+    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat", "New Note"])
     expect(git).to_have_count(0)
 
 

@@ -26,6 +26,8 @@ Model Defaults, and fail on the dev c82ceaf1f build, whose Model Defaults has no
 and whose new model starts with none; the test with no default terminal passes on both.
 Retargeted for 0ba0a4d7e (#34433), which renames the editor's Capabilities section to Features.
 Retargeted for 187d2ed3e, whose Advanced Params add a Temperature from the Add parameter list.
+Retargeted for 792e3a2f0, which places the new chat's suggestions inside the Home widgets list, so
+the prompt suggestion is scoped to the Suggested list.
 """
 
 from __future__ import annotations
@@ -117,7 +119,9 @@ def test_a_default_prompt_suggestion_shows_on_a_new_chat_and_sends(
 
     page = page_for(make_user())
     upstream.queue(reply.text("At noon.", match=reply.answering(content)))
-    page.get_by_role("listitem").filter(has_text=title).click()
+    page.get_by_role("list", name="Suggested", exact=True).get_by_role("listitem").filter(
+        has_text=title
+    ).click()
 
     expect_reply(page, "At noon.")
 
