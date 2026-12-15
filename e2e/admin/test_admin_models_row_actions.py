@@ -24,7 +24,8 @@ On dev 3b8205505, in a frontend copy, a Reset that keeps the saved settings turn
 red, and a Delete that leaves the list as it was turns the leftover model test red. The arena
 view test passed on dev 485103cde and failed in a frontend build whose Arena Models view listed
 every model; retargeted to the Router Models view on dev 53d741157, where it passes along with
-the router switch test.
+the router switch test. Retargeted for dev c300080bc's multi-section FilterMenu (with item counts);
+the Available default tests stay red on dev 5168c0b61 for open-webui/open-webui#36443.
 """
 
 from __future__ import annotations
@@ -117,8 +118,8 @@ def _offered_to(page: Page, name: str) -> Locator:
     return model_options(page, name)
 
 
-def _choose_view(page: Page, view: str) -> None:
-    choose_filter(_settings(page), "View", view)
+def _choose_filter(page: Page, section: str, choice: str) -> None:
+    choose_filter(_settings(page), section, choice)
 
 
 def test_a_cloned_model_is_a_second_model_users_can_pick(models_page, page_for, make_user, presets):
@@ -147,19 +148,20 @@ def test_the_view_filter_lists_only_the_matching_models(models_page, presets):
     expect(rows.filter(has_text=shown["name"])).to_have_count(1)
     mine = rows.filter(has_text=re.compile(f"{shown['name']}|{hidden['name']}"))
 
-    _choose_view(admin_page, "Hidden")
+    _choose_filter(admin_page, "Visibility", "Hidden")
     expect(rows.filter(has_text=hidden["name"])).to_have_count(1)
     expect(rows.filter(has_text=shown["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Visible")
+    _choose_filter(admin_page, "Visibility", "Visible")
     expect(rows.filter(has_text=shown["name"])).to_have_count(1)
     expect(rows.filter(has_text=hidden["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Base Models")
+    _choose_filter(admin_page, "Visibility", "All")
+    _choose_filter(admin_page, "Source", "Base Models")
     expect(rows.first).to_be_visible()
     expect(mine).to_have_count(0)
 
-    _choose_view(admin_page, "Workspace Models")
+    _choose_filter(admin_page, "Source", "Workspace Models")
     expect(mine).to_have_count(2)
     expect(rows.filter(has_text="mock-model")).to_have_count(0)
 
@@ -187,7 +189,7 @@ def test_the_router_models_view_lists_only_the_router_models(models_page, preset
     rows = admin_page.get_by_role("dialog").locator("#model-list > div")
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
 
-    _choose_view(admin_page, "Router Models")
+    _choose_filter(admin_page, "Source", "Router Models")
 
     expect(rows.filter(has_text=router_model)).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(0)
@@ -199,7 +201,7 @@ def test_a_router_model_switched_off_in_its_row_leaves_the_users_selector(
 ):
     expect(_offered_to(page_for(make_user()), router_model)).to_have_count(1)
     admin_page = models_page()
-    _choose_view(admin_page, "Router Models")
+    _choose_filter(admin_page, "Source", "Router Models")
     switch = _model_row(admin_page, router_model).get_by_role("switch")
 
     with admin_page.expect_response(lambda response: "/models/model/toggle" in response.url):
@@ -217,17 +219,17 @@ def test_the_list_opens_on_available_models_and_keeps_unavailable_ones_apart(mod
     settings = admin_page.get_by_role("dialog")
     rows = settings.locator("#model-list > div")
 
-    expect_filter(settings, "View", "Available")
+    expect_filter(settings, "Availability", "Available")
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
     expect(rows.filter(has_text="mock-model").first).to_be_visible()
     expect(rows.filter(has_text=retired["name"])).to_have_count(0)
 
-    _choose_view(admin_page, "Unavailable")
+    _choose_filter(admin_page, "Availability", "Unavailable")
     expect(rows.filter(has_text=retired["name"])).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(0)
     expect(rows.filter(has_text="mock-model")).to_have_count(0)
 
-    _choose_view(admin_page, "All")
+    _choose_filter(admin_page, "Availability", "All")
     expect(rows.filter(has_text=retired["name"])).to_have_count(1)
     expect(rows.filter(has_text=preset["name"])).to_have_count(1)
 
@@ -283,7 +285,7 @@ def test_reset_on_an_available_base_model_clears_its_settings_and_keeps_it_liste
     settings = _settings(admin_page)
     rows = settings.locator("#model-list > div")
     settings.get_by_role("textbox", name="Search Models").fill(served_model["id"])
-    expect_filter(settings, "View", "Available")
+    expect_filter(settings, "Availability", "Available")
     expect(rows.filter(has_text=served_model["id"])).to_have_count(1)
     expect(rows.filter(has_text=served_model["name"])).to_have_count(0)
 
@@ -294,7 +296,7 @@ def test_delete_on_an_unavailable_model_removes_it_from_unavailable(models_page,
     admin_page = models_page()
     settings = _settings(admin_page)
     rows = settings.locator("#model-list > div")
-    _choose_view(admin_page, "Unavailable")
+    _choose_filter(admin_page, "Availability", "Unavailable")
     row = rows.filter(has_text=retired["name"])
     expect(row).to_have_count(1)
 
@@ -303,7 +305,7 @@ def test_delete_on_an_unavailable_model_removes_it_from_unavailable(models_page,
 
     expect(admin_page.get_by_text(f"Deleted {retired['name']}")).to_be_visible()
     assert _saved_settings_status(admin, retired["id"]) == 404, "the leftover settings are kept"
-    expect_filter(settings, "View", "Unavailable")
+    expect_filter(settings, "Availability", "Unavailable")
     expect(rows.filter(has_text=kept["name"])).to_have_count(1)
     expect(rows.filter(has_text=retired["name"])).to_have_count(0)
 

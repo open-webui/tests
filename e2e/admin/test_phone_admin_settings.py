@@ -13,8 +13,9 @@ backend copy whose admin config update drops `ENABLE_COMMUNITY_SHARING` the savi
 and in one whose user update drops the name the Edit User test. Retargeted for aae047766, which
 merges Images and Videos and puts Code Execution and Pipelines behind a Legacy row, and for
 67863f310, which removes the Evaluations tab, for ca16f2c57, which moves Users, Groups and
-Functions into the settings dialog and Edit User into the row's More menu, and for 0481ad7c2, which
-renames Tasks to System Model; passes on dev 22fbeabe5.
+Functions into the settings dialog and Edit User into the row's More menu, for 0481ad7c2, which
+renames Tasks to System Model, and for ac43aee1b, which renames Sub-agents to Subagents; passes on
+dev 5168c0b61.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ ADMIN_TABS = [
     "Database",
     "Connections",
     "Models",
-    "Sub-agents",
+    "Subagents",
     "Integrations",
     "Documents",
     "Web Search",

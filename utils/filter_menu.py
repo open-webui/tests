@@ -1,7 +1,8 @@
 """The round Filter button of a list (Admin Settings > Models and the workspace, since e6a8dd052).
 
-Its menu holds one submenu per section (View, Tags), an entry named by the section and its choice;
-each submenu lists the choices, All first, as radio items whose current one reads checked.
+Its menu holds one submenu per section (for example Source, Availability, Visibility, Tags), an
+entry named by the section and its choice; each submenu lists the choices, All first, as radio
+or checkbox items (optionally followed by an item count) whose current one reads checked.
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ def _open_section(scope: Locator, section: str) -> None:
 
 def _choice_item(scope: Locator, choice: str) -> Locator:
     page = scope.page
-    return page.get_by_role("menuitemradio", name=choice, exact=True).or_(
-        page.get_by_role("menuitemcheckbox", name=choice, exact=True)
+    name = re.compile(rf"^{re.escape(choice)}(?:\s+\d+)?$")
+    return page.get_by_role("menuitemradio", name=name).or_(
+        page.get_by_role("menuitemcheckbox", name=name)
     )
 
 

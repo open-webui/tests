@@ -33,7 +33,11 @@ UNCOVERED_POINT = """(element) => {
 
 def first_suggestion(page: Page) -> Locator:
     # the suggestion is the button; its listitem wrapper lays out as `contents` with no box
-    return page.get_by_role("main").get_by_role("listitem").first.get_by_role("button")
+    return (
+        page.get_by_role("list", name="Suggested", exact=True)
+        .get_by_role("listitem")
+        .first.get_by_role("button")
+    )
 
 
 def click_uncovered(target: Locator) -> None:
