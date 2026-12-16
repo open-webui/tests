@@ -1,19 +1,21 @@
 """Journey: customizable Home widget grid and the /home redirect.
 
-Visiting /home redirects to /. From the Edit Home menu, hiding Greeting and Activity hides both
-tiles across reloads, and Reset to Defaults restores them without a confirmation dialog when no
-custom artifact widget is pinned. Pinning an artifact with widget.html and index.html through
-Edit Home > Add widget renders widget.html live inside the Home tile; clicking an empty area opens
-the full artifact in its own tab, removing it through tile options takes it off Home, re-pinning
-through the artifact's Add to Home menu puts it back, and Reset to Defaults asks for confirmation
-before removing pinned widgets while keeping the artifact itself. Turning ENABLE_ARTIFACTS off
-hides pinned artifact widgets from Home without breaking Greeting, Composer or Activity.
+Visiting /home redirects to /. In Edit layout mode, removing Greeting and Activity hides both tiles
+across reloads, puts them under Edit Home > Add widget, and Reset to Defaults restores them without
+a confirmation dialog when no custom widget is added. Pinning an artifact with widget.html and
+index.html through Edit Home > Add widget enters layout edit mode and renders widget.html live
+inside the Home tile; after clicking Done, clicking an empty area opens the full artifact in its
+own tab, removing it through tile options in Edit layout takes it off Home, re-pinning through the
+artifact's Add to Home menu puts it back, and Reset to Defaults asks for confirmation before
+removing pinned widgets while keeping the artifact itself. Turning ENABLE_ARTIFACTS off hides
+pinned artifact widgets and artifact creation from Home without breaking Greeting, Composer,
+Activity or built-in widgets.
 
-Discriminates: passes on dev 5168c0b61 (3/3). In a backend copy where
-/api/v1/users/user/settings/update drops ui.homeWidgets before saving, both the built-in toggles
+Discriminates: passes on dev 73cc89edb (3/3). In a backend copy where
+/api/v1/users/user/settings/update drops ui.homeWidgets before saving, both the built-in removal
 test and the artifact-pinning test fail (homeWidgets stays empty). In a backend copy whose
-/api/config forces enable_artifacts to True, the disabling-artifacts test fails (Edit Home still
-offers Add widget when Artifacts is off).
+/api/config forces enable_artifacts to True, the disabling-artifacts test fails (pinned artifact
+widget stays on Home and Add widget still offers Ask a model for a new one when Artifacts is off).
 """
 
 from __future__ import annotations
@@ -87,9 +89,36 @@ def _reload_home(page: Page) -> None:
 
 def _open_edit_home(page: Page) -> Locator:
     page.get_by_role("button", name="Edit Home", exact=True).click()
-    menu = page.get_by_role("menu").last
+    menu = page.get_by_role("menu").filter(
+        has=page.get_by_role("menuitem", name="Edit layout", exact=True)
+    )
     expect(menu).to_be_visible()
     return menu
+
+
+def _enter_edit_layout(page: Page) -> None:
+    _open_edit_home(page).get_by_role("menuitem", name="Edit layout", exact=True).click()
+    expect(page.get_by_role("button", name="Done", exact=True)).to_be_visible()
+
+
+def _exit_edit_layout(page: Page) -> None:
+    page.get_by_role("button", name="Done", exact=True).click()
+    expect(page.get_by_role("button", name="Edit Home", exact=True)).to_be_visible()
+
+
+def _open_add_widget(page: Page) -> tuple[Locator, Locator]:
+    menu = _open_edit_home(page)
+    menu.get_by_role("menuitem", name="Add widget", exact=True).click()
+    sub_menu = page.get_by_role("menu").last
+    expect(sub_menu.get_by_placeholder("Search widgets")).to_be_visible()
+    return menu, sub_menu
+
+
+def _remove_tile(page: Page, widgets: Locator, name: str) -> None:
+    widgets.get_by_role("button", name=f"Options for {name}", exact=True).click()
+    page.get_by_role("menu").last.get_by_role(
+        "menuitem", name="Remove from Home", exact=True
+    ).click()
 
 
 @pytest.fixture
@@ -115,19 +144,17 @@ def test_home_redirect_and_built_in_widget_toggles_persist_and_reset_without_con
     expect(chat_input(page)).to_be_visible()
 
     menu = _open_edit_home(page)
-    greeting_item = menu.get_by_role("menuitemcheckbox", name="Greeting", exact=True)
-    activity_item = menu.get_by_role("menuitemcheckbox", name="Activity", exact=True)
-    expect(greeting_item).to_have_attribute("aria-checked", "true")
-    expect(activity_item).to_have_attribute("aria-checked", "true")
     expect(menu.get_by_role("menuitem", name="Reset to Defaults", exact=True)).to_have_count(0)
+    menu.get_by_role("menuitem", name="Edit layout", exact=True).click()
+    expect(page.get_by_role("button", name="Done", exact=True)).to_be_visible()
 
-    greeting_item.click()
-    expect(greeting_item).to_have_attribute("aria-checked", "false")
+    _remove_tile(page, widgets, "Greeting")
     expect(greeting).to_have_count(0)
 
-    activity_item.click()
-    expect(activity_item).to_have_attribute("aria-checked", "false")
+    _remove_tile(page, widgets, "Activity")
     expect(widgets.get_by_text(activity_title, exact=True)).to_have_count(0)
+
+    _exit_edit_layout(page)
 
     saved = _wait_until_home_widgets(
         account,
@@ -144,14 +171,10 @@ def test_home_redirect_and_built_in_widget_toggles_persist_and_reset_without_con
     expect(widgets.get_by_role("heading", level=2)).to_have_count(0)
     expect(widgets.get_by_text(activity_title, exact=True)).to_have_count(0)
 
-    # Resetting only built-in toggles takes effect immediately with no confirmation dialog.
-    menu = _open_edit_home(page)
-    expect(menu.get_by_role("menuitemcheckbox", name="Greeting", exact=True)).to_have_attribute(
-        "aria-checked", "false"
-    )
-    expect(menu.get_by_role("menuitemcheckbox", name="Activity", exact=True)).to_have_attribute(
-        "aria-checked", "false"
-    )
+    # Hidden Home tiles appear under Add widget, and resetting them skips confirmation.
+    menu, sub_menu = _open_add_widget(page)
+    expect(sub_menu.get_by_role("menuitem", name="Greeting", exact=True)).to_be_visible()
+    expect(sub_menu.get_by_role("menuitem", name="Activity", exact=True)).to_be_visible()
     menu.get_by_role("menuitem", name="Reset to Defaults", exact=True).click()
 
     expect(
@@ -191,21 +214,21 @@ def test_pinning_opening_removing_and_resetting_an_artifact_widget_on_home(
     widgets = _widgets_list(page)
 
     # Pin via Edit Home -> Add widget search.
-    menu = _open_edit_home(page)
-    menu.get_by_role("menuitem", name="Add widget", exact=True).click()
-    sub_menu = page.get_by_role("menu").last
-    search = sub_menu.get_by_placeholder("Search artifacts")
-    expect(search).to_be_visible()
+    _, sub_menu = _open_add_widget(page)
+    search = sub_menu.get_by_placeholder("Search widgets")
     search.fill(title)
     target_item = sub_menu.get_by_role("menuitem", name=title, exact=True)
     expect(target_item).to_be_visible()
     expect(sub_menu.get_by_role("menuitem", name=other_title, exact=True)).to_have_count(0)
     target_item.click()
 
+    # Adding a widget enters layout edit mode so tiles stay inert until Done is clicked.
+    expect(page.get_by_role("button", name="Done", exact=True)).to_be_visible()
     saved = _wait_until_home_widgets(
         account, lambda items: any(w.get("id") == artifact_id for w in items)
     )
     assert any(w.get("id") == artifact_id for w in saved), saved
+    _exit_edit_layout(page)
 
     widget_frame = _artifact_frame(widgets, title)
     expect(
@@ -227,15 +250,12 @@ def test_pinning_opening_removing_and_resetting_an_artifact_widget_on_home(
         "opening the widget did not render the full index.html page",
     ).to_be_visible()
 
-    # Removing the widget via its Home tile options takes it off Home.
+    # Removing the widget via its Home tile options in Edit layout takes it off Home.
     home_chat_tab(page).click()
     expect(widgets.locator(f'iframe[title="{title}"]')).to_be_visible()
-    options_button = widgets.get_by_role("button", name=f"Options for {title}", exact=True)
-    options_button.hover()
-    options_button.click()
-    page.get_by_role("menu").last.get_by_role(
-        "menuitem", name="Remove from Home", exact=True
-    ).click()
+    _enter_edit_layout(page)
+    _remove_tile(page, widgets, title)
+    _exit_edit_layout(page)
 
     after_remove = _wait_until_home_widgets(
         account, lambda items: all(w.get("id") != artifact_id for w in items)
@@ -326,8 +346,12 @@ def test_disabling_artifacts_hides_pinned_widgets_without_breaking_home(
         widgets.get_by_text("Unavailable", exact=True),
         "a broken placeholder tile stayed on Home after Artifacts was turned off",
     ).to_have_count(0)
-    menu = _open_edit_home(page)
-    expect(menu.get_by_role("menuitem", name="Add widget", exact=True)).to_have_count(0)
+    _, sub_menu = _open_add_widget(page)
+    expect(sub_menu.get_by_role("menuitem", name="Clock", exact=True)).to_be_visible()
+    expect(
+        sub_menu.get_by_role("menuitem", name="Ask a model for a new one", exact=True),
+        "Add widget still offered artifact creation after Artifacts was turned off",
+    ).to_have_count(0)
 
     # Turning Artifacts back on restores the pinned widget on Home.
     switch_artifacts(admin, True)
