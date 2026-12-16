@@ -25,10 +25,11 @@ agents without HTTP MCP support or machines without `/tunnel` still complete the
 an agent on a machine whose Open WebUI Access is off (new on dev in 2e9a4ec3a), which opens no
 tunnel and hands the agent no MCP server. For machine templates, shared, user-scoped and
 model-scoped templates reuse one `/tunnel` socket across separate saved chats targeting the same
-machine instance (fix `15759fae3`, #36248 / #36249), while model-scoped templates isolate
+machine instance (fix `d440a7e32d`, #36248 / #36249), while model-scoped templates isolate
 different models and chat-scoped templates keep one tunnel per chat.
 
-Discriminates: passes on dev c4588285f. In a backend copy, each edit turned its test red:
+Discriminates: passes on dev 13c37e7fc (after b647269fcc renamed X-Terminal-* headers to
+X-Machine-* and d440a7e32d landed #36248). In a backend copy, each edit turned its test red:
 dropping Allow: POST on GET /api/v1/mcp (protocol test); dropping the AGENT_TOOLS filter
 (standalone test); prefixing tool names on /api/v1/mcp/{server_id} (single connector test);
 dropping invalid/foreign turn rejection (invalid turn test); dropping X-Folder-Id in
@@ -36,9 +37,9 @@ machine_headers and turn cleanup in runner.py (reverse tunnel test); ignoring mc
 in acp.py (agent without HTTP MCP test); dropping the user_id != user.id check in tunnel.py
 (collaborator shared chat test); dropping the mcp_servers config block in codex.py (Codex test);
 and dropping check_api_key_endpoint in the tunnel auth path (endpoint restrictions test). The
-machine template tunnel reuse regression test (#36248 / #36249) passes on fix 15759fae3 and fails
-on dev 812bb3864 (opening a second `/tunnel` socket for a new saved chat on shared, user-scoped and
-model-scoped templates). On dev 55b4ea435, dropping the Open WebUI Access check in tunnel.py in a
+machine template tunnel reuse regression test (#36248 / #36249) passes on dev 13c37e7fc and fails
+when d440a7e32d is undone in a backend copy (opening 2 `/tunnel` sessions across 2 chats on a
+shared template). On dev 55b4ea435, dropping the Open WebUI Access check in tunnel.py in a
 backend copy turns the agent without access test red (the turn opens a tunnel).
 """
 
@@ -1458,7 +1459,7 @@ def test_non_chat_machine_templates_reuse_one_tunnel_across_chats_while_chat_sco
             return [
                 session
                 for session in bridge.sessions
-                if session.headers.get("x-terminal-template-id") == template_id
+                if session.headers.get("x-machine-template-id") == template_id
             ]
 
         with person.client() as client:
@@ -1528,7 +1529,7 @@ def test_non_chat_machine_templates_reuse_one_tunnel_across_chats_while_chat_sco
         f"model-scoped template reused one tunnel across two different models: "
         f"{model_check_a} vs {model_check_c}"
     )
-    assert {s.headers.get("x-terminal-model-id") for s in model_sessions} == {
+    assert {s.headers.get("x-machine-model-id") for s in model_sessions} == {
         model_id(model_tpl["machine_id"], MODEL),
         model_id(model_tpl["machine_id"], second_model),
     }, (
@@ -1549,7 +1550,7 @@ def test_non_chat_machine_templates_reuse_one_tunnel_across_chats_while_chat_sco
         f"chat-scoped template opened a new tunnel on a follow-up turn in the same chat: "
         f"{chat_check_a} vs {chat_check_a2}"
     )
-    assert {s.headers.get("x-terminal-chat-id") for s in chat_sessions} == {
+    assert {s.headers.get("x-machine-chat-id") for s in chat_sessions} == {
         chat_a.chat_id,
         chat_b.chat_id,
     }, (
