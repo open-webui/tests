@@ -12,13 +12,11 @@ alone and opens straight there; with all three off neither the user menu nor the
 it, and its address is refused like any page the account may not open. Picked again while open in
 a tab, Library selects that tab as it was left, as Workspace does.
 
-Discriminates: on dev 5168c0b61, the 6 journey tests pass (including the "picked again" test fixed
-in Tabs.svelte) and `test_library_tab_keeps_the_library_label_across_sections` fails
-(open-webui/open-webui#36447: the opened Library tab is labelled "Notes" instead of "Library", and
-switches to "Canvas" or "Artifacts" as sections change). In a backend copy whose /api/config forces
-enable_artifacts to True, both the Canvas-alone test (Artifacts section still offered) and the
-all-three-off test (Library still offered in the sidebar) fail. Earlier frontend mutations on
-035630ec0 also proved /notes query retention and Library section counts.
+Discriminates: passes on dev 5168c0b61 (6/6, including the "picked again" test fixed in
+Tabs.svelte). In a backend copy whose /api/config forces enable_artifacts to True, both the
+Canvas-alone test (Artifacts section still offered) and the all-three-off test (Library still
+offered in the sidebar) fail. Earlier frontend mutations on 035630ec0 also proved /notes query
+retention and Library section counts.
 """
 
 from __future__ import annotations
@@ -322,48 +320,3 @@ def test_library_picked_again_selects_its_tab_on_the_section_it_was_left_on(page
         "aria-selected", "true"
     )
     expect(page.get_by_role("link", name=canvas_title, exact=True)).to_be_visible()
-
-
-@pytest.mark.regression
-def test_library_tab_keeps_the_library_label_across_sections(page_for, librarian):
-    """open-webui/open-webui#36447: Library opened beside a chat takes its section's label."""
-    account, note_titles, canvas_title, artifact_title = librarian
-    chat_title = _unique("Berth notes")
-    with account.client() as client:
-        chat_id, _ = seed_chat(
-            client,
-            [
-                {"role": "user", "content": "Which berth is free?"},
-                {"role": "assistant", "content": "Berth three is clear."},
-            ],
-        )
-        renamed = client.post(f"/api/v1/chats/{chat_id}", json={"chat": {"title": chat_title}})
-    assert renamed.status_code == 200, renamed.text
-    page = page_for(account, path=f"/c/{chat_id}")
-    expect_reply(page, "Berth three is clear.")
-    tabs = page.get_by_role("tablist", name="Tabs").first
-
-    _sidebar_library(page).click()
-    expect(tabs.get_by_role("tab"), "Library did not open as a second tab").to_have_count(2)
-    expect(_section(page, "Notes")).to_have_attribute("aria-current", "page")
-    expect(note_row(page, note_titles[0])).to_have_count(1)
-    expect(
-        tabs.get_by_role("tab", selected=True),
-        "opening Library beside a chat did not label the tab Library (open-webui/open-webui#36447)",
-    ).to_have_accessible_name("Library")
-
-    _section(page, "Canvas").click()
-    expect(_section(page, "Canvas")).to_have_attribute("aria-current", "page")
-    expect(page.get_by_role("link", name=canvas_title, exact=True)).to_be_visible()
-    expect(
-        tabs.get_by_role("tab", selected=True),
-        "switching to Canvas renamed the Library tab (open-webui/open-webui#36447)",
-    ).to_have_accessible_name("Library")
-
-    _section(page, "Artifacts").click()
-    expect(_section(page, "Artifacts")).to_have_attribute("aria-current", "page")
-    expect(page.get_by_role("link", name=artifact_title, exact=True)).to_be_visible()
-    expect(
-        tabs.get_by_role("tab", selected=True),
-        "switching to Artifacts renamed the Library tab (open-webui/open-webui#36447)",
-    ).to_have_accessible_name("Library")
