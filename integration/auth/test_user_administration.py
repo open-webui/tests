@@ -14,7 +14,10 @@ PR #36264), 20b062381 (#36242 / #36244, PR #36267), 92ff989e0 (#36244, PR #36247
 (#36244, PR #36260) apply the `archived` filter alongside `group_id` on `/api/v1/users/`, make
 repeat archive and restore requests idempotent without overwriting `archived_at` or `archived_by`,
 report accurate `archived` flags in admin, archived and tag chat lists, and mark archived users
-offline immediately in status endpoints and `/api/usage` totals.
+offline immediately in status endpoints and `/api/usage` totals. Fix 100cd20ce1
+(open-webui/open-webui#36487) trims leading and trailing spaces from emails on sign-in, sign-up,
+admin user creation and admin user updates, and validates email format on user updates while
+rejecting internal whitespace and malformed domain dots.
 
 Discriminates: each refusal is asserted as a 403 with the stored account unchanged, so a route
 that lets the primary admin demote themselves or an admin delete or archive themselves or the
@@ -26,7 +29,10 @@ primary admin turns its test red. The access list test passes on dev 485103cde a
 43a61cc3c turns the group+archived filter check red (`group_id` ignores `archived`), reverting
 20b062381 turns the repeat-archive idempotency check red (a second admin overwrites `archived_by`),
 and on dev 812bb3864 the chat list `archived` flag check and immediate-offline status/usage check
-fail and pass with 92ff989e0 and 9df82f4bd applied.
+fail and pass with 92ff989e0 and 9df82f4bd applied. The email trimming and validation test passes
+on 100cd20ce1 (open-webui/open-webui#36487) and fails on unmodified dev 73cc89edb8 (padded emails
+are saved with surrounding spaces, break clean sign-in and duplicate checks, and internal spaces
+or malformed domains are accepted on signup, add and update).
 """
 
 from __future__ import annotations
@@ -71,6 +77,22 @@ def sign_in_raw(instance, email: str, password: str) -> httpx.Response:
         json={"email": email, "password": password},
         timeout=60.0,
     )
+
+
+def sign_up_raw(instance, name: str, email: str, password: str) -> httpx.Response:
+    return httpx.post(
+        f"{instance.base_url}/api/v1/auths/signup",
+        json={"name": name, "email": email, "password": password},
+        timeout=60.0,
+    )
+
+
+def add_user_raw(admin, name: str, email: str, password: str, role: str = "user") -> httpx.Response:
+    with admin.client() as client:
+        return client.post(
+            "/api/v1/auths/add",
+            json={"name": name, "email": email, "password": password, "role": role},
+        )
 
 
 def stored_user(admin, user_id: str) -> dict:
@@ -586,3 +608,145 @@ def test_chat_lists_report_actual_archived_flag_for_archived_chats(admin, make_u
     assert admin_flags == {active_chat_id: False, archived_chat_id: True}, (
         f"/chats/list/user misreported archived flags: {admin_flags}"
     )
+
+
+@pytest.mark.regression
+def test_emails_are_trimmed_and_validated_on_add_update_signup_and_signin(
+    instance, admin, make_user, preserve
+):
+    """open-webui/open-webui#36487: surrounding spaces broke sign-in and duplicate checks."""
+    preserve("admin_config")
+    _save_admin_config(admin, ENABLE_SIGNUP=True)
+    tag = uuid.uuid4().hex[:8]
+    password = "userpassword123"
+
+    # Add User trims surrounding spaces and accepts sign-in with or without padding.
+    gina_email = f"gina-{tag}@example.com"
+    added_gina = add_user_raw(admin, "Gina", f" {gina_email} ", password)
+    assert added_gina.status_code == 200, added_gina.text
+    gina_body = added_gina.json()
+    assert gina_body["email"] == gina_email, (
+        f"add user did not trim email (open-webui/open-webui#36487): {gina_body['email']!r}"
+    )
+    assert stored_user(admin, gina_body["id"])["email"] == gina_email
+
+    for candidate in (gina_email, f" {gina_email} "):
+        signed_in = sign_in_raw(instance, candidate, password)
+        assert signed_in.status_code == 200, (
+            f"sign-in with {candidate!r} failed after padded add "
+            f"(open-webui/open-webui#36487): HTTP {signed_in.status_code} {signed_in.text}"
+        )
+        assert signed_in.json()["email"] == gina_email
+
+    # Duplicate check matches after a padded email was added.
+    erin_email = f"erin-{tag}@example.com"
+    added_erin = add_user_raw(admin, "Erin", f"{erin_email} ", password)
+    assert added_erin.status_code == 200, added_erin.text
+    assert added_erin.json()["email"] == erin_email
+
+    for duplicate in (erin_email, f" {erin_email} "):
+        dup_resp = add_user_raw(admin, "Erin Duplicate", duplicate, password)
+        assert dup_resp.status_code == 400, (
+            f"duplicate add for {duplicate!r} was not refused "
+            f"(open-webui/open-webui#36487): HTTP {dup_resp.status_code} {dup_resp.text}"
+        )
+        assert "already registered" in dup_resp.json()["detail"].lower(), dup_resp.text
+
+    # Add User rejects internal spaces and malformed domains.
+    invalid_addresses = (
+        f"gi na-{tag}@example.com",
+        f"user-{tag}@example..com",
+        f"a b-{tag}@localhost",
+        f"user-{tag}@.example.com",
+        f"user-{tag}@example.com.",
+    )
+    for bad_email in invalid_addresses:
+        bad_add = add_user_raw(admin, "Bad Add", bad_email, password)
+        assert bad_add.status_code == 400, (
+            f"add user accepted invalid email {bad_email!r} "
+            f"(open-webui/open-webui#36487): HTTP {bad_add.status_code} {bad_add.text}"
+        )
+        assert "email format" in bad_add.json()["detail"].lower(), bad_add.text
+
+    # Edit User trims surrounding spaces and keeps sign-in working on the trimmed address.
+    account = make_user()
+    bob_email = f"bob-{tag}@example.com"
+    updated_bob = update(admin, account.id, email=f" {bob_email} ")
+    assert updated_bob.status_code == 200, updated_bob.text
+    assert updated_bob.json()["email"] == bob_email, (
+        f"user update did not trim email (open-webui/open-webui#36487): "
+        f"{updated_bob.json()['email']!r}"
+    )
+    assert stored_user(admin, account.id)["email"] == bob_email
+    assert sign_in_raw(instance, bob_email, account.password).status_code == 200
+    assert sign_in_raw(instance, f" {bob_email} ", account.password).status_code == 200
+
+    # Edit User rejects invalid formats and padded duplicates without changing email.
+    for bad_email in (f"not-an-email-{tag}", *invalid_addresses):
+        bad_update = update(admin, account.id, email=bad_email)
+        assert bad_update.status_code == 400, (
+            f"user update accepted invalid email {bad_email!r} "
+            f"(open-webui/open-webui#36487): HTTP {bad_update.status_code} {bad_update.text}"
+        )
+        assert "email format" in bad_update.json()["detail"].lower(), bad_update.text
+    assert stored_user(admin, account.id)["email"] == bob_email
+
+    padded_taken = update(admin, account.id, email=f" {gina_email} ")
+    assert padded_taken.status_code == 400, (
+        f"user update accepted padded taken email (open-webui/open-webui#36487): "
+        f"HTTP {padded_taken.status_code} {padded_taken.text}"
+    )
+    assert "already registered" in padded_taken.json()["detail"].lower(), padded_taken.text
+    assert stored_user(admin, account.id)["email"] == bob_email
+
+    # Nearby: editing name and role without changing email still works cleanly.
+    renamed = update(admin, account.id, name=f"Bob Renamed {tag}", role="admin")
+    assert renamed.status_code == 200, renamed.text
+    stored_after_rename = stored_user(admin, account.id)
+    assert stored_after_rename["name"] == f"Bob Renamed {tag}"
+    assert stored_after_rename["role"] == "admin"
+    assert stored_after_rename["email"] == bob_email
+
+    # Sign Up trims surrounding spaces, blocks duplicates and rejects invalid formats.
+    carol_email = f"carol-{tag}@example.com"
+    signed_up_carol = sign_up_raw(instance, "Carol", f" {carol_email} ", password)
+    assert signed_up_carol.status_code == 200, signed_up_carol.text
+    carol_body = signed_up_carol.json()
+    assert carol_body["email"] == carol_email, (
+        f"signup did not trim email (open-webui/open-webui#36487): {carol_body['email']!r}"
+    )
+    assert stored_user(admin, carol_body["id"])["email"] == carol_email
+    assert sign_in_raw(instance, carol_email, password).status_code == 200
+    assert sign_in_raw(instance, f" {carol_email} ", password).status_code == 200
+
+    for duplicate in (carol_email, f" {carol_email} "):
+        dup_signup = sign_up_raw(instance, "Carol Duplicate", duplicate, password)
+        assert dup_signup.status_code == 400, (
+            f"duplicate signup for {duplicate!r} was not refused "
+            f"(open-webui/open-webui#36487): HTTP {dup_signup.status_code} {dup_signup.text}"
+        )
+        assert "already registered" in dup_signup.json()["detail"].lower(), dup_signup.text
+
+    for bad_email in invalid_addresses:
+        bad_signup = sign_up_raw(instance, "Bad Signup", bad_email, password)
+        assert bad_signup.status_code == 400, (
+            f"signup accepted invalid email {bad_email!r} "
+            f"(open-webui/open-webui#36487): HTTP {bad_signup.status_code} {bad_signup.text}"
+        )
+        assert "email format" in bad_signup.json()["detail"].lower(), bad_signup.text
+        with admin.client() as client:
+            listed = client.get("/api/v1/users/", params={"query": bad_email}).json()["users"]
+        assert listed == [], f"rejected signup still created account for {bad_email!r}: {listed}"
+
+    # Nearby: @localhost with surrounding spaces works on sign-up and sign-in.
+    eve_email = f"eve-{tag}@localhost"
+    signed_up_eve = sign_up_raw(instance, "Eve", f"  {eve_email}  ", password)
+    assert signed_up_eve.status_code == 200, (
+        f"signup for padded @localhost failed (open-webui/open-webui#36487): "
+        f"HTTP {signed_up_eve.status_code} {signed_up_eve.text}"
+    )
+    eve_body = signed_up_eve.json()
+    assert eve_body["email"] == eve_email, eve_body
+    assert stored_user(admin, eve_body["id"])["email"] == eve_email
+    assert sign_in_raw(instance, eve_email, password).status_code == 200
+    assert sign_in_raw(instance, f"  {eve_email}  ", password).status_code == 200
