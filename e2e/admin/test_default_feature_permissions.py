@@ -1,28 +1,29 @@
 """Journey: the feature permissions an admin switches off in the defaults leave a user's app.
 
-Settings > Groups > Default permissions holds, under Features, a switch for Notes,
-Calendar, Channels, Folders and Memories. With the feature on for the instance and the switch on,
-a user finds it (Notes, the Library entry while Canvas is off, and Calendar in the user menu,
-Channels and Folders in the sidebar, Memories as the Personalization tab of Settings); switched off
-in the dialog and saved, it is gone
-from the next account's app while an admin keeps it. With subagents on for the instance the
-dialog also holds a Subagents switch (#34040); saved off, a user's chats are no longer offered
-the delegation tool or the timer, while an admin's still are.
+Settings > Groups > Default permissions holds, under Features, a switch for Notes, Canvas,
+Artifacts, Calendar, Channels, Folders and Memories. With the feature on for the instance and the
+switch on, a user finds it (Notes, Canvas and Artifacts under Library in the user menu and as its
+sections at /library, Calendar in the user menu, Channels and Folders in the sidebar, Memories as
+the Personalization tab of Settings); switched off in the dialog and saved, it is gone from the
+next account's app while an admin keeps it. With subagents on for the instance the dialog also
+holds a Subagents switch (#34040); saved off, a user's chats are no longer offered the delegation
+tool or the timer, while an admin's still are.
 
-The five features share one page: each test saves all five switches in one dialog and walks them
+The seven features share one page: each test saves all seven switches in one dialog and walks them
 one after the other, so a switch that does nothing shows by name in the failure.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Default permissions dialog
 saves the permissions it opened with, the "withdrawn" test fails while the "offered" and admin
 ones still pass. The Subagents test passes on dev 485103cde and fails in a backend copy whose tool
 gate skips the permission; retargeted for ac43aee1b, which renamed the switch from Sub-agents to
-Subagents, and passes on dev 5168c0b61 (5 of 5). Since 8a0ea3d55 Notes is the user menu's Library,
-which Canvas switched on shows as well, so the instance has Canvas off; the three feature tests
-pass on dev 035630ec0.
+Subagents, and passes on dev 5168c0b61 (5 of 5). Retargeted after e6e9287308 flipped Canvas and
+Artifacts on by default to cover Notes, Canvas and Artifacts together through Library and its
+sections; passes on dev 73cc89edb (5 of 5).
 """
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 
 import pytest
@@ -31,6 +32,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.tool_calls import offered_tools
 from utils.admin_areas import GROUPS, default_permissions
 from utils.chat_ui import chat_input, close_menu
+from utils.page_tabs import expect_no_permission
 from utils.user_menu import settings_item
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -38,12 +40,12 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 ADMIN_CONFIG = "/api/v1/auths/admin/config"
 INSTANCE_FEATURES = {
     "ENABLE_NOTES": True,
+    "ENABLE_CANVAS": True,
+    "ENABLE_ARTIFACTS": True,
     "ENABLE_CALENDAR": True,
     "ENABLE_CHANNELS": True,
     "ENABLE_FOLDERS": True,
     "ENABLE_MEMORIES": True,
-    # since 8a0ea3d55 the user menu's Library holds Notes and Canvas; with Canvas off it is Notes
-    "ENABLE_CANVAS": False,
 }
 
 
@@ -103,16 +105,28 @@ def settings_tab(name: str) -> Callable[[Page], Locator]:
     return locate
 
 
+def library_section(page: Page, name: str) -> Locator:
+    return page.get_by_role("link", name=re.compile(rf"^{name} \d+$"))
+
+
+LIBRARY_SECTIONS = ("Notes", "Canvas", "Artifacts")
 FEATURES = {
-    "Notes": user_menu_link("Library"),
     "Calendar": user_menu_link("Calendar"),
     "Channels": sidebar_section("Channels"),
     "Folders": sidebar_section("Folders"),
     "Memories": settings_tab("Personalization"),
 }
+SWITCHES = (*LIBRARY_SECTIONS, *FEATURES)
 
 
 def expect_every_feature(page: Page, offered: bool) -> None:
+    library = user_menu_link("Library")(page)
+    if offered:
+        expect(library, "the Library feature (Notes, Canvas, Artifacts)").to_be_visible()
+    else:
+        expect(library, "the Library feature (Notes, Canvas, Artifacts)").to_have_count(0)
+    close_menu(page)
+
     for switch, locate in FEATURES.items():
         feature = locate(page)
         if offered:
@@ -120,6 +134,13 @@ def expect_every_feature(page: Page, offered: bool) -> None:
         else:
             expect(feature, f"the {switch} feature").to_have_count(0)
         close_menu(page)
+
+    page.goto("/library")
+    if offered:
+        for section in LIBRARY_SECTIONS:
+            expect(library_section(page, section), f"the {section} feature").to_be_visible()
+    else:
+        expect_no_permission(page, "/library")
 
 
 def test_every_feature_is_offered_by_default(page_for, make_user, features_on):
@@ -129,7 +150,7 @@ def test_every_feature_is_offered_by_default(page_for, make_user, features_on):
 
 
 def test_every_feature_is_withdrawn_once_switched_off(page_for, admin, make_user, features_on):
-    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(FEATURES, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(SWITCHES, False))
 
     page = page_for(make_user())
 
@@ -139,7 +160,7 @@ def test_every_feature_is_withdrawn_once_switched_off(page_for, admin, make_user
 def test_an_admin_keeps_every_feature_when_they_are_switched_off(
     page_for, admin, make_user, features_on
 ):
-    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(FEATURES, False))
+    save_default_permissions(page_for(admin, path=GROUPS), dict.fromkeys(SWITCHES, False))
 
     page = page_for(make_user(role="admin"))
 
