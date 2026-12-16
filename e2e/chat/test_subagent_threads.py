@@ -1,17 +1,19 @@
-"""Journey: a person follows the chat's sub-agents in the status popover and in the chat.
+"""Journey: a person follows the chat's subagents in the status popover and in the chat.
 
-The lead model hands tasks to sub-agents. The Status popover of the lead chat lists them under
+The lead model hands tasks to subagents. The Status popover of the lead chat lists them under
 Threads, each by its title and age: a working one with a Stop button, finished ones folded under
-"N done". The list follows a sub-agent from working to done while it stays open, a title opens
-the sub-agent's own chat in a tab, and the lead chat's tab brings the person back. Every finished
-sub-agent leaves a result row in the lead chat that reads how it ended (finished, failed or
-stopped), opens to its result and opens its thread. A message a sub-agent sends the lead chat
-shows as a row naming the sub-agent it came from, the lead answers it, and the row opens the
-sub-agent's thread. A reload keeps the rows and the list.
+"N done". The list follows a subagent from working to done while it stays open, a title opens
+the subagent's own chat in a tab, and the lead chat's tab brings the person back. Every finished
+subagent leaves a result row in the lead chat that reads how it ended (finished, failed or
+stopped), opens to its result and opens its thread. A message a subagent sends the lead chat
+shows as a row naming the subagent it came from, the lead answers it, and the row opens the
+subagent's thread. A reload keeps the rows and the list.
 
 Discriminates: passes on dev 9b626e4e5 (threads and messages added in c37725b7a, e85500e77 and
-352c63be1). In a backend copy whose Threads list reports a working sub-agent as done, the list
-test and the how-they-ended test turn red while the message test stays green.
+352c63be1). In a backend copy whose Threads list reports a working subagent as done, the list
+test and the how-they-ended test turn red while the message test stays green. Retargeted for
+ac43aee1b, which renamed the result row labels from "Sub-agent ..." to "Subagent ...", and
+passes on dev 5168c0b61 (5 of 5).
 """
 
 from __future__ import annotations
@@ -93,7 +95,7 @@ def done_toggle(page: Page, count: int) -> Locator:
 
 
 def result_row(lead: Chat, ending: str, title: str) -> Locator:
-    """The row a sub-agent's report leaves in the lead chat, e.g. "Sub-agent finished · <title>"."""
+    """The row a subagent's report leaves in the lead chat, e.g. "Subagent finished · <title>"."""
     name = re.compile(rf"^{re.escape(f'{ending} · {title}')}")
     return conversation(lead).get_by_role("button", name=name)
 
@@ -165,8 +167,8 @@ def test_the_threads_list_follows_a_subagent_to_done_and_opens_its_thread(
 
     lead.show()
     expect_reply(lead, "The ledger is fine.")
-    finished = result_row(lead, "Sub-agent finished", title)
-    expect(finished, "the lead chat shows no result row for the sub-agent").to_be_visible()
+    finished = result_row(lead, "Subagent finished", title)
+    expect(finished, "the lead chat shows no result row for the subagent").to_be_visible()
     expect(finished).to_contain_text(re.compile(r"\d+(\.\d+)?s"))
     finished.click()
     expect(conversation(lead)).to_contain_text(answer)
@@ -176,7 +178,7 @@ def test_the_threads_list_follows_a_subagent_to_done_and_opens_its_thread(
     page.reload()
 
     expect_reply(lead, "The ledger is fine.")
-    finished = result_row(lead, "Sub-agent finished", title)
+    finished = result_row(lead, "Subagent finished", title)
     expect(finished, "the result row is gone after a reload").to_be_visible()
     finished.click()
     expect(conversation(lead)).to_contain_text(answer)
@@ -232,11 +234,11 @@ def test_finished_failed_and_stopped_subagents_each_show_how_they_ended(
     finally:
         never.set()
 
-    finished = result_row(lead, "Sub-agent finished", done_title)
-    failed = result_row(lead, "Sub-agent failed", failing_title)
-    stopped = result_row(lead, "Sub-agent stopped", stopped_title)
+    finished = result_row(lead, "Subagent finished", done_title)
+    failed = result_row(lead, "Subagent failed", failing_title)
+    stopped = result_row(lead, "Subagent stopped", stopped_title)
     for row, ending in ((finished, "finished"), (failed, "failed"), (stopped, "stopped")):
-        expect(row, f"no result row reads that a sub-agent {ending}").to_be_visible(
+        expect(row, f"no result row reads that a subagent {ending}").to_be_visible(
             timeout=REPLY_TIMEOUT_MS
         )
     failed.click()
@@ -246,9 +248,9 @@ def test_finished_failed_and_stopped_subagents_each_show_how_they_ended(
     page.reload()
 
     for row in (
-        result_row(lead, "Sub-agent finished", done_title),
-        result_row(lead, "Sub-agent failed", failing_title),
-        result_row(lead, "Sub-agent stopped", stopped_title),
+        result_row(lead, "Subagent finished", done_title),
+        result_row(lead, "Subagent failed", failing_title),
+        result_row(lead, "Subagent stopped", stopped_title),
     ):
         expect(row, "a result row is gone after a reload").to_be_visible()
     open_status(page)
@@ -289,7 +291,7 @@ def test_a_message_from_a_subagent_shows_in_the_lead_chat_and_opens_its_thread(
         timeout=REPLY_TIMEOUT_MS
     )
     expect(conversation(lead)).to_contain_text("Yes, wait for them.")
-    expect(result_row(lead, "Sub-agent finished", title)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(result_row(lead, "Subagent finished", title)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect_reply(lead, "The log is done.")
 
     page.reload()

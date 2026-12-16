@@ -22,8 +22,9 @@ Discriminates: passes on dev a5f6748ce. In a backend copy with a clock value add
 model's system prompt every test fails. Retargeted for 0d8eac0eb and for the builtin tool
 consolidations in d11d602db, 222785d71, 325e066a6 and c4ccae698 (`manage_automation`,
 `manage_calendar_event`, `manage_note`, `update_memory`, `write_todos`, `get_current_timestamp`,
-`generate_image`, `view_channel_message`, `search_knowledge_bases`, `view_file`); the folder
-Tasks tools are offered only once folder tasks are on, which the page's setup leaves off.
+`generate_image`, `view_channel_message`, `search_knowledge_bases`, `view_file`) and for
+c15ac6f1b (`Attach from Library` replacing `Attach Notes`); the folder Tasks tools are offered
+only once folder tasks are on, which the page's setup leaves off.
 """
 
 from __future__ import annotations
@@ -268,7 +269,7 @@ def test_a_knowledge_base_note_and_chat_attached_in_the_chat_only_append(
     page = page_for(person, path=f"/?models={cached_setup.id}")
 
     attach_from_menu(page, "Attach Knowledge", "Harbour handbook")
-    attach_from_menu(page, "Attach Notes", "Packing list")
+    attach_from_menu(page, "Attach from Library", "Packing list")
     attach_from_menu(page, "Reference Chats", "An earlier trip")
     ask(
         page,

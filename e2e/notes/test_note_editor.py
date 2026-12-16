@@ -29,9 +29,9 @@ frontend copy with 2416b1fc0's editor change reverted.
 
 A title generated from the keyboard leaves the focus in the title field (Tim's 75f8ae558), which
 passes on dev e8c0ad85e and fails on that build without the focus return. Closing the note chat
-gave the focus back to its Chat button in the same commit; since f80331e08 the chat is a box under
-an Expand button, and expanding or collapsing it with the keyboard drops the focus to the page
-(open-webui/open-webui#34798). That test is red on dev 99e7b89be until it is fixed.
+gave the focus back to its Chat button in the same commit. Since f80331e08 the chat is a box under
+an Expand button, fixed in e70428af2 (#34799) so expanding focuses the message box and collapsing
+returns focus to Expand, and since 2730fe125 the box unfolds from a Chat pill first.
 
 Since dev 71dae0210 every stored block carries an id of its own (`data-id`) for links to it, so the
 Formatting switch test compares the stored HTML without those ids.
@@ -48,7 +48,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.actors import Actor
-from utils.note_chat import note_chat_expand, note_chat_input
+from utils.note_chat import note_chat_expand, note_chat_input, open_note_chat
 from utils.note_menu import open_note_menu
 from utils.notes_page import create_note
 from utils.tooltips import tooltip_button
@@ -316,6 +316,7 @@ def test_collapsing_the_note_chat_gives_the_focus_back_to_its_expand_button(page
     # open-webui/open-webui#34798: the focus falls to the page as the buttons disappear
     page = page_for(make_user(), path="/notes")
     _new_note(page)
+    open_note_chat(page)
     main = page.get_by_role("main")
     expand = note_chat_expand(page)
     expect(expand).to_have_attribute("aria-expanded", "false")
