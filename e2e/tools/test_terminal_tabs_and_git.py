@@ -34,7 +34,8 @@ and Open Terminal 0.19 removed Browser Proxy mode, a terminal without a working 
 Browser, so Ctrl+Shift+B (both ignored without the browser capability and opening and closing a
 Browser tab with it) runs against the scripted terminals in the capability test. Since 023fb5b43
 the New tab menu places Voice Note after Browser and Desktop and adds New Note after New Chat when
-Notes are enabled. When the file browser is in a Git repository, the Git panel under the
+Notes are enabled, and since e6e9287308 enables Canvas by default it also adds New Canvas after
+New Note. When the file browser is in a Git repository, the Git panel under the
 tabs shows a changed file's diff, stages and commits it, and the commit shows in its History and
 on the disk; the undo then takes that commit back, the last step of the same test.
 
@@ -1536,7 +1537,8 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
     expect(chat_input(page)).to_be_visible()
     expect(files.get_by_text("plain-notes.md", exact=True)).to_be_visible()
     _expect_new_tab_entries(
-        page, ["Files", "New File", "New Terminal", "Voice Note", "New Chat", "New Note"]
+        page,
+        ["Files", "New File", "New Terminal", "Voice Note", "New Chat", "New Note", "New Canvas"],
     )
     page.keyboard.press("Control+Shift+B")
     _expect_panes(page, [[CHAT], [FILES]])
@@ -1560,6 +1562,7 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
             "Voice Note",
             "New Chat",
             "New Note",
+            "New Canvas",
         ],
     )
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("main")
@@ -1585,7 +1588,9 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
 
     _pick_another_terminal(page, "Workstation", "Locked")
     expect(files.get_by_text("locked-notes.md", exact=True)).to_be_visible()
-    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat", "New Note"])
+    _expect_new_tab_entries(
+        page, ["Files", "New File", "Voice Note", "New Chat", "New Note", "New Canvas"]
+    )
     expect(git).to_have_count(0)
     assert not locked.requests_to("/git/status"), "a terminal with Git off was asked for its status"
     assert not _watched(locked), "a terminal with live updates off was asked for them"
@@ -1593,7 +1598,9 @@ def test_the_new_tab_menu_and_the_git_panel_offer_what_the_picked_terminal_can_d
     # a terminal whose configuration cannot be read still shows its files
     _pick_another_terminal(page, "Locked", "Silent")
     expect(files.get_by_text("silent-notes.md", exact=True)).to_be_visible()
-    _expect_new_tab_entries(page, ["Files", "New File", "Voice Note", "New Chat", "New Note"])
+    _expect_new_tab_entries(
+        page, ["Files", "New File", "Voice Note", "New Chat", "New Note", "New Canvas"]
+    )
     expect(git).to_have_count(0)
 
 
