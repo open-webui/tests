@@ -136,13 +136,13 @@ def _serve_orchestrator(server: FakeTerminalServer) -> None:
 
     def get_cwd(request):
         key = (
-            request.headers.get("x-terminal-template-id", ""),
+            request.headers.get("x-machine-template-id", ""),
             request.headers.get("x-session-id", ""),
         )
         return json_answer({"cwd": cwds.get(key, HOME), "home": HOME})
 
     def post_cwd(request):
-        tpl_id = request.headers.get("x-terminal-template-id", "")
+        tpl_id = request.headers.get("x-machine-template-id", "")
         sid = request.headers.get("x-session-id", "")
         path = json.loads(request.body or b"{}").get("path", HOME)
         cwds[(tpl_id, sid)] = path
@@ -150,7 +150,7 @@ def _serve_orchestrator(server: FakeTerminalServer) -> None:
         return json_answer({"cwd": path, "home": HOME})
 
     def execute(request):
-        tpl_id = request.headers.get("x-terminal-template-id", "")
+        tpl_id = request.headers.get("x-machine-template-id", "")
         sid = request.headers.get("x-session-id", "")
         cwd = cwds.get((tpl_id, sid), HOME)
         return json_answer({"output": [{"data": f"{tpl_id}:{cwd}"}], "cwd": cwd, "exit_code": 0})
