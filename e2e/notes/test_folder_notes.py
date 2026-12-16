@@ -1,24 +1,27 @@
 """Journey: notes filed in a chat folder, on the folder's page, the Notes page and the note itself.
 
-The folder page's tabs offer Notes beside Chats and Knowledge. New Note there, and New Note in the
-folder tab's menu, make a note filed in the folder and open it; back on the folder page it is
+The folder page's tabs offer Library beside Chats and Knowledge, holding the folder's notes,
+canvases and artifacts. New Note from the Library view (empty state or Create menu) and New Note in
+the folder tab's menu make a note filed in the folder and open it; back on the folder page it is
 listed, the note edited last first, and still after a reload. A row's menu renames a note in place
 and deletes it after a confirmation, which also takes it off the Notes page. Move in a note's menu,
 on the Notes page and in the note itself, files the note in a folder or takes it out with No folder;
 the Notes page names the note's folder on its row.
-A member of a folder shared for reading finds every note in it, opens one read-only and gets no New
-Note and no Rename, Move or Delete; a member who may write gets New Note, and the note made there is
-filed in the shared folder. On a phone the Notes view is reachable and a tap opens a note, and the
-keyboard reaches a note with Tab and opens it with Enter. Without the Notes permission the tabs
-offer no Notes. The values behind these steps are pinned by the integration twin,
-integration/notes/test_folder_notes.py.
+A member of a folder shared for reading finds every note in it, opens one read-only and gets no
+Create button or New Note and no Rename, Move or Delete; a member who may write gets Create -> New
+Note, and the note made there is filed in the shared folder. On a phone the Library view is
+reachable and a tap opens a note, and the keyboard reaches a note with Tab and opens it with Enter.
+Without the Notes permission the Library view shows no notes and neither Library nor Folder options
+offers New Note, and without Notes, Canvas or Artifacts the tabs offer no Library. The values behind
+these steps are pinned by the integration twin, integration/notes/test_folder_notes.py.
 
-Discriminates: journey, no fix. On dev d599f7a08 all pass, five runs in a row, and on dev 22fbeabe5
-after the move to the folder page's tabs. In backend copies of it: the folder's note list always
-empty turns the create, menu, move, shared, phone and keyboard tests red; the list ignoring the
-folder turns the menu, move and shared tests red; the list sorted oldest first turns the create test
-red; a note no longer readable through its folder turns the shared test red; the session always
-granting Notes turns the permission test red.
+Discriminates: journey, no fix. On dev d599f7a08 all pass, five runs in a row, on dev 22fbeabe5
+after the move to the folder page's tabs, and on dev 73cc89edb after Notes moved into the folder's
+Library tab (5cf25346cc) with Canvas and Artifacts on by default (e6e9287308). In backend copies of
+it: the folder's note list always empty turns the create, menu, move, shared, phone and keyboard
+tests red; the list ignoring the folder turns the menu, move and shared tests red; the list sorted
+oldest first turns the create test red; a note no longer readable through its folder turns the
+shared test red; the session always granting Notes turns the permission test red.
 """
 
 from __future__ import annotations
@@ -79,8 +82,8 @@ def folder_region(page: Page) -> Locator:
     return page.get_by_role("region", name="Folder", exact=True)
 
 
-def show_notes(page: Page, press=Locator.click) -> None:
-    show_folder_section(page, "Notes", press)
+def show_library(page: Page, press=Locator.click) -> None:
+    show_folder_section(page, "Library", press)
 
 
 def note_link(page: Page, title: str) -> Locator:
@@ -108,7 +111,7 @@ def row_menu(page: Page, title: str, scope: Locator | None = None) -> Locator:
 def open_folder(page: Page, folder_id: str, name: str) -> None:
     page.goto(f"/folders/{folder_id}")
     # since 1fbb42be9 a folder opens on the tab it was left on, here the note
-    # since dev ccc46ec0c the folder's tab also names its open section, as "name › Notes"
+    # since dev ccc46ec0c the folder's tab also names its open section, as "name › Library"
     page.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}( › .+)?$")).click()
     expect(folder_tab(page, "Overview")).to_be_visible()
 
@@ -166,10 +169,10 @@ def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_f
     folder_name = f"Harbour {tag}"
     folder_id = _folder(owner, folder_name)
     page = page_for(owner, path=f"/folders/{folder_id}")
-    show_notes(page)
-    expect(folder_region(page).get_by_text("No notes yet", exact=True)).to_be_visible()
+    show_library(page)
+    expect(folder_region(page).get_by_text("Nothing here yet", exact=True)).to_be_visible()
 
-    folder_region(page).get_by_role("button", name="New Note", exact=True).first.click()
+    folder_region(page).get_by_role("button", name="New Note", exact=True).click()
     first = title_note(page, f"Tide table {tag}")
     wait_stored_title(owner, first, f"Tide table {tag}")
     assert _stored(owner, first)["folder_id"] == folder_id, (
@@ -186,7 +189,7 @@ def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_f
     )
 
     open_folder(page, folder_id, folder_name)
-    show_notes(page)
+    show_library(page)
     expect(note_links(page)).to_have_text([f"Berth list {tag}", f"Tide table {tag}"])
 
     note_link(page, f"Tide table {tag}").click()
@@ -194,12 +197,12 @@ def test_new_notes_from_the_folder_page_are_filed_and_listed_newest_first(page_f
     title_note(page, f"Tide table, spring {tag}")
     wait_stored_title(owner, first, f"Tide table, spring {tag}")
     open_folder(page, folder_id, folder_name)
-    show_notes(page)
+    show_library(page)
     expect(note_links(page)).to_have_text([f"Tide table, spring {tag}", f"Berth list {tag}"])
 
     wait_stored_active_tab(owner, folder_id, folder_name)
     page.reload()
-    show_notes(page)
+    show_library(page)
     expect(note_links(page)).to_have_text([f"Tide table, spring {tag}", f"Berth list {tag}"])
 
 
@@ -210,7 +213,7 @@ def test_a_rows_menu_renames_a_note_and_deletes_it_after_confirming(page_for, ma
     kept = _note(owner, f"Kept {tag}", folder_id)
     doomed = _note(owner, f"Doomed {tag}", folder_id)
     page = page_for(owner, path=f"/folders/{folder_id}")
-    show_notes(page)
+    show_library(page)
     expect(note_links(page)).to_have_count(2)
 
     row_menu(page, f"Kept {tag}").get_by_role("menuitem", name="Rename", exact=True).click()
@@ -264,8 +267,8 @@ def test_move_files_a_note_in_a_folder_and_takes_it_out_again(page_for, make_use
     _pick_move(page, menu, "No folder")
     expect(page.get_by_role("menuitem", name="No folder", exact=True)).to_have_count(0)
     open_folder(page, folder_id, folder_name)
-    show_notes(page)
-    expect(folder_region(page).get_by_text("No notes yet", exact=True)).to_be_visible()
+    show_library(page)
+    expect(folder_region(page).get_by_text("Nothing here yet", exact=True)).to_be_visible()
     page.goto("/notes")
     row = note_row(page, f"Drifter {tag}")
     expect(row).to_be_visible()
@@ -292,10 +295,11 @@ def test_shared_folder_members_find_its_notes_and_only_writers_add_one(page_for,
     _note(writer, f"Writer's draft {tag}", folder_id)
 
     page = page_for(reader, path=f"/folders/{folder_id}")
-    show_notes(page)
+    show_library(page)
     expect(note_links(page)).to_have_count(2)
     expect(note_link(page, f"Owner's plan {tag}")).to_be_visible()
     expect(note_link(page, f"Writer's draft {tag}")).to_be_visible()
+    expect(folder_region(page).get_by_role("button", name="Create", exact=True)).to_have_count(0)
     expect(folder_region(page).get_by_role("button", name="New Note")).to_have_count(0)
     menu = row_menu(page, f"Owner's plan {tag}")
     for entry in ("Rename", "Move", "Delete"):
@@ -308,9 +312,10 @@ def test_shared_folder_members_find_its_notes_and_only_writers_add_one(page_for,
     expect(page.get_by_text("Read-Only Access")).to_be_visible()
 
     writer_page = page_for(writer, path=f"/folders/{folder_id}")
-    show_notes(writer_page)
+    show_library(writer_page)
     expect(note_links(writer_page)).to_have_count(2)
-    folder_region(writer_page).get_by_role("button", name="New Note", exact=True).first.click()
+    folder_region(writer_page).get_by_role("button", name="Create", exact=True).click()
+    writer_page.get_by_role("menuitem", name="New Note", exact=True).click()
     created = title_note(writer_page, f"Writer's second {tag}")
     wait_stored_title(writer, created, f"Writer's second {tag}")
     assert f"Writer's second {tag}" in _folder_titles(owner, folder_id), (
@@ -324,10 +329,10 @@ def test_on_a_phone_the_notes_view_opens_a_note_with_a_tap(page_for, make_user):
     folder_id = _folder(owner, f"Harbour {tag}")
     note_id = _note(owner, f"Pocket note {tag}", folder_id)
     page = page_for(owner, path=f"/folders/{folder_id}", **PHONE)
-    show_notes(page, press=Locator.tap)
+    show_library(page, press=Locator.tap)
     link = note_link(page, f"Pocket note {tag}")
     expect_on_screen(link)
-    expect_on_screen(folder_region(page).get_by_role("button", name="New Note", exact=True).first)
+    expect_on_screen(folder_region(page).get_by_role("button", name="Create", exact=True))
     link.tap()
     expect(page).to_have_url(re.compile(rf"/notes/{note_id}$"))
     expect(page.get_by_role("textbox", name="Title", exact=True)).to_have_value(
@@ -341,11 +346,11 @@ def test_the_keyboard_reaches_a_note_and_opens_it(page_for, make_user):
     folder_id = _folder(owner, f"Harbour {tag}")
     note_id = _note(owner, f"Keyed note {tag}", folder_id)
     page = page_for(owner, path=f"/folders/{folder_id}")
-    show_notes(page)
+    show_library(page)
     link = note_link(page, f"Keyed note {tag}")
     expect(link).to_be_visible()
 
-    folder_region(page).get_by_role("button", name="New Note", exact=True).first.focus()
+    folder_region(page).get_by_role("button", name="Create", exact=True).focus()
     for _ in range(8):
         page.keyboard.press("Tab")
         if link.evaluate("element => element === document.activeElement"):
@@ -359,19 +364,54 @@ def test_without_the_notes_permission_the_folder_page_offers_no_notes(
     page_for, make_user, admin, preserve
 ):
     owner = make_user()
-    folder_id = _folder(owner, f"Harbour {uuid.uuid4().hex[:6]}")
+    tag = uuid.uuid4().hex[:6]
+    folder_id = _folder(owner, f"Harbour {tag}")
+    note_title = f"Hidden note {tag}"
+    _note(owner, note_title, folder_id)
+
     allowed = page_for(owner, path=f"/folders/{folder_id}")
-    expect(folder_tab(allowed, "Notes")).to_be_visible()
+    show_library(allowed)
+    expect(note_link(allowed, note_title)).to_be_visible()
+    folder_region(allowed).get_by_role("button", name="Create", exact=True).click()
+    expect(allowed.get_by_role("menuitem", name="New Note", exact=True)).to_be_visible()
 
     preserve("permissions")
     with admin.client() as client:
         permissions = _ok(client.get(PERMISSIONS))
-        permissions["features"] = {**permissions["features"], "notes": False}
+        permissions["features"] = {
+            **permissions["features"],
+            "notes": False,
+            "canvas": True,
+            "artifacts": True,
+        }
         _ok(client.post(PERMISSIONS, json=permissions))
     page = page_for(owner, path=f"/folders/{folder_id}")
+    show_library(page)
+    expect(folder_region(page).get_by_text("Nothing here yet", exact=True)).to_be_visible()
+    expect(note_link(page, note_title)).to_have_count(0)
+    expect(folder_region(page).get_by_role("button", name="New canvas", exact=True)).to_be_visible()
+    expect(folder_region(page).get_by_role("button", name="New Note", exact=True)).to_have_count(0)
+    folder_region(page).get_by_role("button", name="Create", exact=True).click()
+    expect(page.get_by_role("menuitem", name="New canvas", exact=True)).to_be_visible()
+    expect(page.get_by_role("menuitem", name="New Note", exact=True)).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("menu")).to_have_count(0)
+    page.get_by_role("button", name="Folder options", exact=True).click()
+    expect(page.get_by_role("menuitem", name="New Chat", exact=True)).to_be_visible()
+    expect(page.get_by_role("menuitem", name="New Note", exact=True)).to_have_count(0)
+
+    # Without any Library feature the tab itself disappears, including from the Tabs menu.
+    with admin.client() as client:
+        permissions["features"] = {
+            **permissions["features"],
+            "notes": False,
+            "canvas": False,
+            "artifacts": False,
+        }
+        _ok(client.post(PERMISSIONS, json=permissions))
+    page.reload()
     expect(folder_tab(page, "Chats")).to_be_visible()
-    expect(folder_tab(page, "Notes")).to_have_count(0)
-    # nor among the tabs a person can show again from the Tabs menu
+    expect(folder_tab(page, "Library")).to_have_count(0)
     folder_region(page).get_by_role("button", name="Tabs", exact=True).click()
     expect(page.get_by_role("menuitemcheckbox", name="Chats", exact=True)).to_be_visible()
-    expect(page.get_by_role("menuitemcheckbox", name="Notes", exact=True)).to_have_count(0)
+    expect(page.get_by_role("menuitemcheckbox", name="Library", exact=True)).to_have_count(0)
