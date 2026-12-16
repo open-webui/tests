@@ -8,6 +8,8 @@ to it. A sub-agent asking its lead shows the same way in the lead's chat, before
 
 Discriminates: passes on dev 9b626e4e5. In backend copies both tests turn red with the message
 stored without the sender's id and title, and with an idle chat not woken by a message.
+Retargeted for ac43aee1b, which renamed "Sub-agent finished" to "Subagent finished": passes on
+dev 5168c0b61 (5 of 5).
 """
 
 from __future__ import annotations
@@ -161,7 +163,7 @@ def test_a_subagent_question_shows_in_the_lead_chat_before_its_result(
     ).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect_in_chat(page, "Yes, include the budget.")
     result_row = conversation(page).get_by_role(
-        "button", name=re.compile(re.escape(f"Sub-agent finished · {sub_title}"))
+        "button", name=re.compile(re.escape(f"Subagent finished · {sub_title}"))
     )
     expect(result_row).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect_in_chat(page, "The agenda is in.")

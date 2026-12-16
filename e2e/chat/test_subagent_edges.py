@@ -1,7 +1,7 @@
 """Journey: a sub-agent stopped from Threads, and a message from another chat whose answer fails.
 
 The model delegates a task and its reply ends while the sub-agent works. The chat's Status menu
-lists the sub-agent under Threads with a Stop button; Stop ends it, the chat shows a "Sub-agent
+lists the sub-agent under Threads with a Stop button; Stop ends it, the chat shows a "Subagent
 stopped" row for the task, the model carries on from it without the person typing, and Threads
 then counts the sub-agent as done with no Stop left.
 
@@ -12,9 +12,9 @@ to it fails, the error shows under it and the next message the person types is a
 The integration twin is integration/tools/test_agent_messages_edges.py, which pins who can be
 messaged, the order of several messages and the delete of a chat with a running sub-agent.
 
-Discriminates: passes on dev 9b626e4e5 with its CI frontend build, two runs in a row. In backend
-copies of it the Stop test turns red with the chat stop endpoint no longer stopping the task (the
-thread keeps its Stop), and the message test with the reload the server sends once the message
+Discriminates: passes on dev 5168c0b61 with its CI frontend build, five runs in a row. In backend
+copies of 9b626e4e5 the Stop test turns red with the chat stop endpoint no longer stopping the task
+(the thread keeps its Stop), and the message test with the reload the server sends once the message
 is stored removed (the row never shows in the open chat).
 """
 
@@ -101,7 +101,7 @@ def test_stopping_a_sub_agent_from_threads_shows_it_stopped_and_the_chat_carries
         close_status(page, menu)
 
         stopped = conversation(page).get_by_role(
-            "button", name=re.compile(re.escape(f"Sub-agent stopped · {title}"))
+            "button", name=re.compile(re.escape(f"Subagent stopped · {title}"))
         )
         expect(stopped, "the stopped sub-agent never showed in the chat").to_be_visible(
             timeout=REPLY_TIMEOUT_MS

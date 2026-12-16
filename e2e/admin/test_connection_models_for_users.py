@@ -20,7 +20,8 @@ their connection's tags and type turns the filter test red, the merge letting th
 win a shared name turns the shared-name test red, the prefix kept on the model id sent upstream
 turns both prefix tests red, the OpenAI listing ignoring `enable` turns the switch-off tests red,
 and the Ollama listing ignoring `model_ids` or `enable` turns the Ollama allowlist or the Ollama
-switch test red.
+switch test red. Retargeted for b94518d7a / b185d6c02, which replaces the Model IDs input with a
+Tags combobox.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
 from harness.second_provider import OPENAI_CONFIG, attach, sse
 from utils.admin_connections import (
     CONNECTIONS,
+    add_model_id,
     admin_connections,
     connection_dialog,
     connection_row,
@@ -323,8 +325,7 @@ def test_an_ollama_allowlist_keeps_one_model_and_deleting_the_connection_removes
     tooltip_button(row, "Configure").click()
     editing = connection_dialog(page, "Edit Connection")
     editing.get_by_role("button", name="Advanced").click()
-    editing.get_by_placeholder("Add a model ID").fill("qwen3:latest")
-    editing.get_by_role("button", name="Add", exact=True).click()
+    add_model_id(editing, "qwen3:latest")
     with page.expect_response(is_ollama_save):
         editing.get_by_role("button", name="Save").click()
     expect(editing).to_be_hidden()
