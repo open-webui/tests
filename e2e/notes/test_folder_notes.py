@@ -22,6 +22,8 @@ it: the folder's note list always empty turns the create, menu, move, shared, ph
 tests red; the list ignoring the folder turns the menu, move and shared tests red; the list sorted
 oldest first turns the create test red; a note no longer readable through its folder turns the
 shared test red; the session always granting Notes turns the permission test red.
+Also caught open-webui/open-webui#36509 when the note editor's deferred focus stole focus from the
+Title field during load.
 """
 
 from __future__ import annotations
