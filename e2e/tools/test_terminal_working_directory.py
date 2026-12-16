@@ -107,6 +107,10 @@ Since 0.14.0 the sidebar's Folders menu offers Open directory when a non-chat, n
 connected. Picking a machine and directory in the Open directory modal creates a project folder
 bound to that working directory, opens it and returns to the same folder without duplicating it
 when the directory is opened again. Passes on dev d740c114f.
+
+Retargeted for 5cf25346cc: Files is no longer a folder section tab. A folder page's Overview rail
+holds a Go to -> Files button naming its machine and working directory that opens a Files tab on
+that directory, with the chat input below the Overview. Passes on dev 73cc89edb.
 """
 
 from __future__ import annotations
@@ -503,7 +507,18 @@ def test_a_new_chat_in_a_folder_starts_on_its_terminal_and_directory(
     )
     page = open_folder_page(person, page_for, folder_id, name, folder)
 
-    expect(page.get_by_role("main").get_by_role("button", name=TERMINAL)).to_be_visible()
+    # 5cf25346cc: Go to -> Files in the Overview rail opens the folder's directory in a Files tab
+    folder_region = page.get_by_role("main").get_by_role("region", name="Folder")
+    folder_region.get_by_role("complementary").get_by_role(
+        "button", name=re.compile(r"^Files\b")
+    ).click()
+    expect(files_tab(page, folder.name)).to_have_attribute("aria-selected", "true")
+    expect(shown_browser(page).get_by_text("charts", exact=True)).to_be_visible()
+    page.get_by_role("tablist", name="Tabs").get_by_role("tab", name=name, exact=True).click()
+
+    expect(
+        page.get_by_role("main").get_by_role("button", name=TERMINAL, exact=True)
+    ).to_be_visible()
     expect(directory_button(page)).to_contain_text(folder.name)
     assert where_pwd_ran(page, upstream) == str(folder), "the folder's directory was not used"
 
@@ -760,7 +775,9 @@ def test_a_models_default_terminal_is_picked_for_its_new_chats(
         stored = client.get(f"/api/v1/models/model?id={workbench_model['id']}").json()
     assert stored["meta"].get("machineId") == terminal["id"], stored["meta"]
     page = page_for(admin, path=f"/?model={workbench_model['id']}")
-    expect(page.get_by_role("main").get_by_role("button", name=TERMINAL)).to_be_visible()
+    expect(
+        page.get_by_role("main").get_by_role("button", name=TERMINAL, exact=True)
+    ).to_be_visible()
     expect(directory_button(page)).to_be_visible()
 
 
@@ -775,7 +792,9 @@ def test_switching_to_a_model_without_a_default_terminal_keeps_the_picked_one(
     expect(page.get_by_role("button", name=SELECTOR_BUTTON)).to_contain_text(
         workbench_model["name"]
     )
-    expect(page.get_by_role("main").get_by_role("button", name=TERMINAL)).to_be_visible()
+    expect(
+        page.get_by_role("main").get_by_role("button", name=TERMINAL, exact=True)
+    ).to_be_visible()
     assert where_pwd_ran(page, upstream) == str(open_terminal.home), (
         "the command did not run on the terminal picked before the model switch"
     )
@@ -1033,6 +1052,13 @@ def test_opening_a_directory_from_the_sidebar_creates_a_project_folder_and_reope
         reopened.get_by_role("combobox", name="Machine").select_option(label=TERMINAL)
         pick_in_picker(reopened, project)
 
+        # Reopening restores the folder as it was left (with the chat tab above it). Waiting for
+        # the folder's tab waits for the restored view to settle before checking its URL.
+        folder_workspace_tab = page.get_by_role("tablist", name="Tabs").get_by_role(
+            "tab", name=project.name, exact=True
+        )
+        expect(folder_workspace_tab).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        folder_workspace_tab.click()
         expect(page).to_have_url(re.compile(rf"/folders/{re.escape(folder_id)}$"))
         with person.client() as client:
             all_folders = client.get("/api/v1/folders/").json()
