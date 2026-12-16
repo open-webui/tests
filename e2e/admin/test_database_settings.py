@@ -3,13 +3,15 @@
 Export Config downloads every stored setting as JSON, with what the admin saved elsewhere in it.
 Import Config takes such a file back: an exported file with one setting changed is applied, so
 a feature it switches off leaves every user's menu (Notes, which is the user menu's Library
-while Canvas is off), while the admin stays signed in. The export section downloads every
-account's chats as JSON, the accounts as CSV and, on SQLite, the database file itself.
+while Canvas and Artifacts are off), while the admin stays signed in. The export section
+downloads every account's chats as JSON, the accounts as CSV and, on SQLite, the database file
+itself.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Export Config saves an empty
 object, whose All Chats export saves an empty list, whose Users export drops the rows and whose
 Import Config posts an empty config, every test but the database download fails. The import test
-looks for the Library entry since 8a0ea3d55 and passes on dev 035630ec0.
+looks for the Library entry since 8a0ea3d55 (with Canvas and Artifacts off after e6e9287308
+flipped both to on by default) and passes on dev 73cc89edb.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import backends
 from utils.chat_ui import chat_input
 from utils.setting_rows import setting_button
-from utils.user_menu import settings_item
+from utils.user_menu import settings_item, user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -56,10 +58,11 @@ def save_admin_config(admin, **values) -> None:
 def library_link(page: Page) -> Locator:
     """The Library entry of the user menu, opened once the menu's Settings entry is there.
 
-    Since 8a0ea3d55 it holds Notes and Canvas, so with Canvas off it is there for Notes alone.
+    Since 8a0ea3d55 and c1924b58f5 it holds Notes, Canvas and Artifacts, so with Canvas and
+    Artifacts off it is there for Notes alone.
     """
     expect(chat_input(page)).to_be_visible()
-    page.get_by_role("button", name="User menu").first.click()
+    user_menu_trigger(page).click()
     menu = page.get_by_role("menu")
     expect(settings_item(page)).to_be_visible()
     return menu.get_by_role("menuitem", name="Library", exact=True)
@@ -81,7 +84,7 @@ def test_an_imported_config_switches_notes_off_for_users(
     page_for, admin, make_user, preserve, tmp_path
 ):
     preserve("admin_config")
-    save_admin_config(admin, ENABLE_NOTES=True, ENABLE_CANVAS=False)
+    save_admin_config(admin, ENABLE_NOTES=True, ENABLE_CANVAS=False, ENABLE_ARTIFACTS=False)
     user_page = page_for(make_user())
     expect(library_link(user_page)).to_be_visible()
     page, settings = open_database_settings(page_for, admin)
