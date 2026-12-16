@@ -17,10 +17,10 @@ recorded without their file, so moving a container to another module is not a ne
 second container under a recorded name in another module is new, and each is then recorded as
 `name (file)`.
 
-Unpinned: bounds as read on upstream dev at v0.11.3 (a253bf0c3), updated for #29983, #35119
-and the model runtimes (3b000c985). The task registry, the warned-URL set and the plugin source
-caches have behavioural tests in `integration/footprint/`, which also finds the per-chat lock
-map growing (red); the timer lock map has none.
+Unpinned: bounds as read on upstream dev at v0.11.3 (a253bf0c3), updated for #29983, #35119,
+#36445 and the model runtimes (3b000c985). The task registry, the warned-URL set and the plugin
+source caches have behavioural tests in `integration/footprint/`, which also finds the per-chat
+lock map growing (red); the timer lock map has none.
 Discriminates: a module-level `{}`, a new lazily created `app.state` cache or a second
 `_tasks = set()` in another module added to a copy of dev 40dfd56cc fails; deleting a recorded
 container from the copy, or moving one to another module, passes.
@@ -46,6 +46,10 @@ KNOWN = {
     "SESSION_POOL": "socket/main.py, live sockets, reaped by periodic_session_pool_cleanup",
     "USAGE_POOL": "socket/main.py, models x live sockets, reaped on disconnect",
     "_background_active": "utils/subagents.py, discarded when done; capped unless max_async -1",
+    "_processes": (
+        "utils/subagents.py, in-flight background commands without Redis, popped in finally"
+        " and swept in list_processes (#36445)"
+    ),
     "_ssh_tasks": "routers/machines.py, SSH machine set-ups in flight, discarded when done",
     "_tasks": "routers/runtimes.py, runtime installs and updates in flight, discarded when done",
     "_pulls": "utils/runtimes/__init__.py, one model download per runtime, popped when it ends",
