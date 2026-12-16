@@ -8,7 +8,7 @@ whose address an admin sets, the others being hardcoded public hosts), the pages
 loads through the default loader, a link attached to a chat (fetched by the SSRF-safe session
 whether it is a page or a file), and a knowledge upload and query embedded through the OpenAI,
 Ollama and Azure OpenAI engines. A name that does not resolve gives the same status and message
-each time, the resolver's own wording aside. Left out as not touching aiohttp: the other search
+each time. Left out as not touching aiohttp: the other search
 engines (requests), the reranker (requests), the page loader behind `/process/web` (requests) and
 `EXTERNAL_PWA_MANIFEST_URL` (only settable in the environment).
 
@@ -35,7 +35,6 @@ from harness.host_names import (
     name_forms,
     serving_by_name,
     timed,
-    without_resolver_reason,
 )
 from harness.keyword_embeddings import keyword_vector
 from harness.knowledge_bases import add_text_file, knowledge_base
@@ -51,9 +50,7 @@ UNRESOLVABLE_URL = f"http://{UNRESOLVABLE}:8000"
 SEARCH_FAILED = "[ERROR: Something went wrong while searching the web.]"
 # one attempt, then the loader's retries wait 2 s and 3 s before it gives up
 LOADER_RETRY_SECONDS = 5.0
-UNREACHABLE_EMBEDDINGS = (
-    f"Cannot connect to host {UNRESOLVABLE}:8000 ssl:default [<resolver reason>]"
-)
+UNREACHABLE_EMBEDDINGS = "Could not connect to the embedding service."
 
 
 @pytest.fixture
@@ -275,12 +272,9 @@ def test_an_embedding_engine_embeds_an_upload_and_a_query_by_name(
 
 
 def _processing_outcome(client, file_id: str) -> dict:
-    """The last status event of a file's processing, its error without the resolver's wording."""
+    """The last status event of a file's processing."""
     streamed = client.get(f"/api/v1/files/{file_id}/process/status", params={"stream": "true"})
-    last = [json.loads(line[len("data: ") :]) for line in streamed.text.splitlines() if line][-1]
-    if "error" in last:
-        last["error"] = without_resolver_reason(last["error"])
-    return last
+    return [json.loads(line[len("data: ") :]) for line in streamed.text.splitlines() if line][-1]
 
 
 @pytest.mark.usefixtures("refuses_unknown_names")
