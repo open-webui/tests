@@ -12,6 +12,9 @@ current read access so a revoked or feature-disabled pin can always be removed. 
 resource, deleting a folder tree (with or without its contents) or deleting an account removes its
 pins without breaking `GET /api/v1/pins/`. Turning off a feature or revoking its user permission
 hides that type from `GET /api/v1/pins/` and blocks new pins while leaving other types intact.
+Fix 03c66b8dbf (open-webui/open-webui#36495) includes other users' private folders, notes,
+canvases and artifacts pinned by an admin in `GET /api/v1/pins/` and `GET /api/v1/notes/pinned`
+while keeping them isolated from the owner and hidden from non-admins whose access was revoked.
 
 Discriminates: passes on dev 73cc89edb8 (5 of 5). In a backend copy, each of these turned its test
 red: reversing the `created_at` sort in `Pins.get_pins` (listing returned newest first); skipping
@@ -19,7 +22,10 @@ the per-resource read checks in `pin_resource` (nonexistent targets and stranger
 instead of 404/403); dropping `accessible_folder_ids` from the folder query in `Pins.get_pins`
 (revoked folder and subfolder pins stayed visible); skipping canvas and artifact cleanup in
 `delete_folder_by_id` when `delete_contents=True` (deleted folder's child pins remained); and
-skipping `check_resource_enabled` in `get_pins` (pins of disabled features stayed visible).
+skipping `check_resource_enabled` in `get_pins` (pins of disabled features stayed visible). The
+admin private-pins regression test passes on 03c66b8dbf (open-webui/open-webui#36495) and fails on
+dev 73cc89edb8 (`GET /api/v1/pins/` and `GET /api/v1/notes/pinned` omit private items pinned by an
+admin).
 """
 
 from __future__ import annotations
@@ -149,6 +155,11 @@ def _unpin(actor: Actor, resource_type: str, resource_id: str) -> httpx.Response
 def _list_pins(actor: Actor) -> list[dict]:
     with actor.client() as client:
         return _ok(client.get(f"{PINS}/"))
+
+
+def _list_pinned_notes(actor: Actor) -> list[dict]:
+    with actor.client() as client:
+        return _ok(client.get(f"{NOTES}/pinned"))
 
 
 def _pin_keys(pins: list[dict]) -> list[tuple[str, str]]:
@@ -601,3 +612,118 @@ def test_disabled_features_and_revoked_permissions_hide_and_block_pins_of_that_t
         _set_feature_permission(admin, perm_key, True)
 
     assert _pin_keys(_list_pins(member)) == all_four
+
+
+@pytest.mark.regression
+def test_admin_sees_and_unpins_other_users_private_pinned_resources(
+    admin, make_user, all_pinnable_features_on
+):
+    """open-webui/open-webui#36495: admins must see other users' private items they pinned."""
+    owner = make_user()
+    admin_user = make_user(role="admin")
+    revoked_user = make_user()
+    stranger = make_user()
+    make_group(admin, [owner], permissions=SHARING_PERMISSIONS)
+    tag = _tag()
+
+    folder = _create_folder(owner, name=f"Private Folder {tag}", meta={"icon": "🔒"})
+    note = _create_note(owner, title=f"Private Note {tag}")
+    canvas = create_canvas(owner, title=f"Private Canvas {tag}")
+    artifact = create_artifact(owner, title=f"Private Artifact {tag}")
+    resources = [
+        ("folder", folder["id"]),
+        ("note", note["id"]),
+        ("canvas", canvas["id"]),
+        ("artifact", artifact["id"]),
+    ]
+
+    for resource_type, resource_id in resources:
+        assert _ok(_pin(admin_user, resource_type, resource_id)) is True
+
+    admin_pins = _list_pins(admin_user)
+    assert _pin_keys(admin_pins) == resources, (
+        "admin did not see all four pinned private resources in GET /api/v1/pins/ "
+        f"(open-webui/open-webui#36495): {admin_pins}"
+    )
+    by_key = {(pin["resource_type"], pin["resource_id"]): pin for pin in admin_pins}
+    assert by_key[("folder", folder["id"])]["title"] == f"Private Folder {tag}"
+    assert by_key[("folder", folder["id"])]["icon"] == "🔒"
+    assert by_key[("note", note["id"])]["title"] == f"Private Note {tag}"
+    assert by_key[("canvas", canvas["id"])]["title"] == f"Private Canvas {tag}"
+    assert by_key[("artifact", artifact["id"])]["title"] == f"Private Artifact {tag}"
+
+    admin_pinned_notes = _list_pinned_notes(admin_user)
+    assert [item["id"] for item in admin_pinned_notes] == [note["id"]], (
+        "admin did not see pinned private note in GET /api/v1/notes/pinned "
+        f"(open-webui/open-webui#36495): {admin_pinned_notes}"
+    )
+    with admin_user.client() as client:
+        assert _ok(client.get(f"{NOTES}/{note['id']}"))["is_pinned"] is True, (
+            "admin's GET /api/v1/notes/{id} did not report is_pinned=True for pinned private note"
+        )
+
+    # Admin's pins never leak to the item owner or to another regular user without access.
+    assert _list_pins(owner) == [], (
+        "admin's pins appeared in the resource owner's GET /api/v1/pins/"
+    )
+    assert _list_pinned_notes(owner) == [], (
+        "admin's pinned note appeared in the resource owner's GET /api/v1/notes/pinned"
+    )
+    with owner.client() as client:
+        assert _ok(client.get(f"{NOTES}/{note['id']}"))["is_pinned"] is False, (
+            "admin pinning the note marked is_pinned=True for the note owner"
+        )
+
+    for resource_type, resource_id in resources:
+        refused = _pin(stranger, resource_type, resource_id)
+        assert refused.status_code == 403, (
+            f"stranger pinning private {resource_type} should get 403, got {refused.status_code}: "
+            f"{refused.text}"
+        )
+    assert _list_pins(stranger) == []
+    assert _list_pinned_notes(stranger) == []
+
+    # A regular user who had access, pinned all four and lost access sees none of those pin rows.
+    for resource_type, resource_id in resources:
+        _share_resource(owner, resource_type, resource_id, grant("user", revoked_user.id, "read"))
+        assert _ok(_pin(revoked_user, resource_type, resource_id)) is True
+    assert _pin_keys(_list_pins(revoked_user)) == resources
+    assert [item["id"] for item in _list_pinned_notes(revoked_user)] == [note["id"]]
+
+    for resource_type, resource_id in resources:
+        _share_resource(owner, resource_type, resource_id)
+
+    assert _list_pins(revoked_user) == [], (
+        "revoked non-admin still saw orphaned pin rows in GET /api/v1/pins/"
+    )
+    assert _list_pinned_notes(revoked_user) == [], (
+        "revoked non-admin still saw orphaned pinned note in GET /api/v1/notes/pinned"
+    )
+    assert _pin_keys(_list_pins(admin_user)) == resources, (
+        "revoking another user's grants dropped the admin's pinned private resources"
+    )
+
+    # Unpinning removes all four items from both /pins/ and /notes/pinned.
+    for resource_type, resource_id in resources:
+        assert _ok(_unpin(admin_user, resource_type, resource_id)) is True
+
+    assert _list_pins(admin_user) == [], (
+        "unpinned private resources still appeared in admin's GET /api/v1/pins/"
+    )
+    assert _list_pinned_notes(admin_user) == [], (
+        "unpinned private note still appeared in admin's GET /api/v1/notes/pinned"
+    )
+    with admin_user.client() as client:
+        assert _ok(client.get(f"{NOTES}/{note['id']}"))["is_pinned"] is False
+
+    # Pinning and unpinning via /notes/{id}/pin stays in sync for private notes too.
+    with admin_user.client() as client:
+        toggled_on = _ok(client.post(f"{NOTES}/{note['id']}/pin"))
+        assert toggled_on["is_pinned"] is True
+    assert _pin_keys(_list_pins(admin_user)) == [("note", note["id"])]
+    assert [item["id"] for item in _list_pinned_notes(admin_user)] == [note["id"]]
+    with admin_user.client() as client:
+        toggled_off = _ok(client.post(f"{NOTES}/{note['id']}/pin"))
+        assert toggled_off["is_pinned"] is False
+    assert _list_pins(admin_user) == []
+    assert _list_pinned_notes(admin_user) == []
