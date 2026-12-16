@@ -44,6 +44,12 @@ SETTINGS = {
     "connections": ("/api/v1/configs/connections", "/api/v1/configs/connections"),
 }
 
+# Saving these endpoints does not refresh app.state.MODELS; the admin panel reloads /api/models.
+MODEL_LIST_SETTINGS = {
+    "/api/v1/configs/models",
+    "/api/v1/configs/router_models",
+}
+
 
 @contextlib.contextmanager
 def _serving_upstream() -> Iterator[MockUpstream]:
@@ -163,6 +169,7 @@ def preserve(request: pytest.FixtureRequest) -> Generator[Callable[..., None], N
 
     yield snapshot
     failures = []
+    reload_models: dict[int, LaunchedInstance] = {}
     for target, read_path, write_path, value in reversed(snapshots):
         # a new connection: one kept from the snapshot can be closed by the server's keep-alive
         # timeout just as the restore goes out on it
@@ -172,6 +179,13 @@ def preserve(request: pytest.FixtureRequest) -> Generator[Callable[..., None], N
                 failures.append(f"restoring {write_path} failed: {restored.text}")
                 continue
             failures += _clear_unset_values(client, read_path, write_path, value)
+        if write_path in MODEL_LIST_SETTINGS:
+            reload_models[id(target)] = target
+    for target in reload_models.values():
+        with target.client() as client:
+            reloaded = client.get("/api/models")
+            if reloaded.status_code != 200:
+                failures.append(f"reloading /api/models failed: {reloaded.text}")
     assert not failures, failures
 
 
