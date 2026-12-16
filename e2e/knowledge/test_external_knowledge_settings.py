@@ -10,14 +10,15 @@ The reply lists a point whose source is a web address by its title, and its titl
 links open that page; a point with a plain source shows its name as text (open-webui#32231).
 The settings offer no way to delete a connection or its source. For Milvus the admin picks the
 provider, which fills the column names Milvus needs (a vector field among them, without which the
-test does not run), names a database and adds the source; a chat that attaches it is sent the rows
-a local gRPC service played as Milvus found. For an OpenAI-compatible endpoint, Verify Connection
-loads the stores, so the picked store IDs show by name, and the source is created once its Test
-passes; with 'List stores as knowledge bases' on, the connection saves without a test and every
-store shows in Workspace > Knowledge as read-only, where a test question is answered live. Under
-Advanced in a source's form, switching Rerank results on requires re-testing, sends candidates to
-the configured reranker during the test and save, persists across reload (reopening Advanced
-automatically) and stops calling the reranker once switched back off.
+test does not run and focuses the missing field since 632c0a644), names a database and adds the
+source; a chat that attaches it is sent the rows a local gRPC service played as Milvus found. For
+an OpenAI-compatible endpoint, Verify Connection loads the stores, so the picked store IDs show by
+name, and the source is created once its Test passes; with 'List stores as knowledge bases' on, the
+connection saves without a test and every store shows in Workspace > Knowledge as read-only, where
+a test question is answered live. Under Advanced in a source's form, switching Rerank results on
+requires re-testing, sends candidates to the configured reranker during the test and save, persists
+across reload (reopening Advanced automatically) and stops calling the reranker once switched back
+off.
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, with the source form sending an
 empty API key on an edit the edit test fails (Qdrant gets no key), with the Create button enabled
@@ -374,12 +375,18 @@ def test_a_milvus_source_without_a_vector_field_is_not_tried(page_for, curator, 
     form.get_by_label("Name", exact=True).fill(f"Fuel dock {uuid.uuid4().hex[:6]}")
     form.get_by_label("Endpoint").fill(endpoint)
     form.get_by_label("Collection").fill(collection)
+    vector_field = form.get_by_label("Vector Field")
+    vector_field.fill("")
     form.get_by_label("Test Query").fill(FUEL_QUESTION)
-    form.get_by_label("Vector Field").fill("")
 
     form.get_by_role("button", name="Verify Connection").click()
 
-    expect(page.get_by_text("Fill the source fields and test query first.").first).to_be_visible()
+    expect(
+        vector_field, "missing Vector Field was not focused on Verify Connection"
+    ).to_be_focused()
+    assert vector_field.evaluate("field => field.validity.valueMissing"), (
+        "empty Vector Field was not reported as missing"
+    )
     expect(form.get_by_role("button", name="Create")).to_be_disabled()
     assert searches_of(milvus_service, collection) == []
 
