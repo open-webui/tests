@@ -43,6 +43,10 @@ renders formatted rich text when switched off and persists across reloads. The M
 mode test and the read-only Markdown assertions pass on dev d740c114f (build a5f6748ce) and fail
 in a copy of that build where the source textarea drops input updates or leaves read-only notes
 editable.
+
+Since dev c15ac6f1b the composer's Attachments menu consolidates Notes (with Canvas, and Artifacts
+since dd35e9cfe) under Attach from Library with a Search Library input. The two composer note
+picker tests are retargeted for that menu entry and placeholder and pass on dev 5168c0b61.
 """
 
 from __future__ import annotations
@@ -362,7 +366,9 @@ def test_the_notes_search_keeps_only_matching_notes(page_for, make_user):
 
 def _open_note_picker(page: Page) -> Locator:
     menu = open_add_context(page)
-    menu.get_by_role("menuitem", name="Attach Notes").click()
+    # since c15ac6f1b the composer attaches notes, canvases and artifacts via Attach from Library
+    menu.get_by_role("menuitem", name="Attach from Library").click()
+    expect(menu.get_by_placeholder("Search Library")).to_be_visible()
     return menu
 
 
@@ -404,7 +410,7 @@ def test_the_composer_note_picker_finds_a_note_shared_read_only_by_name(page_for
     picker = _open_note_picker(page_for(reader))
     expect(late_menu_entry(picker, shared)).to_be_visible()
 
-    picker.get_by_placeholder("Search Notes").fill("tide table")
+    picker.get_by_placeholder("Search Library").fill("tide table")
 
     expect(late_menu_entry(picker, other)).to_have_count(0)
     expect(late_menu_entry(picker, own)).to_be_visible()

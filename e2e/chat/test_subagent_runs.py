@@ -2,7 +2,7 @@
 
 The scripted model calls the delegation tool; its reply ends with one row for the call while the
 sub-agent runs its own loop against the same provider (tool calls of its own, then an answer).
-The sub-agent's report then shows as a "Sub-agent <ending> · <task>" row that opens to its
+The sub-agent's report then shows as a "Subagent <ending> · <task>" row that opens to its
 result, and the model carries on from it. The call's row opens to the task and the context it
 was given, a long task is cut in the row names, the sub-agent's own tool calls stay out of the
 chat, and the limits an admin sets (iterations, output length) show in the result. A call keeps
@@ -26,6 +26,7 @@ automation's, integration/tools/test_subagent_runs.py); the chat's limit is the 
 
 Discriminates: written on dev 9d19883f1. In backend copies the limit tests turn red when the
 iteration limit is dropped or the truncation removed. The row tests pin the labels the build draws.
+Retargeted for ac43aee1b, which renames "Sub-agent <ending>" to "Subagent <ending>".
 
 Every test runs in the main chat and in a side chat.
 """
@@ -80,7 +81,7 @@ def call_row(chat: Chat, task: str) -> Locator:
 
 
 def result_row(chat: Chat, task: str, ending: str = "finished") -> Locator:
-    name = re.compile(rf"^Sub-agent {ending} · {re.escape(task)}")
+    name = re.compile(rf"^Subagent {ending} · {re.escape(task)}")
     return conversation(chat).get_by_role("button", name=name)
 
 
