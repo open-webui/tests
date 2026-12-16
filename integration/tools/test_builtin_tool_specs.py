@@ -1,11 +1,11 @@
 """Journey: every built-in tool spec offered to the model is valid, self-consistent and truthful.
 
 A fresh admin enables every built-in tool category on the instance (channels, user webhooks,
-folder tasks, subagents, programmatic tool calling, web search, image generation, video
-generation, memory and visualizations), creates a workspace skill, uploads a chat file and
-builds a knowledge base, then captures the live OpenAI `tools` payload across three real chat
-requests: without attached knowledge, with attached knowledge (`list_knowledge`) and with Tool
-Search deferring built-in tools (`search_tools` and `call_tool`).
+folder tasks, canvases, artifacts, subagents, programmatic tool calling, web search, image
+generation, video generation, memory and visualizations), creates a workspace skill, uploads a
+chat file and builds a knowledge base, then captures the live OpenAI `tools` payload across three
+real chat requests: without attached knowledge, with attached knowledge (`list_knowledge`) and with
+Tool Search deferring built-in tools (`search_tools` and `call_tool`).
 
 Every tool named inside any built-in tool's description or nested parameter descriptions must
 exist among Open WebUI's exposed built-in tools, so a renamed or removed tool cannot leave stale
@@ -87,6 +87,8 @@ EXPECTED_MODE_ANCHORS = {
     "list_chat_files",
     "list_knowledge",
     "list_memories",
+    "manage_artifact",
+    "manage_canvas",
     "manage_model",
     "manage_note",
     "manage_tool",
@@ -148,14 +150,15 @@ TOOL_NAME_VERBS = (
 # examples or methods, not bare built-in tool names.
 CALL_SYNTAX_RE = re.compile(r"(?<![.\w/])([a-z][a-z0-9]*_[a-z0-9_]+)\s*\(")
 VERB_TOKEN_RE = re.compile(rf"(?<![.\w/])((?:{'|'.join(TOOL_NAME_VERBS)})_[a-z][a-z0-9_]*)\b")
+JSON_ACTION_RE = re.compile(r'"(?:action|op)"\s*:\s*"([a-z][a-z0-9_]*)"')
+JSON_KEY_RE = re.compile(r'"([a-z][a-z0-9_]*)"\s*:')
 TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
-# Non-tool snake_case identifiers that begin with a tool verb in documented JSON payloads or fields.
+# Prose-only non-tool snake_case identifiers that begin with a tool verb and are not declared in a
+# tool's JSON schema or documented `{...}` payload examples.
 NON_TOOL_IDENTIFIERS = {
     "match_length",  # grep_skill_files return field
-    "replace_all",  # manage_note operation option
-    "replace_range",  # manage_note operation action name
-    "replace_text",  # manage_note operation action name
+    "replace_range",  # manage_note deprecated alias mentioned only in prose
 }
 
 SCHEMA_TYPE_KEYS = {"type", "$ref", "anyOf", "oneOf", "allOf", "enum"}
@@ -192,6 +195,8 @@ def tool_env(admin, make_user, preserve, listener) -> Iterator[ToolEnv]:
                 "ENABLE_CHANNELS": True,
                 "ENABLE_USER_WEBHOOKS": True,
                 "ENABLE_TASKS": True,
+                "ENABLE_CANVAS": True,
+                "ENABLE_ARTIFACTS": True,
             },
         )
         assert saved_admin.status_code == 200, saved_admin.text
@@ -351,6 +356,11 @@ def _collect_schema_descriptions_and_keys(
         description = node.get("description")
         if isinstance(description, str) and description:
             descriptions.append((f"{path}.description", description))
+        enum_values = node.get("enum")
+        if isinstance(enum_values, list):
+            for value in enum_values:
+                if isinstance(value, str):
+                    keys.add(value)
         properties = node.get("properties")
         if isinstance(properties, dict):
             for prop_name, prop_schema in properties.items():
@@ -377,6 +387,43 @@ def _collect_schema_descriptions_and_keys(
                 )
 
 
+def _iter_json_object_snippets(text: str) -> Iterator[str]:
+    """Yield top-level `{...}` payload snippets documented inside a tool description."""
+    depth = 0
+    start = -1
+    in_string = False
+    escaped = False
+    for index, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"' and depth > 0:
+            in_string = True
+        elif ch == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                yield text[start : index + 1]
+
+
+def _documented_payload_identifiers(descriptions: list[tuple[str, str]]) -> set[str]:
+    """Extract operation action names and field keys from a tool's own `{...}` JSON examples."""
+    identifiers: set[str] = set()
+    for _, text in descriptions:
+        for snippet in _iter_json_object_snippets(text):
+            identifiers.update(JSON_ACTION_RE.findall(snippet))
+            identifiers.update(JSON_KEY_RE.findall(snippet))
+    return identifiers
+
+
 def _referenced_tool_names(spec: dict) -> list[tuple[str, str]]:
     """Return `(location, referenced_name)` pairs found in a tool's prose and parameter docs."""
     name = spec.get("name", "<unnamed>")
@@ -388,13 +435,16 @@ def _referenced_tool_names(spec: dict) -> list[tuple[str, str]]:
         spec.get("parameters"), f"{name}.parameters", descriptions, schema_keys
     )
 
-    ignored = schema_keys | NON_TOOL_IDENTIFIERS
+    payload_identifiers = _documented_payload_identifiers(descriptions)
+    ignored_call = schema_keys | NON_TOOL_IDENTIFIERS
+    ignored_verb = ignored_call | payload_identifiers
     found: list[tuple[str, str]] = []
     for location, text in descriptions:
-        candidates = set(CALL_SYNTAX_RE.findall(text)) | set(VERB_TOKEN_RE.findall(text))
+        candidates = (set(CALL_SYNTAX_RE.findall(text)) - ignored_call) | (
+            set(VERB_TOKEN_RE.findall(text)) - ignored_verb
+        )
         for token in sorted(candidates):
-            if token not in ignored:
-                found.append((location, token))
+            found.append((location, token))
     return found
 
 
