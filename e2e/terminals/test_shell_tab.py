@@ -88,9 +88,9 @@ opens beside the chat unless `open` is false. On dev 5168c0b61 the code block Ru
 fails in a backend copy whose terminal WebSocket proxy drops binary frames containing `\r` (the
 initial command never arrives). In `manage_terminal`, the auto-open and `open=False` checks pass on
 dev 5168c0b61 and fail at `Terminal 1` visibility when `chat:tab:open` emission is disabled in a
-backend copy; the final readable-label check stays red on dev 5168c0b61
-(open-webui/open-webui#36449) because `builtinToolLabels.ts` only matches `builtin:<name>` while
-machine tools carry `type="terminal"`.
+backend copy. Since dev 14376ab2f (and 0594cb5ce, fixing open-webui/open-webui#36449),
+`manage_terminal` with `method="create"` renders the per-method label "Opened terminal", and the
+label check passes on dev ce6ea318f.
 """
 
 from __future__ import annotations
@@ -819,10 +819,10 @@ def test_manage_terminal_create_opens_the_terminal_tab_beside_the_chat_with_its_
     expect(shell_tab(page, 2)).to_have_count(0)
     expect(shell_tab(page, 1)).to_be_visible()
 
-    # open-webui/open-webui#36449: builtinToolLabels.ts only matches builtin ids, not machine tools.
-    expect(
-        tool_step(conversation(page), "Managed terminal", "manage_terminal").first
-    ).to_be_visible()
+    opened_steps = tool_step(conversation(page), "Opened terminal", "manage_terminal")
+    expect(opened_steps).to_have_count(2)
+    expect(opened_steps.first).to_be_visible()
+    expect(opened_steps.nth(1)).to_be_visible()
 
 
 @pytest.fixture(params=["an Open Terminal", "a terminal on Terminals"])
