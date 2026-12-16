@@ -2,7 +2,7 @@
 
 The model delegates: its reply ends with a row named for the task while the sub-agent works on
 and the page shows no running reply. When the sub-agent finishes, its report is stored as a
-"Sub-agent finished · <task>" row that opens to the result, and the model continues from it
+"Subagent finished · <task>" row that opens to the result, and the model continues from it
 without the person typing. A reload while it works keeps the chat and the report still arrives.
 Two accounts working at once each get only their own report, the admin's background limit
 refuses a delegation over the cap and reports the other, a failing sub-agent is reported with
@@ -43,7 +43,8 @@ that bug. In backend copies the tests turn red when the dispatch waits for the s
 is ignored, a failure is reported as completed, the reports of two chats are mixed up, two finished
 sub-agents are reported one by one, or the stop of the reply reaches the sub-agent. In a frontend
 copy with the report row's result left out, the row tests turn red while an unrelated journey stays
-green. Retargeted on dev 9d19883f1 to the rows of e85500e77.
+green. Retargeted on dev 9d19883f1 to the rows of e85500e77, and on dev 5168c0b61 to the
+"Subagent <ending>" wording of ac43aee1b.
 
 Every test runs in the main chat and in a side chat. On dev c15f28649 seven side chat variants
 are red and green on head e791cbdde (fix PR open-webui/open-webui#34064): a side chat did not
@@ -109,7 +110,7 @@ def dispatched_row(chat: Chat, task: str) -> Locator:
 
 def report_row(chat: Chat, ending: str = "finished") -> Locator:
     """The rows of the sub-agents' reports that read they `ending` ("finished", "failed")."""
-    return conversation(chat).get_by_role("button", name=re.compile(f"^Sub-agent {ending} · "))
+    return conversation(chat).get_by_role("button", name=re.compile(f"^Subagent {ending} · "))
 
 
 def expect_report_row(chat: Chat, ending: str = "finished") -> None:
