@@ -35,8 +35,10 @@ which hides the Access button from users without the sharing permission; it pass
 Settings for dev 22fbeabe5, where all ten pass, the sidebar test included. Since dev d54a5e3bc the
 note's Access button is an entry in its Note Menu, where the notes sharing test looks for it; it
 passes on dev 40dfd56cc and fails in a backend copy that always grants notes sharing. Since dev
-8a0ea3d55 Notes is reached through the user menu's Library, which the two-group test looks for with
-Canvas off; it passes on dev 035630ec0.
+8a0ea3d55 Notes is a section of Library, and after e6e9287308 flipped Canvas and Artifacts on by
+default Library stays in the user menu without Notes, so the two-group test checks the Notes
+section at /library directly (and that /library/notes refuses the member without Notes); passes on
+dev 73cc89edb (5 of 5).
 """
 
 from __future__ import annotations
@@ -77,8 +79,7 @@ def groups_page(make_user, page_for) -> Callable[[], Page]:
 def set_defaults(admin, preserve) -> Callable[..., None]:
     """`set_defaults(section={key: value})` saves default permissions; restored afterwards."""
     preserve("permissions", "admin_config")
-    # Canvas off: the user menu's Library, which holds both since 8a0ea3d55, then stands for Notes
-    features = {"ENABLE_NOTES": True, "ENABLE_CANVAS": False}
+    features = {"ENABLE_NOTES": True, "ENABLE_CANVAS": True}
     with admin.client() as client:
         enabled = client.post(ADMIN_CONFIG, json={**client.get(ADMIN_CONFIG).json(), **features})
     enabled.raise_for_status()
@@ -169,6 +170,10 @@ def user_menu_entry(page: Page, name: str) -> Locator:
     return menu.get_by_role("menuitem", name=name, exact=True)
 
 
+def library_section(page: Page, name: str) -> Locator:
+    return page.get_by_role("link", name=re.compile(rf"^{name} \d+$"))
+
+
 # each section of the Permissions tab reaches the group's members only
 
 
@@ -241,15 +246,31 @@ def test_chat_controls_withdrawn_by_default_come_back_for_the_members(
 def test_a_member_of_two_groups_gets_notes_from_the_one_that_grants_it(
     groups_page, page_for, make_user, set_defaults, make_named_group
 ):
-    set_defaults(features={"notes": False})
+    set_defaults(features={"notes": False, "canvas": True})
     in_both, in_denying_only = make_user(), make_user()
     granting = make_named_group([in_both])
     make_named_group([in_both, in_denying_only])
 
     save_group_switches(groups_page(), granting, {"Notes": True})
 
-    expect(user_menu_entry(page_for(in_both), "Library")).to_be_visible()
-    expect(user_menu_entry(page_for(in_denying_only), "Library")).to_have_count(0)
+    both_page = page_for(in_both, path="/library")
+    expect(
+        library_section(both_page, "Notes"),
+        "a member of both a granting and denying group has no Notes section in Library",
+    ).to_be_visible()
+
+    denied_page = page_for(in_denying_only, path="/library")
+    # Canvas beside it proves the Library nav has loaded before checking Notes is absent
+    expect(library_section(denied_page, "Canvas")).to_be_visible()
+    expect(
+        library_section(denied_page, "Notes"),
+        "a member of only the denying group still sees Notes in Library",
+    ).to_have_count(0)
+    denied_page.goto("/library/notes")
+    expect(denied_page, "a member without Notes permission opened /library/notes").to_have_url(
+        re.compile(r"^[a-z]+://[^/]+/$")
+    )
+    expect(chat_input(denied_page)).to_be_visible()
 
 
 def test_a_group_switching_file_upload_off_leaves_the_default_in_place(
