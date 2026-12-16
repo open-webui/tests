@@ -11,7 +11,8 @@ refused with 403, as on the folder's other routes, and an unknown folder gets 40
 does not add up, or a body that is not a layout, is refused with 422 and one over 1 MB with 413,
 also chunked; a refused save leaves the saved layout as it was. Deleting the folder removes every
 person's layout of it and of its subfolders, and deleting an account removes that account's
-layouts.
+layouts. Since 5cf25346cc a folder's notes live under the `library` section; a layout saved with
+the former `notes` section is taken and read back as `library`.
 
 Discriminates: journey, no fix. On dev 1c7d79a6e the account deletion test is red: deleting an
 account keeps its layouts stored (open-webui/open-webui#35555). The others pass. In backend
@@ -109,10 +110,18 @@ def test_each_member_reads_back_only_the_layout_they_saved(admin, make_user):
     assert _read_back(admin, folder_id)["state"] is None, "the admin got someone else's layout"
 
     # saving on top of the last revision replaces the person's own layout and nobody else's
-    moved = _laid_out("Owner's plan", ratio=0.5, section="notes")
+    moved = _laid_out("Owner's plan", ratio=0.5, section="library")
     assert _saved(owner, folder_id, moved, 1) == 2
     assert _read_back(owner, folder_id) == {"state": moved, "revision": 2}
     assert _read_back(member, folder_id) == {"state": members_layout, "revision": 1}
+
+    # a client from before Notes moved into Library still saves, read back as library
+    legacy = _laid_out("Owner's plan", ratio=0.4, section="notes")
+    assert _saved(owner, folder_id, legacy, 2) == 3
+    assert _read_back(owner, folder_id) == {
+        "state": _laid_out("Owner's plan", ratio=0.4, section="library"),
+        "revision": 3,
+    }, "a layout saved with the former notes section did not come back as library"
 
 
 def test_a_save_from_a_window_that_missed_the_last_one_is_refused_with_409(make_user):
