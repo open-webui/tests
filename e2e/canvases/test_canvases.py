@@ -7,8 +7,9 @@ the board whose thread a shared reader can open, reply to and see again after a 
 image node onto a canvas renders the image for both the owner and a shared read-only viewer instead
 of a broken image. The chat view's New tab menu offers New Canvas only while Canvas is on, and
 clicking it creates and opens an Untitled canvas tab. The list at Library > Canvases sorts by title
-both ways, narrows to "Shared with you" with a chip that clears the filter, offers More only on
-rows the account owns, and opens a clicked canvas in a tab beside the list. The canvas page's "Read
+both ways, narrows to "Shared with you" with a chip that clears the filter, offers Delete in the
+row menu only on rows the account owns while Pin to Sidebar stays available on shared rows, and
+opens a clicked canvas in a tab beside the list. The canvas page's "Read
 only" label is only shown when a canvas opens outside a tab, which the desktop never does, so the
 reader is checked by the missing tools instead. Twin of integration/canvases/test_canvases.py.
 
@@ -138,6 +139,17 @@ def _row(page: Page, title: str):
     return _rows(page).filter(has=page.get_by_role("link", name=title, exact=True))
 
 
+def _open_row_menu(page: Page, title: str) -> Locator:
+    row = _row(page, title)
+    more = row.get_by_role("button", name="More", exact=True)
+    row.hover()
+    expect(more).to_be_visible()
+    more.click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Pin to Sidebar", exact=True)).to_be_visible()
+    return menu
+
+
 def _share_for_reading(owner: Actor, canvas_id: str, reader: Actor) -> None:
     with owner.client() as client:
         shared = client.post(
@@ -176,10 +188,21 @@ def test_the_canvas_list_filters_sorts_and_opens_a_canvas_in_a_tab_beside_it(
     list_area.get_by_role("button", name="Remove filter").click()
     expect(_rows(page)).to_have_count(3)
 
-    _row(page, titles["Alpha"]).hover()
-    expect(_row(page, titles["Alpha"]).get_by_role("button", name="More")).to_be_visible()
-    _row(page, titles["Bravo"]).hover()
-    expect(_row(page, titles["Bravo"]).get_by_role("button", name="More")).to_have_count(0)
+    owned_menu = _open_row_menu(page, titles["Alpha"])
+    expect(
+        owned_menu.get_by_role("menuitem", name="Delete", exact=True),
+        "owned canvas row menu did not offer Delete",
+    ).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(owned_menu).to_have_count(0)
+
+    shared_menu = _open_row_menu(page, titles["Bravo"])
+    expect(
+        shared_menu.get_by_role("menuitem", name="Delete", exact=True),
+        "shared read-only canvas row menu offered Delete",
+    ).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(shared_menu).to_have_count(0)
 
     _row(page, titles["Bravo"]).get_by_role("link", name=titles["Bravo"], exact=True).click()
     tab = page.get_by_role("tab", name=titles["Bravo"])
