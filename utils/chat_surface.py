@@ -33,7 +33,6 @@ from harness import upstream as reply
 from harness.chat_history import seed_chat
 from harness.plain_http import loopback_url
 from harness.upstream import MOCK_MODEL_ID
-from utils.folder_page import folder_tab, show_folder_section
 
 REPLY_TIMEOUT_MS = 30_000
 MAIN_CHAT = "main chat"
@@ -41,6 +40,7 @@ SIDE_CHAT = "side chat"
 MAIN_PANEL_ID = "chat-panel-main-chat-view"
 NEW_TAB = re.compile(r"^New Chat \d+$")
 _CHAT_ADDRESS = re.compile(r"/c/([^/?#]+)(?:[?#].*)?$")
+_HOME_PREFIX = re.compile(r"^(/(?:home|Users)/[^/]+|/root)(?=/|$)")
 _KEYSTROKE_TRIGGERS = ("/", "@", "#", "$", "\n", "\r", "\t")
 
 
@@ -302,21 +302,22 @@ def show_the_folders_chat(page: Page, folder_name: str, directory: str | None = 
     """Show the chat input of a folder page that just opened.
 
     A folder opens its page on the Overview, headed by its name, with the chat input below it
-    (ccc46ec0c; on the Files section before). With a `directory`, switch to the Files tab and see
-    it browse that directory (or the machine's home)."""
+    (ccc46ec0c). Since 5cf25346cc, Files moved from a folder section tab to the Overview rail's
+    Go to button, which names the machine and the folder's working directory once loaded."""
     folder = page.get_by_role("main").get_by_role("region", name="Folder")
     expect(folder.get_by_role("heading", name=folder_name, exact=True)).to_be_visible(
         timeout=REPLY_TIMEOUT_MS
     )
     if directory is not None:
-        # the Files tab shows once the page has read the folder's machine, a cold load
-        expect(folder_tab(page, "Files")).to_be_visible(timeout=REPLY_TIMEOUT_MS)
-        show_folder_section(page, "Files")
-        path = folder.get_by_role("region", name="File browser").get_by_role("textbox", name="Path")
-        shown = directory.rstrip("/").rsplit("/", 1)[-1] or "Home"
-        expect(path.get_by_role("button", name=shown, exact=True)).to_be_visible(
-            timeout=REPLY_TIMEOUT_MS
+        # the rail's Files button shows once the page has read the folder's machine, a cold load
+        files = folder.get_by_role("complementary").get_by_role(
+            "button", name=re.compile(r"^Files\b")
         )
+        expect(files).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        if directory:
+            expect(files).to_contain_text(
+                _HOME_PREFIX.sub("~", directory), timeout=REPLY_TIMEOUT_MS
+            )
     expect(main_chat(page).input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
 
 
