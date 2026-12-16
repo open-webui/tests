@@ -1,9 +1,9 @@
 """Journey: what an admin saves in Admin Settings > Features changes what every user gets.
 
-The Features switches there decide whether Notes (the Library entry, while Canvas is off) and
-Calendar are in a user's menu, whether the sidebar has Channels and Folders and whether Settings
-has the Personalization tab of Memories; the two tests switch all five on and all five off at once
-and walk them on one page. Default Interface
+The Features switches there decide whether Notes, Canvas and Artifacts (the Library entry and its
+sections) and Calendar are in a user's menu, whether the sidebar has Channels and Folders and
+whether Settings has the Personalization tab of Memories; the two tests switch all seven on and all
+seven off at once and walk them on one page. Default Interface
 Settings, in Admin Settings > Interface, sets the interface every account starts from, while an
 account's own choice still wins. Memory System Context switched off keeps a person's saved memories
 out of what the model is sent. A Response Watermark is appended to every reply a user copies. The
@@ -28,8 +28,10 @@ The interface default tests were retargeted for 2406ae70b, which folds the defau
 and shows their count only once a default is set.
 The Model Response Mode tests are red on dev 149d7289d, where every model reply in a channel fails
 (open-webui/open-webui#35543).
-Since 8a0ea3d55 Notes is the user menu's Library, which Canvas switched on shows as well, so the
-two feature tests switch Canvas off and look for Library; both pass on dev 035630ec0.
+Since 8a0ea3d55 Notes shares the user menu's Library entry with Canvas and Artifacts; after
+e6e9287308 flipped Canvas and Artifacts to on by default, the two feature tests switch Notes,
+Canvas and Artifacts together and check Library and all three of its sections; both pass on dev
+73cc89edb.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ from utils.chat_ui import chat_input, close_menu, conversation, expect_reply, la
 from utils.clipboard import read_text
 from utils.model_editor import section
 from utils.sidebar_folders import click_folder_menu_button, folder_row, open_advanced
-from utils.user_menu import settings_item
+from utils.user_menu import settings_item, user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -93,7 +95,7 @@ def set_features(admin, **switches: bool) -> None:
 def user_menu_link(name: str) -> Callable[[Page], Locator]:
     def locate(page: Page) -> Locator:
         expect(chat_input(page)).to_be_visible()
-        page.get_by_role("button", name="User menu").first.click()
+        user_menu_trigger(page).click()
         menu = page.get_by_role("menu")
         expect(settings_item(page)).to_be_visible()
         return menu.get_by_role("menuitem", name=name, exact=True)
@@ -124,19 +126,31 @@ def settings_tab(name: str) -> Callable[[Page], Locator]:
     return locate
 
 
-# since 8a0ea3d55 the user menu's Library holds Notes and Canvas; with Canvas off it is Notes alone
-CANVAS_OFF = {"ENABLE_CANVAS": False}
+# Library holds Notes, Canvas and Artifacts and shows while any of the three is on
+LIBRARY_SECTIONS = {
+    "Notes": "ENABLE_NOTES",
+    "Canvas": "ENABLE_CANVAS",
+    "Artifacts": "ENABLE_ARTIFACTS",
+}
 FEATURES = {
-    "Notes": ("ENABLE_NOTES", user_menu_link("Library")),
     "Calendar": ("ENABLE_CALENDAR", user_menu_link("Calendar")),
     "Channels": ("ENABLE_CHANNELS", sidebar_section("Channels")),
     "Folders": ("ENABLE_FOLDERS", sidebar_section("Folders")),
     "Memories": ("ENABLE_MEMORIES", settings_tab("Personalization")),
 }
+ALL_FEATURES = {
+    **LIBRARY_SECTIONS,
+    **{feature: setting for feature, (setting, _) in FEATURES.items()},
+}
+
+
+def library_section(page: Page, name: str) -> Locator:
+    return page.get_by_role("link", name=re.compile(rf"^{name} \d+$"))
 
 
 def expect_every_feature(page: Page, offered: bool) -> None:
-    for feature, (_, entry) in FEATURES.items():
+    for feature in ("Calendar", "Channels", "Folders"):
+        _, entry = FEATURES[feature]
         found = entry(page)
         if offered:
             expect(found, f"the {feature} entry").to_be_visible()
@@ -144,12 +158,30 @@ def expect_every_feature(page: Page, offered: bool) -> None:
             expect(found, f"the {feature} entry").to_have_count(0)
         close_menu(page)
 
+    library = user_menu_link("Library")(page)
+    if offered:
+        expect(library, "the Library entry").to_be_visible()
+        library.click()
+        for name in LIBRARY_SECTIONS:
+            expect(library_section(page, name), f"the {name} section").to_be_visible()
+    else:
+        expect(library, "the Library entry").to_have_count(0)
+        close_menu(page)
+
+    _, memories_entry = FEATURES["Memories"]
+    found = memories_entry(page)
+    if offered:
+        expect(found, "the Memories entry").to_be_visible()
+    else:
+        expect(found, "the Memories entry").to_have_count(0)
+    close_menu(page)
+
 
 def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
-    set_features(admin, **CANVAS_OFF, **{setting: False for setting, _ in FEATURES.values()})
+    set_features(admin, **{setting: False for setting in ALL_FEATURES.values()})
     settings = feature_settings(page_for(admin, path=FEATURES_PATH))
-    for feature in FEATURES:
+    for feature in ALL_FEATURES:
         set_switch(settings, feature, turn_on=True)
     save(settings)
 
@@ -160,9 +192,9 @@ def test_every_feature_switched_on_is_offered_to_a_user(page_for, admin, make_us
 
 def test_every_feature_switched_off_is_withdrawn_from_a_user(page_for, admin, make_user, preserve):
     preserve("admin_config")
-    set_features(admin, **CANVAS_OFF, **{setting: True for setting, _ in FEATURES.values()})
+    set_features(admin, **{setting: True for setting in ALL_FEATURES.values()})
     settings = feature_settings(page_for(admin, path=FEATURES_PATH))
-    for feature in FEATURES:
+    for feature in ALL_FEATURES:
         set_switch(settings, feature, turn_on=False)
     save(settings)
 
