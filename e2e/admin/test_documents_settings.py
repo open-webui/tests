@@ -12,7 +12,9 @@ background, shows live progress and Stop while running, reports completion and k
 knowledge searchable. Decisions API reranking (451751915) defaults its model to gpt-6-luna and an
 empty API Base URL to https://api.openai.com/v1 when selected under Hybrid Search, keeps custom
 endpoint settings across reloads, reranks hybrid search queries through `/decisions` and refuses an
-invalid URL or empty model with the server's error message without changing stored settings.
+invalid URL or empty model with the server's error message without changing stored settings. Vector
+Database View (5740b67f8) opens the Vector Database modal listing labeled Knowledge and File
+collections, opens a collection and displays its stored chunk text and metadata.
 
 Discriminates: passes on dev 30f3f6a8f; in a backend copy whose retrieval settings update ignores
 Top K, Bypass Embedding and Retrieval, Max Upload Size, Max Upload Count and Allowed File
@@ -22,7 +24,9 @@ the threshold out the reload test fails (the field comes back empty). The Reinde
 passes on dev c4588285f and fails when reindex skips embedding knowledge files or does not finish.
 The Decisions API reranker journey passes on dev 222785d71 (451751915, fbf796594) and fails when
 Decisions reranking is omitted or scores are ignored; the invalid Decisions settings test pins
-#35854 (Documents.svelte catching errors thrown by updateRAGConfig).
+#35854 (Documents.svelte catching errors thrown by updateRAGConfig). The Vector Database inspector
+test passes on dev 5168c0b61 and fails in backend copies where `/vector/collections` omits labels or
+`/vector/collections/{name}` returns no chunks.
 """
 
 from __future__ import annotations
@@ -569,3 +573,55 @@ def test_invalid_decisions_api_reranker_settings_are_refused_with_a_message(
         stored = client.get(RETRIEVAL_CONFIG[0]).json()
     assert stored["ENABLE_RAG_HYBRID_SEARCH"] is False, "empty Decisions model was saved"
     assert stored["RAG_RERANKING_ENGINE"] == "", "empty Decisions model saved engine"
+
+
+def test_vector_database_inspector_lists_labeled_collections_and_shows_stored_chunks(
+    admin, page_for, make_user
+):
+    tag = uuid.uuid4().hex[:8]
+    kb_name = f"Harbour charts {tag}"
+    filename = f"soundings-{tag}.txt"
+    doc_text = f"Soundings along the north channel reach twelve fathoms {tag}."
+
+    with admin.client() as client, knowledge_base(client, kb_name) as knowledge_id:
+        file_id = add_text_file(client, knowledge_id, filename, doc_text)
+
+        admin_page, settings = open_documents_page(page_for, make_user)
+        view_button = settings.get_by_role("button", name="Vector Database", exact=True)
+        expect(view_button).to_be_visible()
+        expect(view_button).to_have_text("View")
+        view_button.click()
+
+        modal = admin_page.get_by_role("dialog", name="Vector Database", exact=True)
+        expect(modal).to_be_visible()
+        expect(modal.get_by_text("Select a collection", exact=True)).to_be_visible()
+
+        search = modal.get_by_role("textbox", name="Search Collections", exact=True)
+        search.fill(tag)
+        kb_entry = modal.get_by_role(
+            "button", name=re.compile(rf"^{re.escape(kb_name)}\s+Knowledge$")
+        )
+        file_entry = modal.get_by_role(
+            "button", name=re.compile(rf"^{re.escape(filename)}\s+File$")
+        )
+        expect(kb_entry, f"knowledge collection {kb_name!r} was not listed").to_be_visible()
+        expect(file_entry, f"file collection {filename!r} was not listed").to_be_visible()
+
+        kb_entry.click()
+        expect(modal.get_by_role("heading", name=kb_name, exact=True)).to_be_visible()
+        chunks = modal.get_by_role("listbox", name="Chunks", exact=True)
+        expect(chunks.get_by_role("option")).to_have_count(1)
+        expect(chunks.get_by_role("option").first).to_have_attribute("aria-selected", "true")
+        expect(chunks.get_by_role("option").first).to_contain_text(filename)
+        expect(modal.get_by_role("heading", name=filename, exact=True)).to_be_visible()
+        expect(modal.get_by_text("Chunk 1", exact=True)).to_be_visible()
+        expect(modal.get_by_text(file_id, exact=True)).to_be_visible()
+        expect(
+            modal.locator("pre").filter(has_text=doc_text),
+            "the stored chunk text was not shown in the collection inspector",
+        ).to_be_visible()
+
+        modal.get_by_role("button", name="Collections", exact=True).click()
+        expect(modal.get_by_role("textbox", name="Search Collections", exact=True)).to_be_visible()
+        modal.get_by_role("button", name="Close", exact=True).click()
+        expect(modal).to_be_hidden()

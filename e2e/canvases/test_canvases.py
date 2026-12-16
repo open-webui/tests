@@ -1,34 +1,34 @@
-"""Journey: drawing on a new canvas, a reader opening a shared one, and the canvas list.
+"""Journey: canvas drawing, comments, images, shared viewers, the New tab menu and the canvas list.
 
 With Canvas on, New canvas opens an empty canvas in a tab; a sticky note placed on it is saved and
 is still there when the canvas is opened again. A reader opening a canvas shared with them sees
-what is on it, with no drawing tools. The list at Library > Canvases sorts by title both ways,
-narrows to "Shared with you" with a chip that clears the filter, offers More only on rows the
-account owns, and opens a clicked canvas in a tab beside the list. The canvas page's "Read only"
-label is only shown when a canvas opens outside a tab, which the desktop never does, so the reader
-is checked by the missing tools instead. Twin of integration/canvases/test_canvases.py.
+what is on it, with no drawing tools. With Comments on, placing a positioned comment drops a pin on
+the board whose thread a shared reader can open, reply to and see again after a reload. Uploading an
+image node onto a canvas renders the image for both the owner and a shared read-only viewer instead
+of a broken image. The chat view's New tab menu offers New Canvas only while Canvas is on, and
+clicking it creates and opens an Untitled canvas tab. The list at Library > Canvases sorts by title
+both ways, narrows to "Shared with you" with a chip that clears the filter, offers More only on
+rows the account owns, and opens a clicked canvas in a tab beside the list. The canvas page's "Read
+only" label is only shown when a canvas opens outside a tab, which the desktop never does, so the
+reader is checked by the missing tools instead. Twin of integration/canvases/test_canvases.py.
 
-Known bugs (dev bff833f38, build 035630ec0):
-- Over plain HTTP from another machine nothing can be placed on a canvas: picking a tool and
-  clicking the board adds nothing, because new elements get their ids from a browser API that only
-  exists on HTTPS or localhost (since 4095e2172):
-  `test_a_note_on_a_new_canvas_is_still_there_when_the_canvas_is_opened_again`.
-- A reader opening a shared canvas that nobody else has open sees an empty board: the page loads
-  the saved drawing through a live edit, which the server refuses from a reader
-  (`test_a_reader_sees_what_is_on_a_shared_canvas_without_the_drawing_tools`, since 4095e2172).
-
-Discriminates: the note test passes in a secure browser context; letting the server take a
-reader's first load of the canvas in a backend copy turns the reader test green. The list test
-passes on build 035630ec0, before the list's Grid layout of 30bbeafd0.
+Discriminates: passes on dev 5168c0b61. In backend copies of dev 5168c0b61: dropping `position` in
+`create_comment` turns the positioned-comment test red (no pin appears on the canvas); removing the
+`canvas_id` file-access check in `has_access_to_file` turns the shared-image test red (the reader
+sees "Not available" instead of the image); reporting `enable_canvas: False` in `/api/config` turns
+the New tab menu test red (New Canvas never appears).
 """
 
 from __future__ import annotations
 
+import io
+import re
 import time
 import uuid
 
 import pytest
-from playwright.sync_api import Page, expect
+from PIL import Image
+from playwright.sync_api import Locator, Page, expect
 
 from harness.access import grant
 from harness.actors import Actor
@@ -40,6 +40,7 @@ from harness.canvases import (
     switch_canvas,
     wait_until_stored,
 )
+from harness.comments import thread as comment_thread
 from harness.socket_client import connected
 from utils.filter_menu import choose_filter
 
@@ -190,3 +191,186 @@ def test_the_canvas_list_filters_sorts_and_opens_a_canvas_in_a_tab_beside_it(
     list_tab.click()
     expect(list_tab).to_have_attribute("aria-selected", "true")
     expect(_rows(page)).to_have_count(3)
+
+
+def _submit_comment(page: Page, box: Locator, text: str, path_fragment: str) -> None:
+    """Type `text` into a canvas comment composer and wait for the server to store it."""
+    box.click()
+    expect(box).to_be_focused()
+    box.press_sequentially(text)
+    with page.expect_response(
+        lambda response: path_fragment in response.url and response.request.method == "POST"
+    ) as saving:
+        box.press("Enter")
+    assert saving.value.ok, f"saving the canvas comment answered {saving.value.status}"
+
+
+def test_a_positioned_canvas_comment_can_be_viewed_and_replied_to(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    switch_canvas(admin, True, ENABLE_COMMENTS=True)
+    owner, reader = make_user(), make_user()
+    tag = uuid.uuid4().hex[:6]
+    comment_text = f"Check this branch {tag}."
+    reply_text = f"Looks clear now {tag}."
+    canvas = create_canvas(owner, f"Review board {tag}")
+    _share_for_reading(owner, canvas["id"], reader)
+
+    owner_page = page_for(owner, path=f"/canvases/{canvas['id']}")
+    comment_tool = owner_page.get_by_role("button", name="Comment", exact=True)
+    expect(comment_tool).to_be_visible()
+    comment_tool.click()
+    expect(comment_tool).to_have_attribute("aria-pressed", "true")
+
+    board = owner_page.locator(".svelte-flow").bounding_box()
+    assert board is not None, "the canvas board did not render"
+    owner_page.mouse.click(board["x"] + board["width"] / 2, board["y"] + board["height"] / 2)
+    owner_dialog = owner_page.get_by_role("dialog", name="Comments", exact=True)
+    expect(owner_dialog).to_be_visible()
+    _submit_comment(
+        owner_page,
+        owner_dialog.locator('[contenteditable="true"]'),
+        comment_text,
+        "/api/v1/comments",
+    )
+    expect(owner_dialog).to_be_hidden()
+
+    pin_label = f"Comment: {owner.name}"
+    expect(owner_page.get_by_role("button", name=pin_label, exact=True)).to_be_visible()
+    listed = comment_thread(owner, "canvas", canvas["id"])
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["items"]
+    assert len(items) == 1 and items[0]["content"] == comment_text, (
+        f"the positioned comment was stored as {items!r}"
+    )
+    position = (items[0].get("meta") or {}).get("position")
+    assert isinstance(position, dict) and {"x", "y"} <= set(position), (
+        f"the canvas comment lost its position: {items[0]!r}"
+    )
+
+    reader_page = page_for(reader, path=f"/canvases/{canvas['id']}")
+    expect(reader_page.get_by_role("button", name="Zoom in")).to_be_visible()
+    reader_pin = reader_page.get_by_role("button", name=pin_label, exact=True)
+    expect(reader_pin, "the shared reader did not see the positioned comment pin").to_be_visible()
+    reader_pin.click()
+    expect(reader_pin).to_have_attribute("aria-expanded", "true")
+    reader_dialog = reader_page.get_by_role("dialog", name="Comments", exact=True)
+    expect(reader_dialog).to_be_visible()
+    expect(reader_dialog.get_by_text(comment_text, exact=True)).to_be_visible()
+
+    _submit_comment(
+        reader_page,
+        reader_dialog.locator('[contenteditable="true"]'),
+        reply_text,
+        f"/api/v1/comments/{items[0]['id']}/replies",
+    )
+    expect(
+        reader_dialog.get_by_text(reply_text, exact=True),
+        "the reply did not appear in the canvas comment thread",
+    ).to_be_visible()
+
+    reader_page.reload()
+    reader_pin = reader_page.get_by_role("button", name=pin_label, exact=True)
+    expect(reader_pin).to_be_visible()
+    reader_pin.click()
+    reader_dialog = reader_page.get_by_role("dialog", name="Comments", exact=True)
+    expect(reader_dialog.get_by_text(comment_text, exact=True)).to_be_visible()
+    expect(
+        reader_dialog.get_by_text(reply_text, exact=True),
+        "the reply was lost after reloading the canvas",
+    ).to_be_visible()
+
+
+def _sample_png(width: int = 160, height: int = 120) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (36, 124, 188)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _expect_rendered_image(page: Page, filename: str, width: int, height: int) -> None:
+    board = page.locator(".svelte-flow__node")
+    expect(board.get_by_text("Not available", exact=True)).to_have_count(0)
+    image = board.get_by_role("img", name=filename, exact=True)
+    expect(image, f"the uploaded canvas image {filename} is not visible").to_be_visible()
+    expect(image, f"the canvas image {filename} did not finish loading").to_have_js_property(
+        "complete", True
+    )
+    expect(image, f"the canvas image {filename} rendered broken").to_have_js_property(
+        "naturalWidth", width
+    )
+    expect(image, f"the canvas image {filename} rendered with wrong height").to_have_js_property(
+        "naturalHeight", height
+    )
+
+
+def test_an_uploaded_canvas_image_renders_for_a_shared_reader(page_for, make_user, canvas_on):
+    owner, reader = make_user(), make_user()
+    tag = uuid.uuid4().hex[:6]
+    filename = f"diagram-{tag}.png"
+    canvas = create_canvas(owner, f"Sketch {tag}")
+    _share_for_reading(owner, canvas["id"], reader)
+
+    owner_page = page_for(owner, path=f"/canvases/{canvas['id']}")
+    image_button = owner_page.get_by_role("button", name="Image", exact=True)
+    expect(image_button).to_be_visible()
+    with owner_page.expect_file_chooser() as chooser:
+        image_button.click()
+    chooser.value.set_files(
+        {"name": filename, "mimeType": "image/png", "buffer": _sample_png(160, 120)}
+    )
+    _expect_rendered_image(owner_page, filename, 160, 120)
+
+    stored = wait_until_stored(
+        owner,
+        canvas["id"],
+        lambda elements: any(
+            node.get("type") == "file" and node.get("label") == filename
+            for node in elements["nodes"].values()
+        ),
+    )
+    file_nodes = [
+        node
+        for node in stored["nodes"].values()
+        if node.get("type") == "file" and node.get("label") == filename
+    ]
+    assert len(file_nodes) == 1 and file_nodes[0].get("file"), (
+        f"the uploaded image node was not saved on the canvas: {stored}"
+    )
+
+    reader_page = page_for(reader, path=f"/canvases/{canvas['id']}")
+    expect(reader_page.get_by_role("button", name="Zoom in")).to_be_visible()
+    expect(reader_page.get_by_role("button", name="Image", exact=True)).to_have_count(0)
+    _expect_rendered_image(reader_page, filename, 160, 120)
+
+
+def test_new_canvas_in_the_tabs_menu_opens_a_saved_canvas_when_enabled(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    owner = make_user()
+
+    switch_canvas(admin, False)
+    page = page_for(owner)
+    page.get_by_role("button", name="New tab", exact=True).click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name=re.compile(r"^New Chat\b"))).to_be_visible()
+    expect(menu.get_by_role("menuitem", name=re.compile(r"^New Canvas\b"))).to_have_count(0)
+    page.keyboard.press("Escape")
+
+    switch_canvas(admin, True)
+    page.reload()
+    page.get_by_role("button", name="New tab", exact=True).click()
+    menu = page.get_by_role("menu")
+    new_canvas = menu.get_by_role("menuitem", name=re.compile(r"^New Canvas\b"))
+    expect(new_canvas, "New Canvas is missing from the New tab menu with Canvas on").to_be_visible()
+    new_canvas.click()
+
+    tab = page.get_by_role("tab", name="Untitled canvas", exact=True)
+    expect(tab, "clicking New Canvas did not open an Untitled canvas tab").to_have_attribute(
+        "aria-selected", "true"
+    )
+    panel = page.get_by_role("tabpanel", name="Untitled canvas", exact=True)
+    expect(panel.get_by_role("button", name="Sticky note")).to_be_visible()
+    expect(panel.get_by_role("button", name="Zoom in")).to_be_visible()
+    assert _only_canvas_id(owner), "New Canvas from the New tab menu did not create a canvas"
