@@ -52,6 +52,8 @@ shows the search call the display test fails; one that runs a batch as a single 
 batch tests; one whose settings read back BM25 fails the decisions and embeddings tests; one
 without the decisions check fails the refused address test; and one that names no embedding
 model fails the embeddings test.
+Also caught open-webui/open-webui#36511 when approving a tool call while the chat reload was
+still in flight marked the live reply finished and dropped the streamed answer.
 
 The chat tests run in the main chat and in a side chat; the settings tests and the second tab of
 the pending dispatch test stay on pages of their own. In a side chat four are red on dev
