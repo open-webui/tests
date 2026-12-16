@@ -15,9 +15,10 @@ copy: SVG blocks no longer collected as artifacts, CSS and JavaScript blocks lef
 page and Preview no longer selecting the block's version) the SVG, page and Preview tests go red;
 the Copy and Download test stays green there as a control. The closed pane test goes red on the
 0.12.4 pre-fix build (9862a5bd6 reverted among other fixes): the reopened pane shows the newest
-version. Retargeted for 2d7cf5ec9, which shows the pane as the Artifacts tab of the side panel:
-the test closes that tab. Since 0b6d43405 the pane opens beside the conversation, so the Preview
-test checks the split instead of turning it on.
+version. Retargeted for 2d7cf5ec9, which shows the pane as a tab of the side panel: the test
+closes that tab. Retargeted for 8cd2d2e63, which renamed that tab from Artifacts to Preview and
+the downloaded file prefix from `artifact-` to `preview-`. Since 0b6d43405 the pane opens beside
+the conversation, so the Preview test checks the split instead of turning it on.
 
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`), the SVG and page
 tests in every way a side chat starts and every state it can be in. The page has one artifacts
@@ -170,8 +171,8 @@ def test_preview_on_an_earlier_block_reopens_the_closed_pane_on_that_blocks_vers
     pane = artifacts_pane(page)
     expect(pane).to_contain_text("Version 2 of 2")
 
-    # a side chat's tab is "Artifacts · <its title>" since a14385816
-    page.get_by_role("button", name=re.compile(r"^Close Artifacts( · .+)?$")).click()
+    # a side chat's tab is "Preview · <its title>" since 8cd2d2e63 (formerly "Artifacts")
+    page.get_by_role("button", name=re.compile(r"^Close Preview( · .+)?$")).click()
     expect(pane).to_have_count(0)
     box.get_by_role("button", name="Preview", exact=True).first.click()
 
@@ -196,6 +197,6 @@ def test_copy_and_download_give_the_whole_page(chat_for, make_user, upstream):
     with page.expect_download() as download_info:
         tooltip_button(pane, "Download").click()
     download = download_info.value
-    assert download.suggested_filename == f"artifact-{chat_id}-0.html"
+    assert download.suggested_filename == f"preview-{chat_id}-0.html"
     with open(download.path(), encoding="utf-8") as saved:
         assert "<h1>saved card</h1>" in saved.read()
