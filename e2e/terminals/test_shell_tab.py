@@ -80,6 +80,17 @@ their label the title test fails, in one whose tabs keep the plain icon it fails
 and in one that offers nothing while no terminal is picked the picker test fails.
 Since dev 164992796 the tab of a chat not saved yet is named Home in place of New Chat, and the
 tests follow it and pass on the dev 5d2539555 build.
+
+Since dev e5045c099 a shell code block in a reply offers Run when a machine is picked, opening a
+Terminal tab and sending the command once connected (and not again on reconnect). Since dev
+d86a546e0 calling `manage_terminal` with `method="create"` emits `chat:tab:open` so a Terminal tab
+opens beside the chat unless `open` is false. On dev 5168c0b61 the code block Run test passes and
+fails in a backend copy whose terminal WebSocket proxy drops binary frames containing `\r` (the
+initial command never arrives). In `manage_terminal`, the auto-open and `open=False` checks pass on
+dev 5168c0b61 and fail at `Terminal 1` visibility when `chat:tab:open` emission is disabled in a
+backend copy; the final readable-label check stays red on dev 5168c0b61
+(open-webui/open-webui#36449) because `builtinToolLabels.ts` only matches `builtin:<name>` while
+machine tools carry `type="terminal"`.
 """
 
 from __future__ import annotations
@@ -107,7 +118,7 @@ from harness.terminal_server import (
 )
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import choose_terminal
-from utils.chat_ui import expect_reply, send
+from utils.chat_ui import conversation, expect_reply, send, tool_step
 from utils.page_tabs import home_chat_tab
 from utils.shell_tab import (
     READABLE_SHELL,
@@ -133,7 +144,27 @@ SPEC = {
     "paths": {
         "/execute": {
             "post": {"operationId": "run_command", "responses": {"200": {"description": "ok"}}}
-        }
+        },
+        "/manage_terminal": {
+            "post": {
+                "operationId": "manage_terminal",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "method": {"type": "string"},
+                                    "command": {"type": "string"},
+                                },
+                                "required": ["method"],
+                            }
+                        }
+                    }
+                },
+                "responses": {"200": {"description": "ok"}},
+            }
+        },
     },
 }
 ANSWER = "Start at the lighthouse."
@@ -683,6 +714,115 @@ def test_a_reloaded_chat_reconnects_its_shell_to_the_same_session_also_on_anothe
     other = shells.connection(3)
     assert other.auth.get("chat_id") == chat_id, other.auth
     assert shells.started == ["shell-1"], f"reopening the chat started {shells.started}"
+
+
+def test_run_on_a_shell_code_block_opens_a_terminal_and_sends_the_command_once(
+    shells, page_for, upstream
+):
+    page = page_for(shells.person, init_script=READABLE_SHELL)
+    question = f"give me the harbour check commands {uuid.uuid4().hex[:6]}"
+    answer = '```json\n{"berth": 1}\n```\n\n```bash\necho first-line\necho second-line\n```'
+    upstream.queue(reply.text(answer, match=reply.answering(question)))
+    send(page, question)
+    expect_reply(page, "echo second-line")
+
+    # Without a machine picked, no code block offers Run.
+    run_buttons = conversation(page).get_by_role("button", name="Run", exact=True)
+    expect(run_buttons).to_have_count(0)
+
+    choose_terminal(page, shells.name)
+    # Only the shell block offers Run; the json block does not.
+    expect(run_buttons).to_have_count(1)
+    run_buttons.click()
+
+    expect(shell_tab(page)).to_be_visible()
+    shell = shell_panel(page)
+    expect(shell).to_be_visible()
+    session = shells.connection(1)
+    expected = b"echo first-line\recho second-line\r"
+    _wait_until(lambda: _typed(session) == expected)
+    assert _typed(session) == expected, f"Run sent {_typed(session)!r} instead of {expected!r}"
+    session.send(b"first-line\r\nsecond-line\r\n")
+    expect_on_screen(shell, "second-line")
+
+    # Reconnecting must not re-run the initial command.
+    session.close(1011)
+    resumed = shells.connection(2)
+    type_into(shell, "q")
+    _wait_until(lambda: _typed(resumed) == b"q")
+    assert _typed(resumed) == b"q", f"reconnecting sent {_typed(resumed)!r}"
+
+
+def test_manage_terminal_create_opens_the_terminal_tab_beside_the_chat_with_its_label(
+    shells, page_for, upstream
+):
+    received: list[dict] = []
+
+    def manage(request: TerminalRequest):
+        body = json.loads(request.body or b"{}")
+        received.append(body)
+        shell_id = f"shell-{len(shells.started) + 1}"
+        shells.started.append(shell_id)
+        shells.terminal.route("GET", f"{SHELLS}/{shell_id}", json_answer({"id": shell_id}))
+        shells.terminal.route("DELETE", f"{SHELLS}/{shell_id}", shells.stop)
+        return json_answer({"session_id": shell_id, "status": "created"})
+
+    shells.terminal.route("POST", "/manage_terminal", manage)
+    page = page_for(shells.person, init_script=READABLE_SHELL)
+    choose_terminal(page, shells.name)
+
+    first = f"open a shell for me {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.tool_call(
+            "manage_terminal",
+            {"method": "create"},
+            call_id="call_open",
+            match=reply.answering(first),
+        ),
+        reply.text("Your terminal is ready.", match=reply.answering(first)),
+    )
+    send(page, first)
+    expect_reply(page, "Your terminal is ready.")
+
+    sent = next(body for body in upstream.chat_requests() if reply.answering(first)(body))
+    offered = {
+        tool["function"]["name"]: tool["function"]["parameters"].get("properties", {})
+        for tool in sent.get("tools") or []
+    }
+    assert "open" in offered.get("manage_terminal", {}), (
+        f"manage_terminal was offered without the open flag: {offered.get('manage_terminal')}"
+    )
+
+    expect(shell_tab(page)).to_be_visible()
+    shell = shell_panel(page)
+    expect(shell).to_be_visible()
+    expect(conversation(page).get_by_text("Your terminal is ready.")).to_be_visible()
+    session = shells.connection(1, of="shell-1")
+    session.send(b"managed $ ")
+    expect_on_screen(shell, "managed $ ")
+
+    # Passing open=False still runs the tool and strips `open`, without opening another tab.
+    second = f"start a hidden shell {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.tool_call(
+            "manage_terminal",
+            {"method": "create", "open": False},
+            call_id="call_hidden",
+            match=reply.answering(second),
+        ),
+        reply.text("Started quietly.", match=reply.answering(second)),
+    )
+    send(page, second)
+    expect_reply(page, "Started quietly.")
+    assert shells.started == ["shell-1", "shell-2"], f"expected two shells, got {shells.started}"
+    assert "open" not in received[-1], f"the open flag leaked to the terminal: {received[-1]}"
+    expect(shell_tab(page, 2)).to_have_count(0)
+    expect(shell_tab(page, 1)).to_be_visible()
+
+    # open-webui/open-webui#36449: builtinToolLabels.ts only matches builtin ids, not machine tools.
+    expect(
+        tool_step(conversation(page), "Managed terminal", "manage_terminal").first
+    ).to_be_visible()
 
 
 @pytest.fixture(params=["an Open Terminal", "a terminal on Terminals"])

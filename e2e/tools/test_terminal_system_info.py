@@ -30,11 +30,24 @@ button and pass again; with the instance answering 404 for `system/info` in a ba
 reports test fails (the window says System info unavailable). The cannot-answer test has no
 backend mutation, a refusal being what it expects; the frontend proofs above still hold for it,
 the window being reached through the one System info entry.
+
+Since dev b0bc1f8e6 and 34cd85107 the machine Settings dialog combines System info, Sessions and
+Git accounts tabs. Against a fake terminal, switching across the three tabs, signing in with a
+personal access token and signing out, completing a device flow sign-in after the one-time code
+renders, adding a custom forge server (after rejecting an unknown host) and recovering from a
+Clone repository authentication failure via the inline Sign in prompt all pass on dev 5168c0b61.
+In a backend copy returning 404 for `git/account` both Git account tests fail (the tab reports Git
+support unavailable and Clone repository offers no Sign in button), while the system info test
+passes as a control.
 """
 
 from __future__ import annotations
 
+import json
+import threading
 import uuid
+from dataclasses import dataclass, field
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -43,12 +56,14 @@ from harness import upstream as reply
 from harness.listener import json_answer
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
+    FakeTerminalServer,
+    TerminalRequest,
     configure_terminals,
     read_grant,
     serving_terminal,
 )
 from harness.terminals import create_template, share_template
-from utils.cached_chat import open_terminal_options
+from utils.cached_chat import choose_terminal, open_terminal_options
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.tooltips import tooltip_button
 
@@ -214,3 +229,307 @@ def test_a_per_chat_terminal_offers_no_system_info_before_the_chat_is_saved(
     page.get_by_role("menu").get_by_role("menuitemradio", name=per_chat).hover()
     page.get_by_role("menuitem", name=f"More options for {per_chat}").click()
     expect(page.get_by_role("menuitem", name="Settings", exact=True)).to_be_visible()
+
+
+@dataclass
+class FakeGitAccounts:
+    """Stateful fake for Open Terminal's `/git/account` routes on a `FakeTerminalServer`."""
+
+    forges: dict[str, dict] = field(
+        default_factory=lambda: {
+            "github.com": {
+                "provider": "github",
+                "methods": ["device", "token"],
+                "token_url": "https://github.com/settings/tokens/new",
+                "user": "octo-sailor",
+            },
+            "gitlab.com": {
+                "provider": "gitlab",
+                "methods": ["token"],
+                "token_url": "https://gitlab.com/-/user_settings/personal_access_tokens",
+                "user": "mariner",
+            },
+            "git.example.com": {
+                "provider": "forgejo",
+                "methods": ["token"],
+                "token_url": "https://git.example.com/user/settings/applications",
+                "user": "harbour-bot",
+            },
+        }
+    )
+    accounts: dict[str, str | None] = field(default_factory=dict)
+    pending_device: dict[str, dict] = field(default_factory=dict)
+    approve_device: threading.Event = field(default_factory=threading.Event)
+    connected_tokens: list[tuple[str, str]] = field(default_factory=list)
+    disconnected_hosts: list[str] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def _host_of(self, raw: str) -> str:
+        raw = raw.strip()
+        if "://" in raw:
+            return (urlparse(raw).hostname or "").lower()
+        return raw.split("/", 1)[0].lower()
+
+    def _payload(self, host: str) -> dict:
+        forge = self.forges[host]
+        signed_in = sorted(name for name, user in self.accounts.items() if user)
+        return {
+            "provider": forge["provider"],
+            "host": host,
+            "base": f"https://{host}",
+            "methods": forge["methods"],
+            "token_url": forge["token_url"],
+            "account": self.accounts.get(host),
+            "login": self.pending_device.get(host),
+            "hosts": signed_in,
+        }
+
+    def get(self, request: TerminalRequest):
+        query = parse_qs(urlparse(request.path).query)
+        host = self._host_of((query.get("host") or [""])[0])
+        if host not in self.forges:
+            return json_answer({"detail": f"Unsupported Git host: {host}"}, status=400)
+        if query.get("wait") and host in self.pending_device:
+            self.approve_device.wait(timeout=15)
+            with self.lock:
+                if self.approve_device.is_set() and host in self.pending_device:
+                    self.pending_device.pop(host, None)
+                    self.accounts[host] = self.forges[host]["user"]
+        with self.lock:
+            return json_answer(self._payload(host))
+
+    def post(self, request: TerminalRequest):
+        body = json.loads(request.body or b"{}")
+        host = self._host_of(body.get("host", ""))
+        if host not in self.forges:
+            return json_answer({"detail": f"Unsupported Git host: {host}"}, status=400)
+        method = body.get("method")
+        with self.lock:
+            if method == "token":
+                token = body.get("token", "")
+                self.connected_tokens.append((host, token))
+                self.accounts[host] = self.forges[host]["user"]
+                self.pending_device.pop(host, None)
+            elif method == "device":
+                self.pending_device[host] = {
+                    "code": "HARB-4242",
+                    "url": f"https://{host}/login/device",
+                }
+            else:
+                return json_answer({"detail": f"Unknown method: {method}"}, status=400)
+            return json_answer(self._payload(host))
+
+    def delete(self, request: TerminalRequest):
+        body = json.loads(request.body or b"{}")
+        host = self._host_of(body.get("host", ""))
+        with self.lock:
+            self.disconnected_hosts.append(host)
+            self.accounts.pop(host, None)
+            self.pending_device.pop(host, None)
+        return json_answer({"message": "Disconnected"})
+
+    def mount(self, server: FakeTerminalServer) -> None:
+        server.route("GET", "/git/account", self.get)
+        server.route("POST", "/git/account", self.post)
+        server.route("DELETE", "/git/account", self.delete)
+
+
+def _git_row(section: Locator, host: str) -> Locator:
+    """The card of `host` in the Git accounts tab, holding its status, action button and form."""
+    return section.get_by_text(host, exact=True).locator("xpath=../..")
+
+
+def test_machine_settings_switches_tabs_and_manages_git_accounts(
+    page_for, make_user, admin, preserve, fake_terminal
+):
+    git = FakeGitAccounts()
+    fake_terminal.route("GET", "/system/info", json_answer(SYSTEM_INFO))
+    fake_terminal.route(
+        "GET",
+        "/sessions",
+        json_answer(
+            [
+                {
+                    "kind": "shell",
+                    "id": "sh-1",
+                    "chat_id": "",
+                    "command": "python3",
+                    "pid": 4242,
+                    "created_at": "2026-12-16T00:00:00Z",
+                }
+            ]
+        ),
+    )
+    git.mount(fake_terminal)
+    person = make_user()
+    name = _connect(admin, preserve, fake_terminal, person)
+    page = page_for(person)
+
+    dialog = _open_system_info(page, name)
+    tabs = dialog.get_by_role("tablist", name="Settings")
+    expect(tabs.get_by_role("tab", name="System info", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    expect(dialog).to_contain_text("lab-host-7")
+
+    tabs.get_by_role("tab", name="Sessions", exact=True).click()
+    expect(tabs.get_by_role("tab", name="Sessions", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    sessions = dialog.get_by_role("region", name=f"Sessions on {name}")
+    expect(sessions).to_contain_text("1 shell")
+    expect(sessions).to_contain_text("python3")
+
+    tabs.get_by_role("tab", name="Git accounts", exact=True).click()
+    expect(tabs.get_by_role("tab", name="Git accounts", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    section = dialog.get_by_role("region", name="Git accounts")
+    gitlab = _git_row(section, "gitlab.com")
+    github = _git_row(section, "github.com")
+    expect(gitlab).to_contain_text("GitLab")
+    expect(github).to_contain_text("GitHub")
+
+    # Personal access token sign-in and disconnect
+    gitlab.get_by_role("button", name="Sign in", exact=True).click()
+    expect(gitlab.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
+    gitlab.get_by_label("Access token").fill("glpat-harbour-123")
+    gitlab.get_by_role("button", name="Connect", exact=True).click()
+    expect(gitlab).to_contain_text("mariner · GitLab")
+    expect(gitlab.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
+    assert ("gitlab.com", "glpat-harbour-123") in git.connected_tokens
+
+    gitlab.get_by_role("button", name="Sign out", exact=True).click()
+    expect(gitlab.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    expect(gitlab).not_to_contain_text("mariner")
+    assert "gitlab.com" in git.disconnected_hosts
+
+    # Device flow sign-in: hold completion until the one-time code is asserted
+    github.get_by_role("button", name="Sign in", exact=True).click()
+    try:
+        github.get_by_role("button", name="Sign in with GitHub", exact=True).click()
+        expect(github.get_by_role("button", name="HARB-4242", exact=True)).to_be_visible()
+        open_link = github.get_by_role("link", name="Open github.com")
+        expect(open_link).to_have_attribute("href", "https://github.com/login/device")
+        expect(github.get_by_role("button", name="Waiting for approval…")).to_be_disabled()
+    finally:
+        git.approve_device.set()
+
+    expect(github).to_contain_text("octo-sailor · GitHub")
+    expect(github.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
+
+    # Add a custom self-hosted forge server (error on unknown host, then valid Forgejo host)
+    section.get_by_role("button", name="Add server", exact=True).click()
+    address = section.get_by_label("Server address")
+    expect(section.get_by_role("button", name="Add", exact=True)).to_be_disabled()
+    address.fill("unknown.example.invalid")
+    section.get_by_role("button", name="Add", exact=True).click()
+    expect(section.get_by_role("alert")).to_contain_text(
+        "Unsupported Git host: unknown.example.invalid"
+    )
+
+    address.fill("git.example.com")
+    section.get_by_role("button", name="Add", exact=True).click()
+    custom = _git_row(section, "git.example.com")
+    expect(custom).to_contain_text("Forgejo")
+    custom.get_by_label("Access token").fill("forge-pat-789")
+    custom.get_by_role("button", name="Connect", exact=True).click()
+    expect(custom).to_contain_text("harbour-bot · Forgejo")
+    expect(custom.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
+    assert ("git.example.com", "forge-pat-789") in git.connected_tokens
+
+
+def test_clone_repository_auth_failure_opens_git_sign_in_and_retries(
+    page_for, make_user, admin, preserve, fake_terminal
+):
+    git = FakeGitAccounts()
+    fake_terminal.route("GET", "/api/config", json_answer({"features": {"git": True}}))
+    fake_terminal.route("GET", "/files/cwd", json_answer({"cwd": "/home/user"}))
+    fake_terminal.route("POST", "/files/cwd", json_answer({"cwd": "/home/user/private-charts"}))
+
+    def list_files(request: TerminalRequest):
+        directory = (parse_qs(urlparse(request.path).query).get("directory") or ["/"])[0]
+        if directory.rstrip("/") == "/home/user/private-charts":
+            return json_answer(
+                {"dir": "/home/user/private-charts", "writable": True, "entries": []}
+            )
+        return json_answer(
+            {
+                "dir": "/home/user",
+                "writable": True,
+                "entries": [{"name": "charts", "type": "directory"}],
+            }
+        )
+
+    def execute_clone(request: TerminalRequest):
+        if not git.accounts.get("github.com"):
+            return json_answer(
+                {
+                    "id": "proc-auth-fail",
+                    "status": "done",
+                    "exit_code": 128,
+                    "output": [
+                        {
+                            "type": "stderr",
+                            "data": (
+                                "fatal: could not read Username for 'https://github.com': "
+                                "terminal prompts disabled\n"
+                            ),
+                        }
+                    ],
+                }
+            )
+        return json_answer({"id": "proc-cloned", "status": "done", "exit_code": 0, "output": []})
+
+    fake_terminal.route("GET", "/files/list", list_files)
+    fake_terminal.route("POST", "/execute", execute_clone)
+    git.mount(fake_terminal)
+
+    person = make_user()
+    name = _connect(admin, preserve, fake_terminal, person)
+    page = page_for(person)
+
+    choose_terminal(page, name)
+    dir_button = page.get_by_role("main").get_by_role("button", name="Choose working directory")
+    dir_button.click()
+    page.get_by_role("menu").get_by_role("menuitem").filter(
+        has=page.get_by_text("Open folder", exact=True)
+    ).click()
+    picker = page.get_by_role("dialog", name="Choose working directory")
+    expect(picker.get_by_text("charts", exact=True)).to_be_visible()
+
+    picker.get_by_role("button", name="Clone repository").click()
+    picker.get_by_label("Repository URL").fill("https://github.com/harbour/private-charts.git")
+    picker.get_by_role("button", name="Clone repository").click()
+
+    alert = picker.get_by_role("alert")
+    expect(alert).to_contain_text("could not read Username")
+    sign_in_prompt = alert.get_by_role("button", name="Sign in to github.com…", exact=True)
+    expect(sign_in_prompt).to_be_visible()
+    expect(picker).to_contain_text("github.com · not signed in")
+
+    sign_in_prompt.click()
+    settings = page.get_by_role("dialog", name="Settings", exact=True)
+    expect(settings).to_be_visible()
+    expect(
+        settings.get_by_role("tablist", name="Settings").get_by_role(
+            "tab", name="Git accounts", exact=True
+        )
+    ).to_have_attribute("aria-selected", "true")
+    section = settings.get_by_role("region", name="Git accounts")
+    github = _git_row(section, "github.com")
+    expect(github.get_by_role("button", name="Sign in with GitHub", exact=True)).to_be_visible()
+
+    github.get_by_role("button", name="Use an access token instead", exact=True).click()
+    github.get_by_label("Access token").fill("ghp-clone-456")
+    github.get_by_role("button", name="Connect", exact=True).click()
+    expect(github).to_contain_text("octo-sailor · GitHub")
+
+    settings.get_by_role("button", name="Back", exact=True).click()
+    expect(settings).to_have_count(0)
+    expect(picker.get_by_role("alert")).to_have_count(0)
+    expect(picker).to_contain_text("github.com · signed in as octo-sailor")
+
+    picker.get_by_role("button", name="Clone repository").click()
+    expect(picker).to_have_count(0)
+    expect(dir_button).to_contain_text("private-charts")

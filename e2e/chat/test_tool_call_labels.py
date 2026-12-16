@@ -26,11 +26,18 @@ on the 98e90ab4a build. It fails on the dev 3c400952c build (the running summary
 The label tests run in the main chat and in a side chat, and the side variants are green on dev
 c15f28649 and on the side chat rework build (open-webui/open-webui#34064). The admin settings
 test stays on a page of its own: it is about the settings dialog.
+
+The consecutive multi-round test (using held upstream replies per 98e90ab4a, #36307) passes on
+dev 5168c0b61 in both main and side chats, verifying that the collapsed tool row advances to show
+only the latest step across consecutive rounds while working, lists all steps once finished and
+expands to show every individual step. In a backend copy that leaves `display_labels` off on tool
+calls both variants fail.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 
 import pytest
@@ -166,6 +173,61 @@ def test_two_labelled_calls_in_a_row_show_both_labels_in_the_summary(
 
     summary = f"{CHECKED['completed']}, {LOOKED['completed']}"
     expect(conversation(chat).get_by_text(summary, exact=True)).to_be_visible()
+
+
+@pytest.mark.regression
+def test_consecutive_tool_calls_show_only_the_latest_step_while_working_and_expand_when_done(
+    labels_switch, chat_for, make_user, upstream
+):
+    labels_switch(True)
+    chat = chat_for(make_user())
+    question = f"check the harbour status {uuid.uuid4().hex[:6]}"
+    answering = reply.answering(question)
+    allow_step_3 = threading.Event()
+    allow_final = threading.Event()
+    upstream.queue(
+        reply.tool_call(
+            "get_current_timestamp", {"__labels__": CHECKED}, call_id="call_1", match=answering
+        ),
+        reply.tool_call(
+            "get_current_timestamp", {"__labels__": LOOKED}, call_id="call_2", match=answering
+        ),
+        reply.tool_call(
+            "get_current_timestamp",
+            {"__labels__": NORTH},
+            call_id="call_3",
+            match=answering,
+            hold=allow_step_3,
+        ),
+        reply.text("All three checks are in.", match=answering, hold=allow_final),
+    )
+    send(chat, question)
+
+    summary = conversation(chat).get_by_role("button", name="Toggle details")
+    try:
+        expect(summary).to_have_attribute("aria-expanded", "false")
+        expect(summary).to_have_text(LOOKED["completed"])
+        expect(summary).not_to_contain_text(CHECKED["completed"])
+
+        allow_step_3.set()
+        expect(summary).to_have_text(NORTH["completed"])
+        expect(summary).not_to_contain_text(CHECKED["completed"])
+        expect(summary).not_to_contain_text(LOOKED["completed"])
+    finally:
+        allow_step_3.set()
+        allow_final.set()
+
+    expect_reply(chat, "All three checks are in.")
+    expect(summary).to_have_text(
+        f"{CHECKED['completed']}, {LOOKED['completed']}, {NORTH['completed']}"
+    )
+
+    summary.click()
+    expect(summary).to_have_attribute("aria-expanded", "true")
+    for step in (CHECKED, LOOKED, NORTH):
+        expect(
+            tool_step(conversation(chat), step["completed"], "get_current_timestamp")
+        ).to_be_visible()
 
 
 @pytest.fixture
