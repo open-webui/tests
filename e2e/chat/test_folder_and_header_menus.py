@@ -37,11 +37,12 @@ c15f28649 and, after the side chat swap of open-webui/open-webui#34064, on dev e
 262a8c6f7, a side tab has no chat menu, so every side variant is red
 (open-webui/open-webui#34031); all pass on the fix branch fix/side-tab-title-and-menu.
 
-Since dev 24b8bb0e6 Overview, Artifacts and Comments are no longer in the chat's menu and open from
-the tab bar's New tab menu: Overview the chat's message tree, Artifacts the chat's artifact and
-Comments the comments tab. Since dev aa394849d Overview opens in a tab of its own instead of a
-dialog. Passes on dev 485103cde (dialog) and c82884453 (tab); with Overview taken out of the New
-tab menu in a frontend build it fails.
+Since dev 24b8bb0e6 Overview, Preview (named Artifacts before dev 8cd2d2e63) and Comments are no
+longer in the chat's menu and open from the tab bar's New tab menu: Overview the chat's message
+tree, Preview the chat's rendered preview and Comments the comments tab. Since dev aa394849d
+Overview opens in a tab of its own instead of a dialog. Passes on dev 485103cde (dialog),
+c82884453 (tab) and 5168c0b61 (Preview rename); with Overview taken out of the New tab menu in a
+frontend build it fails.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ from utils.sidebar_folders import click_folder_menu_button, folder_row
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 FOLDER_NAME = "Harbour notes"
-MOVED_ENTRIES = ("Overview", "Artifacts", "Comments")
+MOVED_ENTRIES = ("Overview", "Preview", "Comments")
 
 
 def _create_folder(account, name: str) -> str:
@@ -533,7 +534,7 @@ def test_overview_artifacts_and_comments_open_from_the_new_tab_menu_not_the_chat
     overview = page.get_by_role("tabpanel", name="Overview", exact=True)
     expect(overview.get_by_text("draw me the tide board")).to_be_visible()
 
-    _new_tab_entry(page, "Artifacts").click()
+    _new_tab_entry(page, "Preview").click()
     expect(artifacts_pane(page).frame_locator("iframe").locator("h1")).to_have_text("Tide board")
 
     _new_tab_entry(page, "Comments").click()

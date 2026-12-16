@@ -7,21 +7,46 @@ an Expand button that grows the conversation above it; sending a message expands
 Since dev 6db63cddb the note records audio from the box's + menu (More), where Capture opens
 Record and Capture Audio; in a note the recording goes into the note.
 Since dev 4799c6ccc the Expand button is named by the chat title it shows, then Expand.
+Since dev 2730fe125 the box folds to a Chat pill at the bottom of the note until hovered or
+focused.
 """
 
 from __future__ import annotations
 
 import re
+import time
 
 from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from utils.chat_ui import REPLY_TIMEOUT_MS
 
 
+def note_chat_pill(page: Page) -> Locator:
+    return page.get_by_role("main").get_by_role("button", name="Chat", exact=True)
+
+
 def open_note_chat(page: Page) -> Locator:
-    """The open note's chat message box, once it shows."""
-    expect(note_chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
-    return note_chat_input(page)
+    """Unfold the open note's chat from its pill if folded, and return its message box."""
+    box = note_chat_input(page)
+    pill = note_chat_pill(page)
+    expect(pill.or_(box)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    hovered = False
+    if pill.is_visible():
+        hovered = True
+        # Hovering while the note's chat is still loading can leave the pointer above the
+        # shorter wrapper once the pill unmounts, refolding it; re-hover until the box shows.
+        deadline = time.monotonic() + REPLY_TIMEOUT_MS / 1000
+        while not box.is_visible() and time.monotonic() < deadline:
+            try:
+                if pill.is_visible():
+                    pill.hover(timeout=500)
+                box.wait_for(state="visible", timeout=500)
+            except PlaywrightTimeoutError:
+                pass
+    expect(box).to_be_visible(timeout=1_000 if hovered else REPLY_TIMEOUT_MS)
+    box.focus()
+    return box
 
 
 def expand_note_chat(page: Page) -> Locator:
