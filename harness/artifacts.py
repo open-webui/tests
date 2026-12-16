@@ -49,11 +49,13 @@ def _put_operations(files: dict[str, str]) -> list[dict[str, str]]:
 def create_artifact(
     owner: Actor,
     title: str = "",
-    operations: list[dict] | None = None,
+    operations: list[dict] | dict[str, str] | None = None,
     files: dict[str, str] | None = None,
     **fields,
 ) -> dict:
-    if operations is not None:
+    if isinstance(operations, dict):
+        ops = _put_operations(operations)
+    elif operations is not None:
         ops = operations
     elif files is not None:
         ops = _put_operations(files)
