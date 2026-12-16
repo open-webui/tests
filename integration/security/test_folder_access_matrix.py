@@ -19,7 +19,7 @@ anything more (history, other chat fields, variables, a folder) with 401. The mo
 the shared folder's tree: a private folder above it, any other folder of the owner's or the
 member's, and no folder at all are refused. Other members, a stranger and the admin get neither,
 and the owner's move leaves the member's chat as read or unread as it was, and pinned. Since
-0181885a2 the member's own move leaves it unread as well.
+0181885a2 the member's own move leaves it unread as well, and since e33dd03db it keeps the pin too.
 
 The pin test is red on dev 948432b43: the owner's move unpins the member's chat
 (open-webui/open-webui#33341, fix PR #33342 open).
@@ -37,7 +37,8 @@ turns the blank title rows red, taking the topmost folder as the tree whatever i
 the two private parent rows red, letting any folder owner pass the tree walk turns every other
 account's move row red, looking the folder up without its owner in the update handler turns every
 other account's rename row red, and marking the chat read on any move turns the unread test red.
-The pin test passes with the fix of #33342 and fails on dev, where any move unpins the chat.
+The pin test passes on dev e33dd03db (and fails on 96a96e830, where the member's own move unpins
+the chat, or if any move clears `chat.pinned`, as before #33342).
 The rows added for 06491f013 pass on dev 06491f013; in one backend copy of it that answers the
 people, tag and status routes without the read check and files a chat whoever owns it, all six of
 those rows go red: the stranger gets 200 on each, and everyone gets 200 on the status row. The
@@ -501,6 +502,5 @@ def test_a_move_by_the_owner_keeps_the_members_pin(harbour):
 
     assert moved.status_code == OK, moved.text
     assert _members_pin(harbour), "the owner's move unpinned the member's chat"
-    # the member's own move does unpin it
     assert _move(member, chat_id, harbour["shared"]).status_code == OK
-    assert not _members_pin(harbour)
+    assert _members_pin(harbour), "the member's own move unpinned the chat"
