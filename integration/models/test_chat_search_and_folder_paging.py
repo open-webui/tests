@@ -21,8 +21,10 @@ Discriminates: passes on upstream dev `bbfa876af`. With the folder route back on
 the paging tests fail; with the chat upsert bumping `updated_at` regardless of `touch` the three
 background event cases fail; on dev ef67cc3fa, with `touch=False` dropped from the follow-ups,
 arena pick and compaction summary writes, those three tests fail (the arena pick test is
-retargeted to router models on dev 53d741157, where it passes); with the PostgreSQL match
-back on the legacy array alone the three history searches on PostgreSQL find nothing.
+retargeted to router models on dev 53d741157, where it passes; the folder list test is retargeted
+on dev 73cc89edb after e33dd03db kept pinned chats in folder lists and counts, where it passes);
+with the PostgreSQL match back on the legacy array alone the three history searches on PostgreSQL
+find nothing.
 """
 
 from __future__ import annotations
@@ -120,7 +122,7 @@ def test_a_folder_sorts_by_title_both_ways(full_folder):
     assert ascending["has_more"] is True
 
 
-def test_pinned_and_archived_chats_are_left_out_of_list_and_count(make_user):
+def test_archived_chats_are_left_out_while_pinned_chats_stay_in_list_and_count(make_user):
     with make_user().client() as client:
         folder_id = create_folder(client)
         create_chat(client, {"title": "Plain"}, folder_id)
@@ -131,8 +133,13 @@ def test_pinned_and_archived_chats_are_left_out_of_list_and_count(make_user):
 
         first_page = folder_page(client, folder_id, page=1)
 
-    assert [chat["title"] for chat in first_page["chats"]] == ["Plain"]
-    assert first_page["total"] == 1
+    titles = sorted(chat["title"] for chat in first_page["chats"])
+    assert titles == ["Pinned", "Plain"], (
+        f"expected folder list to keep pinned chats and omit archived ones, got {titles}"
+    )
+    assert first_page["total"] == 2, (
+        f"expected folder total to count plain and pinned chats only, got {first_page['total']}"
+    )
 
 
 def test_without_a_page_the_folder_still_answers_one_list(full_folder):
