@@ -55,17 +55,21 @@ renamed, archived or deleted in the sidebar stayed listed there as it was
 (open-webui/open-webui#35734). The Overview test fails on the dev 22fbeabe5 build (no chats on
 the first open) and passes on that build with the fix patched in by hand.
 Since 0.14.0 the folder Overview also edits its summary and description inline, shows collapsible
-sections for its chats, notes, default models and knowledge plus a right-hand rail with Go to links
-and subfolders, and navigates to each linked section or subfolder.
+sections for its chats, library items, default models and knowledge plus a right-hand rail with
+Go to links and subfolders, and navigates to each linked section or subfolder.
 The icon test was retargeted for 2a48bc7ee, which names each emoji in the picker by its short
 code: passes on dev 40dfd56cc.
+Retargeted for e33dd03dbb: Pinned is a top-level sidebar section orthogonal to folders, so dragging
+a folder chat onto Pinned pins it while keeping it in its folder, and dragging it onto Pinned again
+leaves both states unchanged.
+Retargeted for 5cf25346cc: the folder Overview groups notes under its Library section and removed
+Go to -> Chats from the right-hand rail.
 """
 
 from __future__ import annotations
 
 import base64
 import re
-import time
 import uuid
 
 import pytest
@@ -293,24 +297,14 @@ def test_a_chat_dragged_into_between_and_out_of_folders_lands_each_time(page_for
 
 
 def pinned_section(sidebar: Locator) -> Locator:
-    """The Pinned group inside the Chats section, found from its header button."""
-    header = sidebar.get_by_role("button", name="Pinned", exact=True)
-    return header.locator("xpath=ancestor::div[.//div[@id='sidebar-chat-group']][1]")
+    """The Pinned section's list in the sidebar."""
+    return sidebar.locator("#sidebar-pinned-content")
 
 
 def pin_chat(owner, chat_id: str) -> None:
     with owner.client() as client:
         pinned = client.post(f"/api/v1/chats/{chat_id}/pin")
     assert pinned.status_code == 200, pinned.text
-
-
-def wait_until_pinned(owner, chat_id: str, timeout: float = 5.0) -> dict:
-    deadline = time.monotonic() + timeout
-    stored = stored_chat(owner, chat_id)
-    while not stored["pinned"] and time.monotonic() < deadline:
-        time.sleep(0.2)
-        stored = stored_chat(owner, chat_id)
-    return stored
 
 
 def pinned_and_filed(owner, title: str, folder_id: str) -> str:
@@ -353,7 +347,7 @@ def test_a_pinned_chat_in_a_folder_dragged_onto_chats_is_unpinned_and_listed_the
 
 
 @pytest.mark.regression
-def test_a_pinned_chat_in_a_folder_dragged_onto_pinned_stays_pinned_outside_the_folder(
+def test_a_chat_in_a_folder_dragged_onto_pinned_is_pinned_and_kept_in_its_folder(
     page_for, make_user
 ):
     owner = make_user()
@@ -361,24 +355,42 @@ def test_a_pinned_chat_in_a_folder_dragged_onto_pinned_stays_pinned_outside_the_
     expand_folder(owner, folder_id)
     anchor_id = create_chat(owner, "Anchor")
     pin_chat(owner, anchor_id)
-    chat_id = pinned_and_filed(owner, "Pinned and filed", folder_id)
+    chat_id = create_chat(owner, "Filed chat", folder_id)
     sidebar = open_sidebar(page_for(owner))
     pinned = pinned_section(sidebar)
+    in_folder = folder_content(sidebar, folder_id)
     expect(chat_row(pinned, "Anchor")).to_be_visible()
+    expect(chat_row(in_folder, "Filed chat")).to_be_visible()
+    expect(chat_row(pinned, "Filed chat")).to_have_count(0)
 
-    with sidebar.page.expect_response(re.compile(f"/api/v1/chats/{chat_id}/folder")):
-        drag(
-            sidebar.page,
-            chat_row(pinned, "Pinned and filed"),
-            sidebar.get_by_role("button", name="Pinned", exact=True),
-        )
+    pinned_button = sidebar.get_by_role("button", name="Pinned", exact=True)
+    with sidebar.page.expect_response(re.compile(f"/api/v1/chats/{chat_id}/pin$")) as pin_res:
+        drag(sidebar.page, chat_row(in_folder, "Filed chat"), pinned_button)
+    assert pin_res.value.ok, pin_res.value.text()
 
-    stored = wait_until_pinned(owner, chat_id)
-    assert stored["pinned"] is True, "the chat dropped on Pinned is not pinned (#31367)"
-    assert stored["folder_id"] is None
-    expect(chat_row(pinned, "Pinned and filed")).to_be_visible()
+    expect(chat_row(pinned, "Filed chat")).to_be_visible()
+    expect(chat_row(in_folder, "Filed chat")).to_be_visible()
+    stored = stored_chat(owner, chat_id)
+    assert stored["pinned"] is True, "the folder chat dropped on Pinned was not pinned"
+    assert stored["folder_id"] == folder_id, (
+        "dropping a folder chat on Pinned removed it from its folder"
+    )
+
+    # Dropping an already-pinned folder chat on Pinned is a no-op and keeps both states.
+    with sidebar.page.expect_response(
+        lambda res: res.request.method == "GET" and res.url.endswith(f"/api/v1/chats/{chat_id}")
+    ) as checked:
+        drag(sidebar.page, chat_row(in_folder, "Filed chat"), pinned_button)
+    assert checked.value.ok, checked.value.text()
+
     reloaded(sidebar)
-    expect(chat_row(pinned_section(sidebar), "Pinned and filed")).to_be_visible()
+    expect(chat_row(pinned_section(sidebar), "Filed chat")).to_be_visible()
+    expect(chat_row(folder_content(sidebar, folder_id), "Filed chat")).to_be_visible()
+    stored = stored_chat(owner, chat_id)
+    assert stored["pinned"] is True, "re-dropping a pinned chat on Pinned unpinned it"
+    assert stored["folder_id"] == folder_id, (
+        "re-dropping a pinned folder chat on Pinned removed it from its folder"
+    )
 
 
 def test_a_folder_renamed_in_place_keeps_its_new_name(page_for, make_user):
@@ -834,7 +846,9 @@ def test_the_folder_overview_edits_summary_and_description_inline_and_shows_summ
         )
 
         # Edit Folder dialog reflects the description saved inline on the Overview
-        overview.get_by_role("button", name="Edit Folder", exact=True).click()
+        overview.get_by_role("complementary").get_by_role(
+            "button", name="Edit Folder", exact=True
+        ).click()
         edit_dialog = page.get_by_role("dialog", name="Edit Folder")
         expect(edit_dialog.get_by_role("textbox", name="Description", exact=True)).to_have_value(
             description_text
@@ -842,7 +856,7 @@ def test_the_folder_overview_edits_summary_and_description_inline_and_shows_summ
         edit_dialog.get_by_role("button", name="Back", exact=True).click()
         expect(edit_dialog).to_have_count(0)
 
-        # Summary sections show the folder's chats, notes, default model, knowledge and subfolders
+        # Summary sections show the folder's chats, library, default model, knowledge and subfolders
         expect(folder_chat(page, chat_title)).to_be_visible()
         note_link = overview.get_by_role("link", name=note_title, exact=True)
         expect(note_link).to_be_visible()
@@ -853,27 +867,22 @@ def test_the_folder_overview_edits_summary_and_description_inline_and_shows_summ
         expect(subfolder_link).to_have_attribute("href", f"/folders/{subfolder_id}")
 
         # Collapsing a section hides its items and persists across reload
-        notes_toggle = overview.get_by_role("button", name="Notes", exact=True)
-        expect(notes_toggle).to_have_attribute("aria-expanded", "true")
-        notes_toggle.click()
-        expect(notes_toggle).to_have_attribute("aria-expanded", "false")
+        library_toggle = overview.get_by_role("button", name="Library", exact=True)
+        expect(library_toggle).to_have_attribute("aria-expanded", "true")
+        library_toggle.click()
+        expect(library_toggle).to_have_attribute("aria-expanded", "false")
         expect(note_link).to_have_count(0)
         page.reload()
-        expect(overview.get_by_role("button", name="Notes", exact=True)).to_have_attribute(
+        expect(overview.get_by_role("button", name="Library", exact=True)).to_have_attribute(
             "aria-expanded", "false"
         )
         expect(note_link).to_have_count(0)
-        overview.get_by_role("button", name="Notes", exact=True).click()
+        overview.get_by_role("button", name="Library", exact=True).click()
         expect(note_link).to_be_visible()
 
-        # Clicking a knowledge item and Go to -> Chats jump to their tabs, and subfolder opens it
+        # Clicking a knowledge item jumps to its tab, and a subfolder opens it
         knowledge_button.click()
         expect(folder_tab(page, "Knowledge")).to_have_attribute("aria-selected", "true")
-        show_folder_section(page, "Overview")
-        overview.get_by_role("complementary").get_by_role(
-            "button", name="Chats", exact=True
-        ).click()
-        expect(folder_tab(page, "Chats")).to_have_attribute("aria-selected", "true")
         show_folder_section(page, "Overview")
         subfolder_link.click()
         expect(page).to_have_url(re.compile(f"/folders/{subfolder_id}$"))
