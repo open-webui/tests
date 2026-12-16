@@ -2,16 +2,18 @@
 
 A pinned model opens a new chat with that model, and Shift-hover offers to unpin it; the pin is
 stored in the account's settings and survives a reload. A note pinned from the Notes page shows
-under Notes in the sidebar, opens on a click and leaves the sidebar when unpinned. Notes and Canvas
-pinned to the sidebar before they became the one Library entry show as a single Library pin, which
-the user menu unpins for good. Hovering a chat row shows a floating preview with the chat's title
-and messages, unless the account switched Chat Hover Previews off in its interface settings.
+under Pinned in the sidebar (Notes before dev e33dd03db), opens on a click and leaves the sidebar
+when unpinned. Notes and Canvas pinned to the sidebar before they became the one Library entry show
+as a single Library pin, which the user menu unpins for good. Hovering a chat row shows a floating
+preview with the chat's title and messages, unless the account switched Chat Hover Previews off in
+its interface settings.
 
-Discriminates: passes on dev 176d31d1d; in a frontend copy each test fails when its behaviour is
-cut: the pinned model link not naming its model, the unpin button not saving the settings, the
-pinned note link not naming its note, the note's Unpin button not unpinning, the preview showing
-no messages and the preview ignoring the hover-preview setting. The Library pin test passes on dev
-035630ec0 and fails in its build patched by hand to read saved pins as they are (no Library pin).
+Discriminates: passes on dev 73cc89edb (originally dev 176d31d1d); in a frontend copy each test
+fails when its behaviour is cut: the pinned model link not naming its model, the unpin button not
+saving the settings, the pinned note link not naming its note, the note's Unpin button not
+unpinning, the preview showing no messages and the preview ignoring the hover-preview setting. The
+Library pin test passes on dev 035630ec0 and fails in its build patched by hand to read saved pins
+as they are (no Library pin).
 """
 
 from __future__ import annotations
@@ -139,9 +141,11 @@ def noted(make_user) -> tuple[Actor, str, str]:
 
 def _is_pinned(actor: Actor, note_id: str) -> bool:
     with actor.client() as client:
-        pinned = client.get("/api/v1/notes/pinned")
+        pinned = client.get("/api/v1/pins/")
     pinned.raise_for_status()
-    return note_id in [note["id"] for note in pinned.json()]
+    return any(
+        pin["resource_type"] == "note" and pin["resource_id"] == note_id for pin in pinned.json()
+    )
 
 
 def _pin_from_notes_page(page: Page, title: str) -> None:
@@ -150,17 +154,21 @@ def _pin_from_notes_page(page: Page, title: str) -> None:
     ).to_be_visible()
     menu = open_row_menu(page, note_row(page, title))
     with page.expect_response(
-        lambda response: response.request.method == "POST" and response.url.endswith("/pin")
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/api/v1/pins/")
+        )
     ) as pinned:
         menu.get_by_role("menuitem", name="Pin to Sidebar").click()
     assert pinned.value.ok, f"pin note: HTTP {pinned.value.status}"
 
 
-def _notes_section(sidebar: Locator) -> Locator:
-    heading = sidebar.get_by_role("button", name="Notes", exact=True)
+def _pinned_section(sidebar: Locator) -> Locator:
+    heading = sidebar.get_by_role("button", name="Pinned", exact=True)
     expect(heading).to_be_visible()
-    heading.click()
-    return sidebar.locator("#sidebar-pinned-notes-content")
+    if heading.get_attribute("aria-expanded") != "true":
+        heading.click()
+    expect(heading).to_have_attribute("aria-expanded", "true")
+    return sidebar.locator("#sidebar-pinned-content")
 
 
 def test_a_note_pinned_from_the_notes_page_shows_in_the_sidebar_and_opens(page_for, noted):
@@ -169,7 +177,7 @@ def test_a_note_pinned_from_the_notes_page_shows_in_the_sidebar_and_opens(page_f
     _pin_from_notes_page(page, title)
     assert _is_pinned(author, note_id)
 
-    section = _notes_section(_sidebar(page))
+    section = _pinned_section(_sidebar(page))
     section.get_by_role("link", name=title).click()
 
     expect(page).to_have_url(f"/notes/{note_id}")
@@ -179,20 +187,25 @@ def test_a_note_pinned_from_the_notes_page_shows_in_the_sidebar_and_opens(page_f
 def test_an_unpinned_note_leaves_the_sidebar(page_for, noted):
     author, note_id, title = noted
     with author.client() as client:
-        assert client.post(f"/api/v1/notes/{note_id}/pin").status_code == 200
+        pinned = client.post(
+            "/api/v1/pins/", json={"resource_type": "note", "resource_id": note_id}
+        )
+        assert pinned.status_code == 200, pinned.text
     page = page_for(author)
     sidebar = _sidebar(page)
-    section = _notes_section(sidebar)
-    link = section.get_by_role("link", name=title)
+    section = _pinned_section(sidebar)
+    item = section.get_by_role("listitem").filter(has_text=title)
+    link = item.get_by_role("link", name=title)
     expect(link).to_be_visible()
 
     link.hover()
-    section.get_by_role("button", name="Unpin").click()
+    item.get_by_role("button", name="Unpin").click()
 
-    expect(sidebar.get_by_role("button", name="Notes", exact=True)).to_have_count(0)
+    expect(sidebar.get_by_role("button", name="Pinned", exact=True)).to_have_count(0)
     assert not _is_pinned(author, note_id)
     page.reload()
     expect(chat_input(page)).to_be_visible()
+    expect(sidebar.get_by_role("button", name="Chats", exact=True)).to_be_visible()
     expect(sidebar.get_by_role("link", name=title)).to_have_count(0)
 
 
