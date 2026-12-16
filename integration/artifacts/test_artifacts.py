@@ -694,9 +694,15 @@ def test_view_token_serves_sandboxed_html_assets_widget_and_rejects_invalid_toke
         with httpx.Client(base_url=owner.base_url, timeout=15.0) as anon:
             closed_page = anon.get(closed_view["path"])
         csp = closed_page.headers["content-security-policy"]
+        directives = {part.strip() for part in csp.split(";")}
         assert closed_page.status_code == 200
-        assert "default-src 'none'" in csp
-        assert f"connect-src data: blob: {owner.base_url}{closed_view['path']}" in csp
+        assert "default-src 'none'" in directives, (
+            f"closed page CSP did not lock down default-src: {csp}"
+        )
+        # Shared /view/ prefix keeps the CSP path under Firefox's 513-char limit (#36460)
+        assert f"connect-src data: blob: {owner.base_url}{ARTIFACTS}/view/" in directives, (
+            f"closed page CSP did not scope connect-src to the shared artifact view prefix: {csp}"
+        )
 
 
 def test_persistent_state_live_socketio_sync_and_revoked_reader_kick(
