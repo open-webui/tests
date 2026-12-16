@@ -5,8 +5,8 @@ Calendar, Channels, Folders and Memories. With the feature on for the instance a
 a user finds it (Notes, the Library entry while Canvas is off, and Calendar in the user menu,
 Channels and Folders in the sidebar, Memories as the Personalization tab of Settings); switched off
 in the dialog and saved, it is gone
-from the next account's app while an admin keeps it. With sub-agents on for the instance the
-dialog also holds a Sub-agents switch (#34040); saved off, a user's chats are no longer offered
+from the next account's app while an admin keeps it. With subagents on for the instance the
+dialog also holds a Subagents switch (#34040); saved off, a user's chats are no longer offered
 the delegation tool or the timer, while an admin's still are.
 
 The five features share one page: each test saves all five switches in one dialog and walks them
@@ -14,9 +14,11 @@ one after the other, so a switch that does nothing shows by name in the failure.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Default permissions dialog
 saves the permissions it opened with, the "withdrawn" test fails while the "offered" and admin
-ones still pass. The Sub-agents test passes on dev 485103cde and fails in a backend copy whose tool
-gate skips the permission. Since 8a0ea3d55 Notes is the user menu's Library, which Canvas switched
-on shows as well, so the instance has Canvas off; the three feature tests pass on dev 035630ec0.
+ones still pass. The Subagents test passes on dev 485103cde and fails in a backend copy whose tool
+gate skips the permission; retargeted for ac43aee1b, which renamed the switch from Sub-agents to
+Subagents, and passes on dev 5168c0b61 (5 of 5). Since 8a0ea3d55 Notes is the user menu's Library,
+which Canvas switched on shows as well, so the instance has Canvas off; the three feature tests
+pass on dev 035630ec0.
 """
 
 from __future__ import annotations
@@ -160,7 +162,7 @@ def sub_agents_on(admin, preserve):
 def test_the_sub_agents_switch_saved_off_withdraws_delegation_from_a_user(
     page_for, admin, make_user, upstream, sub_agents_on
 ):
-    save_default_permissions(page_for(admin, path=GROUPS), {"Sub-agents": False})
+    save_default_permissions(page_for(admin, path=GROUPS), {"Subagents": False})
 
     with admin.client() as client:
         stored = client.get("/api/v1/users/default/permissions").json()["features"]

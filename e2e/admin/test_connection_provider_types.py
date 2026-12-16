@@ -17,7 +17,8 @@ reading only the first page turns the Anthropic test red (the second page's mode
 the Azure deployment URL left unrewritten turns the Azure test red, the chat ignoring `api_type`
 turns the API type test red and the Ollama prefix kept on the name sent upstream turns the Ollama
 test red. Retargeted for 792dcb2ff, which adds a connection through a menu of kinds and picks
-the API type from a list.
+the API type from a list, and for b94518d7a / b185d6c02, which replaces the Model IDs input with a
+Tags combobox.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from harness.ollama_provider import OLLAMA_CONFIG, chat_stream, connect_ollama, 
 from harness.second_provider import OPENAI_CONFIG, sse
 from utils.admin_connections import (
     add_connection,
+    add_model_id,
     admin_connections,
     connection_address,
     connection_dialog,
@@ -176,8 +178,7 @@ def test_an_azure_connection_needs_a_deployment_and_answers_through_it(
     expect(form).to_be_visible()
     assert listener.base_url not in saved_openai_urls(admin)
 
-    form.get_by_placeholder("Add a model ID").fill(deployment)
-    form.get_by_role("button", name="Add", exact=True).click()
+    add_model_id(form, deployment)
     with page.expect_response(is_openai_save):
         form.get_by_role("button", name="Save").click()
     expect(form).to_be_hidden()

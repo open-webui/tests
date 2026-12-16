@@ -16,8 +16,9 @@ Every control in the list shows its name, the six Selected switches included (PR
 open-webui/open-webui#33734, fix 032042055, showed their translation keys). A group whose every
 control is hidden is left out as well (PR #33867, fix ab416b0e3): with every attachment entry
 hidden a user's + menu has no Attachments entry (Add Context before dev 244145d9a), and with
-every artifact setting hidden their Interface settings have no Artifacts heading. These pass on
-dev e8c0ad85e and fail in a frontend copy with 032042055 and ab416b0e3 reverted.
+every preview setting hidden their Interface settings have no Previews heading (Artifacts before
+dev 8cd2d2e63). These pass on dev e8c0ad85e and fail in a frontend copy with 032042055 and
+ab416b0e3 reverted.
 """
 
 from __future__ import annotations
@@ -170,16 +171,16 @@ def test_hiding_every_add_context_entry_takes_the_entry_from_users(
 def test_hiding_every_artifact_setting_takes_the_heading_from_users(page_for, make_user, hide):
     page = page_for(make_user(), path=INTERFACE_SETTINGS_PATH)
     interface = interface_settings(page)
-    heading = interface.get_by_text("Artifacts", exact=True)
+    heading = interface.get_by_role("heading", name="Previews", exact=True)
+    auto_open = interface.get_by_role("switch", name="Open Previews Automatically", exact=True)
     expect(heading).to_be_visible()
+    expect(auto_open).to_be_visible()
 
     hide(*ARTIFACT_SETTINGS)
     page.goto(INTERFACE_SETTINGS_PATH)
 
     expect(interface.get_by_role("switch", name="Widescreen Mode", exact=True)).to_be_visible()
-    expect(
-        interface.get_by_role("switch", name="Detect Artifacts Automatically", exact=True)
-    ).to_have_count(0)
+    expect(auto_open).to_have_count(0)
     expect(heading).to_have_count(0)
 
 
