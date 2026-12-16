@@ -6,16 +6,21 @@ so a search result shows where the file lives, and renaming a folder renames tha
 file asks for its stored original; when that upload is gone from storage the original answers 404
 and the download falls back to the file's indexed text. Saving edited indexed text while the
 embedding provider fails answers an error that says the text was not indexed, and the same save
-goes through once the provider answers again. A reader of a shared base browses its folders and
-opens and downloads its files, but every change the browser offers (a new folder, renaming,
-moving or deleting a folder, moving, renaming or removing a file, editing its indexed text) is
-refused and leaves the base as it was; a writer may make each of them.
+goes through once the provider answers again. An upload into a base whose processing fails appears
+under `/files/failed` with a clean error reason instead of in `/files`, stays visible until a later
+upload of the same name in the same folder succeeds or the uploader deletes the failed file, and is
+scoped to its uploader while strangers are refused and readers cannot delete another user's failure.
+A reader of a shared base browses its folders and opens and downloads its files, but every change
+the browser offers (a new folder, renaming, moving or deleting a folder, moving, renaming or
+removing a file, editing its indexed text) is refused and leaves the base as it was; a writer may
+make each of them.
 
-Discriminates: passes on dev 550311b21. In a backend copy, a file listing that leaves out each
-file's folder path fails the folder path test, a download that answers 404 when the stored upload
-is gone fails the missing upload test, an indexed text save that answers success when indexing
-fails fails the embedding failure test and a write check on the knowledge base's folder routes
-that lets everyone through fails the reader test.
+Discriminates: passes on dev 550311b21 and dev 73cc89edb. In a backend copy, a file listing that
+leaves out each file's folder path fails the folder path test, a download that answers 404 when the
+stored upload is gone fails the missing upload test, an indexed text save that answers success when
+indexing fails fails the embedding failure test, a write check on the knowledge base's folder routes
+that lets everyone through fails the reader test, and on dev 73cc89edb dropping the superseding
+check or the access check on `/files/failed` (from 433949b858) fails the failed-upload tests.
 
 Regression open-webui/open-webui#35636: on SQLite, deleting a folder left its subfolders behind
 as rows no listing shows, so a later upload of a folder with one of their names put its files into
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Iterator
@@ -39,7 +45,6 @@ from harness.access import grant
 from harness.actors import Actor
 from harness.backends import read_rows
 from harness.knowledge_bases import add_text_file, knowledge_base
-from harness.listener import json_answer
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -206,8 +211,15 @@ def save_embedding(client: httpx.Client, url: str) -> None:
 def failing_embeddings(admin, preserve, listener):
     """The embedding provider answers 500 until the test calls the returned function."""
     preserve(EMBEDDING_SETTINGS)
+    # Retry-After: 0 avoids backoff sleeps while exercising the same 500 error path
     listener.route(
-        "POST", "/v1/embeddings", json_answer({"error": {"message": "down"}}, status=500)
+        "POST",
+        "/v1/embeddings",
+        (
+            500,
+            {"Content-Type": "application/json", "Retry-After": "0"},
+            json.dumps({"error": {"message": "down"}}).encode(),
+        ),
     )
     with admin.client() as client:
         working_url = client.get(EMBEDDING_SETTINGS[0]).json()["openai_config"]["url"]
@@ -402,3 +414,176 @@ def test_deleting_a_folder_deletes_its_subfolders_and_a_new_folder_of_that_name_
                 "estuary-new.txt": (new_folder, "Estuary"),
             }
             assert stored_folder_names(instance, knowledge_id) == ["Estuary"]
+
+
+def upload_into(
+    client: httpx.Client,
+    knowledge_id: str,
+    filename: str,
+    text: str,
+    folder: str | None = None,
+) -> dict:
+    """Upload a text file directly into a knowledge base folder and return the stored file."""
+    metadata = {"knowledge_id": knowledge_id, "directory_id": folder}
+    uploaded = client.post(
+        "/api/v1/files/",
+        params={"process_in_background": "false"},
+        files={"file": (filename, text.encode(), "text/plain")},
+        data={"metadata": json.dumps(metadata)},
+    )
+    assert uploaded.status_code == 200, f"uploading {filename} failed: {uploaded.text}"
+    return uploaded.json()
+
+
+def failed_uploads(client: httpx.Client, knowledge_id: str) -> list[dict]:
+    listed = client.get(f"/api/v1/knowledge/{knowledge_id}/files/failed")
+    assert listed.status_code == 200, listed.text
+    return listed.json()
+
+
+def wait_for_next_second(previous_created_at: int) -> None:
+    # created_at has 1s granularity, so a follow-up upload needs a later epoch second
+    remaining = previous_created_at + 1.02 - time.time()
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def test_failed_uploads_appear_with_error_until_superseded_or_deleted(
+    shared_base, admin, failing_embeddings, listener
+):
+    with admin.client() as client:
+        in_folder = upload_into(
+            client, shared_base.id, "manifest.txt", "Berth cargo list.", shared_base.berths
+        )
+        at_root = upload_into(client, shared_base.id, "discard.txt", "Temporary draft.")
+        assert in_folder["data"]["status"] == "failed", in_folder
+        assert at_root["data"]["status"] == "failed", at_root
+
+        failed = failed_uploads(client, shared_base.id)
+        by_id = {entry["id"]: entry for entry in failed}
+        assert set(by_id) == {in_folder["id"], at_root["id"]}, (
+            f"failed uploads did not match expected rows: {failed}"
+        )
+        for entry in failed:
+            error = entry["data"]["error"]
+            assert entry["data"]["status"] == "failed", entry
+            assert "500" in error, f"failed upload error did not report the 500 failure: {error!r}"
+            assert str(listener.port) not in error, (
+                f"failed upload error leaked the embedding service address: {error!r}"
+            )
+        assert by_id[in_folder["id"]]["meta"]["data"]["directory_id"] == shared_base.berths
+
+        root_ids = {
+            entry["id"] for entry in listing(client, shared_base.id, directory_id="")["items"]
+        }
+        folder_ids = {
+            entry["id"]
+            for entry in listing(client, shared_base.id, directory_id=shared_base.berths)["items"]
+        }
+        assert at_root["id"] not in root_ids, "a failed upload appeared in the root file listing"
+        assert in_folder["id"] not in folder_ids, "a failed upload appeared in the folder listing"
+
+        deleted = client.delete(f"/api/v1/files/{at_root['id']}")
+        assert deleted.status_code == 200, deleted.text
+        assert [entry["id"] for entry in failed_uploads(client, shared_base.id)] == [
+            in_folder["id"]
+        ], "deleting a failed upload did not remove it from /files/failed"
+        assert client.get(f"/api/v1/files/{at_root['id']}").status_code == 404
+
+        failing_embeddings()
+        wait_for_next_second(in_folder["created_at"])
+
+        other_folder_retry = upload_into(
+            client, shared_base.id, "manifest.txt", "Root copy of manifest."
+        )
+        assert other_folder_retry["data"]["status"] == "completed", other_folder_retry
+        assert [entry["id"] for entry in failed_uploads(client, shared_base.id)] == [
+            in_folder["id"]
+        ], "uploading the same name into another folder hid the failure in Berths"
+
+        same_folder_retry = upload_into(
+            client, shared_base.id, "manifest.txt", "Berth cargo list v2.", shared_base.berths
+        )
+        assert same_folder_retry["data"]["status"] == "completed", same_folder_retry
+        assert failed_uploads(client, shared_base.id) == [], (
+            "re-uploading the same file into the same folder did not hide the superseded failure"
+        )
+        refreshed_ids = {
+            entry["id"]
+            for entry in listing(client, shared_base.id, directory_id=shared_base.berths)["items"]
+        }
+        assert same_folder_retry["id"] in refreshed_ids
+
+        # A newer failure after a successful upload must appear without reviving the older one
+        save_embedding(client, f"{listener.base_url}/v1")
+        wait_for_next_second(same_folder_retry["created_at"])
+        later_failure = upload_into(
+            client, shared_base.id, "manifest.txt", "Berth cargo list v3.", shared_base.berths
+        )
+        assert later_failure["data"]["status"] == "failed", later_failure
+        assert [entry["id"] for entry in failed_uploads(client, shared_base.id)] == [
+            later_failure["id"]
+        ], "a failure newer than the linked file did not show alone in /files/failed"
+
+
+def test_failed_uploads_enforce_access_control_and_owner_scoping(
+    shared_base, admin, make_user, failing_embeddings
+):
+    stranger = make_user()
+    with admin.client() as client:
+        owner_failed = upload_into(client, shared_base.id, "owner-log.txt", "Owner notes.")
+        assert owner_failed["data"]["status"] == "failed", owner_failed
+        missing = client.get(f"/api/v1/knowledge/missing-{uuid.uuid4().hex[:8]}/files/failed")
+        assert missing.status_code == 404, missing.text
+
+    with shared_base.writer.client() as client:
+        writer_failed = upload_into(client, shared_base.id, "writer-log.txt", "Writer notes.")
+        assert writer_failed["data"]["status"] == "failed", writer_failed
+
+    with stranger.client() as client:
+        listed = client.get(f"/api/v1/knowledge/{shared_base.id}/files/failed")
+        assert listed.status_code in REFUSED, (
+            f"a user without access listed failed uploads on a private base: {listed.status_code}"
+        )
+        for target_id in (owner_failed["id"], writer_failed["id"]):
+            deleted = client.delete(f"/api/v1/files/{target_id}")
+            assert deleted.status_code in REFUSED, (
+                f"a user without access deleted a failed upload: {deleted.status_code}"
+            )
+
+    with shared_base.reader.client() as client:
+        assert failed_uploads(client, shared_base.id) == [], (
+            "a reader saw another user's failed uploads in /files/failed"
+        )
+        for target_id in (owner_failed["id"], writer_failed["id"]):
+            deleted = client.delete(f"/api/v1/files/{target_id}")
+            assert deleted.status_code in REFUSED, (
+                f"a reader without write access deleted a failed upload: {deleted.status_code}"
+            )
+        uploaded = client.post(
+            "/api/v1/files/",
+            params={"process_in_background": "false"},
+            files={"file": ("reader-attempt.txt", b"Blocked.", "text/plain")},
+            data={"metadata": json.dumps({"knowledge_id": shared_base.id})},
+        )
+        assert uploaded.status_code in REFUSED, (
+            f"a reader without write access uploaded into a shared base: {uploaded.status_code}"
+        )
+
+    with shared_base.writer.client() as client:
+        assert [entry["id"] for entry in failed_uploads(client, shared_base.id)] == [
+            writer_failed["id"]
+        ], "a writer saw another user's failed uploads instead of only their own"
+        refused = client.delete(f"/api/v1/files/{owner_failed['id']}")
+        assert refused.status_code in REFUSED, (
+            f"a writer deleted the owner's unlinked failed upload: {refused.status_code}"
+        )
+        assert client.delete(f"/api/v1/files/{writer_failed['id']}").status_code == 200
+        assert failed_uploads(client, shared_base.id) == []
+
+    with admin.client() as client:
+        assert [entry["id"] for entry in failed_uploads(client, shared_base.id)] == [
+            owner_failed["id"]
+        ], "owner's failed upload disappeared or included another user's failure"
+        assert client.delete(f"/api/v1/files/{owner_failed['id']}").status_code == 200
+        assert failed_uploads(client, shared_base.id) == []
