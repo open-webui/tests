@@ -22,6 +22,11 @@ all shells and commands running on that machine across chats, showing each sessi
 or Temporary chat, opening a saved chat when clicked, refreshing on demand, stopping individual
 sessions or all of them via Stop all after confirmation and showing an alert when the listing fails.
 
+Since ac43aee1b, while background machine commands started by the model are running in a saved
+chat, the chat UI shows a BackgroundWork strip (`2 commands` / `1 command`) below the messages
+whose click opens the chat's Status menu listing the running commands under Threads, updates the
+count as each command finishes and clears the strip once all background commands exit.
+
 Discriminates: green on the dev c15f28649 build (and the Sessions modal on dev c4588285f); in
 frontend copies of it, three builds:
 
@@ -37,12 +42,17 @@ frontend copies of it, three builds:
   the real terminal test.
 - E: output read from the start every time fails the live test and the every second test; a
   broken stream that is not mentioned fails the refused test.
+- BackgroundWork: passes on dev 5168c0b61; in a backend copy, omitting the `list_processes` block
+  from `get_chat_children` in `routers/chats.py` turns
+  `test_background_work_shows_running_commands_in_chat_and_clears_when_done` red (the `2 commands`
+  strip never appears).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import uuid
 from urllib.parse import parse_qs, unquote, urlparse
@@ -61,7 +71,14 @@ from harness.terminal_server import (
     read_grant,
     serving_terminal,
 )
-from utils.cached_chat import ask, calling, choose_terminal, open_files_tab, pick_terminal
+from utils.cached_chat import (
+    ask,
+    calling,
+    calling_together,
+    choose_terminal,
+    open_files_tab,
+    pick_terminal,
+)
 from utils.chat_ui import expect_reply, send
 from utils.shell_tab import READABLE_SHELL, expect_on_screen, screen_of
 from utils.user_terminals import open_terminal_menu
@@ -604,3 +621,136 @@ def test_the_machine_sessions_modal_lists_opens_and_stops_sessions_across_chats(
     alert = dialog.get_by_role("alert")
     expect(alert).to_contain_text("Sessions unavailable")
     expect(alert).to_contain_text("sessions backend offline")
+
+
+def _process_report_of(process_id: str):
+    """A `match` for the follow-up turn triggered when a background command finishes."""
+
+    def matches(request: dict) -> bool:
+        users = [entry for entry in request.get("messages", []) if entry.get("role") == "user"]
+        content = str(users[-1].get("content")) if users else ""
+        return f"[BACKGROUND PROCESS COMPLETE - {process_id}]" in content
+
+    return matches
+
+
+def test_background_work_shows_running_commands_in_chat_and_clears_when_done(
+    terminal, admin, make_user, page_for, upstream
+):
+    person = make_user()
+    machine_name = _connect(admin, terminal, person)
+    tag = uuid.uuid4().hex[:6]
+    first_id, first_cmd = f"bg-first-{tag}", f"make chart-{tag}"
+    second_id, second_cmd = f"bg-second-{tag}", f"make index-{tag}"
+
+    starts = [
+        {
+            "id": first_id,
+            "command": first_cmd,
+            "status": "running",
+            "next_offset": 0,
+            "log_path": f"/tmp/{first_id}.log",
+        },
+        {
+            "id": second_id,
+            "command": second_cmd,
+            "status": "running",
+            "next_offset": 0,
+            "log_path": f"/tmp/{second_id}.log",
+        },
+    ]
+    starts_lock = threading.Lock()
+
+    def start_command(_request):
+        with starts_lock:
+            process = starts.pop(0)
+        return json_answer(process)
+
+    terminal.route("POST", "/execute", start_command)
+
+    connected = {first_id: threading.Event(), second_id: threading.Event()}
+    release = {first_id: threading.Event(), second_id: threading.Event()}
+
+    def stream_process(session: TerminalSession) -> None:
+        session.authenticated()
+        parts = urlparse(session.path).path.strip("/").split("/")
+        process_id = parts[1] if len(parts) >= 2 else ""
+        if process_id not in connected:
+            return
+        connected[process_id].set()
+        assert release[process_id].wait(30.0), f"test never released {process_id}"
+        session.send(
+            json.dumps(
+                {"output": [{"data": f"{process_id} done\n"}], "status": "done", "exit_code": 0}
+            )
+        )
+        session.close()
+
+    terminal.script_sessions(stream_process, "/execute/*")
+
+    page = page_for(person)
+    choose_terminal(page, machine_name)
+    bg_button = page.get_by_role("button", name=re.compile(r"^\d+ commands?$"))
+    expect(bg_button).to_have_count(0)
+
+    prompt = f"start both background builds {tag}"
+    upstream.queue(
+        reply.text(f"First build finished {tag}.", match=_process_report_of(first_id)),
+        reply.text(f"Second build finished {tag}.", match=_process_report_of(second_id)),
+    )
+
+    try:
+        ask(
+            page,
+            upstream,
+            prompt,
+            calling_together(
+                ("run_command", {"command": first_cmd, "background": True}),
+                ("run_command", {"command": second_cmd, "background": True}),
+            ),
+            reply.text(f"Both builds running {tag}."),
+        )
+        assert connected[first_id].wait(15.0), (
+            "backend never opened status stream for first command"
+        )
+        assert connected[second_id].wait(15.0), (
+            "backend never opened status stream for second command"
+        )
+
+        two_commands = page.get_by_role("button", name="2 commands", exact=True)
+        expect(two_commands).to_be_visible()
+        two_commands.click()
+        status_menu = page.get_by_role("menu").filter(has_text="Threads")
+        expect(status_menu).to_be_visible()
+        expect(status_menu.get_by_text(first_cmd, exact=True)).to_be_visible()
+        expect(status_menu.get_by_text(second_cmd, exact=True)).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(status_menu).to_have_count(0)
+
+        # Completing the first command updates the strip to "1 command" and drops it from Threads.
+        release[first_id].set()
+        expect_reply(page, f"First build finished {tag}.")
+        one_command = page.get_by_role("button", name="1 command", exact=True)
+        expect(one_command).to_be_visible()
+        expect(two_commands).to_have_count(0)
+        one_command.click()
+        status_menu = page.get_by_role("menu").filter(has_text="Threads")
+        expect(status_menu).to_be_visible()
+        expect(status_menu.get_by_text(second_cmd, exact=True)).to_be_visible()
+        expect(status_menu.get_by_text(first_cmd, exact=True)).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(status_menu).to_have_count(0)
+
+        # Completing the remaining command clears BackgroundWork and removes Threads from Status.
+        release[second_id].set()
+        expect_reply(page, f"Second build finished {tag}.")
+        expect(bg_button).to_have_count(0)
+        page.get_by_role("button", name="Status", exact=True).click()
+        closed_status = page.get_by_role("menu").filter(has_text="Status")
+        expect(closed_status).to_be_visible()
+        expect(closed_status.get_by_text("Threads", exact=True)).to_have_count(0)
+        expect(closed_status.get_by_text(first_cmd, exact=True)).to_have_count(0)
+        expect(closed_status.get_by_text(second_cmd, exact=True)).to_have_count(0)
+    finally:
+        for gate in release.values():
+            gate.set()
