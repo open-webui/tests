@@ -379,7 +379,7 @@ def test_a_file_preview_asks_the_terminal_as_its_person_with_only_the_frames_own
     assert (
         asked.headers.get("x-user-id"),
         asked.headers.get("x-session-id"),
-        asked.headers.get("x-terminal-chat-id"),
+        asked.headers.get("x-machine-chat-id"),
     ) == (person.id, chat_id, chat_id), f"the terminal was asked as {asked.headers}"
     assert tag not in json.dumps({**asked.headers, "last-event-id": ""}) and not asked.cookies, (
         f"a header or cookie of the page reached the terminal: {asked.headers}"
