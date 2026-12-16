@@ -70,6 +70,15 @@ status route that stores nothing turn the tag colour and tag rows tests red.
 to another cell stores both the cell's status and its priority and the card stays there after a
 reload. Discriminates: passes on the dev 0540fd80d build; with that build on a backend copy whose
 priority route stores nothing it fails (the status moves, the priority stays none).
+
+Since dev 5cf25346cc a folder's automations are listed on Overview and opened in a dedicated
+Automations tab (/automations/folders/<id>) from Overview's Go to rail instead of a tab in the
+folder tablist. Regression coverage for open-webui/open-webui#36499 checks that Overview loads
+folder automations right away on initial open, a read-only shared-folder member sees the
+Automations link on a shared folder with automations, a write-access shared-folder member sees
+New automation on the shared folder's Automations page and can pick writable shared folders (and
+not read-only ones) in the destination picker, and the destination shows the shared folder's name
+in both the Create dialog and the automation editor.
 """
 
 from __future__ import annotations
@@ -94,6 +103,7 @@ from utils.automations_page import (
     automation_page,
     dialog_name_box,
     expect_no_runs,
+    property_row,
     run_entries,
     show_run_history,
     wait_until_loaded,
@@ -398,9 +408,51 @@ def _automation(owner: Actor, folder_id: str, name: str) -> Iterator[dict]:
             client.delete(f"/api/v1/automations/{created.json()['id']}/delete")
 
 
+def _folder_name(owner: Actor, folder_id: str) -> str:
+    with owner.client() as client:
+        folder = client.get(f"/api/v1/folders/{folder_id}")
+    assert folder.status_code == 200, folder.text
+    return folder.json()["name"]
+
+
+def _overview_automations_section(page: Page) -> Locator:
+    return (
+        folder_page(page)
+        .locator("section")
+        .filter(has=page.get_by_role("heading", name="Automations", exact=True))
+    )
+
+
+def _expect_overview_automation(page: Page, name: str) -> None:
+    expect(
+        _overview_automations_section(page).get_by_role("link", name=name, exact=True),
+        f"folder Overview did not load automation {name!r} on initial open "
+        "(open-webui/open-webui#36499)",
+    ).to_be_visible()
+
+
+def _automations_link(page: Page) -> Locator:
+    return (
+        folder_page(page)
+        .get_by_role("complementary")
+        .get_by_role("link", name=re.compile(r"^Automations(?:\s+\d+)?$"))
+    )
+
+
+def _open_folder_automations(page: Page) -> Locator:
+    link = _automations_link(page)
+    expect(
+        link,
+        "folder Overview Go to rail is missing the Automations link (open-webui/open-webui#36499)",
+    ).to_be_visible()
+    link.click()
+    panel = page.get_by_role("tabpanel", name="Automations", exact=True)
+    expect(panel).to_be_visible()
+    return panel
+
+
 def _show_automations(page: Page) -> Locator:
-    show_folder_section(page, "Automations")
-    return folder_page(page).get_by_role("list", name="Automations")
+    return _open_folder_automations(page).get_by_role("list", name="Automations")
 
 
 def test_a_writing_member_pauses_an_automation_in_the_folders_automations_section(
@@ -413,6 +465,8 @@ def test_a_writing_member_pauses_an_automation_in_the_folders_automations_sectio
 
     with _automation(owner, folder_id, name) as automation:
         page = page_for(writer, path=f"/folders/{folder_id}")
+        _expect_overview_automation(page, name)
+        expect(_automations_link(page)).to_contain_text("1")
         row = _show_automations(page).get_by_role("listitem").filter(has_text=name)
         switch = row.get_by_role("switch", name="Active")
         expect(switch).to_be_checked()
@@ -431,7 +485,15 @@ def test_a_writing_member_pauses_an_automation_in_the_folders_automations_sectio
         assert stored["is_active"] is False, f"the member's pause was not stored: {stored}"
 
         readers_page = page_for(reader, path=f"/folders/{folder_id}")
-        readers_row = _show_automations(readers_page).get_by_role("listitem").filter(has_text=name)
+        _expect_overview_automation(readers_page, name)
+        expect(_automations_link(readers_page)).to_contain_text("1")
+        readers_panel = _open_folder_automations(readers_page)
+        expect(readers_panel.get_by_role("button", name="New automation")).to_have_count(0)
+        readers_row = (
+            readers_panel.get_by_role("list", name="Automations")
+            .get_by_role("listitem")
+            .filter(has_text=name)
+        )
         expect(readers_row).to_contain_text("Paused")
         expect(readers_row.get_by_role("switch", name="Active")).to_be_disabled()
 
@@ -1100,15 +1162,68 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
 ):
     owner, writer, reader = make_user(), make_user(), make_user()
     folder_id = _folder(owner)
+    folder_name = _folder_name(owner, folder_id)
     _share(owner, folder_id, writer, reader)
+    readonly_folder_id = _folder(owner)
+    readonly_folder_name = _folder_name(owner, readonly_folder_id)
+    with owner.client() as client:
+        shared_ro = client.post(
+            f"/api/v1/folders/{readonly_folder_id}/access/update",
+            json={
+                "access_grants": [
+                    {"principal_type": "user", "principal_id": writer.id, "permission": "read"}
+                ]
+            },
+        )
+    assert shared_ro.status_code == 200, shared_ro.text
+
     name = f"Harbour watch {uuid.uuid4().hex[:4]}"
     prompt = f"List the boats that came in, batch {uuid.uuid4().hex[:6]}."
     page = page_for(writer, path=f"/folders/{folder_id}")
-    _show_automations(page)
+    panel = _open_folder_automations(page)
 
-    folder_page(page).get_by_role("button", name="New automation").first.click()
+    new_button = panel.get_by_role("button", name="New automation").first
+    expect(
+        new_button,
+        "write-access shared-folder member sees no New automation button "
+        "(open-webui/open-webui#36499)",
+    ).to_be_visible()
+    new_button.click()
     creating = page.get_by_role("dialog")
     wait_until_loaded(creating)
+    destination = (
+        creating.get_by_text("Destination", exact=True).locator("xpath=..").get_by_role("button")
+    )
+    expect(
+        destination,
+        f"destination picker did not show shared folder {folder_name!r} "
+        "(open-webui/open-webui#36499)",
+    ).to_have_text(folder_name)
+
+    destination.click()
+    page.get_by_role("menu").get_by_role("menuitem", name="New chat", exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destination).to_have_text("New chat")
+
+    destination.click()
+    destinations = page.get_by_role("menu")
+    destinations.get_by_role("menuitem", name="Folder", exact=True).click()
+    destinations.get_by_placeholder("Search folders").fill(readonly_folder_name)
+    expect(
+        late_menu_entry(destinations, readonly_folder_name, exact=True),
+        "destination picker listed a read-only shared folder",
+    ).to_have_count(0)
+    destinations.get_by_placeholder("Search folders").fill(folder_name)
+    shared_option = late_menu_entry(destinations, folder_name, exact=True)
+    expect(
+        shared_option,
+        f"destination picker did not list writable shared folder {folder_name!r} "
+        "(open-webui/open-webui#36499)",
+    ).to_be_visible()
+    shared_option.click()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destination).to_have_text(folder_name)
+
     creating.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
@@ -1124,16 +1239,33 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     assert created.value.status == 200, created.value.text()
     expect(creating).to_be_hidden()
 
-    row = folder_page(page).get_by_role("list", name="Automations").get_by_role("listitem")
-    expect(row.filter(has_text=name)).to_contain_text("Not run yet")
     stored = created.value.json()
-    assert (stored["folder_id"], automations.action_of(stored)["prompt"]) == (folder_id, prompt), (
-        f"the automation made on the folder page did not land in the folder: {stored}"
-    )
-    owners_page = page_for(owner, path=f"/folders/{folder_id}")
-    expect(
-        _show_automations(owners_page).get_by_role("listitem").filter(has_text=name)
-    ).to_be_visible()
+    try:
+        row = panel.get_by_role("list", name="Automations").get_by_role("listitem")
+        expect(row.filter(has_text=name)).to_contain_text("Not run yet")
+        assert (stored["folder_id"], automations.action_of(stored)["prompt"]) == (
+            folder_id,
+            prompt,
+        ), f"the automation made on the folder page did not land in the folder: {stored}"
+
+        row.filter(has_text=name).click()
+        opened = automation_page(page)
+        expect(opened.get_by_role("textbox", name="Name", exact=True)).to_have_value(name)
+        expect(
+            property_row(page, "Destination"),
+            f"automation editor did not show shared folder {folder_name!r} "
+            "(open-webui/open-webui#36499)",
+        ).to_contain_text(folder_name)
+
+        owners_page = page_for(owner, path=f"/folders/{folder_id}")
+        _expect_overview_automation(owners_page, name)
+        expect(_automations_link(owners_page)).to_contain_text("1")
+        expect(
+            _show_automations(owners_page).get_by_role("listitem").filter(has_text=name)
+        ).to_be_visible()
+    finally:
+        with writer.client() as client:
+            client.delete(f"/api/v1/automations/{stored['id']}/delete")
 
 
 def test_a_writing_member_runs_the_folders_automation_and_a_reader_sees_the_run(
@@ -1141,6 +1273,7 @@ def test_a_writing_member_runs_the_folders_automation_and_a_reader_sees_the_run(
 ):
     owner, writer, reader = make_user(), make_user(), make_user()
     folder_id = _folder(owner)
+    folder_name = _folder_name(owner, folder_id)
     _share(owner, folder_id, writer, reader)
     name = f"Ferry count {uuid.uuid4().hex[:4]}"
 
@@ -1151,7 +1284,13 @@ def test_a_writing_member_runs_the_folders_automation_and_a_reader_sees_the_run(
             )
         )
         page = page_for(writer, path=f"/folders/{folder_id}")
+        _expect_overview_automation(page, name)
         opened = _open_from_section(page, name)
+        expect(
+            property_row(page, "Destination"),
+            f"automation editor did not show shared folder {folder_name!r} "
+            "(open-webui/open-webui#36499)",
+        ).to_contain_text(folder_name)
         expect_no_runs(page)
         opened.get_by_role("button", name="Run now", exact=True).click()
         expect(page.get_by_text("Automation triggered")).to_be_visible()
@@ -1162,7 +1301,13 @@ def test_a_writing_member_runs_the_folders_automation_and_a_reader_sees_the_run(
         expect(run_entries(page)).to_contain_text("Ran")
 
         readers_page = page_for(reader, path=f"/folders/{folder_id}")
+        _expect_overview_automation(readers_page, name)
         readers_view = _open_from_section(readers_page, name)
+        expect(
+            property_row(readers_page, "Destination"),
+            f"automation editor did not show shared folder {folder_name!r} for reader "
+            "(open-webui/open-webui#36499)",
+        ).to_contain_text(folder_name)
         show_run_history(readers_page)
         expect(run_entries(readers_page)).to_have_count(1)
         expect(run_entries(readers_page)).to_contain_text("Ran")
