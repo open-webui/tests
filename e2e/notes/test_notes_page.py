@@ -17,10 +17,11 @@ the list asked for with no view option or access level, the Title column not sor
 delete button asking for a confirmation and the search action dropping the typed text (the last
 checked again on dev 22102e4a2).
 
-A note unpinned with the X on its entry in the sidebar's Notes section still offered Unpin in its
-menu on the Notes page, in either layout, until a reload: the list kept the pinned state it was
-loaded with (open-webui/open-webui#32707, issue #32706, fix 6a7205e96). The pinning test fails in
-the pre-fix build of the 0.12.4 changes, which has that commit reverted.
+A note unpinned with the X on its entry in the sidebar's Pinned section (the sidebar's Notes
+section before dev e33dd03db) still offered Unpin in its menu on the Notes page, in either layout,
+until a reload: the list kept the pinned state it was loaded with (open-webui/open-webui#32707,
+issue #32706, fix 6a7205e96). The pinning test fails in the pre-fix build of the 0.12.4 changes,
+which has that commit reverted.
 
 Holding Shift did nothing once a button on the page had been clicked, for example after switching
 to Grid, since the keyboard-focus check added in #33676 also matched a mouse-clicked button the
@@ -360,17 +361,17 @@ def _click_hover_button(target: Locator, button: Locator) -> None:
 
 
 def _pinned_note_entry(page: Page, title: str) -> Locator:
-    """The note's entry in the sidebar's pinned Notes section, opening the sidebar if needed."""
+    """The note's entry in the sidebar's Pinned section, opening the sidebar if needed."""
     open_sidebar = page.get_by_role("button", name="Open Sidebar", exact=True)
     if open_sidebar.is_visible():
         open_sidebar.click()
     sidebar = page.get_by_role("navigation", name="Chat history")
-    section = sidebar.get_by_role("button", name="Notes", exact=True)
+    section = sidebar.get_by_role("button", name="Pinned", exact=True)
     expect(section).to_be_visible()
     if section.get_attribute("aria-expanded") != "true":
         section.click()
     expect(section).to_have_attribute("aria-expanded", "true")
-    return sidebar.locator("#pinned-notes-list > div").filter(has_text=title)
+    return sidebar.locator("#sidebar-pinned-content").get_by_role("listitem").filter(has_text=title)
 
 
 def _only_notes_menu(page: Page, title: str) -> Locator:
