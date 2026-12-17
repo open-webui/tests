@@ -26,8 +26,10 @@ In a chat. The model gets the device's tools, its system prompt, the AGENTS.md o
 its skills, and its call runs on the device in the owner's name with the chat's id. A picture
 the model draws is copied into the device's working folder. A device lost while the model was
 thinking tells the model why (offline, terminal withdrawn, session revoked) and one that hangs
-up during the call tells it not to repeat the call. A question before the turn that the device
-never answers is given up on and the device is told to stop.
+up during the call tells it not to repeat the call. A device that went offline, withdrew its
+terminal or hung up is reported to the model as `tether_unavailable`, and the model then answers
+without its tools (ee4b7d5e0). A question before the turn that the device never answers is given
+up on and the device is told to stop.
 
 When the device hangs up in the middle of a call, the caller gets 502 with the code
 `tether_interrupted`, an unknown outcome and no retry, and the device is off the terminal list.
@@ -89,9 +91,10 @@ unreadable frame that is skipped, each fail the frame test.
 The chat: a device's tools looked up among the admin's terminals fails the chat test and the
 five after it; a call relayed without the session check or the service check fails its lost
 case, a failed call that tells the model only that it failed fails all three; an interrupted
-call reported like any failed one fails the hang-up test; no cancel sent, and no time limit on
-a call, each fail the unanswered-question test; a file Open WebUI uploads sent without its
-form's content type fails the picture test.
+call reported like any failed one fails the hang-up test (on dev ee4b7d5e0, a gone device that
+leaves the model its tools fails the offline, withdrawn and hang-up cases); no cancel sent, and
+no time limit on a call, each fail the unanswered-question test; a file Open WebUI uploads sent
+without its form's content type fails the picture test.
 Limits and shells: no limit of 16 fails the sixteen-calls test; no limit on a buffered answer,
 and one of 8 MiB, each fail the 16 MiB test; an offline device closed like an unknown terminal
 (4004), and an interrupted shell closed without its reason, each fail the offline-shell test.
@@ -182,6 +185,8 @@ from harness.upstream import conversation
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 INTERRUPTED = {"code": "tether_interrupted", "outcome": "unknown", "retryable": False}
+# what the model is told of a call to a device that is gone
+UNAVAILABLE = {"code": "tether_unavailable", "retryable": False}
 SESSIONS = "/api/v1/auths/sessions"
 # the largest window the server grants (2 MiB before c67d774d7) and the largest answer it buffers
 LARGEST_WINDOW = 4 * 1024 * 1024
@@ -816,12 +821,18 @@ def _revoke_the_session(device: TetherDevice, owner, client: httpx.Client) -> No
 @pytest.mark.parametrize(
     "lose,told",
     [
-        pytest.param(_go_offline, "503: Tether is offline.", id="offline"),
         pytest.param(
-            _withdraw_the_terminal, "503: Tether service is unavailable.", id="terminal-withdrawn"
+            _go_offline, {"error": "503: Tether is offline.", **UNAVAILABLE}, id="offline"
         ),
         pytest.param(
-            _revoke_the_session, "403: Tether session is no longer available.", id="session-revoked"
+            _withdraw_the_terminal,
+            {"error": "503: Tether service is unavailable.", **UNAVAILABLE},
+            id="terminal-withdrawn",
+        ),
+        pytest.param(
+            _revoke_the_session,
+            {"error": "403: Tether session is no longer available."},
+            id="session-revoked",
         ),
     ],
 )
@@ -855,9 +866,13 @@ def test_the_model_is_told_why_when_the_device_is_lost_before_its_call(
     asked, answered = _requests_for(upstream, prompt)
     offered = {tool["function"]["name"] for tool in asked["tools"]}
     assert "run_command" in offered, f"the device's tool was never offered: {sorted(offered)}"
-    assert _tool_results(answered) == [{"error": told}], (
+    assert _tool_results(answered) == [told], (
         f"the model was told {_tool_results(answered)} of its call"
     )
+    if told.get("code") == UNAVAILABLE["code"]:
+        assert answered.get("tool_choice") == "none", (
+            f"the model kept its tools after its device was gone: {answered.get('tool_choice')}"
+        )
     assert device.requests_to("/execute") == [], "the call still reached the device"
     assert message["content"] == f"could not build {tag}", f"the reply ended as {message}"
 
@@ -882,10 +897,14 @@ def test_a_device_that_hangs_up_during_the_models_call_tells_the_model_not_to_re
     _, answered = _requests_for(upstream, prompt)
     [result] = _tool_results(answered)
     assert [entry.json() for entry in device.requests_to("/execute")] == [{"command": "deploy"}]
-    assert {key: value for key, value in result.items() if key != "error"} == INTERRUPTED, (
+    unknown_outcome = {**UNAVAILABLE, "outcome": "unknown"}
+    assert {key: value for key, value in result.items() if key != "error"} == unknown_outcome, (
         f"the model was told {result} of the interrupted call"
     )
     assert "do not automatically repeat it" in result["error"], result
+    assert answered.get("tool_choice") == "none", (
+        f"the model kept its tools after its device hung up: {answered.get('tool_choice')}"
+    )
     assert message["content"] == f"check the deployment {tag}", f"the reply ended as {message}"
 
 
