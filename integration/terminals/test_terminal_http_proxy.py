@@ -1,13 +1,16 @@
 """Journey: what a terminal answers reaches the person who asked, through Open WebUI's proxy.
 
-The file browser, previews, downloads and the port preview all call the terminal through
+The file browser, previews and downloads all call the terminal through
 `/api/v1/machines/<id>/<path>`. This module pins what comes back on a plain terminal: the
 terminal's own status and body, which of its headers are kept (every cookie it sets among them,
-since edecad351 for open-webui/open-webui#34092), that downloads and live updates
-arrive while the terminal is still sending, what a broken-off answer and a connection without
-an address give, the chat form of the address, and the port preview's rewriting of redirects
-and pages. The request side (credentials, cookies, forged headers, traversal, the admin API)
-is pinned in `integration/security/test_terminal_*`.
+since edecad351 for open-webui/open-webui#34092), that downloads and live updates arrive while
+the terminal is still sending, what a broken-off answer and a connection without an address
+give, the chat form of the address, and that a port of the terminal no longer opens there.
+Since dev eb31f5ced1 a port opens only in Chrome in the machine's Browser tab ("Machine port
+previews" in the 0.14.2 changelog), so both forms of the address refuse `proxy/<port>/` and the
+terminal never gets the call, while a page read as a file still arrives as it is. The request
+side (credentials, cookies, forged headers, traversal, the admin API) is pinned in
+`integration/security/test_terminal_*`.
 
 The terminal that answers piece by piece is a `listener`, since the fake terminal sends each
 answer whole.
@@ -24,9 +27,10 @@ Discriminates: passes on dev c15f28649. In backend copies of it, one edit each:
 * the check for an address dropped: the empty address test fails (502 in place of 503);
 * the last `except Exception` arm of the proxy dropped: the broken-off answer test fails (500);
 * the terminal's headers collected in a plain dict before the case-insensitive one, as before
-  edecad351: both cases of the cookie test fail on dev 485103cde (only the last cookie arrives);
-* the `Location` rewrite dropped: the port redirect test fails;
-* the page rewrite dropped (`_port_browser_html` not called): the port page test fails.
+  edecad351: both cases of the cookie test fail on dev 485103cde (only the last cookie arrives).
+
+The port test passes on dev 0ef83a734. In a backend copy of it with `proxy` taken out of
+`BLOCKED_PATHS`, both of its cases fail (the terminal's page opens on Open WebUI's address).
 
 The chat address test also runs in a stored 130 MB chat (`fat_chat`) whose coding agent ran on
 this terminal, so the proxy looks up the agent's session in the whole chat. It passes on dev
@@ -374,90 +378,45 @@ def test_an_answer_the_terminal_breaks_off_is_reported_as_a_proxy_error(
 
 PORT = 3000
 
-
-@pytest.mark.parametrize(
-    "location, arrives_as",
-    [
-        ("/login?next=%2Fhome#top", "{prefix}login?next=%2Fhome#top"),
-        ("settings", "{prefix}app/settings"),
-        (f"http://localhost:{PORT}/done", "{prefix}done"),
-        (f"http://localhost:{PORT + 1}/other-port", f"http://localhost:{PORT + 1}/other-port"),
-        ("https://example.com/away", "https://example.com/away"),
-    ],
-    ids=["root path", "relative", "same port", "another port", "another site"],
-)
-def test_a_redirect_of_a_previewed_port_stays_inside_the_preview(
-    person, terminal, terminal_id, location, arrives_as
-):
-    terminal.redirect(f"/proxy/{PORT}/app/start", location)
-    prefix = f"/api/v1/machines/{terminal_id}/proxy/{PORT}/"
-
-    with person.client() as client:
-        answered = client.get(f"{prefix}app/start", follow_redirects=False)
-
-    assert answered.status_code == 302, f"{answered.status_code} {answered.text}"
-    assert answered.headers.get_list("location") == [arrives_as.format(prefix=prefix)], (
-        f"the app on port {PORT} redirected to {location}; the person's browser was sent to "
-        f"{answered.headers.get_list('location')}"
-    )
-
-
 PAGE = """<!doctype html>
 <html><head><title>Dev server</title>
 <link rel="stylesheet" href="/static/site.css">
 <script src='/static/app.js'></script>
-<script src="//cdn.example.com/lib.js"></script>
 </head><body>
 <a href="docs/intro.html">Intro</a>
-<a href="https://example.com/">Elsewhere</a>
 <form action="/submit" method="post"></form>
 <img src="/img/logo.png">
 </body></html>"""
 
 
-def test_a_page_of_a_previewed_port_loads_its_own_files_through_the_preview(
-    person, terminal, terminal_id
+@pytest.mark.parametrize("address", ["machine", "chat"])
+def test_a_port_of_the_terminal_no_longer_opens_on_open_webuis_address(
+    person, terminal, terminal_id, address
 ):
     terminal.route("GET", f"/proxy/{PORT}/", text_answer(PAGE))
-    terminal.route("GET", f"/proxy/{PORT}/data.json", json_answer({"href": "/static/site.css"}))
+    terminal.redirect(f"/proxy/{PORT}/app/start", "/login")
     terminal.route("GET", "/files/view", text_answer(PAGE))
-    prefix = f"/api/v1/machines/{terminal_id}/proxy/{PORT}/"
 
     with person.client() as client:
-        page = client.get(prefix)
-        data = client.get(f"{prefix}data.json")
-        outside = client.get(f"/api/v1/machines/{terminal_id}/files/view")
+        base = f"/api/v1/machines/{terminal_id}"
+        if address == "chat":
+            chat_id, _ = seed_chat(client, [{"role": "user", "content": "start the dev server"}])
+            base += f"/chats/{chat_id}"
+        answers = {
+            path: client.get(f"{base}/{path}", follow_redirects=False)
+            for path in (f"proxy/{PORT}/", f"proxy/{PORT}/app/start")
+        }
+        file = client.get(f"{base}/files/view")
 
-    assert page.status_code == 200, page.text
-    for rewritten in (
-        f'href="{prefix}static/site.css"',
-        f"src='{prefix}static/app.js'",
-        f'action="{prefix}submit"',
-        f'src="{prefix}img/logo.png"',
-    ):
-        assert rewritten in page.text, (
-            f"a root path of the page still points at Open WebUI itself, {rewritten} is missing: "
-            f"{page.text[-420:]}"
+    for path, answer in answers.items():
+        assert answer.status_code == 403, (
+            f"port {PORT} of the terminal opened at {base}/{path}: {answer.status_code} "
+            f"{answer.text[:200]!r}"
         )
-    for untouched in (
-        'src="//cdn.example.com/lib.js"',
-        'href="docs/intro.html"',
-        'href="https://example.com/"',
-    ):
-        assert untouched in page.text, f"{untouched} was changed: {page.text[-420:]}"
-    head, _, body = page.text.partition("<title>")
-    assert head.startswith("<!doctype html>\n<html><head><script>"), (
-        f"the page does not start with the preview's script in its head: {head[:80]!r}"
-    )
-    assert f'"prefix": "{prefix}"' in head and f'"origin": "http://localhost:{PORT}"' in head, (
-        f"the preview's script does not know its address and port: {head[:200]!r}"
-    )
-    assert "terminal-browser-navigate" in head and "<script>" not in body, (
-        "the script that keeps links inside the preview was not added once, to the head"
-    )
-    assert data.json() == {"href": "/static/site.css"}, (
-        f"an answer of the port that is no page was rewritten: {data.text}"
-    )
-    assert outside.text == PAGE, (
-        f"a page read outside a port preview was rewritten: {outside.text[:200]!r}"
+        assert answer.json() == {"error": "Path not allowed"}, answer.text
+    reached = [request.path for request in terminal.received if request.path.startswith("/proxy/")]
+    assert reached == [], f"the call reached the terminal's port all the same: {reached}"
+    assert (file.status_code, file.text) == (200, PAGE), (
+        f"the same page read as a file of the terminal at {base} did not arrive as it is: "
+        f"{file.status_code} {file.text[:200]!r}"
     )
