@@ -7,7 +7,7 @@ section, drags folders into and out of it, renames and deletes the section witho
 folders, filters folders by owner or machine, groups folders by owner or machine (temporarily
 hiding custom sections without losing them) and sorts folders by name.
 
-Discriminates: passes on dev d740c114f. In a backend copy whose user-settings update drops the
+Discriminates: passes on dev ee4b7d5e0. In a backend copy whose user-settings update drops the
 sidebar layout keys, hiding sections, named folder sections and folder grouping/filtering all fail
 after a reload.
 """
@@ -16,11 +16,19 @@ from __future__ import annotations
 
 import re
 import uuid
+from typing import Iterator
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.access import make_group
+from harness.terminal_server import (
+    TERMINAL_SERVERS_CONFIG,
+    FakeTerminalServer,
+    configure_terminals,
+    read_grant,
+    serving_terminal,
+)
 from utils.sidebar_chats import chat_row
 from utils.sidebar_folders import drag, folder_row
 from utils.user_menu import user_menu_trigger
@@ -30,6 +38,13 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 FOLDER_SHARING = {"sharing": {"folders": True}}
 SIDEBAR_SECTION_NAMES = ("Teams", "Models", "Notes", "Channels", "Folders", "Chats")
 SETTINGS_UPDATE_URL = re.compile(r"/api/v1/users/user/settings/update$")
+
+
+@pytest.fixture
+def terminal(preserve) -> Iterator[FakeTerminalServer]:
+    preserve(TERMINAL_SERVERS_CONFIG)
+    with serving_terminal() as server:
+        yield server
 
 
 def _create_folder(owner, name: str, data: dict | None = None) -> str:
@@ -316,21 +331,28 @@ def test_named_folder_sections_hold_folders_rename_persist_and_release_on_delete
 
 
 def test_folder_grouping_filtering_and_sorting_organize_owned_shared_and_machine_folders(
-    page_for, make_user, admin
+    page_for, make_user, admin, terminal
 ):
     colleague = make_user()
     viewer = make_user()
     group_id = make_group(admin, [colleague, viewer], FOLDER_SHARING)
 
     tag = uuid.uuid4().hex[:6]
-    machine_id = f"build-box-{tag}"
+    machine_name = f"Build Box {tag}"
     shared_name = f"Shared Specs {tag}"
     zeta_name = f"Zeta Plans {tag}"
     alpha_name = f"Alpha Notes {tag}"
 
+    # A machine the viewer can use, so the menus and groups show it by name.
+    machine = terminal.connection(
+        name=machine_name, config={"access_grants": [read_grant(viewer.id)]}
+    )
+    with admin.client() as client:
+        configure_terminals(client, machine)
+
     shared_id = _create_folder(colleague, shared_name)
     _share_folder_read(colleague, shared_id, group_id)
-    _create_folder(viewer, zeta_name, data={"machine_id": machine_id})
+    _create_folder(viewer, zeta_name, data={"machine_id": machine["id"]})
     _create_folder(viewer, alpha_name)
 
     page = page_for(viewer)
@@ -368,7 +390,7 @@ def test_folder_grouping_filtering_and_sorting_organize_owned_shared_and_machine
     for name in (shared_name, zeta_name, alpha_name):
         expect(folder_row(sidebar, name)).to_be_visible()
 
-    _pick_folders_menu_choice(sidebar, "Machine", machine_id)
+    _pick_folders_menu_choice(sidebar, "Machine", machine_name)
     expect(folder_row(sidebar, zeta_name)).to_be_visible()
     expect(folder_row(sidebar, alpha_name)).to_have_count(0)
     expect(folder_row(sidebar, shared_name)).to_have_count(0)
@@ -411,13 +433,13 @@ def test_folder_grouping_filtering_and_sorting_organize_owned_shared_and_machine
 
     _pick_folders_menu_choice(sidebar, "Group by", "Machine")
     expect(_section_button(sidebar, "No machine")).to_be_visible()
-    expect(_section_button(sidebar, machine_id)).to_be_visible()
+    expect(_section_button(sidebar, machine_name)).to_be_visible()
     expect(folder_row(_section_content(sidebar, "No machine"), alpha_name)).to_be_visible()
     expect(folder_row(_section_content(sidebar, "No machine"), shared_name)).to_be_visible()
-    expect(folder_row(_section_content(sidebar, machine_id), zeta_name)).to_be_visible()
+    expect(folder_row(_section_content(sidebar, machine_name), zeta_name)).to_be_visible()
 
     _pick_folders_menu_choice(sidebar, "Group by", "Default")
     expect(_section_button(sidebar, "No machine")).to_have_count(0)
-    expect(_section_button(sidebar, machine_id)).to_have_count(0)
+    expect(_section_button(sidebar, machine_name)).to_have_count(0)
     expect(_section_button(sidebar, "Pinned Ops")).to_be_visible()
     expect(folder_row(_section_content(sidebar, "Pinned Ops"), zeta_name)).to_be_visible()
