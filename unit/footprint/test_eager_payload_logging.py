@@ -81,7 +81,10 @@ KNOWN = {
     ("eager", "dumps()"): (2, "retrieval/loaders/datalab_marker.py, benign: summary; leak: poll"),
     ("eager", "raw_body"): (1, "retrieval/loaders/datalab_marker.py, leak: HTTP body at ERROR"),
     ("eager", "response.text"): (2, "retrieval/loaders/mistral.py, leak: HTTP body at ERROR"),
-    ("eager", "result"): (2, "retrieval/vector/dbs/pinecone.py, benign: an exception"),
+    ("eager", "result"): (
+        3,
+        "retrieval/vector/dbs/pinecone.py x2, routers/memories.py, benign: an exception",
+    ),
     ("eager", "urls"): (
         2,
         "retrieval/loaders/external_web.py, leak: every URL at ERROR; "
