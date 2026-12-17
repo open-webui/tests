@@ -388,8 +388,11 @@ def context(
 # input before the model list is in and takes no message until it has the list and its model
 # picker shows (since dev 14892a184). A channel URL mounts Home briefly before activating its tab,
 # so wait until Home's #chat-input is hidden on desktop or covered by the Tabs drawer on a phone
-# (or a redirect leaves /channels/).
-APP_LOADED = """() => !document.getElementById('splash-screen')
+# (or a redirect leaves /channels/). A reply reaches the page over its socket. A message sent
+# before the socket connects goes out without it, and its reply never shows, so a page whose
+# socket is still connecting (`WATCH_SOCKET`) is not loaded yet. A person never types that fast.
+APP_LOADED = """() => window.__appSocket !== 'connecting'
+    && !document.getElementById('splash-screen')
     && (!document.getElementById('sidebar-new-chat-button')
         || !!document.getElementById('main-content'))
     && (!document.getElementById('chat-input')
@@ -399,6 +402,41 @@ APP_LOADED = """() => !document.getElementById('splash-screen')
         || !document.getElementById('chat-input')
         || document.getElementById('chat-input').getClientRects().length === 0
         || !!document.querySelector('[role="dialog"][aria-label="Tabs"] [role="tabpanel"]'))"""
+
+# `window.__appSocket` reads 'connecting' from the moment the page opens the app's Socket.IO
+# connection, on WebSocket or long polling, until the server accepts it (a `40` packet).
+WATCH_SOCKET = r"""
+(() => {
+    const isAppSocket = (url) => String(url).includes('/ws/socket.io/');
+    const isHandshake = (url) => !new URL(String(url), location.href).searchParams.has('sid');
+    const accepts = (data) =>
+        typeof data === 'string' && data.split('\x1e').some((packet) => packet.startsWith('40'));
+
+    const PageWebSocket = window.WebSocket;
+    window.WebSocket = new Proxy(PageWebSocket, {
+        construct: (target, args) => {
+            const socket = new target(...args);
+            if (!isAppSocket(args[0])) return socket;
+            if (isHandshake(args[0])) window.__appSocket = 'connecting';
+            socket.addEventListener('message', (event) => {
+                if (accepts(event.data)) window.__appSocket = 'connected';
+            });
+            return socket;
+        }
+    });
+
+    const pageOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        if (isAppSocket(url)) {
+            if (isHandshake(url)) window.__appSocket = 'connecting';
+            this.addEventListener('load', () => {
+                if (accepts(this.responseText)) window.__appSocket = 'connected';
+            });
+        }
+        return pageOpen.call(this, method, url, ...rest);
+    };
+})();
+"""
 
 
 def _loaded(
@@ -453,6 +491,7 @@ def _signed_in_page(
     page = context.new_page()
     if hold_events:
         hold_new_chat_events(page)
+    page.add_init_script(WATCH_SOCKET)
     page.add_init_script(
         f"try {{ localStorage.setItem('token', {json.dumps(token)}); }} catch (e) {{}}"
     )
