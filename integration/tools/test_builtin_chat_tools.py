@@ -5,8 +5,10 @@
   became `folder_id IS NULL` and every automation in a folder vanished from the listing.
 * `90bb94abf9` (`update_automation`, now `manage_automation` since `d11d602db`): a blank
   `folder_id` or `model_id` the model filled in was written through, moving the automation out
-  of its folder and clearing its model. Since `00bc5c3dc` the tool takes no model at all, so a
-  named folder is applied and the model stays.
+  of its folder and clearing its model. Since `00bc5c3dc` the tool takes no model at all, and
+  since `b5d3dfb55c` (0.14.1) it takes `folder` in place of a folder id: true puts the
+  automation in the chat's folder with its model kept, false takes it out, and a blank leaves it
+  where it is, even from a chat in another folder.
 * `1deeaf71d` (PR #27777, `update_calendar_event`, now `manage_calendar_event` since
   `d11d602db`): the update form was built with every field, so each one the model did not mention
   was written as None over the stored value.
@@ -25,6 +27,9 @@ Discriminates: passes on dev bbfa876af; fails with each fix reverted: `f8ac75d18
 folder lists only the loose automation), `90bb94abf9` (the blank folder and model are written),
 `1deeaf71d` (the rename is not stored at all), `9550731cc1` (the open-ended search
 errors) and `54cefd2b9` (the shared file is refused, the embedding call carries no email).
+The folder tests pass on dev ee4b7d5e0 and fail with a blank `folder` taken as false or as true
+(the automation leaves its folder), with false ignored on update (it stays in the folder) and
+with true ignored on update (it stays loose).
 """
 
 from __future__ import annotations
@@ -51,10 +56,14 @@ FORWARDING = {
 }
 
 
-def call(actor, upstream, tool: str, **arguments) -> dict:
-    """The JSON a builtin tool returned when the model called it for `actor`."""
+def call(actor, upstream, tool: str, *, chat_folder: str | None = None, **arguments) -> dict:
+    """The JSON a builtin tool returned when the model called it for `actor`.
+
+    With `chat_folder` the call runs in a new chat in that folder.
+    """
+    chat_options = {"folder_id": chat_folder} if chat_folder else {}
     with actor.client() as client:
-        return json.loads(run_tool(client, upstream, tool, arguments))
+        return json.loads(run_tool(client, upstream, tool, arguments, **chat_options))
 
 
 # --- automations: f8ac75d188 and 90bb94abf9 ----------------------------------------------
@@ -129,20 +138,37 @@ def test_listing_with_a_blank_folder_includes_automations_in_folders(
 def test_a_blank_folder_keeps_the_automation_in_its_folder(
     automation_owner, automations, folders, upstream
 ):
+    reports, archive = folders
+    # asked from a chat in another folder, which a blank must not move it to either
     call(
         automation_owner,
         upstream,
         "manage_automation",
+        chat_folder=archive,
         method="update",
         id=automations["in_folder"],
-        automation={"name": "Nightly digest", "folder_id": ""},
+        automation={"name": "Nightly digest", "folder": None},
     )
 
     stored = _stored_automation(automation_owner, automations["in_folder"])
     assert stored["name"] == "Nightly digest"
-    assert stored["folder_id"] == folders[0], (
-        "a blank folder_id from the model moved the automation out of its folder "
-        "(open-webui/open-webui#35908)"
+    assert stored["folder_id"] == reports, (
+        "a blank folder from the model moved the automation out of its folder "
+        f"(open-webui/open-webui#35908), to {stored['folder_id']!r}"
+    )
+
+    call(
+        automation_owner,
+        upstream,
+        "manage_automation",
+        chat_folder=archive,
+        method="update",
+        id=automations["in_folder"],
+        automation={"folder": False},
+    )
+
+    assert _stored_automation(automation_owner, automations["in_folder"])["folder_id"] is None, (
+        "asking to keep the automation out of the folder left it in one"
     )
 
 
@@ -182,7 +208,7 @@ def test_listing_paused_automations_spans_folders(automation_owner, automations,
     assert _listed_ids(result) == {automations["paused"]}
 
 
-def test_a_named_folder_is_applied_and_the_model_stays(
+def test_the_chats_folder_is_applied_and_the_model_stays(
     automation_owner, automations, folders, upstream
 ):
     archive = folders[1]
@@ -190,16 +216,17 @@ def test_a_named_folder_is_applied_and_the_model_stays(
         automation_owner,
         upstream,
         "manage_automation",
+        chat_folder=archive,
         method="update",
         id=automations["loose"],
-        automation={"folder_id": archive},
+        automation={"folder": True},
     )
 
     stored = _stored_automation(automation_owner, automations["loose"])
     assert (stored["folder_id"], automation_payloads.action_of(stored)["model_id"]) == (
         archive,
         "mock-model",
-    )
+    ), "asking to put the automation in the chat's folder did not, or changed its model"
 
 
 def test_a_rename_keeps_the_prompt_and_schedule(automation_owner, automations, upstream):
