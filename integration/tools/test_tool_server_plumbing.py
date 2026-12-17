@@ -13,6 +13,10 @@
   error, and an empty cached list was taken for a miss, so every request fetched every server's
   spec again. These run on an instance of their own with a real Redis, whose MONITOR stream shows
   each rebuild as the list being written back.
+* `376b1c4176` (PR 36644): an offline OpenAPI tool server leaves an empty list, and an empty list
+  counted as none, so every tool list and every chat asked the server for its spec again and
+  waited on it. The empty list now stands for 30 seconds, then the server is asked once; saving
+  the connections asks at once. Run on the shared instance and on the Redis one.
 * PR 32229 (`ee1d9255f`, issue 32213): an MCP server that failed to connect during a chat (a
   refused connection, a 401) was logged at debug level only, so at the default log level the
   chat lost its tools with nothing in the log saying why. The failure is now an error line
@@ -45,7 +49,10 @@ connector auth, offline catalog and `/connectors` compatibility tests pass on de
 a backend copy each fails with its guard mutated (always returning `none` and skipping OAuth
 discovery fails auth detection, relaxing `get_admin_user` lets an ordinary user probe the
 listener, skipping `if OFFLINE_MODE:` turns the catalog 404 into a 502 against the dead proxy,
-and dropping the `/tool_servers` route returns 405 on the legacy path).
+and dropping the `/tool_servers` route returns 405 on the legacy path). The offline tool server
+test passes on dev 0ef83a734 and fails there with `376b1c4176` reverted, with and without Redis
+(two lists and two chats ask the server four more times). The save test passes on both, and
+fails in a backend copy whose save reuses the cached list instead of asking the servers.
 """
 
 from __future__ import annotations
@@ -575,6 +582,127 @@ def test_a_cached_tool_server_is_listed_without_fetching_its_spec(
     assert "server:cached-srv" in list_tools(cached_instance)
     assert rebuilds == 0
     assert len(listener.requests_to("/cached-srv/openapi.json")) == fetches_before
+
+
+# --- 376b1c4176: an offline tool server is tried again after 30 seconds, not on every request --
+
+RETRY_COOLDOWN = 30
+SERVER_DOWN = json_answer({"detail": "the tool server is down"}, status=503)
+
+
+@pytest.fixture(
+    params=["without Redis", pytest.param("with Redis", marks=pytest.mark.slow)],
+)
+def tool_server_host(request, preserve):
+    """The shared instance, or the one on Redis, with its tool servers restored afterwards."""
+    if request.param == "with Redis":
+        host = request.getfixturevalue("cached_instance")
+        preserve(TOOL_SERVERS_CONFIG, on=host)
+    else:
+        host = request.getfixturevalue("instance")
+        preserve(TOOL_SERVERS_CONFIG)
+    return host
+
+
+def _offline_tool_server(listener) -> tuple[dict, threading.Event]:
+    """A tool server whose spec answers 503 until the returned event is set."""
+    server_id = f"offline-{uuid.uuid4().hex[:6]}"
+    online = threading.Event()
+    spec = json_answer(_openapi(server_id.replace("-", "_")))
+    listener.route(
+        "GET",
+        f"/{server_id}/openapi.json",
+        lambda _request: spec if online.is_set() else SERVER_DOWN,
+    )
+    listener.route("POST", f"/{server_id}/lookup", json_answer({"found": "the lighthouse"}))
+    connection = {
+        "url": f"{listener.base_url}/{server_id}",
+        "path": "openapi.json",
+        "type": "openapi",
+        "auth_type": "none",
+        "key": "",
+        "config": {"enable": True},
+        "info": {"id": server_id, "name": "Offline"},
+    }
+    return connection, online
+
+
+def _save_tool_server(host, connection: dict) -> None:
+    with host.client() as client:
+        saved = client.post(TOOL_SERVERS_CONFIG[1], json={"TOOL_SERVER_CONNECTIONS": [connection]})
+    assert saved.status_code == 200, saved.text
+
+
+def _ask_with_tool_server(host, server_id: str, prompt: str) -> str:
+    with admin_of(host).client() as client:
+        _, message = ask(client, prompt, tool_ids=[f"server:{server_id}"])
+    return message["content"]
+
+
+@pytest.mark.slow
+def test_an_offline_tool_server_is_tried_again_after_30_seconds_not_on_every_request(
+    tool_server_host, listener
+):
+    host = tool_server_host
+    connection, online = _offline_tool_server(listener)
+    server_id = connection["info"]["id"]
+    spec_path = f"/{server_id}/openapi.json"
+    _save_tool_server(host, connection)
+    saved_at = time.monotonic()
+    tried = len(listener.requests_to(spec_path))
+    assert tried >= 1, "saving the tool server never asked it for its spec"
+
+    for _ in range(2):
+        assert f"server:{server_id}" not in list_tools(host)
+    for turn in range(2):
+        prompt = f"find the lighthouse {turn} {server_id}"
+        host.upstream.queue(reply.text("answered without it", match=reply.answering(prompt)))
+        answered = _ask_with_tool_server(host, server_id, prompt)
+        assert answered == "answered without it", answered
+    assert time.monotonic() - saved_at < RETRY_COOLDOWN, "the requests outlasted the cooldown"
+    retried = len(listener.requests_to(spec_path)) - tried
+    assert retried == 0, (
+        f"two tool lists and two chats asked the offline tool server {retried} more times, so "
+        "every request waits on a server that is down"
+    )
+
+    online.set()
+    while f"server:{server_id}" not in list_tools(host):
+        assert time.monotonic() - saved_at < RETRY_COOLDOWN + 10, (
+            "the tool server was still missing from the tools 40 seconds after it went offline, "
+            "though it is back"
+        )
+        time.sleep(1)
+    retried = len(listener.requests_to(spec_path)) - tried
+    assert retried == 1, (
+        f"polling the tools every second until the tool server showed again asked it {retried} "
+        "times for its spec; once, after the 30 seconds, is enough"
+    )
+    prompt = f"find the lighthouse again {server_id}"
+    answering = reply.answering(prompt)
+    host.upstream.queue(
+        reply.tool_call(server_id.replace("-", "_"), {}, match=answering),
+        reply.text("found it", match=answering),
+    )
+    found = _ask_with_tool_server(host, server_id, prompt)
+    assert found.endswith("found it"), found
+    assert listener.requests_to(f"/{server_id}/lookup"), "the chat never called the tool server"
+
+
+def test_saving_an_offline_tool_server_again_tries_it_at_once(tool_server_host, listener):
+    host = tool_server_host
+    connection, online = _offline_tool_server(listener)
+    server_id = connection["info"]["id"]
+    _save_tool_server(host, connection)
+    assert f"server:{server_id}" not in list_tools(host)
+
+    online.set()
+    _save_tool_server(host, connection)
+
+    assert f"server:{server_id}" in list_tools(host), (
+        "saving the tool server once it was back did not try it again, so the admin waits out "
+        "the 30 seconds"
+    )
 
 
 # --- 69c0f8e80 and 9e6a1093e: connector auth auto-detection, offline catalog and /connectors --

@@ -13,6 +13,11 @@ keep archived and pending accounts out of new group channels, channel additions 
 messages, hide archived accounts from the channel mention picker (`?archived=false`) while keeping
 them visible and labelled with `archived_at` (and offline/blank status) in member lists.
 
+Opening a direct message from a profile or starting one from Create Channel returns the one that
+already exists for exactly those people, from either side, and nothing else: never a group
+channel of the same two people, never a group direct message with someone more in it. d706235d60
+(PR #36638) rewrote that lookup to read only direct messages.
+
 Discriminates: in a backend copy, skipping the owner check in `add_members_by_id` turns the plain
 member add row red (HTTP 200 and a new member), leaving the membership row in place in
 `remove_members_by_id` turns the removal test red (the person still reads the channel), counting
@@ -22,7 +27,10 @@ test red; on dev b704d0613, `get_channels` reporting every channel unmuted turns
 red and dropping the membership check from `update_member_mute_status` turns the outsider mute
 test red (HTTP 200). The archived and pending channel tests fail on dev 812bb3864 (archived and
 pending users are added to group channels and new DMs succeed, `?archived=false` still returns
-archived members) and pass with b63c19d95, 61dd13b30 and e6b2a82c0 applied.
+archived members) and pass with b63c19d95, 61dd13b30 and e6b2a82c0 applied. The direct message
+lookup test passes on dev 0ef83a734; in a backend copy of it, dropping `Channel.type == 'dm'` or
+the exact member count from `get_dm_channel_by_user_ids` turns it red (the group channel or the
+group direct message comes back), and so does a lookup that never finds the existing one.
 """
 
 from __future__ import annotations
@@ -151,6 +159,45 @@ def test_a_direct_message_lists_for_both_people_and_counts_unread_for_the_reader
     assert listings[sender.id][channel_id]["unread_count"] == 0
     for listing in listings.values():
         assert {user["id"] for user in listing[channel_id]["users"]} == {sender.id, reader.id}
+
+
+def _start_direct_message(actor, *others) -> str:
+    """A direct message started from Create Channel, as the people picker sends it."""
+    with actor.client() as client:
+        started = client.post(
+            "/api/v1/channels/create",
+            json={"name": "", "type": "dm", "user_ids": [other.id for other in others]},
+        )
+    assert started.status_code == 200, started.text
+    return started.json()["id"]
+
+
+def test_starting_a_direct_message_finds_the_existing_one_and_nothing_else(channels_on, make_user):
+    starter, partner, third = make_user(), make_user(), make_user()
+    shared_group = group_channel(starter, partner)
+    group_direct = _start_direct_message(starter, partner, third)
+
+    direct = _direct_message(starter, partner)
+
+    assert direct not in (shared_group, group_direct), (
+        "opening a direct message landed in an existing group channel or a direct message with "
+        "someone else in it"
+    )
+    assert _member_ids(starter, direct) == {starter.id, partner.id}
+    reopened = {
+        "the starter again": _direct_message(starter, partner),
+        "the partner": _direct_message(partner, starter),
+        "Create Channel": _start_direct_message(starter, partner),
+    }
+    assert reopened == dict.fromkeys(reopened, direct), (
+        f"opening the direct message again did not return the existing one {direct}: {reopened}"
+    )
+    assert _start_direct_message(third, partner, starter) == group_direct, (
+        "starting the group direct message again made a new one"
+    )
+    with_third = _direct_message(starter, third)
+    assert with_third not in (direct, group_direct)
+    assert _member_ids(starter, with_third) == {starter.id, third.id}
 
 
 def test_a_third_person_cannot_open_a_direct_message(channels_on, make_user):

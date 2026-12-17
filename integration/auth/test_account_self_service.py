@@ -11,12 +11,20 @@ routes takes an account id, so each only ever reads or writes the caller's accou
 saving the same things leaves the first one's untouched, and signed-out or pending accounts are
 refused. The status routes are refused while the admin has switched user status off.
 
+Since 376b1c4176 (PR #36644) another person's browser keeps the picture and the banner until they
+change: both come back with an ETag and `Cache-Control: private, no-cache`, and a reload with that
+ETag gets 304 with no body. A reload after a change, after a reset to the default picture or after
+the banner is removed gets the new state, never 304.
+
 Discriminates: in a backend copy, merging the saved info into an empty dict instead of the stored
 one turns the info test red, rendering user variables from an empty dict turns the system-prompt
 test red, counting the usage of every account instead of the caller's turns the usage test red,
 dropping `X-Content-Type-Options: nosniff` or skipping `validate_background_image` turns the
 profile banner tests red, and returning lifetime `total_chats` for `period_chats` or `None` for
-`first_message_at` turns the usage period test red.
+`first_message_at` turns the usage period test red. The picture test and the banner tests pass
+on dev 0ef83a734 and fail there with 376b1c4176 reverted (neither comes `private, no-cache` and
+no reload gets 304). In a backend copy, never answering 304 or keeping one ETag per person turns
+the picture test and the banner replace test red.
 """
 
 from __future__ import annotations
@@ -108,7 +116,7 @@ def test_a_pending_account_cannot_save_a_profile(make_user):
     assert save_profile(pending, name="Sneaky").status_code == 401
 
 
-# --------------------------------------------------------------------------- profile banner
+# ----------------------------------------------------------------- profile picture and banner
 
 
 def _image_bytes(
@@ -140,32 +148,96 @@ def delete_banner(actor) -> httpx.Response:
         return client.delete("/api/v1/users/user/profile/banner")
 
 
-def read_banner(actor, user_id: str) -> httpx.Response:
+def read_banner(actor, user_id: str, etag: str | None = None) -> httpx.Response:
+    headers = {"If-None-Match": etag} if etag else {}
     with actor.client() as client:
-        return client.get(f"/api/v1/users/{user_id}/profile/banner")
+        return client.get(f"/api/v1/users/{user_id}/profile/banner", headers=headers)
 
 
-def _assert_banner_served(
+def _cache_directives(response: httpx.Response) -> set[str]:
+    return {part.strip() for part in response.headers.get("cache-control", "").split(",")}
+
+
+def _assert_image_served(
     response: httpx.Response,
     expected_bytes: bytes,
     expected_type: str,
     who: str,
+    what: str = "profile banner",
 ) -> None:
     assert response.status_code == 200, (
-        f"{who} got HTTP {response.status_code} instead of the profile banner: {response.text}"
+        f"{who} got HTTP {response.status_code} instead of the {what}: {response.text}"
     )
     assert response.headers["content-type"] == expected_type, (
         f"{who} got content-type {response.headers.get('content-type')!r}, "
         f"expected {expected_type!r}"
     )
     assert response.headers.get("x-content-type-options") == "nosniff", (
-        f"{who} received banner without X-Content-Type-Options: nosniff ({dict(response.headers)})"
+        f"{who} received the {what} without X-Content-Type-Options: nosniff "
+        f"({dict(response.headers)})"
     )
-    assert response.headers.get("cache-control") == "no-cache", (
-        f"{who} received banner without Cache-Control: no-cache ({dict(response.headers)})"
+    # private keeps it out of shared caches; no-cache has the browser ask before reusing it
+    assert {"private", "no-cache"} <= _cache_directives(response), (
+        f"{who} received the {what} with Cache-Control "
+        f"{response.headers.get('cache-control')!r}, so a changed one can stay on screen or "
+        "land in a shared cache"
+    )
+    assert response.headers.get("etag"), (
+        f"{who} received the {what} without an ETag, so every load downloads it again"
     )
     assert response.content == expected_bytes, (
-        f"{who} received {len(response.content)} banner bytes, expected {len(expected_bytes)}"
+        f"{who} received {len(response.content)} {what} bytes, expected {len(expected_bytes)}"
+    )
+
+
+def _assert_not_modified(response: httpx.Response, what: str) -> None:
+    assert response.status_code == 304 and response.content == b"", (
+        f"a reload of the unchanged {what} with its ETag got HTTP {response.status_code} and "
+        f"{len(response.content)} bytes instead of 304, so the browser downloads it again"
+    )
+
+
+def read_picture(actor, user_id: str, etag: str | None = None) -> httpx.Response:
+    headers = {"If-None-Match": etag} if etag else {}
+    with actor.client() as client:
+        return client.get(f"/api/v1/users/{user_id}/profile/image", headers=headers)
+
+
+def _data_url(content: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(content).decode()
+
+
+def test_a_profile_picture_is_sent_again_only_once_it_changes(make_user):
+    person, other = make_user(), make_user()
+    first = _image_bytes("PNG", color=(200, 40, 40))
+    second = _image_bytes("PNG", color=(40, 40, 200))
+    assert save_profile(person, profile_image_url=_data_url(first)).status_code == 200
+
+    loaded = read_picture(other, person.id)
+    _assert_image_served(loaded, first, "image/png", "another user", "profile picture")
+    etag = loaded.headers["etag"]
+    _assert_not_modified(read_picture(other, person.id, etag), "profile picture")
+    _assert_image_served(
+        read_picture(other, person.id, '"not-this-picture"'),
+        first,
+        "image/png",
+        "a reload with a wrong ETag",
+        "profile picture",
+    )
+
+    assert save_profile(person, profile_image_url=_data_url(second)).status_code == 200
+    changed = read_picture(other, person.id, etag)
+    _assert_image_served(
+        changed, second, "image/png", "a reload after the change", "profile picture"
+    )
+    assert changed.headers["etag"] != etag, "a changed picture kept the old picture's ETag"
+    _assert_not_modified(read_picture(other, person.id, changed.headers["etag"]), "profile picture")
+
+    assert save_profile(person, profile_image_url="/user.png").status_code == 200
+    reset = read_picture(other, person.id, changed.headers["etag"])
+    assert reset.status_code == 200 and reset.content not in (b"", second), (
+        f"after the person went back to the default picture, a reload with the old ETag got "
+        f"HTTP {reset.status_code} with {len(reset.content)} bytes instead of the default picture"
     )
 
 
@@ -188,6 +260,7 @@ def test_a_profile_banner_can_be_uploaded_replaced_and_removed(make_user):
         ("GIF", "image/gif", "banner.gif", "image/gif", (140, 60, 160)),
     ]
     previous_url: str | None = None
+    previous_etag: str | None = None
     last_bytes = b""
     last_type = ""
 
@@ -204,8 +277,11 @@ def test_a_profile_banner_can_be_uploaded_replaced_and_removed(make_user):
         assert other_card.status_code == 200, other_card.text
         assert other_card.json()["profile_banner_image_url"] == banner_url
 
-        _assert_banner_served(read_banner(person, person.id), payload, expected_type, "the owner")
-        _assert_banner_served(read_banner(other, person.id), payload, expected_type, "another user")
+        _assert_image_served(read_banner(person, person.id), payload, expected_type, "the owner")
+        served_to_other = read_banner(other, person.id)
+        _assert_image_served(served_to_other, payload, expected_type, "another user")
+        etag = served_to_other.headers["etag"]
+        _assert_not_modified(read_banner(other, person.id, etag), "profile banner")
 
         if previous_url:
             with person.client() as client:
@@ -213,15 +289,29 @@ def test_a_profile_banner_can_be_uploaded_replaced_and_removed(make_user):
             assert stale_file.status_code == 404, (
                 f"replacing the banner kept the old file accessible: HTTP {stale_file.status_code}"
             )
+            _assert_image_served(
+                read_banner(other, person.id, previous_etag),
+                payload,
+                expected_type,
+                "a reload with the replaced banner's ETag",
+            )
+            assert etag != previous_etag, "a replaced banner kept the old banner's ETag"
 
         assert session(other)["profile_banner_image_url"] is None
         assert read_banner(other, other.id).status_code == 404
-        previous_url, last_bytes, last_type = banner_url, payload, expected_type
+        previous_url, previous_etag = banner_url, etag
+        last_bytes, last_type = payload, expected_type
 
     assert save_profile(person, bio="Keeps their banner on profile save.").status_code == 200
     assert session(person)["profile_banner_image_url"] == previous_url
-    _assert_banner_served(
+    _assert_image_served(
         read_banner(person, person.id), last_bytes, last_type, "after profile save"
+    )
+    _assert_image_served(
+        read_banner(other, person.id, '"not-this-banner"'),
+        last_bytes,
+        last_type,
+        "a reload with a wrong ETag",
     )
 
     removed = delete_banner(person)
@@ -234,6 +324,11 @@ def test_a_profile_banner_can_be_uploaded_replaced_and_removed(make_user):
     assert cleared_card.json()["profile_banner_image_url"] is None
     assert read_banner(person, person.id).status_code == 404
     assert read_banner(other, person.id).status_code == 404
+    removed_reload = read_banner(other, person.id, previous_etag)
+    assert removed_reload.status_code == 404, (
+        f"a reload of the removed banner with its ETag got HTTP {removed_reload.status_code}, "
+        "so the browser keeps showing it"
+    )
     with person.client() as client:
         assert client.get(previous_url).status_code == 404
 
@@ -282,7 +377,7 @@ def test_invalid_unsafe_or_oversized_profile_banners_are_refused_and_keep_the_sa
         )
 
     assert session(person)["profile_banner_image_url"] == original_url
-    _assert_banner_served(read_banner(person, person.id), original, "image/png", "after refusals")
+    _assert_image_served(read_banner(person, person.id), original, "image/png", "after refusals")
 
 
 def test_profile_banner_access_control_isolates_accounts_and_refuses_unverified_callers(
@@ -297,7 +392,7 @@ def test_profile_banner_access_control_isolates_accounts_and_refuses_unverified_
     owner_file_url = uploaded.json()["profile_banner_image_url"]
     owner_file_id = owner_file_url.split("/")[-2]
 
-    _assert_banner_served(read_banner(other, owner.id), owner_banner, "image/png", "another user")
+    _assert_image_served(read_banner(other, owner.id), owner_banner, "image/png", "another user")
 
     with other.client() as client:
         direct_read = client.get(owner_file_url)
@@ -348,7 +443,7 @@ def test_profile_banner_access_control_isolates_accounts_and_refuses_unverified_
     assert delete_banner(pending).status_code == 401
 
     assert session(owner)["profile_banner_image_url"] == owner_file_url
-    _assert_banner_served(
+    _assert_image_served(
         read_banner(owner, owner.id), owner_banner, "image/png", "owner afterwards"
     )
 

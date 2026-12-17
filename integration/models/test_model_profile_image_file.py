@@ -14,9 +14,16 @@ model and the default logo to anyone else, a file the saver cannot read is refus
 never served as the picture, and the export still carries the picture inline. A profile image saved
 as a data URI keeps loading as before.
 
+Since 376b1c4176 (PR #36644) a reader's browser keeps the picture, saved as a file link or as a
+data URI, until it changes: it comes with an ETag and `Cache-Control: private, no-cache`, and a
+reload with that ETag gets 304 with no body. After the owner picks another picture the old ETag
+gets the new one, and once the reader loses access it gets the default logo, never 304.
+
 Discriminates: passes on dev 9d19883f1, fails on 708e6642a, just before a17581475 (the file link is
 dropped on save, so the model reads back without it, the reader gets the default logo, the foreign
-file is accepted with 200 and the export carries no picture).
+file is accepted with 200 and the export carries no picture). The ETag test passes for both kinds
+on dev 0ef83a734 and fails there with 376b1c4176 reverted (no `private, no-cache`, no 304). In a
+backend copy, never answering 304 or keeping one ETag per model turns both kinds red.
 """
 
 from __future__ import annotations
@@ -90,9 +97,12 @@ def _create(actor: Actor, profile_image_url: str, access_grants: list[dict] = ()
     return model_id
 
 
-def _profile_image(actor: Actor, model_id: str) -> httpx.Response:
+def _profile_image(actor: Actor, model_id: str, etag: str | None = None) -> httpx.Response:
+    headers = {"If-None-Match": etag} if etag else {}
     with actor.client() as client:
-        return client.get("/api/v1/models/model/profile/image", params={"id": model_id})
+        return client.get(
+            "/api/v1/models/model/profile/image", params={"id": model_id}, headers=headers
+        )
 
 
 def _assert_serves(response: httpx.Response, content: bytes, content_type: str, who: str) -> None:
@@ -188,3 +198,71 @@ def test_an_export_carries_the_picture_inline_and_a_data_uri_still_loads(admin):
         f"the export carries {str(exported_url)[:60]!r} instead of the picture inline"
     )
     _assert_serves(_profile_image(admin, inline_model), LARGE_GIF, "image/gif", "the owner")
+
+
+def _small_gif(color: tuple[int, int, int]) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), color).save(buffer, format="GIF")
+    return buffer.getvalue()
+
+
+def _picture_url(owner: Actor, content: bytes, saved_as: str) -> str:
+    if saved_as == "data URI":
+        return "data:image/gif;base64," + base64.b64encode(content).decode()
+    with owner.client() as client:
+        return _upload(client, content)
+
+
+def _assert_revalidates(response: httpx.Response, content: bytes, who: str) -> str:
+    """The picture as served to `who`, ready for the browser to ask again; returns its ETag."""
+    _assert_serves(response, content, "image/gif", who)
+    directives = {part.strip() for part in response.headers.get("cache-control", "").split(",")}
+    assert {"private", "no-cache"} <= directives, (
+        f"{who} got the picture with Cache-Control {response.headers.get('cache-control')!r}, "
+        "so a changed picture can stay on screen or land in a shared cache"
+    )
+    etag = response.headers.get("etag")
+    assert etag, f"{who} got the picture without an ETag, so every load downloads it again"
+    return etag
+
+
+@pytest.mark.parametrize("saved_as", ["file", "data URI"])
+def test_a_model_picture_is_sent_again_only_once_it_changes_or_access_ends(
+    admin, make_user, saved_as
+):
+    reader = make_user()
+    reads = [grant("user", reader.id, "read")]
+    first, second = _small_gif((200, 40, 40)), _small_gif((40, 40, 200))
+    model_id = _create(admin, _picture_url(admin, first, saved_as), reads)
+
+    etag = _assert_revalidates(_profile_image(reader, model_id), first, "a reader")
+    unchanged = _profile_image(reader, model_id, etag)
+    assert unchanged.status_code == 304 and unchanged.content == b"", (
+        f"a reader reloading the unchanged picture with its ETag got HTTP "
+        f"{unchanged.status_code} and {len(unchanged.content)} bytes instead of 304"
+    )
+    _assert_revalidates(_profile_image(reader, model_id, '"not-this-picture"'), first, "a reader")
+
+    with admin.client() as client:
+        updated = client.post(
+            "/api/v1/models/model/update",
+            params={"id": model_id},
+            json=_model_form(model_id, _picture_url(admin, second, saved_as), reads),
+        )
+    assert updated.status_code == 200, updated.text
+    changed = _profile_image(reader, model_id, etag)
+    new_etag = _assert_revalidates(changed, second, "a reader reloading after the change")
+    assert new_etag != etag, "the changed picture kept the old picture's ETag"
+
+    with admin.client() as client:
+        revoked = client.post(
+            "/api/v1/models/model/access/update",
+            json={"id": model_id, "name": "Harbour mascot", "access_grants": []},
+        )
+    assert revoked.status_code == 200, revoked.text
+    after_revoke = _profile_image(reader, model_id, new_etag)
+    assert after_revoke.status_code == 302 and after_revoke.headers["location"] == DEFAULT_LOGO, (
+        f"a former reader reloading with the picture's ETag got HTTP {after_revoke.status_code} "
+        f"{after_revoke.headers.get('location')} instead of the default logo, so their browser "
+        "keeps showing a picture they can no longer see"
+    )
