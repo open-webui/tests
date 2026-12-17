@@ -25,8 +25,11 @@ switches the folder Tasks tools, so the upgrade has to carry the unticked switch
 templates and toggles) that 0.14.0 renames to `system_model.*`, and pre-0.14.0 calendar events
 (due with explicit and default reminders, future, muted, cancelled and already alerted) whose
 `alert_at` migration `8c91f49f5dfb` backfills so due reminders still reach the inbox. Upgraded
-memories come through with `folder_id=None`, keep global recall and sit alongside new
-folder-scoped memories; new 0.14.0 folder tasks and teams tables work immediately on upgraded data;
+memories come through with `folder_id=None` in their owner's account list and keep global recall.
+Since dev 928f9853c3 a folder's memories belong to the folder, so a new memory saved in an
+upgraded folder is listed by that folder with who added it, stays out of the account list and
+global recall, and an outsider cannot list it; new 0.14.0 folder tasks and teams tables work
+immediately on upgraded data;
 and restarting the server a second time on an upgraded v0.13.4 database is idempotent on SQLite
 and Postgres. The Postgres
 data sets restore a `pg_dump` into an embedded server first. `scripts/seed_upgrade_data.py`
@@ -52,7 +55,9 @@ skipping the `models.default_metadata` and `ui.visibility` renames in `b7e4c2a9d
 True}`); passing `folder_id=None` in `routers/memories.py:add_memory` turns
 `test_memories_are_kept_for_their_owner` red (`folder_id` stays `None`); dropping `invited_by` from
 `96798982c779` or `task_history` from `d8f2a6c41e7b` turns
-`test_new_tasks_and_teams_tables_work_on_upgraded_data` red (HTTP 500).
+`test_new_tasks_and_teams_tables_work_on_upgraded_data` red (HTTP 500). On 9f5ea9029d, just before
+the folder memory rework, both memory checks fail on `v0.13.4-sqlite` (the folder lists the
+account memories too and names nobody as who added its memory).
 """
 
 from __future__ import annotations
@@ -785,6 +790,7 @@ def test_the_presets_unticked_checklist_still_withholds_the_todo_tools(upgraded)
 
 def test_memories_are_kept_for_their_owner(upgraded):
     memories = upgraded.manifest["memories"]
+    owner_id = upgraded.manifest["accounts"][memories["owner"]]["id"]
     listed = upgraded.get(memories["owner"], "/api/v1/memories/").json()
     assert sorted(memory["content"] for memory in listed) == sorted(memories["contents"])
     assert all(memory["folder_id"] is None for memory in listed), (
@@ -811,9 +817,24 @@ def test_memories_are_kept_for_their_owner(upgraded):
         created_memory = created.json()
         try:
             assert created_memory["folder_id"] == folder_id, created_memory
-            after = client.get("/api/v1/memories/").json()
-            by_id = {item["id"]: item for item in after}
-            assert by_id[created_memory["id"]]["folder_id"] == folder_id
+            in_folder = client.get("/api/v1/memories/", params={"folder_id": folder_id})
+            assert in_folder.status_code == 200, in_folder.text
+            by_id = {item["id"]: item for item in in_folder.json()}
+            assert created_memory["id"] in by_id, f"the folder does not list its memory: {by_id}"
+            added_by = by_id[created_memory["id"]].get("user") or {}
+            assert added_by.get("id") == owner_id, f"the folder names {added_by} as who added it"
+            folder_contents = [item["content"] for item in by_id.values()]
+            assert folder_contents == [folder_note], (
+                f"the folder lists upgraded account memories: {folder_contents}"
+            )
+
+            # Settings > Personalization lists only account memories since 0.14.1.
+            account = client.get("/api/v1/memories/").json()
+            assert sorted(item["content"] for item in account) == sorted(memories["contents"]), (
+                f"the account list changed once a folder memory was added: {account}"
+            )
+            outsider = upgraded.get("carol", "/api/v1/memories/", params={"folder_id": folder_id})
+            assert _refused(outsider), f"an outsider reads the folder's memories: {outsider.text}"
 
             global_search = client.post("/api/v1/memories/search", json={"query": folder_note})
             assert global_search.status_code == 200, global_search.text
@@ -1259,13 +1280,15 @@ def test_restarting_an_upgraded_database_is_idempotent(name, tmp_path_factory):
                     LEGACY_CHAT_TODOS
                 )
 
-                memories = alice.get("/api/v1/memories/").json()
-                by_id = {item["id"]: item for item in memories}
-                assert by_id[memory_id]["folder_id"] == folder_id
-                global_contents = sorted(
-                    item["content"] for item in memories if item["folder_id"] is None
-                )
-                assert global_contents == sorted(release.manifest["memories"]["contents"])
+                in_folder = alice.get("/api/v1/memories/", params={"folder_id": folder_id})
+                assert in_folder.status_code == 200, in_folder.text
+                assert [(item["id"], item["folder_id"]) for item in in_folder.json()] == [
+                    (memory_id, folder_id)
+                ], f"the folder's memories after the second boot: {in_folder.json()}"
+                account = alice.get("/api/v1/memories/").json()
+                assert sorted((item["content"], item["folder_id"]) for item in account) == sorted(
+                    (content, None) for content in release.manifest["memories"]["contents"]
+                ), f"alice's account memories after the second boot: {account}"
 
                 # Wait one poll interval to confirm already-alerted events do not re-alert.
                 time.sleep(2.5)
