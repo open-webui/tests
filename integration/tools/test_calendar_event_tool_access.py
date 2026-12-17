@@ -6,7 +6,8 @@ calendar. Before, whoever had created the event passed without any grant (a writ
 was withdrawn kept editing and deleting their old events), and the calendar's owner was asked for
 a grant like everyone else (so they could not change an event a writer created). Commit
 `d11d602db` consolidated `create_calendar_event`, `update_calendar_event` and
-`delete_calendar_event` into `manage_calendar_event`.
+`delete_calendar_event` into `manage_calendar_event`, and `5180e8140` moved it onto the calendar
+API's own check, whose refusal reads "Access denied".
 
 Also covers `list_calendars` (visibility and `writable` flags for owned, shared read-only, shared
 writable, CalDAV and subscribed iCal calendars, fixed in `df583bb55` / #35820 for #35812) and
@@ -14,7 +15,8 @@ writable, CalDAV and subscribed iCal calendars, fixed in `df583bb55` / #35820 fo
 
 Discriminates: passes on dev a5f6748ce, fails with `52533c567` reverted (a writer whose grant was
 withdrawn still changes and deletes the event they created, and the owner is refused on an event
-a writer created). On dev a5f6748ce, hardcoding `writable=True` in `list_calendars` fails the
+a writer created). On dev ee4b7d5e0, letting the event's creator past the tool's check fails both
+former-writer tests. On dev a5f6748ce, hardcoding `writable=True` in `list_calendars` fails the
 shared read-only test, reverting `df583bb55` fails the subscribed-calendar `writable` test, and
 dropping `rrule` in `manage_calendar_event` fails the recurring expansion test.
 """
@@ -86,6 +88,11 @@ def _stored_event(owner, event_id: str):
         return client.get(f"/api/v1/calendars/events/{event_id}")
 
 
+def _refused_for_access(result: dict) -> bool:
+    """The model is told it lacks access, so it cannot claim the event is missing or changed."""
+    return list(result) == ["error"] and "access denied" in result["error"].lower()
+
+
 @pytest.fixture
 def team(make_user):
     """(owner, writer, id of the owner's calendar shared with the writer)."""
@@ -107,8 +114,9 @@ def test_a_former_writer_cannot_change_the_event_they_created(team, upstream):
         event={"title": "Hijacked"},
     )
 
-    assert refused == {"error": "Access denied to this calendar"}, refused
-    assert _stored_event(owner, event_id).json()["title"] == "Planning"
+    assert _refused_for_access(refused), f"the former writer was not refused: {refused}"
+    stored = _stored_event(owner, event_id).json()
+    assert stored["title"] == "Planning", f"the former writer changed the event: {stored}"
 
 
 def test_a_former_writer_cannot_delete_the_event_they_created(team, upstream):
@@ -118,8 +126,9 @@ def test_a_former_writer_cannot_delete_the_event_they_created(team, upstream):
 
     refused = _call(writer, upstream, "manage_calendar_event", method="delete", id=event_id)
 
-    assert refused == {"error": "Access denied to this calendar"}, refused
-    assert _stored_event(owner, event_id).status_code == 200
+    assert _refused_for_access(refused), f"the former writer was not refused: {refused}"
+    stored = _stored_event(owner, event_id)
+    assert stored.status_code == 200, f"the former writer deleted the event: {stored.text}"
 
 
 def test_the_calendars_owner_changes_an_event_a_writer_created(team, upstream):
@@ -192,8 +201,11 @@ def test_a_reader_cannot_change_or_delete_an_event_in_the_shared_calendar(
     )
     deleted = _call(reader, upstream, "manage_calendar_event", method="delete", id=event_id)
 
-    assert updated == deleted == {"error": "Access denied to this calendar"}
-    assert _stored_event(owner, event_id).json()["title"] == "Planning"
+    assert _refused_for_access(updated), f"the reader's change was not refused: {updated}"
+    assert _refused_for_access(deleted), f"the reader's delete was not refused: {deleted}"
+    stored = _stored_event(owner, event_id)
+    assert stored.status_code == 200, f"the reader deleted the event: {stored.text}"
+    assert stored.json()["title"] == "Planning", f"the reader changed the event: {stored.json()}"
 
 
 @pytest.fixture(scope="module")
