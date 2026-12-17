@@ -2,10 +2,12 @@
 
 Fix commit `bbfa876af` (open-webui/open-webui#30956). The two copy buttons sat inside the account
 form without a button type, so a click submitted the form: any unsaved change to the name or
-profile was saved with it. They are plain buttons now.
+profile was saved with it. They are plain buttons now. Since acc071faeb the page no longer shows
+the session token, so Copy API Key is the copy button left.
 
 Discriminates: passes on dev efe63bd34; with bbfa876af reverted each copy click saves the edited
-name; saving with the Save button passes on both.
+name; saving with the Save button passes on both. On dev 0ef83a734, a build whose Copy API Key
+button has no button type turns the copy test red.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 
 @pytest.fixture
 def account_owner(admin, make_user, preserve) -> Actor:
-    """An admin with API keys enabled, so the account page offers both copy buttons."""
+    """An admin with API keys enabled, so the account page offers Copy API Key."""
     preserve("admin_config")
     with admin.client() as client:
         current = client.get(ADMIN_CONFIG).json()
@@ -47,17 +49,15 @@ def _stored_name(owner: Actor) -> str:
         return client.get("/api/v1/auths/").json()["name"]
 
 
-@pytest.mark.parametrize("copy_button", ["Copy Token", "Copy API Key"])
-def test_a_copy_button_does_not_save_an_edited_name(page_for, account_owner, copy_button):
+def test_a_copy_button_does_not_save_an_edited_name(page_for, account_owner):
     page = page_for(account_owner)
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     settings = _account_settings(page)
     secrets = settings.locator("section").filter(has_text="API keys")
     setting_button(secrets, "Secrets").click()
-    if copy_button == "Copy API Key":
-        # Since d1de80a59 Copy API Key appears only while a newly created key is revealed.
-        secrets.get_by_role("button", name="Create new secret key").click()
-        expect(secrets.get_by_role("button", name="Copy API Key")).to_be_visible()
+    # Since d1de80a59 Copy API Key appears only while a newly created key is revealed.
+    secrets.get_by_role("button", name="Create new secret key").click()
+    expect(secrets.get_by_role("button", name="Copy API Key")).to_be_visible()
     settings.get_by_role("textbox", name="Name").fill(f"Unsaved {uuid.uuid4().hex[:6]}")
 
     profile_saves = []
@@ -65,10 +65,10 @@ def test_a_copy_button_does_not_save_an_edited_name(page_for, account_owner, cop
         "request",
         lambda request: "/auths/update/profile" in request.url and profile_saves.append(request),
     )
-    settings.get_by_role("button", name=copy_button).click()
+    secrets.get_by_role("button", name="Copy API Key").click()
     page.wait_for_timeout(1000)  # a form submission fires at once when the button type is missing
 
-    assert profile_saves == [], f"{copy_button} saved the account form (#30955)"
+    assert profile_saves == [], "Copy API Key saved the account form (#30955)"
     assert _stored_name(account_owner) == account_owner.name
 
 
