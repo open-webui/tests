@@ -15,7 +15,9 @@ operator's `open-webui mfa reset` lets a locked-out account set up a new authent
 one-time token (refused while the account is archived so its authenticator and recovery codes stay
 intact, per 8bf3722ac, #36276 / PR #36279). Revoking sessions, rotating MFA factors or archiving
 an account deletes stored login sessions, and archiving also clears any pending operator MFA
-recovery token so it cannot be redeemed after a restore (47e6d24f9, #36242 / PR #36277).
+recovery token so it cannot be redeemed after a restore (47e6d24f9, #36242 / PR #36277). Every
+sign-in is a stored session of its own since 74cddd110b, so the list read after signing in again
+holds that one session and none from before.
 
 Discriminates: in a backend copy, making `is_mfa_required` always answer False turns every
 second-step test red (the password alone signs in); dropping the `last_step` check from
@@ -26,7 +28,9 @@ limits (`limit_account` and the MFA router's address limiter) turns the two limi
 On dev 812bb3864 (before 47e6d24f9 and 8bf3722ac), the revoke/archive login-session and pending
 recovery-token tests and the archived operator-reset test fail (revoked and archived login
 sessions stay listed, a pre-archive recovery token revives after restore, and `open-webui mfa
-reset` clears an archived account's MFA); all pass with 47e6d24f9 and 8bf3722ac applied.
+reset` clears an archived account's MFA); all pass with 47e6d24f9 and 8bf3722ac applied. On dev
+0ef83a734, keeping a user's stored sessions when the auths model revokes them turns the two
+login-session tests red (the sessions from before stay listed).
 """
 
 from __future__ import annotations
@@ -482,6 +486,17 @@ def _login_session_ids(account) -> list[str]:
     return [entry["id"] for entry in listed.json()]
 
 
+def _assert_only_a_new_sign_in_is_listed(secured, account, earlier_ids: list[str], why: str):
+    """Sign in again and check the list holds that sign-in's session and none listed before."""
+    verified(secured, account)
+    listed = _login_session_ids(account)
+    left_over = set(listed) & set(earlier_ids)
+    assert not left_over, (
+        f"{why} left a stored login session in the session list (#36242): {sorted(left_over)}"
+    )
+    assert len(listed) == 1, f"the list should hold only the new sign-in's session: {listed}"
+
+
 def _refresh_status(secured, refresh_token: str) -> int:
     with anonymous(secured) as client:
         return client.post(
@@ -501,7 +516,8 @@ def test_revoking_sessions_or_rotating_mfa_deletes_stored_login_sessions(secured
     target, bystander = enrolled_account(secured), enrolled_account(secured)
     bystander_session = _create_login_session(bystander, "bystander-laptop")
     first_session = _create_login_session(target, "workstation")
-    assert first_session["session_id"] in _login_session_ids(target)
+    before_revoke = _login_session_ids(target)
+    assert first_session["session_id"] in before_revoke
 
     with secured.client() as admin:
         revoked = admin.post(f"/api/v1/users/{target.id}/sessions/revoke")
@@ -509,14 +525,14 @@ def test_revoking_sessions_or_rotating_mfa_deletes_stored_login_sessions(secured
     assert session_status(secured, first_session["token"]) == 401
     assert _refresh_status(secured, first_session["refresh_token"]) == 401
 
-    verified(secured, target)
-    assert _login_session_ids(target) == [], (
-        "revoking a user's sessions left their stored login session in the session list (#36242)"
+    _assert_only_a_new_sign_in_is_listed(
+        secured, target, before_revoke, "revoking a user's sessions"
     )
     assert bystander_session["session_id"] in _login_session_ids(bystander)
 
     second_session = _create_login_session(target, "tablet")
-    assert second_session["session_id"] in _login_session_ids(target)
+    before_rotation = _login_session_ids(target)
+    assert second_session["session_id"] in before_rotation
     with target.client() as client:
         regenerated = client.post(
             f"{MFA}/recovery/codes", json={"code": target.authenticator.code()}
@@ -525,16 +541,16 @@ def test_revoking_sessions_or_rotating_mfa_deletes_stored_login_sessions(secured
     assert session_status(secured, second_session["token"]) == 401
     assert _refresh_status(secured, second_session["refresh_token"]) == 401
 
-    verified(secured, target)
-    assert _login_session_ids(target) == [], (
-        "regenerating MFA recovery codes left a stored login session in the session list (#36242)"
+    _assert_only_a_new_sign_in_is_listed(
+        secured, target, before_rotation, "regenerating MFA recovery codes"
     )
 
 
 def test_archiving_deletes_stored_login_sessions(secured):
     session_owner = enrolled_account(secured)
     stored_session = _create_login_session(session_owner, "pre-archive-device")
-    assert stored_session["session_id"] in _login_session_ids(session_owner)
+    before_archive = _login_session_ids(session_owner)
+    assert stored_session["session_id"] in before_archive
 
     archived = _set_archived(secured, session_owner.id, archived=True)
     assert archived["archived_at"] is not None, archived
@@ -548,9 +564,8 @@ def test_archiving_deletes_stored_login_sessions(secured):
     assert session_status(secured, stored_session["token"]) == 401
     assert _refresh_status(secured, stored_session["refresh_token"]) == 401
 
-    verified(secured, session_owner)
-    assert _login_session_ids(session_owner) == [], (
-        "archiving left a stored login session in the session list after restore (#36242)"
+    _assert_only_a_new_sign_in_is_listed(
+        secured, session_owner, before_archive, "archiving and restoring the account"
     )
 
 
