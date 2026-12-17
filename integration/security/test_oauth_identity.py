@@ -27,7 +27,7 @@ those releases left them (the sub as a JSON number, other keys beside it) and th
 
 Twin of unit/security/test_oauth_identity.py.
 
-Discriminates: passes on dev bbfa876af; with each fix reverted in a copy, the matching narrow
+Discriminates: passes on dev a76bef5a3; with each fix reverted in a copy, the matching narrow
 tests fail (the vendor header refuses the sign-in, the pattern sub lands on the victim's
 account, the back-channel logout misses the numeric sub's session, the exchange leaves the group
 unjoined, the admin comes back pending and signout leaves `owui-session` in the browser); with
@@ -49,8 +49,8 @@ from harness.oidc_provider import (
     group_named,
     oauth_entry,
     oauth_settings,
-    session_user,
     serve,
+    session_user,
     shared_provider,
     sign_in,
     sso_env,
@@ -168,12 +168,19 @@ def sign_in_with_numeric_sub(idp, **claims) -> int:
     return numeric_sub
 
 
+def session_status(sso, token: str) -> int:
+    """What `GET /api/v1/auths/` answers a session token: 200 signed in, 401 signed out."""
+    with sso.client(token) as client:
+        return client.get("/api/v1/auths/").status_code
+
+
 def test_a_back_channel_logout_reaches_an_account_with_a_numeric_sub(sso, idp):
     """Narrow (#28954): the sub is stored as text, so the logout's string sub finds the account."""
     with oauth_settings(sso, ENABLE_OAUTH_ROLE_MANAGEMENT=True):
         numeric_sub = sign_in_with_numeric_sub(idp, roles=["user"])
         account = sign_in(sso)
     assert account.token, f"the sign-in failed: {account.error}"
+    assert session_status(sso, account.token) == 200, "the session was refused before the logout"
 
     logout = httpx.post(
         f"{sso.base_url}/oauth/backchannel-logout",
@@ -182,11 +189,8 @@ def test_a_back_channel_logout_reaches_an_account_with_a_numeric_sub(sso, idp):
     )
 
     assert logout.status_code == 200, logout.text
-    with sso.client(account.token) as client:
-        disconnect = client.delete("/api/v1/auths/oauth/sessions/oidc")
-    # with Redis a logout that found the account also revokes its token
-    expected = 401 if sso.redis_url else 404
-    assert disconnect.status_code == expected, "the logout missed the account's SSO session"
+    status = session_status(sso, account.token)
+    assert status == 401, f"the logout missed the account, its session still answers {status}"
 
 
 def verified_sign_in(sso, idp):
@@ -202,6 +206,7 @@ def test_a_back_channel_logout_fetches_the_keys_through_the_providers_client(sso
     """Narrow (aeda6ff13): a provider whose key endpoint refuses anonymous scripts still gets
     its logout honoured, because the keys are fetched the way sign-in fetches them."""
     account = verified_sign_in(sso, idp)
+    assert session_status(sso, account.token) == 200, "the session was refused before the logout"
     sub = idp.claims["sub"]
     idp.jwks_refused_agent = "Python-urllib"
 
@@ -212,10 +217,8 @@ def test_a_back_channel_logout_fetches_the_keys_through_the_providers_client(sso
     )
 
     assert logout.status_code == 200, f"the logout was refused: {logout.text}"
-    with sso.client(account.token) as client:
-        disconnect = client.delete("/api/v1/auths/oauth/sessions/oidc")
-    expected = 401 if sso.redis_url else 404
-    assert disconnect.status_code == expected, "the logout missed the account's SSO session"
+    status = session_status(sso, account.token)
+    assert status == 401, f"the logout missed the account, its session still answers {status}"
 
 
 def test_a_logout_signed_with_a_key_the_provider_never_published_is_refused(sso, idp):
@@ -360,11 +363,14 @@ def test_signing_out_drops_the_session_cookie_and_the_sign_in_cookies(sso, idp):
     browser = result.browser
     browser.get("/oauth/oidc/login")  # a second sign-in started, so the session holds a state
     assert "owui-session" in browser.cookies
+    assert "refresh_token" in browser.cookies
 
-    signed_out = browser.post("/api/v1/auths/signout")
+    # a browser sends the page's origin with every POST
+    signed_out = browser.post("/api/v1/auths/signout", headers={"Origin": sso.base_url})
 
     assert signed_out.status_code == 200, signed_out.text
     assert "owui-session" not in browser.cookies, "signout left the session cookie behind"
     assert "token" not in browser.cookies
+    assert "refresh_token" not in browser.cookies, "signout left the renewal cookie behind"
     deleted = {header.split("=", 1)[0] for header in signed_out.headers.get_list("set-cookie")}
-    assert {"token", "owui-session", "oui-session", "oauth_id_token"} <= deleted
+    assert {"token", "refresh_token", "owui-session", "oui-session", "oauth_id_token"} <= deleted
