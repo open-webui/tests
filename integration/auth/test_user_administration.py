@@ -17,7 +17,9 @@ report accurate `archived` flags in admin, archived and tag chat lists, and mark
 offline immediately in status endpoints and `/api/usage` totals. Fix 100cd20ce1
 (open-webui/open-webui#36487) trims leading and trailing spaces from emails on sign-in, sign-up,
 admin user creation and admin user updates, and validates email format on user updates while
-rejecting internal whitespace and malformed domain dots.
+rejecting internal whitespace and malformed domain dots. Since dev 4de45d77d2 creating an API key
+needs the account's own recent sign-in, so the archive test signs the account in before it makes
+its key and checks that archiving ends that session as well as the one the admin got for it.
 
 Discriminates: each refusal is asserted as a 403 with the stored account unchanged, so a route
 that lets the primary admin demote themselves or an admin delete or archive themselves or the
@@ -32,7 +34,9 @@ and on dev 812bb3864 the chat list `archived` flag check and immediate-offline s
 fail and pass with 92ff989e0 and 9df82f4bd applied. The email trimming and validation test passes
 on 100cd20ce1 (open-webui/open-webui#36487) and fails on unmodified dev 73cc89edb8 (padded emails
 are saved with surrounding spaces, break clean sign-in and duplicate checks, and internal spaces
-or malformed domains are accepted on signup, add and update).
+or malformed domains are accepted on signup, add and update). On dev 0ef83a734, dropping the
+session revocation in `set_archived` turns the credentials test red (the admin-created session
+answers again after the restore).
 """
 
 from __future__ import annotations
@@ -77,6 +81,11 @@ def sign_in_raw(instance, email: str, password: str) -> httpx.Response:
         json={"email": email, "password": password},
         timeout=60.0,
     )
+
+
+def own_account_status(instance, token: str) -> int:
+    with instance.client(token) as client:
+        return client.get("/api/v1/auths/").status_code
 
 
 def sign_up_raw(instance, name: str, email: str, password: str) -> httpx.Response:
@@ -337,19 +346,24 @@ def test_archiving_revokes_credentials_and_holds_the_email(instance, admin, make
     _allow_api_keys_for_users(admin, True)
 
     account, bystander = make_user(), make_user()
-    with account.client() as client:
+    # a new key needs the account's own recent sign-in, which the admin's session for it is not
+    own_sign_in = sign_in_raw(instance, account.email, account.password)
+    assert own_sign_in.status_code == 200, own_sign_in.text
+    sessions = {"admin-created": account.token, "signed-in": own_sign_in.json()["token"]}
+    with instance.client(sessions["signed-in"]) as client:
         key_resp = client.post("/api/v1/auths/api_key")
         assert key_resp.status_code == 200, key_resp.text
         api_key = key_resp.json()["api_key"]
-        assert client.get("/api/v1/auths/").status_code == 200
+    for kind, token in sessions.items():
+        assert own_account_status(instance, token) == 200, f"{kind} session refused before archive"
     with instance.client(api_key) as client:
         assert client.get("/api/v1/users/user/status").status_code == 200
 
     assert archive(admin, account.id).status_code == 200
 
-    with account.client() as client:
-        jwt_status = client.get("/api/v1/auths/").status_code
-    assert jwt_status == 401, f"archived user's existing JWT still answered {jwt_status}"
+    for kind, token in sessions.items():
+        jwt_status = own_account_status(instance, token)
+        assert jwt_status == 401, f"archived user's {kind} session still answered {jwt_status}"
 
     with instance.client(api_key) as client:
         key_status = client.get("/api/v1/users/user/status").status_code
@@ -391,12 +405,13 @@ def test_archiving_revokes_credentials_and_holds_the_email(instance, admin, make
 
     assert restore(admin, account.id).status_code == 200
 
-    # session_stamp rotated on archive, so pre-archive JWTs stay dead after restore.
-    with account.client() as client:
-        old_jwt_after_restore = client.get("/api/v1/auths/").status_code
-    assert old_jwt_after_restore == 401, (
-        f"pre-archive JWT came back to life after restore: HTTP {old_jwt_after_restore}"
-    )
+    # archiving ended the sessions, so a restore does not bring them back
+    for kind, token in sessions.items():
+        old_jwt_after_restore = own_account_status(instance, token)
+        assert old_jwt_after_restore == 401, (
+            f"pre-archive {kind} session came back to life after restore: "
+            f"HTTP {old_jwt_after_restore}"
+        )
 
     signin_restored = sign_in_raw(instance, account.email, account.password)
     assert signin_restored.status_code == 200, signin_restored.text
