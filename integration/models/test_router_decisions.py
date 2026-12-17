@@ -20,8 +20,12 @@ a rule picks gets an error, never another model's answer. `ROUTER_MODELS` makes 
 that routes like a saved one. The model a rule picks answers as it would when picked in the chat,
 in a new chat and a saved one: its bound tools are offered as native tools, its default-on and
 always-on filters run on the question, the stream and the stored reply, and its own parameters
-(temperature, Function Calling) win over Model Defaults.
-Behaviour from docs/features/administration/router-models.md and Admin Settings > Models.
+(temperature, Function Calling) win over Model Defaults. Only the tool permission mode stays the
+router's: with Ask for approval on the router and Full access on the picked model, a routed tool
+call waits for Allow or Deny, runs once when allowed and the picked model answers with its
+result, and never runs when denied, the model told of the denial.
+Behaviour from docs/features/administration/router-models.md, the Tool Approval section of
+docs/features/extensibility/plugin/tools/index.mdx and Admin Settings > Models.
 
 Every target is a preset of the scripted model whose system prompt marks the provider requests
 routed to it, the Decisions API is a local listener scripted per test (`harness.router_models`),
@@ -51,6 +55,10 @@ is offered no tool, gets the temperature of Model Defaults and runs only the alw
 inlet. It passes with the fix for #36297 applied to 812bb3864. In backend copies of that fix,
 keeping the router's own settings turns it red (Legacy function calling from Model Defaults, so
 the tool is not offered natively), as does leaving out the picked model's default filters.
+
+The routed approval test (5b32954a7d, de10d71e3e in v0.14.1) passes on dev 1e898a3fa5. In a
+backend copy of it, taking the tool permission mode from the picked model's settings after routing
+turns it red (the call runs at once without asking).
 """
 
 from __future__ import annotations
@@ -1039,10 +1047,10 @@ class Filter:
 """
 
 
-def ask_about_the_tide(
+def send_tide_question(
     client: httpx.Client, upstream, model_id: str, target: Target, prompt: str, **send
-) -> tuple[ChatTurn, dict]:
-    """`target` looks the tide up with its tool, then answers; only `target` is scripted."""
+) -> tuple[ChatTurn, str]:
+    """`target` looks the tide up with its tool, then answers; returns the turn and the harbour."""
     harbour = f"Harbour {uuid.uuid4().hex[:6]}"
     asked = reply.answering(prompt)
 
@@ -1053,7 +1061,14 @@ def ask_about_the_tide(
         reply.tool_call("get_tide", {"harbour": harbour}, match=asked_of_target),
         reply.text(target.answer, match=asked_of_target),
     )
-    turn = send_message(client, prompt, model=model_id, **send)
+    return send_message(client, prompt, model=model_id, **send), harbour
+
+
+def ask_about_the_tide(
+    client: httpx.Client, upstream, model_id: str, target: Target, prompt: str, **send
+) -> tuple[ChatTurn, dict]:
+    """`target` looks the tide up with its tool, then answers; only `target` is scripted."""
+    turn, _ = send_tide_question(client, upstream, model_id, target, prompt, **send)
     return turn, wait_for_reply(client, turn)
 
 
@@ -1191,6 +1206,195 @@ def test_the_picked_model_answers_with_its_own_tools_filters_and_parameters(
             assert answer.get("selectedModelId") == tides.id, (
                 f"the routed follow-up names {answer.get('selectedModelId')} as its model"
             )
+
+
+CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
+REJECTED = "Error: tool call rejected by user."
+# the tide tool, noting each harbour it really looked up in `ledger`
+LOGGED_TIDE_TOOL = '''
+class Tools:
+    async def get_tide(self, harbour: str) -> str:
+        """
+        Today's high tide at a harbour.
+
+        :param harbour: The harbour.
+        """
+        with open({ledger!r}, "a") as ledger:
+            ledger.write(harbour + "\\n")
+        return f"High tide in {{harbour}} at 14:05"
+'''
+
+
+def set_tool_approval_mode(client: httpx.Client, model_id: str, mode: str) -> None:
+    """Save `mode` as the tool permission mode in the model's own settings."""
+    current = client.get("/api/v1/models/model", params={"id": model_id})
+    assert current.status_code == 200, f"reading {model_id} failed: {current.text}"
+    row = current.json()
+    updated = client.post(
+        "/api/v1/models/model/update",
+        json={
+            "id": model_id,
+            "base_model_id": row.get("base_model_id"),
+            "name": row["name"],
+            "meta": row.get("meta") or {},
+            "params": {**(row.get("params") or {}), "tool_approval_mode": mode},
+            "access_grants": [],
+        },
+    )
+    assert updated.status_code == 200, f"saving {mode} on {model_id} failed: {updated.text}"
+
+
+def resolve_call(client: httpx.Client, turn: ChatTurn, action: str) -> httpx.Response:
+    """Allow (`approve`) or Deny (`reject`) the reply's waiting tool call."""
+    return client.post(
+        f"/api/v1/chats/{turn.chat_id}/messages/{turn.assistant_message_id}/resolve",
+        json={"call_id": "call_1", "action": action},
+    )
+
+
+def stored_reply(client: httpx.Client, turn: ChatTurn) -> dict:
+    stored = client.get(f"/api/v1/chats/{turn.chat_id}")
+    assert stored.status_code == 200, stored.text
+    return stored.json()["chat"]["history"]["messages"][turn.assistant_message_id]
+
+
+def call_statuses(client: httpx.Client, turn: ChatTurn) -> dict[str, str]:
+    output = stored_reply(client, turn).get("output") or []
+    return {
+        item.get("call_id"): item.get("status")
+        for item in output
+        if item.get("type") == "function_call"
+    }
+
+
+def wait_until_waiting_for_approval(client: httpx.Client, turn: ChatTurn) -> None:
+    deadline = time.monotonic() + 20
+    seen: dict = {}
+    while time.monotonic() < deadline:
+        seen = call_statuses(client, turn)
+        if seen.get("call_1") == "pending":
+            return
+        if seen.get("call_1") == "completed":
+            break
+        time.sleep(0.2)
+    raise AssertionError(f"the routed tool call never waited for approval; calls stood at {seen}")
+
+
+def waiting_in_chat_list(client: httpx.Client, chat_id: str) -> bool:
+    listed = client.get("/api/v1/chats/")
+    assert listed.status_code == 200, listed.text
+    [entry] = [chat for chat in listed.json() if chat["id"] == chat_id]
+    return entry["pending_approval"]
+
+
+def tide_tool_results(upstream, prompt: str) -> list[str]:
+    final = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)][-1]
+    return [str(entry["content"]) for entry in reply.conversation(final) if entry["role"] == "tool"]
+
+
+def test_a_routed_tool_call_waits_for_approval_when_the_router_asks_and_the_picked_model_would_not(
+    admin, make_user, preserve, upstream, make_target, make_router, tmp_path
+):
+    preserve(CHAT_CONFIG)
+    with admin.client() as client:
+        current = client.get(CHAT_CONFIG[0])
+        assert current.status_code == 200, current.text
+        # with Auto off, a chat that sets no mode of its own runs its calls with Full access
+        saved = client.post(
+            CHAT_CONFIG[1],
+            json={
+                **current.json(),
+                "ENABLE_TOOL_PERMISSIONS": True,
+                "ENABLE_TOOL_PERMISSIONS_AUTO": False,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+    ledger = tmp_path / "tides.txt"
+    ledger.touch()
+    tag = uuid.uuid4().hex[:6]
+
+    source = LOGGED_TIDE_TOOL.format(ledger=str(ledger))
+    with python_tool(admin, source, name=f"Tides {tag}") as tool_id:
+        tides = make_target(
+            "tides",
+            meta={"toolIds": [tool_id]},
+            params={"function_calling": "native", "tool_approval_mode": "full"},
+        )
+        router = make_router([{"model_id": tides.id}])
+        with admin.client() as client:
+            set_tool_approval_mode(client, router, "ask")
+
+        with make_user().client() as client:
+            prompt = f"When is high tide today? {tag}"
+            turn, harbour = send_tide_question(
+                client, upstream, router, tides, prompt, **NOTHING_PICKED
+            )
+            wait_until_waiting_for_approval(client, turn)
+            sent = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+            assert len(sent) == 1 and tides.was_sent(sent[0]), (
+                f"the reply did not stop at {tides.name}'s tool call to wait for approval: "
+                f"{len(sent)} provider requests"
+            )
+            assert ledger.read_text() == "", (
+                f"the tool ran before the user allowed it, under {tides.name}'s Full access "
+                f"instead of the router's Ask for approval: {ledger.read_text()!r}"
+            )
+            assert waiting_in_chat_list(client, turn.chat_id), (
+                "the chat list does not show the routed reply waiting for approval"
+            )
+
+            allowed = resolve_call(client, turn, "approve")
+            assert allowed.status_code == 200, f"Allow was refused: {allowed.text}"
+            answer = wait_for_reply(client, turn)
+            assert ledger.read_text().splitlines() == [harbour], (
+                f"the allowed tool did not run exactly once: {ledger.read_text()!r}"
+            )
+            final = [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+            assert tides.was_sent(final[-1]), (
+                f"the reply did not go back to {tides.name} after Allow"
+            )
+            results = tide_tool_results(upstream, prompt)
+            assert results == [f"High tide in {harbour} at 14:05"], (
+                f"the tool's answer did not reach {tides.name}: {results}"
+            )
+            assert tides.answer in str(answer.get("content")), (
+                f"the allowed reply is not {tides.name}'s answer: {answer.get('content')!r}"
+            )
+            assert answer.get("selectedModelId") == tides.id, (
+                f"the allowed reply names {answer.get('selectedModelId')} as its model"
+            )
+            assert not answer.get("error"), f"the allowed reply carries an error: {answer}"
+            allowed_statuses = call_statuses(client, turn)
+            assert allowed_statuses == {"call_1": "completed"}, (
+                f"the reply does not mark the allowed call as done: {allowed_statuses}"
+            )
+            assert not waiting_in_chat_list(client, turn.chat_id), (
+                "the chat still shows as waiting after Allow"
+            )
+
+            prompt = f"When is high tide tonight? {tag}"
+            turn, harbour = send_tide_question(
+                client, upstream, router, tides, prompt, **NOTHING_PICKED
+            )
+            wait_until_waiting_for_approval(client, turn)
+            denied = resolve_call(client, turn, "reject")
+            assert denied.status_code == 200, f"Deny was refused: {denied.text}"
+            answer = wait_for_reply(client, turn)
+            denied_statuses = call_statuses(client, turn)
+            still_waiting = waiting_in_chat_list(client, turn.chat_id)
+
+    assert harbour not in ledger.read_text(), f"a denied tool ran: {ledger.read_text()!r}"
+    results = tide_tool_results(upstream, prompt)
+    assert results == [REJECTED], f"{tides.name} was not told the call was denied: {results}"
+    assert tides.answer in str(answer.get("content")), (
+        f"the reply after Deny is not {tides.name}'s answer: {answer.get('content')!r}"
+    )
+    assert "High tide in" not in json.dumps(answer), f"the denied tool's answer shows: {answer}"
+    assert not answer.get("error"), f"the reply after Deny carries an error: {answer}"
+    assert denied_statuses == {"call_1": "rejected"}, (
+        f"the reply does not mark the call as denied: {denied_statuses}"
+    )
+    assert not still_waiting, "the chat still shows as waiting after Deny"
 
 
 # ---------------------------------------------------------------- structured outputs
