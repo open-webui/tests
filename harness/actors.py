@@ -81,7 +81,8 @@ def create_user(
         email=email,
         password=password,
         role=role,
-        token=body["token"],
+        # the person signs in, so steps that ask for a recent sign-in (a new API key) accept it
+        token=password_sign_in(instance.base_url, email, password) or body["token"],
         base_url=instance.base_url,
     )
 
