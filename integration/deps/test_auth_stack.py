@@ -483,8 +483,6 @@ def _signed_in_sso_admin(sso, idp) -> tuple[httpx.Client, str]:
         person = idp.sign_in_as(roles=["admin"])
         result = sso_sign_in(sso)
     assert result.token, f"the sign-in failed: {result.error}"
-    # changes come from Open WebUI's own page, as the web client sends them
-    result.browser.headers["Origin"] = sso.base_url
     return result.browser, person["email"]
 
 

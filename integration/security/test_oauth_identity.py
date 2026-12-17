@@ -365,8 +365,7 @@ def test_signing_out_drops_the_session_cookie_and_the_sign_in_cookies(sso, idp):
     assert "owui-session" in browser.cookies
     assert "refresh_token" in browser.cookies
 
-    # a browser sends the page's origin with every POST
-    signed_out = browser.post("/api/v1/auths/signout", headers={"Origin": sso.base_url})
+    signed_out = browser.post("/api/v1/auths/signout")
 
     assert signed_out.status_code == 200, signed_out.text
     assert "owui-session" not in browser.cookies, "signout left the session cookie behind"

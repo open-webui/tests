@@ -135,19 +135,13 @@ def _signed_in_user(sso) -> dict:
     return session_user(sso, result.token)
 
 
-def _on_the_page(sso, result):
-    """The signed-in browser, sending changes from Open WebUI's own page as the web client does."""
-    result.browser.headers["Origin"] = sso.base_url
-    return result.browser
-
-
 def _sign_in_as_admin(sso, idp):
     """An SSO admin's browser, holding the session and the `oauth_session_id` cookie."""
     with oauth_settings(sso, ENABLE_OAUTH_ROLE_MANAGEMENT=True):
         idp.sign_in_as(roles=["admin"])
         result = sign_in(sso)
     assert result.token, f"the sign-in failed: {result.error}"
-    return _on_the_page(sso, result)
+    return result.browser
 
 
 def _forwarded_token(browser, tool_server) -> str | None:
@@ -282,7 +276,7 @@ def test_signing_out_of_sso_finds_the_end_session_endpoint(resolver, sso, idp):
     result = sign_in(sso)
     idp.endpoint_bases["end_session_endpoint"] = _named_base(idp, "localhost")
     try:
-        signed_out = _on_the_page(sso, result).post("/api/v1/auths/signout")
+        signed_out = result.browser.post("/api/v1/auths/signout")
     finally:
         del idp.endpoint_bases["end_session_endpoint"]
 

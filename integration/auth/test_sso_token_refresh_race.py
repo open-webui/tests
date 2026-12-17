@@ -70,13 +70,14 @@ def _browser_on(base_url: str, signed_in: httpx.Client) -> httpx.Client:
         headers=dict(signed_in.headers),
         cookies=signed_in.cookies,
         timeout=60.0,
+        event_hooks=signed_in.event_hooks,  # sends its changes from the same page
     )
 
 
 def _forwarded_token(browser: httpx.Client, tool_server) -> str | None:
     """Verify a `system_oauth` tool server; returns the bearer token it was sent."""
     before = len(tool_server.requests_to("/openapi.json"))
-    browser.post(
+    verified = browser.post(
         "/api/v1/configs/tool_servers/verify",
         json={
             "url": tool_server.base_url,
@@ -88,8 +89,9 @@ def _forwarded_token(browser: httpx.Client, tool_server) -> str | None:
         },
     )
     fetches = tool_server.requests_to("/openapi.json")
-    if len(fetches) == before:
-        return None
+    assert len(fetches) > before, (
+        f"verifying the tool server never reached it: {verified.status_code} {verified.text}"
+    )
     authorization = fetches[-1].headers.get("Authorization")
     return authorization.removeprefix("Bearer ") if authorization else None
 

@@ -109,7 +109,8 @@ def sign_in_as_admin(sso, idp):
 
 def forwarded_token(browser, tool_server) -> str | None:
     """Verify a `system_oauth` tool server; returns the bearer token it was sent."""
-    browser.post(
+    before = len(tool_server.requests_to("/openapi.json"))
+    verified = browser.post(
         "/api/v1/configs/tool_servers/verify",
         json={
             "url": tool_server.base_url,
@@ -120,8 +121,11 @@ def forwarded_token(browser, tool_server) -> str | None:
             "config": {},
         },
     )
-    fetch = tool_server.requests_to("/openapi.json")[-1]
-    authorization = fetch.headers.get("Authorization")
+    fetches = tool_server.requests_to("/openapi.json")
+    assert len(fetches) > before, (
+        f"verifying the tool server never reached it: {verified.status_code} {verified.text}"
+    )
+    authorization = fetches[-1].headers.get("Authorization")
     return authorization.removeprefix("Bearer ") if authorization else None
 
 

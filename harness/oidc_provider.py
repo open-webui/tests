@@ -461,8 +461,24 @@ class SignIn:
 
 
 def browser_for(instance: LaunchedInstance) -> httpx.Client:
-    """A cookie-keeping client that stops at every redirect, like a browser we can inspect."""
-    return httpx.Client(base_url=instance.base_url, follow_redirects=False, timeout=60.0)
+    """A cookie-keeping client that stops at every redirect, like a browser we can inspect.
+
+    Like a browser, it names the page's origin on every change it sends, unless a test names
+    another. Open WebUI refuses a change that carries its cookies but no origin.
+    """
+    page = urllib.parse.urlsplit(instance.base_url)
+    page_origin = f"{page.scheme}://{page.netloc}"
+
+    def send_from_the_page(request: httpx.Request) -> None:
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            request.headers.setdefault("Origin", page_origin)
+
+    return httpx.Client(
+        base_url=instance.base_url,
+        follow_redirects=False,
+        timeout=60.0,
+        event_hooks={"request": [send_from_the_page]},
+    )
 
 
 def sign_in(instance: LaunchedInstance, browser: httpx.Client | None = None) -> SignIn:
