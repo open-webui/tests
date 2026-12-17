@@ -256,8 +256,10 @@ def test_the_keyboard_gets_past_a_replys_code_block_without_editing_it(keyboard_
     press_until_focused(keyboard_chat, "Shift+Tab", editor)
     # Tab may indent only if the field says how to leave it (WCAG 2.1.2)
     description = focused_description(keyboard_chat.page)
-    advised = re.search(r"\bEsc(ape)?\b.*\bTab\b", description, re.IGNORECASE)
-    for key in ["Escape", "Tab"] if advised else ["Tab"]:
+    escapes = 0
+    if re.search(r"\bEsc(ape)?\b.*\bTab\b", description, re.IGNORECASE):
+        escapes = 2 if "twice" in description else 1
+    for key in ["Escape"] * escapes + ["Tab"]:
         keyboard_chat.page.keyboard.press(key)
 
     expect(
