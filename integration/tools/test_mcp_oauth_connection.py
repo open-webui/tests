@@ -73,6 +73,16 @@ person or set them to pending while their chat ran a multi-round tool call, the 
 refreshed their token and showed it to the MCP server. Red on dev 812bb3864 (the second round
 presents a freshly refreshed token) until the fix (fix branch fix/archived-oauth-tokens) merges.
 Passes on the fix branch.
+
+The trailing-slash issuer test pins issue open-webui/open-webui#36559 (fix PR #36607): on 0.12.3
+and earlier, client registration normalized a bare-origin authorization server `issuer` by adding a
+trailing slash in stored `oauth_client_info`, while 0.14.0 began checking the callback `iss`
+parameter against that stored snapshot. Users signing in against a bare-origin provider that sends
+RFC 9207 `iss` failed with "Authorization response iss mismatch" until an admin registered the
+client again. Open WebUI now checks `iss` against the provider's live discovery metadata, across
+dynamic and static OAuth 2.1 registrations, while still rejecting mismatched or missing `iss`
+values and still accepting providers whose live `issuer` genuinely ends with `/`. Red on dev
+62e9c82857 until #36607 merges, and passes on e09da3f650.
 """
 
 from __future__ import annotations
@@ -531,3 +541,127 @@ def test_a_user_locked_out_mid_chat_no_longer_has_their_token_used_or_refreshed(
         f"Open WebUI refreshed the {how} person's token {len(refreshed_after)} time(s) after the "
         "lockout (#36245)"
     )
+
+
+def connect_landing(instance, actor, server_id: str) -> dict[str, str]:
+    """Walk the OAuth sign-in flow and return the callback redirect's query parameters."""
+    with browser_for(instance) as browser:
+        authorize = browser.get(f"/oauth/clients/mcp:{server_id}/authorize", headers=bearer(actor))
+        assert authorize.status_code == 302, authorize.text
+        approved = browser.get(authorize.headers["location"])
+        assert approved.status_code == 302, f"the authorization server refused: {approved.text}"
+        callback = browser.get(approved.headers["location"], headers=bearer(actor))
+    landing = urllib.parse.urlsplit(callback.headers["location"])
+    return dict(urllib.parse.parse_qsl(landing.query))
+
+
+@pytest.mark.regression
+def test_a_client_registered_with_a_trailing_slash_issuer_checks_the_live_issuer(
+    instance, admin, preserve, upstream, mcp, person, make_user
+):
+    """Regression test for #36559: a snapshot stored with a trailing-slash issuer on 0.12.3 or
+    earlier still connects against a bare-origin RFC 9207 provider, with `iss` checks intact."""
+    auth_server = mcp.auth_server
+    auth_server.iss_parameter_supported = True
+    preserve(TOOL_SERVERS)
+    dynamic_id = f"oauth_mcp_{secrets.token_hex(4)}"
+    static_id = f"oauth_mcp_{secrets.token_hex(4)}"
+    slash_id = f"oauth_mcp_{secrets.token_hex(4)}"
+    static_client = f"static-{secrets.token_hex(4)}"
+    static_secret = secrets.token_urlsafe(16)
+    auth_server.clients[static_client] = {
+        "client_id": static_client,
+        "client_secret": static_secret,
+        "redirect_uris": [f"{instance.base_url}/oauth/clients/mcp:{static_id}/callback"],
+        "token_endpoint_auth_method": "client_secret_post",
+    }
+
+    # Produce the 0.12.3 stored snapshot where `server_metadata.issuer` carries a trailing slash.
+    auth_server.trailing_slash_issuer = True
+    with admin.client() as client:
+        dynamic_reg = client.post(
+            "/api/v1/configs/oauth/clients/register",
+            params={"type": "mcp"},
+            json={"url": mcp.url, "client_id": dynamic_id},
+        )
+        assert dynamic_reg.status_code == 200, dynamic_reg.text
+        static_reg = client.post(
+            "/api/v1/configs/oauth/clients/register",
+            params={"type": "mcp"},
+            json={
+                "url": mcp.url,
+                "client_id": static_id,
+                "client_secret": static_secret,
+            },
+        )
+        assert static_reg.status_code == 200, static_reg.text
+    auth_server.trailing_slash_issuer = False
+
+    grants = [read_grant(person.id)]
+    connections = [
+        {
+            "url": mcp.url,
+            "path": "",
+            "type": "mcp",
+            "auth_type": "oauth_2.1",
+            "key": "",
+            "config": {"enable": True, "access_grants": grants},
+            "info": {
+                "id": dynamic_id,
+                "name": dynamic_id,
+                "oauth_client_info": dynamic_reg.json()["oauth_client_info"],
+            },
+        },
+        {
+            "url": mcp.url,
+            "path": "",
+            "type": "mcp",
+            "auth_type": "oauth_2.1_static",
+            "key": "",
+            "config": {"enable": True, "access_grants": grants},
+            "info": {
+                "id": static_id,
+                "name": static_id,
+                "oauth_client_id": static_client,
+                "oauth_client_secret": static_secret,
+                "oauth_client_info": static_reg.json()["oauth_client_info"],
+            },
+        },
+    ]
+    with admin.client() as client:
+        saved = client.post(TOOL_SERVERS[1], json={"TOOL_SERVER_CONNECTIONS": connections})
+    assert saved.status_code == 200, saved.text
+
+    for target_id in (dynamic_id, static_id):
+        landing = connect_landing(instance, person, target_id)
+        assert "error" not in landing, (
+            f"sign-in to {target_id} failed on a stored trailing-slash issuer snapshot (#36559): "
+            f"{landing}"
+        )
+        assert echo_through_chat(person, upstream, target_id) == PHRASE
+
+    # Nearby: RFC 9207 mix-up and missing-iss checks stay strict against the live issuer.
+    stranger = make_user()
+    for bad_iss, expected_error in (
+        (f"{auth_server.base_url}/", "Authorization response iss mismatch"),
+        ("https://evil.example.com", "Authorization response iss mismatch"),
+        ("", "Authorization response missing iss parameter"),
+    ):
+        auth_server.callback_iss = bad_iss
+        landing = connect_landing(instance, stranger, dynamic_id)
+        assert expected_error in landing.get("error", ""), (
+            f"callback accepted bad iss={bad_iss!r}: {landing}"
+        )
+        assert stored_sessions(admin, stranger) == []
+
+    # Nearby: a provider whose live issuer genuinely ends with `/` (such as Auth0) still matches it.
+    auth_server.trailing_slash_issuer = True
+    register(admin, mcp, stranger, slash_id)
+    auth_server.callback_iss = auth_server.base_url
+    mismatch = connect_landing(instance, stranger, slash_id)
+    assert "Authorization response iss mismatch" in mismatch.get("error", ""), mismatch
+    assert stored_sessions(admin, stranger) == []
+
+    auth_server.callback_iss = None
+    connect(instance, stranger, slash_id)
+    assert echo_through_chat(stranger, upstream, slash_id) == PHRASE

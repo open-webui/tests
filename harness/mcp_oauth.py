@@ -145,6 +145,9 @@ class McpAuthorizationServer:
     id_token_signature: str | None = None  # `provider` or `client-secret`; None issues no ID token
     cimd_supported: bool = False
     registration_supported: bool = True
+    iss_parameter_supported: bool = False
+    trailing_slash_issuer: bool = False
+    callback_iss: str | None = None  # override the callback `iss` (empty string omits it)
     cimd_origin_map: tuple[str, str] | None = None  # (public, local) map for metadata fetches
     fetched_metadata: dict[str, dict] = field(default_factory=dict)
     key: rsa.RSAPrivateKey = field(
@@ -153,7 +156,7 @@ class McpAuthorizationServer:
 
     @property
     def issuer(self) -> str:
-        return self.base_url
+        return f"{self.base_url}/" if self.trailing_slash_issuer else self.base_url
 
     def metadata(self) -> dict:
         auth_methods = ["client_secret_post", "client_secret_basic"]
@@ -177,6 +180,8 @@ class McpAuthorizationServer:
             data["registration_endpoint"] = f"{self.base_url}/register"
         if self.cimd_supported:
             data["client_id_metadata_document_supported"] = True
+        if self.iss_parameter_supported:
+            data["authorization_response_iss_parameter_supported"] = True
         return data
 
     def jwks(self) -> dict:
@@ -284,6 +289,8 @@ class McpAuthorizationServer:
                 "nonce": query.get("nonce"),
             }
         answer = {"code": code, **({"state": query["state"]} if "state" in query else {})}
+        if self.iss_parameter_supported and self.callback_iss != "":
+            answer["iss"] = self.issuer if self.callback_iss is None else self.callback_iss
         return 302, {}, f"{query['redirect_uri']}?{urllib.parse.urlencode(answer)}"
 
     def _token(self, request: AuthorizationRequest) -> tuple[int, dict]:
