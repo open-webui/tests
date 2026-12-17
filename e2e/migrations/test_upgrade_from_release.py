@@ -100,6 +100,8 @@ RELEASE_ENVIRONMENT = {
 }
 
 
+ADMIN_CONFIG = "/api/v1/auths/admin/config"
+
 KEPT_DATA_SETS = {"v0.10.2-sqlite", "v0.11.4-postgres"}
 # chats as 0.13 stores them, kept whole per message: the move into rows changes what each holds
 V013_DATA_SETS = [param for param in data_set_params() if param.id.startswith("v0.13.")]
@@ -120,7 +122,21 @@ def upgraded(request, tmp_path_factory) -> Iterator[Upgraded]:
     name = request.param
     settings = {**RELEASE_ENVIRONMENT, "FRONTEND_BUILD_DIR": str(build)}
     with upgraded_release(name, tmp_path_factory.mktemp(name), settings) as release:
+        _serve_at_any_address(release)
         yield release
+
+
+def _serve_at_any_address(release: Upgraded) -> None:
+    """Clear the WebUI URL the release saved, as the browser suite does for its instances.
+
+    Over plain HTTP Open WebUI takes a browser sign-in only from its WebUI URL, and the pages
+    here open on the LAN host, not on the release's https://chat.example.com.
+    """
+    with release.client("admin") as admin:
+        config = admin.get(ADMIN_CONFIG)
+        config.raise_for_status()
+        saved = admin.post(ADMIN_CONFIG, json={**config.json(), "WEBUI_URL": ""})
+    assert saved.status_code == 200, f"clearing the WebUI URL failed: {saved.text}"
 
 
 @pytest.fixture
