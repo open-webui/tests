@@ -3,8 +3,11 @@
 The server speaks the part of RFC 4511 that ldap3 uses for a sign-in: simple binds, a search
 matched against the people it holds and unbind, decoded and encoded with ldap3's own ASN.1
 models. A service account binds first; `add_person(...)` puts someone in the directory, with the
-groups their `memberOf` names, and `with_mail=False` without an address. `binds` and `searches`
-record what the instance asked for, each search with the DNs it `found`.
+groups their `memberOf` names, and `with_mail=False` without an address. A bind name is matched
+by meaning, as RFC 4514 reads it (escapes undone, case ignored), or as Active Directory takes a
+`userPrincipalName` (`uid@example.com`). `binds` and `searches` record what the instance asked
+for: each bind with the `entry` its name reached, each search with the entry the connection was
+`bound_as` and the DNs it `found`.
 
 `serve_directory()` starts it for a block, and `save_ldap_settings(client, directory)` points the
 admin's LDAP settings at it and switches LDAP sign-in on. `serve_directory(tls=True)` speaks
@@ -17,6 +20,7 @@ it starts with, and nothing reads them while LDAP sign-in is off.
 
 from __future__ import annotations
 
+import re
 import socketserver
 import ssl
 import tempfile
@@ -61,6 +65,7 @@ PEOPLE_DN = f"ou=people,{BASE_DN}"
 GROUPS_DN = f"ou=groups,{BASE_DN}"
 SERVICE_DN = f"cn=owui-service,{BASE_DN}"
 SERVICE_PASSWORD = "service-password-0123"
+PRINCIPAL_DOMAIN = "example.com"
 SUCCESS, INVALID_CREDENTIALS = 0, 49
 FILTER_DEPTH = 6
 
@@ -106,6 +111,7 @@ class Bind:
     dn: str
     password: str
     succeeded: bool
+    entry: str | None = None  # the DN of the entry the bind name reached
 
 
 @dataclass
@@ -113,6 +119,7 @@ class Search:
     base: str
     filter: str
     attributes: list[str]
+    bound_as: str = ""  # the entry the connection had bound as, empty when unbound
     found: list[str] = field(default_factory=list)  # the DNs it answered with
 
 
@@ -136,8 +143,9 @@ class Directory:
         cn: str | None = None,
         groups: tuple[str, ...] = (),
         with_mail: bool = True,
+        parent: str = PEOPLE_DN,
     ) -> Person:
-        """Someone under `PEOPLE_DN` who signs in as `uid`, a member of each group in `groups`.
+        """Someone under `parent` who signs in as `uid`, a member of each group in `groups`.
 
         `with_mail=False` leaves out the mail attribute, as a directory without addresses does.
         """
@@ -145,14 +153,16 @@ class Directory:
             "objectClass": ["inetOrgPerson"],
             "uid": [uid],
             "cn": [cn or uid.title()],
+            "userPrincipalName": [f"{uid}@{PRINCIPAL_DOMAIN}"],
         }
         if with_mail:
             attributes["mail"] = [mail or f"{uid}@example.org"]
         if groups:
             attributes["memberOf"] = [f"cn={escape_rdn(group)},{GROUPS_DN}" for group in groups]
-        person = Person(dn=f"uid={uid},{PEOPLE_DN}", password=password, attributes=attributes)
+        dn = f"uid={escape_rdn(uid)},{parent}"
+        person = Person(dn=dn, password=password, attributes=attributes)
         with self.lock:
-            self.people[person.dn.lower()] = person
+            self.people[_dn_key(person.dn)] = person
         return person
 
     def user_binds(self) -> list[Bind]:
@@ -160,20 +170,38 @@ class Directory:
         with self.lock:
             return [entry for entry in self.binds if entry.dn != SERVICE_DN]
 
-    def _bind(self, dn: str, password: str) -> bool:
+    def _person_named(self, name: str) -> Person | None:
+        """The entry a bind name reaches: by DN, or by userPrincipalName like Active Directory."""
+        with self.lock:
+            by_dn = self.people.get(_dn_key(name))
+            people = list(self.people.values())
+        if by_dn:
+            return by_dn
+        by_principal = [
+            person
+            for person in people
+            if name.lower() in (value.lower() for value in _values(person, "userPrincipalName"))
+        ]
+        return by_principal[0] if by_principal else None
+
+    def _bind(self, dn: str, password: str) -> Bind:
         if dn == SERVICE_DN:
-            succeeded = password == SERVICE_PASSWORD
+            entry, succeeded = SERVICE_DN, password == SERVICE_PASSWORD
         else:
-            person = self.people.get(dn.lower())
+            person = self._person_named(dn)
+            entry = person.dn if person else None
             # a DN with an empty password is an unauthenticated bind, which this server refuses
             succeeded = person is not None and bool(password) and person.password == password
+        bind = Bind(dn=dn, password=password, succeeded=succeeded, entry=entry)
         with self.lock:
-            self.binds.append(Bind(dn=dn, password=password, succeeded=succeeded))
-        return succeeded
+            self.binds.append(bind)
+        return bind
 
-    def _search(self, request) -> list[Person]:
+    def _search(self, request, bound_as: str) -> list[Person]:
         described = search_request_to_dict(request)
-        search = Search(described["base"], described["filter"], list(described["attributes"]))
+        search = Search(
+            described["base"], described["filter"], list(described["attributes"]), bound_as
+        )
         with self.lock:
             self.searches.append(search)
             people = list(self.people.values())
@@ -185,6 +213,31 @@ class Directory:
         ]
         search.found = [person.dn for person in found]
         return found
+
+
+_AVA = re.compile(r"\s*([A-Za-z][\w-]*|[\d.]+)\s*=((?:\\.|[^\\,+])*)(?:([,+])|$)")
+_ESCAPE = re.compile(r"\\([0-9A-Fa-f]{2}|.)")
+
+
+def _unescaped(value: str) -> str:
+    def character(match: re.Match) -> str:
+        escaped = match[1]
+        return chr(int(escaped, 16)) if len(escaped) == 2 else escaped
+
+    return _ESCAPE.sub(character, value)
+
+
+def _dn_key(dn: str) -> tuple[tuple[str, str, str], ...] | None:
+    """`dn` by meaning as RFC 4514 reads it, None when it is not a DN."""
+    parts, position = [], 0
+    while position < len(dn):
+        match = _AVA.match(dn, position)
+        if not match:
+            return None
+        name, value, separator = match.groups()
+        parts.append((name.lower(), _unescaped(value).strip().lower(), separator or ""))
+        position = match.end()
+    return tuple(parts) or None
 
 
 def _values(person: Person, name: str) -> list[str]:
@@ -262,6 +315,7 @@ def _read_message(stream) -> bytes | None:
 def _handler(directory: Directory):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
+            bound_as = ""
             while raw := _read_message(self.rfile):
                 message, _rest = decoder.decode(raw, asn1Spec=REQUEST_SPEC)
                 message_id = int(message["messageID"])
@@ -272,14 +326,15 @@ def _handler(directory: Directory):
                     password = request["authentication"]["simple"] or ""
                     if isinstance(password, bytes):
                         password = password.decode()
-                    succeeded = directory._bind(request["name"], password)
-                    result = SUCCESS if succeeded else INVALID_CREDENTIALS
+                    bind = directory._bind(request["name"], password)
+                    bound_as = bind.entry if bind.succeeded else ""
+                    result = SUCCESS if bind.succeeded else INVALID_CREDENTIALS
                     reply = bind_response_operation(result)
                     self.wfile.write(_message(message_id, "bindResponse", reply))
                 elif kind == "searchRequest":
                     request = operation["searchRequest"]
                     requested = [str(name) for name in request["attributes"]]
-                    for person in directory._search(request):
+                    for person in directory._search(request, bound_as):
                         entry = _entry(person, requested)
                         self.wfile.write(_message(message_id, "searchResEntry", entry))
                     self.wfile.write(_message(message_id, "searchResDone", _done(SUCCESS)))

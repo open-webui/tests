@@ -11,6 +11,13 @@ when told to. A person without a mail attribute is refused unless the admin set 
 domain (v0.12.4); then they sign in as uid@domain, into the account that already holds that
 address, while a person with an address keeps it. `LDAP_DEFAULT_EMAIL_DOMAIN` sets the default.
 
+With `%s` in the Application DN (v0.14.1, e3858fcbb6, #36031) there is no service account: the
+person's own name and password open the connection that searches for them, the saved Application
+DN Password is ignored, and a wrong password reads as wrong credentials, never as a failed
+application bind. The typed name goes into that DN escaped, so `,`, `+` and `=` in it cannot
+point the bind at another entry. The same commit limits LDAP sign-in to 15 attempts per name,
+ignoring case and extra spaces, checked before the directory is asked.
+
 Discriminates: fails with the person's bind in `ldap_auth` given the service account's password
 (the directory refuses it, so the sign-in is a 400 and no account appears); without
 `escape_filter_chars` the filter-character uids are refused and the bare star finds the person;
@@ -19,7 +26,13 @@ building `Tls` with `CERT_NONE` whatever the setting lets the untrusted director
 uid@domain sign-ins; dropping `default_email_domain` from the saved LDAP keys fails those and the
 env read-back; ignoring the env var fails the env read-back; applying the domain even when a mail
 attribute exists fails the mail-wins test; removing the no-address refusal creates an account and
-fails the refusal test.
+fails the refusal test. On e3858fcbb6~1 every direct bind test and the attempt limit test fail,
+while the service account's bind failure passes. Binding with the saved Application DN Password
+instead of the person's fails every direct bind test; replacing `%s` without `escape_rdn` fails
+the `,` and `+` uids (the `=` uid names the same entry either way); the application bind message
+for a direct bind fails both wrong credential cases; searching on an unbound connection after the
+direct bind fails the three direct sign-ins; keying the limit on the name as typed, or checking it
+after the first bind, fails the attempt limit test.
 """
 
 from __future__ import annotations
@@ -35,6 +48,7 @@ from harness.ldap_server import (
     LDAP_CONFIG,
     LDAP_SERVER_CONFIG,
     PEOPLE_DN,
+    PRINCIPAL_DOMAIN,
     SERVICE_DN,
     SERVICE_PASSWORD,
     Directory,
@@ -45,6 +59,11 @@ from harness.ldap_server import (
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 DEFAULT_DOMAIN = "corp.example"
+DIRECT_BIND_DN = f"uid=%s,{PEOPLE_DN}"
+WRONG_CREDENTIALS = (
+    "The email or password provided is incorrect. Please check for typos and try logging in again."
+)
+ALLOWED_ATTEMPTS = 15
 
 
 @pytest.fixture
@@ -68,6 +87,17 @@ def new_uid() -> str:
     return f"person-{uuid.uuid4().hex[:8]}"
 
 
+def bind_as_the_person(admin, directory: Directory) -> None:
+    """Put `%s` in the Application DN and leave its password empty, as Direct User Bind says."""
+    with admin.client() as client:
+        save_ldap_settings(client, directory, app_dn=DIRECT_BIND_DN, app_dn_password="")
+
+
+def accounts_named(admin, uid: str) -> list[dict]:
+    with admin.client() as client:
+        return client.get("/api/v1/users/", params={"query": uid}).json()["users"]
+
+
 def test_a_directory_person_signs_in_and_gets_an_account(instance, directory):
     uid = new_uid()
     person = directory.add_person(uid, "directory-pass-1", cn="Directory Person")
@@ -89,6 +119,130 @@ def test_a_directory_person_signs_in_and_gets_an_account(instance, directory):
     )
     with instance.client(session["token"]) as client:
         assert client.get("/api/v1/auths/").json()["email"] == f"{uid}@example.org"
+
+
+def test_a_wrong_service_account_password_is_reported_as_an_application_bind_failure(
+    instance, admin, directory
+):
+    uid = new_uid()
+    directory.add_person(uid, "directory-pass-1")
+    with admin.client() as client:
+        save_ldap_settings(client, directory, app_dn_password="not-the-service-password")
+
+    response = sign_in(instance, uid, "directory-pass-1")
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Application account bind failed", response.text
+    assert directory.user_binds() == [], "the person was bound although the service account failed"
+
+
+@pytest.mark.parametrize(
+    ("app_dn", "app_dn_password"),
+    [
+        (DIRECT_BIND_DN, ""),
+        (f"%s@{PRINCIPAL_DOMAIN}", ""),
+        (DIRECT_BIND_DN, SERVICE_PASSWORD),
+    ],
+    ids=["dn", "principal-name", "leftover-password"],
+)
+def test_with_direct_bind_a_person_signs_in_with_their_own_password(
+    instance, admin, directory, app_dn, app_dn_password
+):
+    uid = new_uid()
+    person = directory.add_person(uid, "directory-pass-1", cn="Direct Person")
+    with admin.client() as client:
+        save_ldap_settings(client, directory, app_dn=app_dn, app_dn_password=app_dn_password)
+        saved = client.get(LDAP_SERVER_CONFIG[0]).json()
+    assert saved["app_dn"] == app_dn, f"read back: {saved}"
+
+    response = sign_in(instance, uid, "directory-pass-1")
+
+    assert response.status_code == 200, response.text
+    session = response.json()
+    assert (session["email"], session["name"]) == (f"{uid}@example.org", "Direct Person")
+    binds = directory.binds
+    assert binds, "the directory saw no bind"
+    assert all(
+        (bind.entry, bind.password, bind.succeeded) == (person.dn, "directory-pass-1", True)
+        for bind in binds
+    ), f"a bind other than the person's own: {binds}"
+    [search] = directory.searches
+    assert search.bound_as == person.dn, f"the search ran as {search.bound_as!r}, not as the person"
+    with instance.client(session["token"]) as client:
+        assert client.get("/api/v1/auths/").json()["email"] == f"{uid}@example.org"
+
+
+@pytest.mark.parametrize("in_directory", [True, False], ids=["wrong-password", "unknown-name"])
+def test_with_direct_bind_a_wrong_password_reads_as_wrong_credentials(
+    instance, admin, directory, in_directory
+):
+    uid = new_uid()
+    if in_directory:
+        directory.add_person(uid, "directory-pass-1")
+    bind_as_the_person(admin, directory)
+
+    response = sign_in(instance, uid, "not-the-password")
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert detail == WRONG_CREDENTIALS, f"the person was told {detail!r}"
+    assert directory.binds, "the password was never checked against the directory"
+    assert not any(bind.succeeded for bind in directory.binds), directory.binds
+    assert accounts_named(admin, uid) == [], "an account was created on a wrong password"
+
+
+@pytest.mark.parametrize("separator", [",", "+", "="])
+def test_with_direct_bind_a_uid_holding_dn_characters_binds_only_as_that_person(
+    instance, admin, directory, separator
+):
+    tag = uuid.uuid4().hex[:8]
+    uid = f"lee{separator}ou=staff-{tag}"
+    person = directory.add_person(uid, "directory-pass-1", mail=f"dn-{tag}@example.org")
+    # the entry the uid names when pasted in unescaped, with the same password so a bind would pass
+    directory.add_person(
+        "lee",
+        "directory-pass-1",
+        parent=f"ou=staff-{tag},{PEOPLE_DN}",
+        mail=f"other-lee-{tag}@example.org",
+    )
+    bind_as_the_person(admin, directory)
+
+    response = sign_in(instance, uid, "directory-pass-1")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["email"] == f"dn-{tag}@example.org"
+    reached = [bind.entry for bind in directory.binds]
+    assert reached and all(entry == person.dn for entry in reached), (
+        f"signing in as {uid!r} bound as {[bind.dn for bind in directory.binds]}, "
+        f"not only as {person.dn}"
+    )
+
+
+def test_after_15_failed_attempts_the_name_is_blocked_however_it_is_typed(instance, directory):
+    uid = f"alex-{uuid.uuid4().hex[:8]}"
+    directory.add_person(uid, "directory-pass-1")
+    bystander = new_uid()
+    directory.add_person(bystander, "directory-pass-2")
+
+    wrong_answers = [
+        sign_in(instance, uid, f"guess-{attempt}").status_code
+        for attempt in range(ALLOWED_ATTEMPTS)
+    ]
+    assert wrong_answers == [400] * ALLOWED_ATTEMPTS
+    assert [bind.succeeded for bind in directory.user_binds()] == [False] * ALLOWED_ATTEMPTS
+    asked_before = (len(directory.binds), len(directory.searches))
+
+    typed = f" {uid.upper()} "
+    blocked = sign_in(instance, typed, "directory-pass-1")
+
+    assert blocked.status_code == 429, (
+        f"the right password typed as {typed!r} after 15 wrong ones got "
+        f"{blocked.status_code}: {blocked.text}"
+    )
+    assert (len(directory.binds), len(directory.searches)) == asked_before, (
+        "the blocked attempt still went to the directory"
+    )
+    assert sign_in(instance, bystander, "directory-pass-2").status_code == 200
 
 
 def test_a_wrong_password_is_refused_by_the_directory(instance, directory):
