@@ -5,13 +5,15 @@ checked at every step. The chat opens with the focus in the message box and Ente
 reply is written Tab reaches Stop, and Enter on it ends the reply and leaves the focus in the
 message box, ready for the next question. The reply's buttons follow the conversation in the Tab
 order, so Shift+Tab reaches Regenerate, whose menu takes the focus, tries again from Try Again and
-gives the focus back on Escape, and Copy puts the reply on the clipboard. The model selector is
-reached with Tab and opened with Enter into its search field; the arrow keys and Enter pick a model
-and leave the focus in the message box. Skip to main content, reached with Shift+Tab and shown once
-focused, leads to the main content. Settings open from the user menu with Enter, start with the
-focus on Back, keep it inside the dialog however often Tab is pressed, open a tab with Enter and
-close on Escape. Ctrl+K puts the focus in the search field and Escape gives it back to the message
-box.
+gives the focus back on Escape, and Copy puts the reply on the clipboard. A code block in the reply
+is an editor in the Tab order where Tab indents, so it either lets Tab pass or tells a screen reader
+how to leave it, and that way out reaches the reply's buttons with the code unchanged. The model
+selector is reached with Tab and opened with Enter into its search field; the arrow keys and Enter
+pick a model and leave the focus in the message box. Skip to main content, reached with Shift+Tab
+and shown once focused, leads to the main content. Settings open from the user menu with Enter,
+start with the focus on Back, keep it inside the dialog however often Tab is pressed, open a tab
+with Enter and close on Escape. Ctrl+K puts the focus in the search field and Escape gives it back
+to the message box.
 
 Discriminates: passes on the ba34b1c47 build. In frontend builds of ebc6add67: with the dialogs'
 focus trap dropped the Tab cycle and Ctrl+K tests go red; with Enter in the message box sending
@@ -19,6 +21,9 @@ nothing every chat test; with Copy copying nothing the Copy test; and with Enter
 picking nothing the selector test. In a frontend build of 5f6399eb6: with dropdown menus leaving the
 focus on their trigger the two Regenerate tests and both settings tests go red, and with the skip
 link pointing nowhere the skip link test.
+
+The code block test is red on dev ee4b7d5e0: Tab stayed in the code block and indented the code,
+and nothing on the block said that Escape then Tab leaves it (open-webui/open-webui#36595).
 
 The settings focus test was red on dev ebc6add67: Settings opened from the user menu handed the
 focus back on closing to the menu's Settings entry, which is gone by then, so the focus fell to the
@@ -34,10 +39,10 @@ The skip link test was red from b29f7781a: the skip link reset the new chat, whi
 text and put the focus back in the message box (open-webui/open-webui#33396, fixed on dev by
 3814b7b2f; the page needs open-webui/open-webui#33459 to set itself up on a fresh load).
 
-The six chat tests (Enter sends, Stop, the Regenerate menu with Try Again and Escape, Copy, the
-model selector) run in the main chat and in a side chat (`utils/chat_surface.py`); the skip link,
-sign-in page, settings and search tests are about the page and stay as they were. In a side chat
-the Regenerate button is missing on dev c15f28649 (open-webui/open-webui#34014, fix PR
+The seven chat tests (Enter sends, Stop, the Regenerate menu with Try Again and Escape, Copy, the
+code block, the model selector) run in the main chat and in a side chat (`utils/chat_surface.py`);
+the skip link, sign-in page, settings and search tests are about the page and stay as they were. In
+a side chat the Regenerate button is missing on dev c15f28649 (open-webui/open-webui#34014, fix PR
 open-webui/open-webui#34064). Picking a model with the keys leaves the focus off a side chat's
 message box on both builds: the selector hands the focus to the element with the id `chat-input`,
 which is the main chat's box (open-webui/open-webui#34194, fix PR open-webui/open-webui#34195).
@@ -115,6 +120,20 @@ def ask_by_keyboard(chat: ChatSurface, upstream, question: str, answer: str) -> 
     chat.page.keyboard.type(question)
     chat.page.keyboard.press("Enter")
     expect_reply(chat, answer)
+
+
+def focused_description(page: Page) -> str:
+    """The description a screen reader announces with the focused element."""
+    session = page.context.new_cdp_session(page)
+    try:
+        focused = session.send("Runtime.evaluate", {"expression": "document.activeElement"})
+        tree = session.send(
+            "Accessibility.getPartialAXTree",
+            {"objectId": focused["result"]["objectId"], "fetchRelatives": False},
+        )
+    finally:
+        session.detach()
+    return tree["nodes"][0].get("description", {}).get("value", "")
 
 
 def expect_focus_inside(page: Page, menu: Locator) -> None:
@@ -218,6 +237,35 @@ def test_enter_on_copy_puts_the_reply_on_the_clipboard(keyboard_chat, upstream):
     keyboard_chat.page.keyboard.press("Enter")
 
     assert wait_for_text(keyboard_chat.page) == "Slow and steady."
+
+
+def test_the_keyboard_gets_past_a_replys_code_block_without_editing_it(keyboard_chat, upstream):
+    """Tab stayed in the code block and indented the code, and nothing said that Escape then Tab
+    leaves it: open-webui/open-webui#36595."""
+    code = 'print("hello, tide pools")'
+    question = f"one line of python {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.text(f"```python\n{code}\n```\n\nThat is all.", match=reply.answering(question))
+    )
+    keyboard_chat.page.keyboard.type(question)
+    keyboard_chat.page.keyboard.press("Enter")
+    expect_reply(keyboard_chat, "That is all.")
+    editor = last_reply(keyboard_chat).get_by_role("textbox", name="Code Editor")
+    expect(editor).to_have_text(code)
+
+    press_until_focused(keyboard_chat, "Shift+Tab", editor)
+    # Tab may indent only if the field says how to leave it (WCAG 2.1.2)
+    description = focused_description(keyboard_chat.page)
+    advised = re.search(r"\bEsc(ape)?\b.*\bTab\b", description, re.IGNORECASE)
+    for key in ["Escape", "Tab"] if advised else ["Tab"]:
+        keyboard_chat.page.keyboard.press(key)
+
+    expect(
+        reply_button(keyboard_chat, "Edit"),
+        f"the keyboard is stuck in the reply's code block, described as {description!r}: Tab "
+        "indents and nothing says how to leave (open-webui/open-webui#36595)",
+    ).to_be_focused()
+    expect(editor, "getting past the code block edited the code").to_have_text(code)
 
 
 @pytest.fixture
