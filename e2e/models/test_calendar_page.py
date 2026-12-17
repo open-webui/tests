@@ -3,7 +3,8 @@
 * The header's Create opens the event editor; the title, day, times, location and description
   are saved as typed, in the browser's local time. An all-day event runs from midnight to the end
   of the day. Clicking an empty day in the month view opens that day, where clicking its nine
-  o'clock slot starts an event at nine that day.
+  o'clock slot starts an event at nine that day. An event's button reads its start time, its
+  title and, for screen readers since dev 4e49d06e5 (#36524), the name of its calendar.
 * Opening an event lets its owner change it or delete it, and the page shows the result.
 * The month, week and day views each show the events of the days they cover, the arrows step the
   day view to the next day, Today returns to the current day and switching back to month shows all
@@ -68,6 +69,8 @@ Both refusal tests are red on dev ca8f451cc, whose page shows the calendar
 (open-webui/open-webui#32834). The rename test passes on dev 485103cde and fails in a frontend build
 whose edit dialog creates a new calendar instead of saving the one it opened. The empty day test
 is red on dev c63565927, whose month view opened the editor on a clicked day instead of the day.
+The all-day, model's event and scheduled automation tests are red on dev 996ee108c, whose event
+button did not name its calendar for screen readers (#36524).
 The scheduled automation test passes on dev affe67b7d and fails in a backend copy whose calendar
 expands no schedule of an automation (no Backup on the calendar).
 On dev c4588285f, the earlier/custom reminder test and the publish/revoke link test pass and went
@@ -213,6 +216,14 @@ def _chip(page: Page, title: str) -> Locator:
     return page.get_by_role("button", name=title).filter(has_not=page.get_by_role("button"))
 
 
+def _default_calendar_name(owner: Actor) -> str:
+    """The account's own calendar, where an event goes when no other is picked."""
+    with owner.client() as client:
+        listed = client.get("/api/v1/calendars/")
+    assert listed.status_code == 200, listed.text
+    return next(calendar["name"] for calendar in listed.json() if calendar["is_default"])
+
+
 def _days_showing(page: Page, title: str) -> list[int]:
     """The day numbers of the month-view squares holding the event, in grid order."""
     return days_showing(page, _chip(page, title))
@@ -301,7 +312,8 @@ def test_an_all_day_event_runs_from_midnight_to_the_end_of_the_day(page_for, mak
     expect(editor.locator('input[type="time"]')).to_have_count(0)
     _save(editor, "Create")
 
-    expect(_chip(page, title)).to_have_text(title)
+    calendar = _default_calendar_name(owner)
+    expect(_chip(page, title)).to_have_text(re.compile(rf"^\s*{title}\s*,\s*{calendar}\s*$"))
     saved = _saved(owner, title)
     assert (saved["start_at"], saved["end_at"], saved["all_day"]) == (
         to_ns(_this_month(17, 0)),
@@ -703,7 +715,10 @@ def test_an_event_the_model_made_shows_at_its_local_time(page_for, make_user, up
 
     page = page_for(owner, path="/calendar", **IN_TOKYO)
 
-    expect(_chip(page, title)).to_have_text(re.compile(rf"^\s*9:00\W*AM\s*{title}\s*$"))
+    calendar = _default_calendar_name(owner)
+    expect(_chip(page, title)).to_have_text(
+        re.compile(rf"^\s*9:00\W*AM\s*{title}\s*,\s*{calendar}\s*$")
+    )
     assert _days_showing(page, title) == [20]
 
 
@@ -757,7 +772,9 @@ def test_a_scheduled_automation_shows_under_scheduled_tasks_and_opens_its_page(
     page = page_for(owner, path="/calendar", **IN_TOKYO)
 
     backup = _chip(page, names["Backup"])
-    expect(backup).to_have_text(re.compile(rf"^\s*10:15\W*AM\s*{names['Backup']}\s*$"))
+    expect(backup).to_have_text(
+        re.compile(rf"^\s*10:15\W*AM\s*{names['Backup']}\s*,\s*Scheduled Tasks\s*$")
+    )
     assert _days_showing(page, names["Backup"]) == [tomorrow.day]
     for kind in ("Deploy hook", "Ad hoc"):
         expect(_chip(page, names[kind])).to_have_count(0)
