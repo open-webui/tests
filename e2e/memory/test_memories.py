@@ -25,8 +25,12 @@ the Personalization settings dialog and the Memory switch, which are page things
 main chat. The side chat variants are green on dev c15f28649 and on head e791cbdde.
 Since 0.14.0 each folder's Edit dialog also has a Personalization tab for switching the folder
 between Default and Folder only memory mode and adding, editing and deleting memories scoped to
-that folder, kept separate from account memories and other folders' memories while still appearing
-with their folder name under Settings > Personalization.
+that folder, kept separate from account memories and other folders' memories. Since 0.14.1
+(928f9853c, #36471) a folder's memories belong to the folder. Its tab shows who added each one, and
+Settings > Personalization lists only account memories. Retargeted to that on dev ee4b7d5e0, where
+it passes. On 928f9853c^ it fails, as the folder tab names nobody beside a memory, and a backend
+copy of ee4b7d5e0 whose `GET /api/v1/memories/` also returns the account's folder memories turns
+the Settings > Personalization check red.
 """
 
 from __future__ import annotations
@@ -152,9 +156,11 @@ def _remembering(make_user, *memories: str):
     return account
 
 
-def _stored_memories(account) -> list[str]:
+def _stored_memories(account, folder_id: str | None = None) -> list[str]:
+    """The account's own memories, or with `folder_id` that folder's memories."""
+    params = {"folder_id": folder_id} if folder_id else None
     with account.client() as client:
-        listed = client.get("/api/v1/memories/")
+        listed = client.get("/api/v1/memories/", params=params)
     listed.raise_for_status()
     return [memory["content"] for memory in listed.json()]
 
@@ -281,6 +287,7 @@ def test_folder_memories_are_managed_separately_and_mode_switches_between_defaul
     expect(dialog.get_by_text(FOLDER_MEMORY)).to_be_visible()
     expect(dialog.get_by_text("No memories in this folder yet.")).to_have_count(0)
     expect(dialog.get_by_text(FIRST)).to_have_count(0)
+    expect(_memory_row(dialog, FOLDER_MEMORY)).to_contain_text(account.name)
 
     page.reload()
     dialog = _open_folder_personalization(page)
@@ -306,9 +313,11 @@ def test_folder_memories_are_managed_separately_and_mode_switches_between_defaul
     expect(dialog.get_by_text(FOLDER_EDITED)).to_be_visible()
     expect(dialog.get_by_text(FOLDER_MEMORY)).to_have_count(0)
 
+    # Settings > Personalization lists only account memories.
     settings = _personalization(page)
     expect(settings.get_by_text(FIRST)).to_be_visible()
-    expect(_memory_row(settings, FOLDER_EDITED)).to_contain_text(folder_name)
+    expect(settings.get_by_text(FOLDER_EDITED)).to_have_count(0)
+    expect(settings.get_by_text(OTHER_FOLDER_MEMORY)).to_have_count(0)
 
     page.goto(f"/folders/{folder_id}")
     dialog = _open_folder_personalization(page)
@@ -321,4 +330,6 @@ def test_folder_memories_are_managed_separately_and_mode_switches_between_defaul
     dialog = _open_folder_personalization(page)
     expect(dialog.get_by_text("No memories in this folder yet.")).to_be_visible()
     expect(dialog.get_by_text(FOLDER_EDITED)).to_have_count(0)
-    assert set(_stored_memories(account)) == {FIRST, OTHER_FOLDER_MEMORY}
+    assert _stored_memories(account) == [FIRST]
+    assert _stored_memories(account, folder_id) == []
+    assert _stored_memories(account, other_folder_id) == [OTHER_FOLDER_MEMORY]
