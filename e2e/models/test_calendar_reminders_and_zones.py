@@ -5,7 +5,8 @@
   Reminder is None raises nothing, even when it is due in the same poll. The editor shows the
   chosen Reminder again when the event is reopened.
 * An event made in the editor by someone in one zone shows on a calendar shared with someone in
-  another zone at the reader's local time and on the reader's local day.
+  another zone at the reader's local time and on the reader's local day. Its button reads the start
+  time, the title and, for screen readers since dev 4e49d06e5 (#36524), the calendar's name.
 * Turning a repeating event back to No Repeat leaves only its first day; deleting a repeating event
   from one of its occurrences removes the whole series.
 * An event put on a calendar made in the sidebar, picked in the editor's Calendar field, wears
@@ -19,7 +20,8 @@ with delete leaving the event in place the series test went red. In a frontend c
 event chip's time written in UTC, the chip coloured without its calendar's colour and the week
 view's hours taken from the following day, the zone, colour and week-view tests went red. The
 week-view test is also red on dev c63565927, whose week view drew an event running past midnight
-on its first day only.
+on its first day only. The zone test is red on dev 996ee108c, whose event button did not name its
+calendar for screen readers (#36524).
 """
 
 from __future__ import annotations
@@ -260,7 +262,9 @@ def test_a_shared_event_shows_to_the_reader_at_the_readers_time_and_day(page_for
     _select(editor, "At time of event").select_option(label="None")
     _fill_when(editor, day, "08:00", "09:00")
     _save(editor, "Create")
-    expect(_chip(owner_page, title)).to_have_text(re.compile(rf"^\s*8:00\W*AM\s*{title}\s*$"))
+    expect(_chip(owner_page, title)).to_have_text(
+        re.compile(rf"^\s*8:00\W*AM\s*{title}\s*,\s*Remote team\s*$")
+    )
     assert _days_showing(owner_page, title) == [day.day]
 
     reader_page = page_for(
@@ -271,7 +275,7 @@ def test_a_shared_event_shows_to_the_reader_at_the_readers_time_and_day(page_for
     for _ in range((day.year - reader_today.year) * 12 + day.month - reader_today.month):
         reader_page.get_by_role("button", name="Next", exact=True).click()
     expect(_chip(reader_page, title)).to_have_text(
-        re.compile(rf"^\s*{reader_start.hour - 12}:00\W*PM\s*{title}\s*$")
+        re.compile(rf"^\s*{reader_start.hour - 12}:00\W*PM\s*{title}\s*,\s*Remote team\s*$")
     )
     assert _days_showing(reader_page, title) == [reader_start.day]
 
