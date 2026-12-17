@@ -26,6 +26,15 @@ take no notice of it and create them in the connection's default schema, so a fr
 install with `DATABASE_SCHEMA` set stopped at boot looking for `<schema>.config` (PR
 open-webui/open-webui#31533, closed), fixed in dev 65f44053d.
 
+`DATABASE_MIGRATION_URL` (v0.14.1, cffaf07d2c, #36493) gives the migrations a connection of their
+own, so they can skip a pooler such as PgBouncer, or run as the role that owns the tables while
+the app signs in as a role that may only read and write rows. On a database split that way, an
+instance with the owner in `DATABASE_MIGRATION_URL` (written `postgres://`) boots, its tables
+belong to the owner at the version a default install reaches, and sign-in and a saved note go
+through the app role alone. A restart migrates nothing, and a replica with `ENABLE_DB_MIGRATIONS`
+off boots without reaching the migration address. Without the setting the same instance stops at
+boot with `permission denied for schema public`. Both run in `public` and in a `DATABASE_SCHEMA`.
+
 Discriminates: passes on dev ef67cc3fa; in a backend copy with `aiosqlite.Connection.commit`
 made a no-op every write is lost, down to the admin account the boot signs up, so both SQLite
 cases fail. With `psycopg.AsyncConnection.commit` made a no-op both Postgres cases fail, and
@@ -36,20 +45,29 @@ user search without its `offset`
 (every page the first) fails the search test, each on both databases, `like` in place of `ilike`
 fails it on Postgres (Open WebUI's own SQLite `like` folds case anyway), and the connect hooks
 left unregistered fail the WAL case. The schema test passes on dev 1711059db and fails on dev
-56b6b660a, before 65f44053d.
+56b6b660a, before 65f44053d. The migration URL test passes on dev 32476a1ca2 and fails in both
+schemas with cffaf07d2c undone (the migrations run as the app role and the boot stops with
+`permission denied`). It also fails with the migration URL's `postgres://` left unconverted (no
+boot), with the requests opened through the migration URL (connected as the owner), with each
+boot stepping the last migration down and up again (the restart migrates), with
+`ENABLE_DB_MIGRATIONS` ignored (the replica cannot reach the migration address and stops) and
+with a failed migration swallowed at boot (the instance without the setting no longer stops over
+the permission).
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import sqlite3
 import uuid
+from typing import Iterator, NamedTuple
 
 import pytest
 
 from harness import backends
-from harness.actors import Actor, admin_of, create_user
-from harness.instance import LaunchedInstance
+from harness.actors import Actor, admin_of, create_user, sign_in
+from harness.instance import LaunchedInstance, free_port
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.depcheck, pytest.mark.api, pytest.mark.requires_source]
@@ -271,3 +289,204 @@ def test_a_fresh_postgres_install_keeps_its_tables_in_the_database_schema(instan
         with create_user(launched).client() as client:
             note = _create_note(client, "schema", "kept in harbour")
             assert _stored_markdown(client, note["id"]) == "kept in harbour"
+
+
+class SplitDatabase(NamedTuple):
+    superuser_url: str
+    owner: str
+    owner_url: str
+    app: str
+    app_url: str
+
+
+def _execute(database_url: str, *statements: str) -> None:
+    import sqlalchemy
+
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            for statement in statements:
+                connection.execute(sqlalchemy.text(statement))
+    finally:
+        engine.dispose()
+
+
+def _rows(database_url: str, query: str, **parameters: str) -> list[tuple]:
+    import sqlalchemy
+
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(sqlalchemy.text(query), parameters)]
+    finally:
+        engine.dispose()
+
+
+def _url_for(database_url: str, **parts) -> str:
+    from sqlalchemy.engine import make_url
+
+    return make_url(database_url).set(**parts).render_as_string(hide_password=False)
+
+
+@contextlib.contextmanager
+def _database_split_between_owner_and_app_roles(schema: str) -> Iterator[SplitDatabase]:
+    """A fresh database whose owner role creates and changes the tables, while its app role may
+    only read and write rows, as a locked-down install sets up Postgres."""
+    from sqlalchemy.engine import make_url
+
+    tag = uuid.uuid4().hex[:8]
+    owner, app = f"owui_owner_{tag}", f"owui_app_{tag}"
+    server_url = ""
+    try:
+        with backends.postgres_database() as superuser_url:
+            server_url = _url_for(superuser_url, database="postgres")
+            _execute(
+                superuser_url,
+                f"CREATE ROLE {owner} LOGIN PASSWORD '{owner}-password'",
+                f"CREATE ROLE {app} LOGIN PASSWORD '{app}-password'",
+                f"ALTER DATABASE {make_url(superuser_url).database} OWNER TO {owner}",
+                "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+                # public exists already and belongs to whoever owns the database
+                f"CREATE SCHEMA IF NOT EXISTS {schema} AUTHORIZATION {owner}",
+                f"GRANT USAGE ON SCHEMA {schema} TO {app}",
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner}"
+                f" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {app}",
+                f"ALTER DEFAULT PRIVILEGES FOR ROLE {owner}"
+                f" GRANT USAGE, SELECT ON SEQUENCES TO {app}",
+            )
+            yield SplitDatabase(
+                superuser_url=superuser_url,
+                owner=owner,
+                owner_url=_url_for(superuser_url, username=owner, password=f"{owner}-password"),
+                app=app,
+                app_url=_url_for(superuser_url, username=app, password=f"{app}-password"),
+            )
+    finally:
+        # roles can only go once the database that depends on them is dropped
+        if server_url:
+            _execute(server_url, f"DROP ROLE IF EXISTS {owner}, {app}")
+
+
+def _boot(instance_with, env: dict[str, str]) -> tuple[LaunchedInstance | None, str]:
+    """The instance, or None and the end of the log it left when it stopped during boot."""
+    try:
+        return instance_with(env), ""
+    except pytest.fail.Exception as boot_failure:
+        return None, str(boot_failure)
+
+
+def _table_owners(split: SplitDatabase, schema: str) -> dict[str, str]:
+    query = "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = :schema"
+    return dict(_rows(split.superuser_url, query, schema=schema))
+
+
+def _schema_state(split: SplitDatabase, schema: str) -> dict:
+    """What a migration would change: the recorded version, the tables and their columns."""
+    columns = _rows(
+        split.superuser_url,
+        "SELECT table_name, column_name, data_type, is_nullable, column_default"
+        " FROM information_schema.columns WHERE table_schema = :schema",
+        schema=schema,
+    )
+    versions = _rows(split.superuser_url, f"SELECT version_num FROM {schema}.alembic_version")
+    return {
+        "version": [version for (version,) in versions],
+        "owners": _table_owners(split, schema),
+        "columns": sorted(columns, key=repr),
+    }
+
+
+def _roles_connected(split: SplitDatabase) -> set[str]:
+    query = (
+        "SELECT DISTINCT usename FROM pg_stat_activity"
+        " WHERE datname = current_database() AND usename IN (:owner, :app)"
+    )
+    return {role for (role,) in _rows(split.superuser_url, query, owner=split.owner, app=split.app)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("schema", ["public", "harbour"])
+def test_migrations_run_through_the_migration_url_and_requests_through_the_database_url(
+    instance_with, instance, schema
+):
+    pytest.importorskip("pgserver", reason="the role split runs on the embedded server")
+    [reference] = backends.read_rows(instance, "SELECT version_num FROM alembic_version")
+    schema_env = {} if schema == "public" else {"DATABASE_SCHEMA": schema}
+
+    with _database_split_between_owner_and_app_roles(schema) as split:
+        launched, boot_failure = _boot(
+            instance_with,
+            {
+                **schema_env,
+                "DATABASE_URL": split.app_url,
+                # the short scheme some hosting providers hand out
+                "DATABASE_MIGRATION_URL": split.owner_url.replace("postgresql://", "postgres://"),
+            },
+        )
+        assert launched is not None, (
+            "with DATABASE_MIGRATION_URL on the role that owns the tables, the instance whose "
+            f"DATABASE_URL may only read and write rows did not boot: {boot_failure}"
+        )
+        assert "Running upgrade" in launched.log_since(0), "the first boot ran no migration"
+        owners = _table_owners(split, schema)
+        assert {"alembic_version", "config", "note", "user"} <= set(owners), (
+            f"the migrations did not create Open WebUI's tables in {schema}: {sorted(owners)}"
+        )
+        assert set(owners.values()) == {split.owner}, (
+            f"the tables do not all belong to the role in DATABASE_MIGRATION_URL: {owners}"
+        )
+        migrated_to = _schema_state(split, schema)["version"]
+        assert migrated_to == [reference["version_num"]], (
+            f"the migrations stopped at {migrated_to}, while a default install reaches "
+            f"{reference['version_num']}"
+        )
+
+        # the harness signed the admin up through the app role, and an added account signs in
+        author = create_user(launched)
+        with launched.client(sign_in(launched, author.email, author.password)) as client:
+            note = _create_note(client, "through the app role", AWKWARD_TEXT)
+            assert _stored_markdown(client, note["id"]) == AWKWARD_TEXT
+        connected_as = _roles_connected(split)
+        assert connected_as == {split.app}, (
+            f"requests should reach Postgres as the DATABASE_URL role only, not as {connected_as}"
+        )
+
+        state_before = _schema_state(split, schema)
+        restart_offset = launched.log_size()
+        launched.restart()
+        restart_log = launched.log_since(restart_offset)
+        assert "Running upgrade" not in restart_log, (
+            f"a restart with both URLs set migrated again:\n{restart_log[-3000:]}"
+        )
+        assert _schema_state(split, schema) == state_before, "a restart changed the tables"
+        with launched.client(sign_in(launched, author.email, author.password)) as client:
+            assert _stored_markdown(client, note["id"]) == AWKWARD_TEXT
+
+        # one instance at a time: a second one on this database would need Redis
+        launched.stop()
+        replica, boot_failure = _boot(
+            instance_with,
+            {
+                **schema_env,
+                "DATABASE_URL": split.app_url,
+                "ENABLE_DB_MIGRATIONS": "false",
+                # a direct address only the migrating replica can reach
+                "DATABASE_MIGRATION_URL": _url_for(
+                    split.owner_url, host="127.0.0.1", port=free_port(), query={}
+                ),
+            },
+        )
+        assert replica is not None, (
+            "a replica that does not migrate should leave DATABASE_MIGRATION_URL alone, "
+            f"but it did not boot: {boot_failure}"
+        )
+        with replica.client(sign_in(replica, author.email, author.password)) as client:
+            assert _stored_markdown(client, note["id"]) == AWKWARD_TEXT
+
+    with _database_split_between_owner_and_app_roles(schema) as split:
+        launched, boot_failure = _boot(instance_with, {**schema_env, "DATABASE_URL": split.app_url})
+        assert launched is None and f"permission denied for schema {schema}" in boot_failure, (
+            "without DATABASE_MIGRATION_URL, an instance whose DATABASE_URL may not create tables "
+            "should stop at boot over the missing permission, but "
+            + ("it booted" if launched else f"it said:\n{boot_failure[-3000:]}")
+        )
