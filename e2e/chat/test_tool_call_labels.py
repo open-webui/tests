@@ -16,6 +16,11 @@ read_tide_gauge" while the calls ran and "Explored 3 read_tide_gauge" after. Sin
 (#36307) the summary shows only the latest call while the calls run, so it reads that call's
 label, and once the reply is done it lists every label and names the unlabelled call by its tool.
 
+Regression (open-webui/open-webui#36598): the row that groups a reply's tool calls, reading
+"Explored 2 read_tide_gauge", was named "Toggle details" for screen readers and voice control.
+Its name now includes the text it shows. Reached with Shift+Tab, it opens on Enter and closes on
+Space with the focus kept on it, and clicking it by the text it shows opens it.
+
 Discriminates: passes on dev e8c0ad85e. In a backend copy that never keeps the labels on the
 stored call the two label tests fail (the reply names the tool), and in one that never asks the
 model for labels the admin test fails at the tools the model is offered, the label tests with it;
@@ -32,23 +37,28 @@ dev 5168c0b61 in both main and side chats, verifying that the collapsed tool row
 only the latest step across consecutive rounds while working, lists all steps once finished and
 expands to show every individual step. In a backend copy that leaves `display_labels` off on tool
 calls both variants fail.
+
+The #36598 test runs in the main chat only, as a side chat shows the same row. It fails on the dev
+ee4b7d5e0 build (the row is named "Toggle details") and passes on the build of the fix, 32806b26b
+on dev 6f63d1b4a.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import uuid
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Locator, expect
 
 from harness import upstream as reply
 from harness.python_tools import python_tool
 from utils.admin_settings import save
 from utils.cached_chat import turn_on_tool
-from utils.chat_surface import ChatSurface
-from utils.chat_ui import conversation, expect_reply, send, tool_step
+from utils.chat_surface import MAIN_CHAT, ChatSurface
+from utils.chat_ui import chat_input, conversation, expect_reply, send, tool_step
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -316,3 +326,66 @@ def test_an_open_webui_tool_call_with_an_unusable_label_shows_its_fixed_label(
     expect(conversation(chat).get_by_text("View Result from get_current_timestamp")).to_have_count(
         0
     )
+
+
+def shift_tab_to(chat: ChatSurface, target: Locator, limit: int = 40) -> None:
+    """Press Shift+Tab until `target` holds the focus, as someone tabbing back towards it does."""
+    for _ in range(limit):
+        if target.evaluate("(element) => element === document.activeElement"):
+            return
+        chat.page.keyboard.press("Shift+Tab")
+    expect(target).to_be_focused()
+
+
+@pytest.mark.regression
+@pytest.mark.chat_surfaces(MAIN_CHAT)
+def test_the_row_of_a_replys_tool_calls_is_named_by_the_text_it_shows(
+    labels_switch, chat_for, make_user, upstream, held_gauges
+):
+    """open-webui/open-webui#36598: the row that groups a reply's tool calls was named "Toggle
+    details", so a screen reader read the same name for every such row and voice control could not
+    reach it by the text it shows."""
+    tool_name, release = held_gauges
+    release.touch()
+    labels_switch(False)
+    chat = chat_for(make_user())
+    turn_on_tool(chat, tool_name)
+    question = f"read two tide gauges {uuid.uuid4().hex[:6]}"
+    answering = reply.answering(question)
+    calls = [gauge_call("north", None), gauge_call("south", None)]
+    upstream.queue(
+        reply.Reply(tool_calls=calls, match=answering),
+        reply.text("The tide is rising.", match=answering),
+    )
+    send(chat, question)
+    expect_reply(chat, "The tide is rising.")
+
+    shown = "Explored 2 read_tide_gauge"
+    summary = conversation(chat).get_by_role("button").filter(has_text=shown)
+    expect(summary).to_have_attribute("aria-expanded", "false")
+    expect(
+        summary,
+        f"the row showing {shown!r} is named differently (open-webui/open-webui#36598)",
+    ).to_have_accessible_name(re.compile(re.escape(shown)))
+
+    expect(chat_input(chat)).to_be_focused()
+    shift_tab_to(chat, summary)
+    chat.page.keyboard.press("Enter")
+    expect(summary).to_have_attribute("aria-expanded", "true")
+    expect(summary, "Enter on the row of the tool calls moved the focus away").to_be_focused()
+    calls_shown = conversation(chat).get_by_role("button", name="View Result from read_tide_gauge")
+    expect(calls_shown).to_have_count(2)
+
+    chat.page.keyboard.press(" ")
+    expect(summary).to_have_attribute("aria-expanded", "false")
+    expect(calls_shown).to_have_count(0)
+
+    # voice control finds a control by the words on screen
+    spoken = conversation(chat).get_by_role("button", name=shown)
+    expect(
+        spoken,
+        f"no button is named {shown!r}, the text the row shows (open-webui/open-webui#36598)",
+    ).to_have_count(1)
+    spoken.click()
+    expect(summary).to_have_attribute("aria-expanded", "true")
+    expect(calls_shown).to_have_count(2)
