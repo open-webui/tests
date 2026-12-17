@@ -9,18 +9,21 @@
   Every example schedule in the tool's description is one the tool accepts (`9f25b1b1a`, PR
   #33732, issue #33730: the examples showed a literal backslash-n the schedule parser refused).
 * A prompt automation asked for in a chat (since dev 00bc5c3dc an action plus a list of
-  schedules) keeps its prompt, the chat's model, its schedule and folder. By default each run
-  starts a new chat in that folder; with `new_chat` false every run continues the chat it was
-  asked in and sees what was said there; asked for in a channel, its runs post into that channel,
-  and with `new_chat` false into one thread there, each run reading the replies people posted
-  in that thread since the run before (0.13.5, "Recurring tasks can continue a conversation").
+  schedules) keeps its prompt, the chat's model and its schedule, and goes in the chat's folder
+  while the account may add to that folder (since dev b5d3dfb55c the model no longer names a
+  folder, only sets `folder` false to keep it out; 0.14.1, "Automation and folder visibility").
+  By default each run starts a new chat in that folder; with `new_chat` false every run
+  continues the chat it was asked in and sees what was said there; asked for in a channel, its
+  runs post into that channel, and with `new_chat` false into one thread there, each run reading
+  the replies people posted in that thread since the run before (0.13.5, "Recurring tasks can
+  continue a conversation").
   An update changes only what the model names: a new prompt asked for in another chat leaves the
   runs in the chat they continue, and only an update naming `new_chat` moves them (to the chat it
   was asked in, or back to a new chat per run). The model is shown that a prompt starts a new chat
   by default, an action holding just what that schema requires is accepted, and viewing it gives
   back its full prompt and schedule (`view`, since dev fa3b8f75d, #36304). A missing prompt,
-  an unknown automation or another account's automation (update, list and view too) come back as
-  readable errors, and the tools go away with the admin's global switch.
+  a folder named by id, an unknown automation or another account's automation (update, list and
+  view too) come back as readable errors, and the tools go away with the admin's global switch.
 * `manage_calendar_event` writes in the account's local time into its default calendar or a
   calendar shared with write access, never one shared read-only, and deletes only events the
   account may write.
@@ -60,6 +63,14 @@ and `manage_calendar_event` for d11d602db and 222785d71; all 20 tests pass on de
 Retargeted to the `view` method of fa3b8f75d; all 20 tests pass on dev 40dfd56cc. In a backend copy
 of it, `view` cutting the prompt to 100 characters turned the written-as-shown test red, and `view`
 skipping its read check turned the foreign automation test red.
+Retargeted to the `folder` switch of b5d3dfb55c and to the calendar refusal 5180e81407 took from
+the calendar routes (which leave the event untouched and now read "Access denied"); all 20 tests
+pass on dev ee4b7d5e05. In a backend copy of it: `_chat_folder_id` skipping its write check
+turned the bad folder test red (the read-only member's automation went in the folder); a create
+ignoring the chat's folder turned it, the new chat test and the update test red; ignoring
+`folder` false turned the update test red; `AutomationFields` ignoring unknown fields turned the
+bad folder test red (saved with the folder id dropped); `manage_calendar_event` skipping
+its write check turned both calendar access tests red.
 """
 
 from __future__ import annotations
@@ -76,7 +87,13 @@ from harness import automations
 from harness import upstream as reply
 from harness.access import make_group
 from harness.actors import admin_of, create_user
-from harness.calendar_api import HOUR_NS, default_calendar_id, set_timezone, to_ns
+from harness.calendar_api import (
+    HOUR_NS,
+    default_calendar_id,
+    events_between,
+    set_timezone,
+    to_ns,
+)
 from harness.channel_chat import enable_channels, mention, model_reply
 from harness.chat import ask
 from harness.listener import json_answer
@@ -106,7 +123,7 @@ def call(actor, upstream, tool: str, **arguments):
         return result
 
 
-def call_in_turn(actor, upstream, *calls: tuple[str, dict]) -> tuple[str, list]:
+def call_in_turn(actor, upstream, *calls: tuple[str, dict], **chat_options) -> tuple[str, list]:
     """Have the model call each tool in turn in one reply; the chat id and every result."""
     scripted = [
         reply.tool_call(name, arguments, call_id=f"call_{index}")
@@ -114,7 +131,7 @@ def call_in_turn(actor, upstream, *calls: tuple[str, dict]) -> tuple[str, list]:
     ]
     upstream.queue(*scripted, reply.text("done"))
     with actor.client() as client:
-        turn, _ = ask(client, "plan it")
+        turn, _ = ask(client, "plan it", **chat_options)
     sent_back = reply.conversation(upstream.chat_requests()[-1])
     results = [json.loads(entry["content"]) for entry in sent_back if entry["role"] == "tool"]
     return turn.chat_id, results
@@ -171,6 +188,18 @@ def test_a_todo_list_is_kept_on_the_chat(make_user, upstream):
 def stored_automation(owner, automation_id: str):
     with owner.client() as client:
         return client.get(f"/api/v1/automations/{automation_id}")
+
+
+def share_folder(owner, folder_id: str, member, *permissions: str) -> None:
+    grants = [
+        {"principal_type": "user", "principal_id": member.id, "permission": permission}
+        for permission in permissions
+    ]
+    with owner.client() as client:
+        shared = client.post(
+            f"/api/v1/folders/{folder_id}/access/update", json={"access_grants": grants}
+        )
+    assert shared.status_code == 200, shared.text
 
 
 def test_an_automation_is_created_paused_resumed_and_deleted(make_user, upstream):
@@ -270,7 +299,7 @@ def test_another_accounts_automation_is_left_alone(admin, make_user, upstream):
     assert paused_by_admin.get("is_active") is False, paused_by_admin
 
 
-def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
+def test_a_bad_schedule_or_folder_is_refused(admin, make_user, upstream):
     owner = make_user(role="admin")
 
     bad_rule = call(
@@ -280,7 +309,8 @@ def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
         method="create",
         automation=automations.create_tool_arguments("x", "p", "whenever"),
     )
-    bad_folder = call(
+    # since dev b5d3dfb55c the model only keeps it in or out of the chat's folder, never names one
+    named_folder = call(
         owner,
         upstream,
         "manage_automation",
@@ -309,13 +339,57 @@ def test_a_bad_schedule_or_folder_is_refused(make_user, upstream):
     )
 
     assert bad_rule["error"].startswith("Invalid schedule"), bad_rule
-    assert bad_folder == {"error": "Folder not found"}
+    assert set(named_folder) == {"error"} and "folder_id" in named_folder["error"], (
+        f"a folder named by id was not refused with the argument named: {named_folder}"
+    )
     assert "prompt" in no_prompt.get("error", ""), (
         f"a prompt automation without a prompt: {no_prompt}"
     )
     assert unknown_id == {"error": "Automation not found"}, unknown_id
     listed = call(owner, upstream, "list_automations")
     assert listed["total"] == 0, f"a refused automation was saved anyway: {listed}"
+
+    # a chat's folder takes it only while the account may add to that folder
+    member = make_user()
+    make_group(admin, [member], AUTOMATIONS_GRANTED)
+    with owner.client() as client:
+        folder_id = create_folder(client, f"Docks {uuid.uuid4().hex[:6]}")
+    share_folder(owner, folder_id, member, "read", "write")
+    member_chat, [while_writer] = call_in_turn(
+        member,
+        upstream,
+        (
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments("Docks", "p", SCHEDULE),
+            },
+        ),
+        folder_id=folder_id,
+    )
+    share_folder(owner, folder_id, member, "read")
+    # the chat's earlier result is sent back too, so this turn's is the last
+    _, [*_, while_reader] = call_in_turn(
+        member,
+        upstream,
+        (
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments("Docks again", "p", SCHEDULE),
+            },
+        ),
+        chat_id=member_chat,
+        parent_id=chat_messages(member, member_chat)[-1]["id"],
+    )
+
+    assert stored_automation(member, while_writer["id"]).json()["folder_id"] == folder_id, (
+        f"asked for in a folder chat its account may add to, it stayed out: {while_writer}"
+    )
+    assert stored_automation(member, while_reader["id"]).json()["folder_id"] is None, (
+        f"asked for in a folder chat its account may only read, it went in the folder: "
+        f"{while_reader}"
+    )
 
 
 def test_every_schedule_example_the_model_is_shown_is_accepted(make_user, upstream):
@@ -395,6 +469,7 @@ def test_a_new_chat_automation_from_a_chat_starts_a_new_chat_in_its_folder_each_
         folder_id = create_folder(client, f"Reports {uuid.uuid4().hex[:6]}")
     prompt = f"sum up the harbour log {uuid.uuid4().hex[:6]}"
 
+    # asked for in a chat inside the folder, it goes there without naming it (dev b5d3dfb55c)
     chat_id, [created] = call_in_turn(
         owner,
         upstream,
@@ -402,11 +477,10 @@ def test_a_new_chat_automation_from_a_chat_starts_a_new_chat_in_its_folder_each_
             "manage_automation",
             {
                 "method": "create",
-                "automation": automations.create_tool_arguments(
-                    "Harbour", prompt, SCHEDULE, folder_id=folder_id
-                ),
+                "automation": automations.create_tool_arguments("Harbour", prompt, SCHEDULE),
             },
         ),
+        folder_id=folder_id,
     )
     stored = stored_automation(owner, created["id"]).json()
     action = automations.action_of(stored)
@@ -487,17 +561,21 @@ def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
     owner = make_user(role="admin")
     with owner.client() as client:
         folder_id = create_folder(client, f"Ferries {uuid.uuid4().hex[:6]}")
-    created = call(
+    _, [created] = call_in_turn(
         owner,
         upstream,
-        "manage_automation",
-        method="create",
-        automation=automations.create_tool_arguments(
-            "Ferry", "ferry times", SCHEDULE, folder_id=folder_id
+        (
+            "manage_automation",
+            {
+                "method": "create",
+                "automation": automations.create_tool_arguments("Ferry", "ferry times", SCHEDULE),
+            },
         ),
+        folder_id=folder_id,
     )
     weekly = "DTSTART:20990105T080000\nRRULE:FREQ=WEEKLY;BYDAY=MO"
 
+    # asked for outside the folder, an update that leaves out `folder` keeps it there
     renamed = call(
         owner,
         upstream,
@@ -518,13 +596,14 @@ def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
                 "automation": {
                     "action": {"type": "prompt", "prompt": "bus times", "new_chat": False},
                     "triggers": [automations.schedule(weekly)],
-                    "folder_id": None,
+                    "folder": False,
                 },
             },
         ),
     )
     after_update = stored_automation(owner, created["id"]).json()
 
+    assert created.get("folder_id") == folder_id, f"made in a folder chat, it stayed out: {created}"
     assert renamed.get("status") == "success", renamed
     assert (
         after_rename["name"],
@@ -536,7 +615,7 @@ def test_the_model_changes_only_what_it_names_in_an_update(make_user, upstream):
     action = automations.action_of(after_update)
     assert (action["prompt"], action["model_id"]) == ("bus times", "mock-model"), action
     assert automations.rrules_of(after_update) == [weekly]
-    assert after_update["folder_id"] is None, "a folder cleared with null stayed"
+    assert after_update["folder_id"] is None, "taken out of its folder with folder false, it stayed"
     assert (action.get("target") or {}).get("new_chat") is False, action
     run = run_now(owner, upstream, created["id"], "bus times", runs=1)
     assert run["chat_id"] == chat_id, (
@@ -864,7 +943,7 @@ def test_a_shared_calendar_takes_events_only_with_write_access(make_user, upstre
         upstream,
         "manage_calendar_event",
         method="create",
-        event={"title": "x", "start": "2026-11-03 09:00", "calendar_id": read_only},
+        event={"title": "Kickoff", "start": "2026-11-03 09:00", "calendar_id": read_only},
     )
     accepted = call(
         writer,
@@ -879,11 +958,23 @@ def test_a_shared_calendar_takes_events_only_with_write_access(make_user, upstre
         },
     )
 
-    assert refused == {"error": "Access denied to this calendar"}, refused
+    assert set(refused) == {"error"} and "Access denied" in refused["error"], (
+        f"a read-only member was not refused an event: {refused}"
+    )
     assert (accepted["calendar_id"], accepted["all_day"], accepted["end"]) == (
         writable,
         True,
         None,
+    )
+    with owner.client() as client:
+        that_week = events_between(
+            client,
+            to_ns(dt.datetime(2026, 11, 1, tzinfo=dt.timezone.utc)),
+            to_ns(dt.datetime(2026, 11, 6, tzinfo=dt.timezone.utc)),
+        )
+    stored = sorted((event["calendar_id"], event["title"]) for event in that_week)
+    assert stored == [(writable, "Offsite")], (
+        f"the owner's calendars should hold only the writer's event: {stored}"
     )
 
 
@@ -898,11 +989,14 @@ def test_an_event_is_deleted_only_by_someone_who_may_write_it(make_user, upstrea
     )
 
     refused = call(stranger, upstream, "manage_calendar_event", method="delete", id=created["id"])
+    with owner.client() as client:
+        after_refusal = client.get(f"/api/v1/calendars/events/{created['id']}")
     deleted = call(owner, upstream, "manage_calendar_event", method="delete", id=created["id"])
 
-    assert refused == {"error": "Access denied to this calendar"}, (
-        f"a stranger deleted an event: {refused}"
+    assert set(refused) == {"error"} and "Access denied" in refused["error"], (
+        f"a stranger was not refused deleting an event: {refused}"
     )
+    assert after_refusal.status_code == 200, f"a stranger deleted an event: {after_refusal.text}"
     assert deleted == {"status": "success", "message": 'Event "Standup" deleted'}
     with owner.client() as client:
         assert client.get(f"/api/v1/calendars/events/{created['id']}").status_code == 404
