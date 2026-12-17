@@ -7,9 +7,21 @@ section, drags folders into and out of it, renames and deletes the section witho
 folders, filters folders by owner or machine, groups folders by owner or machine (temporarily
 hiding custom sections without losing them) and sorts folders by name.
 
+Since 0.14.1 (ce6ea318f) a folder's More menu has a Section item: it puts the folder in one of the
+person's sections, marks the section the folder is in and offers No section to take it out, all
+kept after a reload. A subfolder put in a section leaves its parent for the top level of that
+section. A read-only folder shared with the person goes in their section too, while the owner's
+sidebar stays as it was. While folders are grouped by owner the sections are hidden and the menu
+has no Section item. The menu's Move item files a folder under another folder, never into itself
+or its own subfolder, and No folder brings it back to the top level.
+
 Discriminates: passes on dev ee4b7d5e0. In a backend copy whose user-settings update drops the
 sidebar layout keys, hiding sections, named folder sections and folder grouping/filtering all fail
-after a reload.
+after a reload. The folder menu tests pass on dev ee4b7d5e0; both Section tests fail in a backend
+copy whose settings update drops `folderSections`, the shared folder test also in one that writes
+a person's settings to every account (the section shows in the owner's sidebar) and the Move test
+in one whose folder parent route stores no new parent. In a copy of the ee4b7d5e0 frontend build
+that offers Section while grouped and not on a shared folder, both Section tests fail there.
 """
 
 from __future__ import annotations
@@ -30,7 +42,7 @@ from harness.terminal_server import (
     serving_terminal,
 )
 from utils.sidebar_chats import chat_row
-from utils.sidebar_folders import drag, folder_row
+from utils.sidebar_folders import click_folder_menu_button, drag, folder_row
 from utils.user_menu import user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -38,6 +50,7 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 FOLDER_SHARING = {"sharing": {"folders": True}}
 SIDEBAR_SECTION_NAMES = ("Teams", "Models", "Notes", "Channels", "Folders", "Chats")
 SETTINGS_UPDATE_URL = re.compile(r"/api/v1/users/user/settings/update$")
+FOLDER_PARENT_URL = re.compile(r"/api/v1/folders/[^/]+/update/parent$")
 
 
 @pytest.fixture
@@ -47,8 +60,8 @@ def terminal(preserve) -> Iterator[FakeTerminalServer]:
         yield server
 
 
-def _create_folder(owner, name: str, data: dict | None = None) -> str:
-    payload: dict = {"name": name}
+def _create_folder(owner, name: str, data: dict | None = None, parent_id: str | None = None) -> str:
+    payload: dict = {"name": name, "parent_id": parent_id}
     if data is not None:
         payload["data"] = data
     with owner.client() as client:
@@ -78,6 +91,18 @@ def _stored_ui_settings(owner) -> dict:
         stored = client.get("/api/v1/users/user/settings")
     assert stored.status_code == 200, stored.text
     return (stored.json() or {}).get("ui") or {}
+
+
+def _stored_sections(owner) -> dict[str, list[str]]:
+    sections = _stored_ui_settings(owner).get("folderSections") or []
+    return {section["name"]: section["folderIds"] for section in sections}
+
+
+def _stored_parent_id(owner, folder_id: str) -> str | None:
+    with owner.client() as client:
+        stored = client.get(f"/api/v1/folders/{folder_id}")
+    assert stored.status_code == 200, stored.text
+    return stored.json()["parent_id"]
 
 
 def _open_sidebar(page: Page) -> Locator:
@@ -168,6 +193,55 @@ def _create_named_section(sidebar: Locator, name: str) -> None:
     assert named_section.value.ok, named_section.value.text()
     expect(rename_input).to_have_count(0)
     expect(_section_button(sidebar, name)).to_be_visible()
+
+
+def _folder_item(sidebar: Locator, name: str) -> Locator:
+    """The folder's row together with the subfolders listed under it."""
+    return sidebar.get_by_role("listitem").filter(has=folder_row(sidebar.page, name))
+
+
+def _expand_folder(sidebar: Locator, name: str) -> None:
+    toggle = sidebar.get_by_role(
+        "button", name=re.compile(rf"^(Expand|Collapse) {re.escape(name)}$")
+    )
+    expect(toggle).to_be_visible()
+    if toggle.get_attribute("aria-expanded") != "true":
+        toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+
+
+def _open_folder_menu(sidebar: Locator, name: str) -> Locator:
+    page = sidebar.page
+    expect(page.get_by_role("menu")).to_have_count(0)
+    click_folder_menu_button(folder_row(sidebar, name))
+    menu = page.get_by_role("menu")
+    expect(menu).to_have_count(1)
+    expect(menu.get_by_role("menuitem", name="Mark all as read", exact=True)).to_be_visible()
+    return menu.first
+
+
+def _open_submenu(menu: Locator, item: str) -> Locator:
+    page = menu.page
+    trigger = menu.get_by_role("menuitem", name=item, exact=True)
+    expect(trigger, f"the folder menu has no {item} item").to_be_visible()
+    trigger.hover()
+    # the submenu is drawn at the end of the page, after the menu it opens from
+    expect(page.get_by_role("menu")).to_have_count(2)
+    return page.get_by_role("menu").last
+
+
+def _put_in_section(sidebar: Locator, folder: str, section: str | None) -> None:
+    """Pick `section` from the folder's Section submenu, or No section for None."""
+    page = sidebar.page
+    options = _open_submenu(_open_folder_menu(sidebar, folder), "Section")
+    if section is None:
+        choice = options.get_by_role("menuitem", name="No section", exact=True)
+    else:
+        choice = options.get_by_role("menuitemradio", name=section, exact=True)
+    with page.expect_response(SETTINGS_UPDATE_URL) as saved:
+        choice.click()
+    assert saved.value.ok, saved.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
 
 
 def test_hiding_and_restoring_sidebar_sections_persists_across_reload(page_for, make_user):
@@ -443,3 +517,200 @@ def test_folder_grouping_filtering_and_sorting_organize_owned_shared_and_machine
     expect(_section_button(sidebar, machine_name)).to_have_count(0)
     expect(_section_button(sidebar, "Pinned Ops")).to_be_visible()
     expect(folder_row(_section_content(sidebar, "Pinned Ops"), zeta_name)).to_be_visible()
+
+
+def test_folder_menu_section_puts_folders_in_a_section_and_back_out_unless_grouped(
+    page_for, make_user
+):
+    owner = make_user()
+    tag = uuid.uuid4().hex[:6]
+    atlas = f"Atlas {tag}"
+    beacon = f"Beacon {tag}"
+    cargo = f"Cargo {tag}"
+    atlas_id = _create_folder(owner, atlas)
+    beacon_id = _create_folder(owner, beacon)
+    cargo_id = _create_folder(owner, cargo, parent_id=beacon_id)
+
+    page = page_for(owner)
+    sidebar = _open_sidebar(page)
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    expect(folder_row(sidebar, beacon)).to_be_visible()
+    _create_named_section(sidebar, "Work")
+    _create_named_section(sidebar, "Later")
+
+    options = _open_submenu(_open_folder_menu(sidebar, atlas), "Section")
+    for name in ("Work", "Later"):
+        expect(options.get_by_role("menuitemradio", name=name, exact=True)).not_to_be_checked()
+    _close_open_menus(page)
+
+    _put_in_section(sidebar, atlas, "Work")
+    expect(folder_row(_section_content(sidebar, "Work"), atlas)).to_be_visible()
+    expect(folder_row(_section_content(sidebar, "Later"), atlas)).to_have_count(0)
+    expect(folder_row(_section_content(sidebar, "Work"), beacon)).to_have_count(0)
+    expect(folder_row(sidebar, beacon)).to_be_visible()
+    assert _stored_sections(owner) == {"Work": [atlas_id], "Later": []}
+
+    page.reload()
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(
+        folder_row(_section_content(sidebar, "Work"), atlas),
+        "the folder put in Work from its menu left the section after a reload",
+    ).to_be_visible()
+
+    options = _open_submenu(_open_folder_menu(sidebar, atlas), "Section")
+    expect(
+        options.get_by_role("menuitemradio", name="Work", exact=True),
+        "the Section menu does not mark the section the folder is in",
+    ).to_be_checked()
+    expect(options.get_by_role("menuitemradio", name="Later", exact=True)).not_to_be_checked()
+    expect(options.get_by_role("menuitem", name="No section", exact=True)).to_be_visible()
+    _close_open_menus(page)
+
+    _put_in_section(sidebar, atlas, None)
+    expect(folder_row(_section_content(sidebar, "Work"), atlas)).to_have_count(0)
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    assert _stored_sections(owner) == {"Work": [], "Later": []}
+
+    page.reload()
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    expect(
+        folder_row(_section_content(sidebar, "Work"), atlas),
+        "No section did not keep the folder out of its section after a reload",
+    ).to_have_count(0)
+
+    # A subfolder put in a section leaves its parent for the top level of that section.
+    _expand_folder(sidebar, beacon)
+    expect(folder_row(_folder_item(sidebar, beacon), cargo)).to_be_visible()
+    _put_in_section(sidebar, cargo, "Later")
+    expect(folder_row(_section_content(sidebar, "Later"), cargo)).to_be_visible()
+    expect(folder_row(_folder_item(sidebar, beacon), cargo)).to_have_count(0)
+    assert _stored_parent_id(owner, cargo_id) is None
+    assert _stored_sections(owner) == {"Work": [], "Later": [cargo_id]}
+
+    # Grouping hides the sections, so a folder can't be put in one meanwhile.
+    _pick_folders_menu_choice(sidebar, "Group by", "Owner")
+    expect(_section_button(sidebar, "Yours")).to_be_visible()
+    expect(_section_button(sidebar, "Work")).to_have_count(0)
+    menu = _open_folder_menu(sidebar, atlas)
+    expect(
+        menu.get_by_role("menuitem", name="Section", exact=True),
+        "the folder menu offers sections while folders are grouped by owner",
+    ).to_have_count(0)
+    _close_open_menus(page)
+
+    _pick_folders_menu_choice(sidebar, "Group by", "Default")
+    expect(_section_button(sidebar, "Work")).to_be_visible()
+    menu = _open_folder_menu(sidebar, atlas)
+    expect(menu.get_by_role("menuitem", name="Section", exact=True)).to_be_visible()
+    _close_open_menus(page)
+
+
+def test_folder_menu_section_files_a_read_only_shared_folder_for_the_viewer_alone(
+    page_for, make_user, admin
+):
+    owner = make_user()
+    viewer = make_user()
+    group_id = make_group(admin, [owner, viewer], FOLDER_SHARING)
+    shared = f"Shared Specs {uuid.uuid4().hex[:6]}"
+    shared_id = _create_folder(owner, shared)
+    _share_folder_read(owner, shared_id, group_id)
+
+    page = page_for(viewer)
+    sidebar = _open_sidebar(page)
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(folder_row(sidebar, shared)).to_be_visible()
+    _create_named_section(sidebar, "Reading")
+
+    menu = _open_folder_menu(sidebar, shared)
+    expect(
+        menu.get_by_role("menuitem", name="Edit", exact=True),
+        "the shared folder is not read-only for the viewer",
+    ).to_have_count(0)
+    _close_open_menus(page)
+
+    _put_in_section(sidebar, shared, "Reading")
+    expect(folder_row(_section_content(sidebar, "Reading"), shared)).to_be_visible()
+    assert _stored_sections(viewer) == {"Reading": [shared_id]}
+
+    page.reload()
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(
+        folder_row(_section_content(sidebar, "Reading"), shared),
+        "the shared folder put in a section left it after a reload",
+    ).to_be_visible()
+
+    owner_sidebar = _open_sidebar(page_for(owner))
+    _set_section_expanded(owner_sidebar, "Folders", True)
+    expect(folder_row(owner_sidebar, shared)).to_be_visible()
+    expect(
+        _section_button(owner_sidebar, "Reading"),
+        "the viewer's section shows in the folder owner's sidebar",
+    ).to_have_count(0)
+    assert _stored_sections(owner) == {}
+
+
+def test_folder_menu_move_files_a_folder_under_another_and_back_to_the_top_level(
+    page_for, make_user
+):
+    owner = make_user()
+    tag = uuid.uuid4().hex[:6]
+    atlas = f"Atlas {tag}"
+    atlas_notes = f"Atlas Notes {tag}"
+    beacon = f"Beacon {tag}"
+    atlas_id = _create_folder(owner, atlas)
+    _create_folder(owner, atlas_notes, parent_id=atlas_id)
+    beacon_id = _create_folder(owner, beacon)
+
+    page = page_for(owner)
+    sidebar = _open_sidebar(page)
+    _set_section_expanded(sidebar, "Folders", True)
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    expect(folder_row(sidebar, beacon)).to_be_visible()
+
+    targets = _open_submenu(_open_folder_menu(sidebar, atlas), "Move")
+    expect(targets.get_by_role("menuitem", name=beacon, exact=True)).to_be_visible()
+    for name in (atlas, atlas_notes):
+        expect(
+            targets.get_by_role("menuitem", name=name, exact=True),
+            f"Move offers {name!r}, the folder itself or its own subfolder",
+        ).to_have_count(0)
+    with page.expect_response(FOLDER_PARENT_URL) as moved:
+        targets.get_by_role("menuitem", name=beacon, exact=True).click()
+    assert moved.value.ok, moved.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    assert _stored_parent_id(owner, atlas_id) == beacon_id
+
+    _expand_folder(sidebar, beacon)
+    expect(folder_row(_folder_item(sidebar, beacon), atlas)).to_be_visible()
+    expect(
+        folder_row(sidebar, atlas), "the moved folder is still listed at the top level"
+    ).to_have_count(1)
+
+    page.reload()
+    _set_section_expanded(sidebar, "Folders", True)
+    _expand_folder(sidebar, beacon)
+    expect(
+        folder_row(_folder_item(sidebar, beacon), atlas),
+        "the moved folder is not under its new parent after a reload",
+    ).to_be_visible()
+    expect(folder_row(sidebar, atlas)).to_have_count(1)
+
+    targets = _open_submenu(_open_folder_menu(sidebar, atlas), "Move")
+    with page.expect_response(FOLDER_PARENT_URL) as moved_back:
+        targets.get_by_role("menuitem", name="No folder", exact=True).click()
+    assert moved_back.value.ok, moved_back.value.text()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    assert _stored_parent_id(owner, atlas_id) is None
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    expect(folder_row(_folder_item(sidebar, beacon), atlas)).to_have_count(0)
+
+    page.reload()
+    _set_section_expanded(sidebar, "Folders", True)
+    _expand_folder(sidebar, beacon)
+    expect(folder_row(sidebar, atlas)).to_be_visible()
+    expect(
+        folder_row(_folder_item(sidebar, beacon), atlas),
+        "the folder moved to the top level is back under its old parent after a reload",
+    ).to_have_count(0)
