@@ -9,8 +9,9 @@ Switching `PASSWORD_HASH_ALGORITHM` only changes how new passwords are hashed: e
 hash names its algorithm, so accounts keep signing in across a switch in either direction. Two
 accounts with one password get different argon2 hashes (a salt each), and an argon2 hash that
 cannot be parsed refuses the sign-in like a wrong password.
-PyJWT signs and checks the session token, whose `iat` and `exp` come from pytz's UTC clock: a
-token minted elsewhere with the server's key and HS256 is honoured, one in another HMAC, unsigned,
+PyJWT signs and checks the session token, stamped on a UTC clock and ending after
+`ACCESS_TOKEN_MAX_AGE` (15 minutes by default, since dev 74cddd110b and a17ba0efa2): a token
+minted elsewhere with the server's key and HS256 is honoured, one in another HMAC, unsigned,
 signed with another key or not a JWT at all is refused. With user info forwarding and a JWT
 secret set, PyJWT also signs who is asking into the header the provider gets.
 authlib builds the SSO redirect and completes the code exchange, while itsdangerous signs the
@@ -30,20 +31,21 @@ Discriminates: passes on dev bbfa876af; in a backend copy, `bcrypt.checkpw` answ
 the wrong password in, hashing with `bcrypt.gensalt(4, prefix=b"2a")` fails the stored-hash test,
 a password update that stores nothing keeps the old password working, dropping the 72-byte cut
 fails the long sign-in, argon2 verification answering True does the same on its instance,
-`jwt.decode` without signature and expiry checks accepts the flipped and the expired token, a
-naive `datetime.now()` for `exp` stretches the lifetime by the zone's 5 h 45 min and dropping
+`jwt.decode` without signature and expiry checks accepts the flipped and the expired token
+(the expired one again on dev 0ef83a734), a naive `datetime.now()` for `iat` dates every token
+5 h 45 min ahead on the argon2 instance, which then refuses them all (0ef83a734), and dropping
 `SessionMiddleware` fails the SSO sign-in at its first step. On dev ef67cc3fa,
 `verify_password` sending every hash to bcrypt fails the switch test, argon2's
 `InvalidHashError` left uncaught answers a hash of an unknown argon2 variant with a 500 and a
 callback error reported by its class name alone drops `invalid_grant` from the log. Storing the
 session tokens unencrypted fails the encrypted-at-rest test, a `_decrypt_token` that parses the
-stored text without decrypting it fails both stored-token tests and a Fernet that answers a token of
-another key with garbage in place of `InvalidToken` fails the undecryptable one; a Fernet that
-accepts a malformed key lets the instance with the unusable session key boot. Also on ef67cc3fa, a
-session check that takes HS512 too fails the other-HMAC case, one without the signature check fails
-every forged case, sessions signed HS384 fail the minted-elsewhere test and a forwarded token signed
-HS512 fails the forwarding test. Twin of the behaviour half of unit/deps/test_pyjwt.py, which keeps
-its sweep over the source.
+stored text without decrypting it fails both stored-token tests (again on 0ef83a734) and a
+Fernet that answers a token of another key with garbage in place of `InvalidToken` fails the
+undecryptable one; a Fernet that accepts a malformed key lets the instance with the unusable
+session key boot. Also on ef67cc3fa, a session check that takes HS512 too fails the other-HMAC
+case, one without the signature check fails every forged case, sessions signed HS384 fail the
+minted-elsewhere test and a forwarded token signed HS512 fails the forwarding test. Twin of the
+behaviour half of unit/deps/test_pyjwt.py, which keeps its sweep over the source.
 """
 
 from __future__ import annotations
@@ -88,7 +90,9 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 ARGON2_OFF_UTC = {"PASSWORD_HASH_ALGORITHM": "argon2", "TZ": "Asia/Kathmandu"}
 # past bcrypt's 72 bytes, so only a hash of the whole password tells the last byte apart
 LONG_PASSWORD = "argon2-" + "x" * 72 + "!"
-FOUR_WEEKS = 4 * 7 * 24 * 3600
+# ACCESS_TOKEN_MAX_AGE's default
+FIFTEEN_MINUTES = 15 * 60
+SHORT_ACCESS_TOKENS = {"ACCESS_TOKEN_MAX_AGE": "3s"}
 BCRYPT = {"PASSWORD_HASH_ALGORITHM": "bcrypt"}
 ARGON2 = {"PASSWORD_HASH_ALGORITHM": "argon2"}
 FORWARDING_SECRET = "forwarding-secret-0123456789abcdef"
@@ -299,27 +303,26 @@ def test_a_session_token_that_is_no_jwt_is_refused(instance, token):
     assert _session_status(instance, token) == 401
 
 
-def test_a_session_token_stops_working_once_it_expires(instance, make_user, preserve):
-    account = make_user()
-    preserve("admin_config")
-    _save_admin_config(instance, JWT_EXPIRES_IN="2s")
+def test_a_session_token_stops_working_once_it_expires(instance_with):
+    short_lived = instance_with(SHORT_ACCESS_TOKENS)
 
-    token = sign_in(instance, account.email, account.password)
+    token = sign_in(short_lived, ADMIN_EMAIL, ADMIN_PASSWORD)
     claims = _claims(token)
 
-    assert claims["exp"] - claims["iat"] in (1, 2)
-    assert _session_status(instance, token) == 200
-    time.sleep(3)  # the token's own lifetime: nothing to wait on but the clock
-    assert _session_status(instance, token) == 401
+    assert claims["exp"] - claims["iat"] in (2, 3)
+    assert _session_status(short_lived, token) == 200
+    time.sleep(4)  # the token's own lifetime: nothing to wait on but the clock
+    assert _session_status(short_lived, token) == 401
 
 
-def test_the_session_token_runs_four_weeks_from_now_in_utc(argon2_instance):
+def test_the_session_token_runs_fifteen_minutes_from_now_in_utc(argon2_instance):
     signed_in = _sign_in(argon2_instance, ADMIN_EMAIL, ADMIN_PASSWORD)
     signed_in.raise_for_status()
     claims = _claims(signed_in.json()["token"])
 
     assert abs(claims["iat"] - time.time()) < 60, "the token's iat is not the current UTC time"
-    assert abs(claims["exp"] - claims["iat"] - FOUR_WEEKS) <= 1
+    assert abs(claims["exp"] - claims["iat"] - FIFTEEN_MINUTES) <= 1, claims
+    assert signed_in.json()["expires_at"] == claims["exp"], "the client is told another end"
 
 
 def test_sso_starts_at_the_provider_with_a_signed_session_cookie(sso, idp):
@@ -480,6 +483,8 @@ def _signed_in_sso_admin(sso, idp) -> tuple[httpx.Client, str]:
         person = idp.sign_in_as(roles=["admin"])
         result = sso_sign_in(sso)
     assert result.token, f"the sign-in failed: {result.error}"
+    # changes come from Open WebUI's own page, as the web client sends them
+    result.browser.headers["Origin"] = sso.base_url
     return result.browser, person["email"]
 
 
@@ -497,7 +502,7 @@ def _forwarded_token(browser: httpx.Client, listener) -> str | None:
     """Verify a `system_oauth` tool server; returns the bearer token it was sent."""
     listener.route("GET", "/openapi.json", json_answer(TOOL_SPEC))
     before = len(listener.requests_to("/openapi.json"))
-    browser.post(
+    verified = browser.post(
         "/api/v1/configs/tool_servers/verify",
         json={
             "url": listener.base_url,
@@ -508,8 +513,10 @@ def _forwarded_token(browser: httpx.Client, listener) -> str | None:
             "config": {},
         },
     )
+    assert verified.status_code == 200, f"verifying the tool server failed: {verified.text}"
     fetches = listener.requests_to("/openapi.json")[before:]
-    authorization = fetches[-1].headers.get("Authorization") if fetches else None
+    assert fetches, "verifying the tool server never fetched its spec"
+    authorization = fetches[-1].headers.get("Authorization")
     return authorization.removeprefix("Bearer ") if authorization else None
 
 
