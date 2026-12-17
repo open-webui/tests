@@ -5,10 +5,10 @@ The admin points `SAML_IDP_METADATA_URL` at the provider's metadata. Open WebUI 
 built from the WebUI URL) at /oauth/saml/metadata, sends the browser from /oauth/saml/login to
 the provider with a login request, and takes the provider's posted response at /oauth/saml/acs.
 A good response creates the account from the attributes, signs the person in and brings them
-back to the same account on later sign-ins, always landing on this site whatever RelayState the
-post carries. Attributes map through the `OAUTH_*_CLAIM` settings like OIDC claims (a
-multi-valued attribute is a list), and merging by email, sign-up, role and group management and
-the SSO master switch follow the OAuth settings.
+back to the same account on later sign-ins, always landing on this site's sign-in page, marked as
+an SSO return, whatever RelayState the post carries. Attributes map through the `OAUTH_*_CLAIM`
+settings like OIDC claims (a multi-valued attribute is a list), and merging by email, sign-up,
+role and group management and the SSO master switch follow the OAuth settings.
 
 Only an assertion the provider signed, meant for this service provider, within its validity
 window and carrying the bearer NotOnOrAfter the Web SSO profile requires, signs anyone in, and
@@ -23,8 +23,9 @@ With an SP certificate and key set, a provider that asks for signed login reques
 an assertion encrypted for the SP is read. The provider's metadata is read at each sign-in, so a
 rotated provider key works without a restart and the retired key stops working.
 
-Discriminates: passes on dev 55b4ea435. In a backend copy, making the replay check always pass
-fails the replay test; dropping the NotOnOrAfter check fails the two missing-NotOnOrAfter cases;
+Discriminates: passes on dev 0ef83a734. In a backend copy, sending a signed-in browser to the
+posted RelayState fails the new-person test; making the replay check always pass fails the
+replay test; dropping the NotOnOrAfter check fails the two missing-NotOnOrAfter cases;
 `wantAssertionsSigned` False fails the response-signed-only case and the metadata test; `strict`
 False (with the NotOnOrAfter check dropped too, which non-strict parsing never feeds) fails the
 expiry, not-yet-valid, audience, recipient, destination and issuer cases; keeping only the first
@@ -119,6 +120,11 @@ def configured(instance_with, provider):
             SAML_PROVIDER_NAME=CONFIGURED_NAME,
         )
     )
+
+
+def signed_in_landing(instance) -> str:
+    """Where a signed-in browser goes: this site's sign-in page, marked as an SSO return."""
+    return f"{instance.base_url}/auth?oauth=1"
 
 
 def addressed_to(instance, entity_id: str | None = None) -> dict:
@@ -287,7 +293,8 @@ def test_a_new_person_gets_an_account_and_comes_back_to_it(saml, idp):
 
     assert first.token, f"the SAML sign-in failed: {first.error}"
     assert first.answer.status_code in (302, 303)
-    assert first.answer.headers["location"] == f"{saml.base_url}/auth"
+    landing = first.answer.headers["location"]
+    assert landing == signed_in_landing(saml), f"the browser was sent to {landing}"
     account = session_user(saml, first.token)
     assert (account["email"], account["name"]) == (person.email, "Ada Lovelace")
     assert account["role"] == "pending", "a new account did not get the default user role"
@@ -299,7 +306,8 @@ def test_a_new_person_gets_an_account_and_comes_back_to_it(saml, idp):
         saml, idp.response(**addressed_to(saml)), relay_state="https://elsewhere.example.com/"
     )
     assert again.token, f"the returning sign-in failed: {again.error}"
-    assert again.answer.headers["location"] == f"{saml.base_url}/auth"
+    landing = again.answer.headers["location"]
+    assert landing == signed_in_landing(saml), f"the RelayState sent the browser to {landing}"
     assert session_user(saml, again.token)["id"] == account["id"]
     assert len(accounts_with(saml, person.email)) == 1
 
