@@ -21,7 +21,10 @@ Since `cb2e77918` (0.14.0), `SUBAGENTS_MODEL_IDS` sets the default models sub-ag
 when a model does not configure its own `meta.subagents.model_ids`: the admin setting saves,
 reloads and clears, the environment variable seeds it on boot, listed models the account may read
 are offered and allowed while unlisted or unreadable models are refused, omitting `model_id` falls
-back to the current chat model, and a model's own list overrides the global one.
+back to the current chat model, and a model's own list overrides the global one. Since 5180e81407
+(0.14.1) a `model_id` sent while the setting is empty, and so not offered, is refused as an
+argument the tool does not take, where it was dropped before, and the retry without it runs on
+the current model.
 
 From de73bb830 the sub-agent tests were red: a chat request whose reply message was already
 stored in the chat, the way sub-agents prepare their reply, was refused with 409
@@ -36,7 +39,8 @@ fail, and in one whose permission check ignores groups the group test fails. The
 `SUBAGENTS_MODEL_IDS` tests pass on dev c4588285f; reverting `cb2e77918` in a backend copy fails
 the config roundtrip, env seeding and global-allowlist tests, and reversing the precedence in
 `get_subagent_models` so the global list wins over `meta.subagents.model_ids` fails the
-model-override test.
+model-override test. The model-override test passes on dev ee4b7d5e0 and fails on 13c37e7fc8, the
+commit before 5180e81407, which drops the hidden `model_id` instead of refusing it.
 """
 
 from __future__ import annotations
@@ -646,10 +650,17 @@ def test_a_models_own_sub_agent_models_override_the_global_list(
         _configure(admin, SUBAGENTS_MODEL_IDS=[])
         prompt_empty = f"delegate when empty {uuid.uuid4().hex[:6]}"
         task_empty = f"check the sails {uuid.uuid4().hex[:6]}"
+        # since 5180e81407 a hidden model_id is refused, where it was dropped before
         upstream.queue(
             reply.tool_call(
                 "delegate_task",
                 {"task": task_empty, "model_id": global_model},
+                match=reply.answering(prompt_empty),
+            ),
+            reply.tool_call(
+                "delegate_task",
+                {"task": task_empty},
+                call_id="call_2",
                 match=reply.answering(prompt_empty),
             ),
             reply.text("Started.", match=reply.answering(prompt_empty)),
@@ -658,12 +669,16 @@ def test_a_models_own_sub_agent_models_override_the_global_list(
         )
         ask(chat, prompt_empty)
         assert _reported_result(upstream, task_empty) == "Sails trim."
-        [first_empty] = [r for r in upstream.chat_requests() if reply.answering(prompt_empty)(r)][
-            :1
+        first_empty, retry_empty, *_ = [
+            r for r in upstream.chat_requests() if reply.answering(prompt_empty)(r)
         ]
         assert "model_id" not in _delegation_properties(first_empty), (
             f"model_id was still offered when SUBAGENTS_MODEL_IDS was empty: "
             f"{_delegation_properties(first_empty)}"
+        )
+        refusal = _tool_result(retry_empty)
+        assert "does not take model_id" in refusal, (
+            f"a model_id sent while SUBAGENTS_MODEL_IDS was empty was not refused: {refusal}"
         )
         [sub_empty] = _sub_agent_requests(upstream, task_empty)
         assert sub_empty["model"] == MOCK_MODEL_ID, (
