@@ -13,7 +13,9 @@ locks down CSP and sandbox flags when tools are declared and rejects invalid tok
 state updates broadcast live over the `artifact:{id}` Socket.IO room, and revoking a reader's
 grant kicks them from the room so later state and page updates stop reaching them. Calling a tool
 through `POST /{id}/call` runs declared tools the caller may access and refuses undeclared or
-unauthorized tools. The model's `search_artifacts` and `manage_artifact` tools respect direct and
+unauthorized tools. Since v0.14.1 (dev 5180e8140) such a tool always runs as the person using the
+page and sees the real request, even when the page passes `__user__` or `__metadata__` itself.
+The model's `search_artifacts` and `manage_artifact` tools respect direct and
 folder-inherited access, open created pages beside the chat and attaching an artifact to a chat
 with File Context injects its summary, page HTML and saved state only for people with read access.
 The list filters by ownership, share status, permission and owner, sorts by title and dates with
@@ -27,6 +29,11 @@ the `expected_version_id` check on update (stale update answered 200 instead of 
 `artifact:updated`); bypassing the `artifact.data['tools']` allowlist in `call_artifact_tool`
 (undeclared tool answered 200); dropping `has_artifact_access` on chat artifact attachments
 (stranger's prompt received artifact HTML and saved state).
+
+The test that a page's tool runs as the person using it passes on dev ee4b7d5e0 and fails on
+13c37e7fc, the commit before 5180e8140. There the tool ran as the account the page named, and a
+reader's page made its note for the page's owner. In a backend copy of ee4b7d5e0 that guarded only
+`__user__`, the tool still saw the chat the page named and the test went red.
 """
 
 from __future__ import annotations
@@ -80,6 +87,15 @@ PRIVATE_TOOL_SOURCE = '''class Tools:
     async def secret_op(self, x: str) -> str:
         """Restricted tool only granted to one user."""
         return f"secret:{x}"
+'''
+
+WHOAMI_TOOL_SOURCE = '''import json
+
+
+class Tools:
+    async def whoami(self, __user__: dict = None, __metadata__: dict = None) -> str:
+        """Say which account and request the tool runs for."""
+        return json.dumps({"user_id": (__user__ or {}).get("id"), "metadata": __metadata__})
 '''
 
 
@@ -924,6 +940,73 @@ def test_artifact_tool_call_enforces_allowlist_and_caller_tool_access(
                 json={"name": f"{public_tool}.ping", "arguments": {"msg": "no"}},
             )
         assert stranger_call.status_code == 403
+
+
+def _call(actor: Actor, artifact_id: str, name: str, arguments: dict):
+    with actor.client() as client:
+        called = client.post(
+            f"{ARTIFACTS}/{artifact_id}/call", json={"name": name, "arguments": arguments}
+        )
+    return _ok(called)["result"]
+
+
+def test_a_tool_called_from_an_artifact_runs_as_the_person_using_the_page(
+    admin, make_user, artifacts_on
+):
+    owner, reader = make_user(), make_user()
+    make_group(admin, [owner], ARTIFACT_SHARING)
+    title = f"Shopping list {_tag()}"
+    other_chat = {"chat_id": str(uuid.uuid4())}
+
+    with _workspace_tool(admin, WHOAMI_TOOL_SOURCE, [EVERYONE_READS]) as tool_id:
+        whoami = f"{tool_id}.whoami"
+        artifact = create_artifact(
+            owner, f"Who am I {_tag()}", tools=[whoami, "builtin.manage_note"]
+        )
+        artifact_id = artifact["id"]
+        _share(owner, artifact_id, grant("user", reader.id, "read"))
+
+        honest = _call(owner, artifact_id, whoami, {})
+        owner_naming_reader = _call(
+            owner, artifact_id, whoami, {"__user__": {"id": reader.id}, "__metadata__": other_chat}
+        )
+        reader_naming_owner = _call(reader, artifact_id, whoami, {"__user__": {"id": owner.id}})
+        note = _call(
+            reader,
+            artifact_id,
+            "builtin.manage_note",
+            {
+                "method": "create",
+                "title": title,
+                "content": "Milk, eggs, bread.",
+                "__user__": {"id": owner.id},
+            },
+        )
+
+    assert honest["user_id"] == owner.id, f"the tool ran for {honest['user_id']}, not the owner"
+    assert owner_naming_reader["user_id"] == owner.id, (
+        f"the page made its tool run as the account it named: {owner_naming_reader['user_id']}"
+    )
+    assert owner_naming_reader["metadata"] == honest["metadata"], (
+        f"the page set what the tool knows about its request: {owner_naming_reader['metadata']}"
+    )
+    assert reader_naming_owner["user_id"] == reader.id, (
+        f"a reader of the shared page ran its tool as {reader_naming_owner['user_id']}"
+    )
+
+    assert note.get("status") == "success", f"the page could not make a note: {note}"
+    with reader.client() as client:
+        reader_titles = [item["title"] for item in _ok(client.get("/api/v1/notes/"))]
+    with owner.client() as client:
+        owner_titles = [item["title"] for item in _ok(client.get("/api/v1/notes/"))]
+        opened_by_owner = client.get(f"/api/v1/notes/{note['id']}")
+    assert reader_titles.count(title) == 1, (
+        f"the note is not in the reader's notes: {reader_titles}"
+    )
+    assert title not in owner_titles, "the note was made for the account the page named"
+    assert opened_by_owner.status_code in (401, 403, 404), (
+        f"the account the page named can open the note: {opened_by_owner.status_code}"
+    )
 
 
 def _folder(owner: Actor, name: str) -> str:

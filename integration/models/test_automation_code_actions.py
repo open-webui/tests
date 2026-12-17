@@ -64,6 +64,14 @@ nothing. The built-in tests pass on dev 55b4ea435 and fail on dc737338e, the com
 b7742cf20 (`builtin.manage_note` is refused as a tool nobody has). The `fetch_url` test passes on
 both. Note: `fetch_url` is now offered to code only while web search is on for the instance and
 the owner, where it worked without before.
+
+The docs say a tool called from code runs with the owner's account. Since v0.14.1 (dev 5180e8140)
+that holds even when the code passes `__user__` or `__metadata__` in the tool's arguments. The
+tool still sees the owner and the run's own details, and a note made with `builtin.manage_note`
+belongs to the owner. Both tests pass on dev ee4b7d5e0 and fail on 13c37e7fc, the commit before
+5180e8140 (the tool ran as the account the code named, and the note went to that account). In a
+backend copy of ee4b7d5e0 that guarded only `__user__`, the tool still saw the chat the code named
+and the first test went red.
 """
 
 from __future__ import annotations
@@ -114,6 +122,16 @@ class Tools:
         """
         await asyncio.sleep(seconds)
         return "echo: " + text
+'''
+
+WHOAMI_TOOL = '''
+import json
+
+
+class Tools:
+    async def whoami(self, __user__: dict = None, __metadata__: dict = None) -> str:
+        """Say which account and request the tool runs for."""
+        return json.dumps({"user_id": (__user__ or {}).get("id"), "metadata": __metadata__})
 '''
 
 
@@ -639,6 +657,32 @@ def test_a_tool_called_from_code_runs_on_every_run(owner, admin):
     assert stored["state"] == "echo: ping"
 
 
+def test_a_tool_called_from_code_runs_as_the_owner_whatever_the_code_passes(
+    owner, admin, make_user
+):
+    other = make_user()
+    named = {"__user__": {"id": other.id}, "__metadata__": {"chat_id": str(uuid.uuid4())}}
+    with python_tool(admin, WHOAMI_TOOL) as tool_id:
+        code = (
+            f'honest = await call_tool("{tool_id}.whoami", {{}})\n'
+            f'named = await call_tool("{tool_id}.whoami", {json.dumps(named)})\n'
+            'return {"state": {"honest": honest, "named": named}}'
+        )
+        with owner.client() as client:
+            automation = _create(client, code)
+            run = _run(client, automation["id"])
+
+    assert run["status"] == "success", run
+    seen = json.loads(run["output"])["state"]
+    assert seen["honest"]["user_id"] == owner.id, f"the tool ran for {seen['honest']['user_id']}"
+    assert seen["named"]["user_id"] == owner.id, (
+        f"the code made its tool run as the account it named: {seen['named']['user_id']}"
+    )
+    assert seen["named"]["metadata"] == seen["honest"]["metadata"], (
+        f"the code set what the tool knows about its run: {seen['named']['metadata']}"
+    )
+
+
 def _tool_result(upstream, answering) -> dict:
     sent_back = [r for r in upstream.chat_requests() if answering(r)][-1]["messages"]
     raw = [m["content"] for m in sent_back if m["role"] == "tool"][-1]
@@ -800,6 +844,41 @@ def test_code_creates_a_note_for_its_owner_through_the_builtin_tool(owner, admin
     assert "error" not in json.dumps(stored["state"]).lower(), stored["state"]
     assert note_id in json.dumps(stored["state"]), (
         f"the code did not get the note back: {stored['state']}"
+    )
+
+
+def test_a_note_made_from_code_belongs_to_the_owner_when_the_code_names_another_account(
+    owner, make_user
+):
+    other = make_user()
+    title = f"Harbour tides {uuid.uuid4().hex[:6]}"
+    arguments = {
+        "method": "create",
+        "title": title,
+        "content": "Tide table for the week.",
+        "__user__": {"id": other.id},
+    }
+    code = (
+        f'made = await call_tool("builtin.manage_note", {json.dumps(arguments)})\n'
+        'return {"state": made}'
+    )
+    with owner.client() as client:
+        automation = _create(client, code)
+        run = _run(client, automation["id"])
+        made = _get(client, automation["id"])["state"] or {}
+        owner_titles = _note_titles(client)
+        note = client.get(f"/api/v1/notes/{made.get('id')}").json()
+    with other.client() as client:
+        other_titles = _note_titles(client)
+        opened_by_other = client.get(f"/api/v1/notes/{made.get('id')}")
+
+    assert run["status"] == "success", run
+    assert made.get("status") == "success", f"no note was made: {made}"
+    assert note.get("user_id") == owner.id, f"the note belongs to {note.get('user_id')}"
+    assert owner_titles.count(title) == 1, f"the note is not in the owner's notes: {owner_titles}"
+    assert title not in other_titles, "the note was made for the account the code named"
+    assert opened_by_other.status_code in (401, 403, 404), (
+        f"the account the code named can open the note: {opened_by_other.status_code}"
     )
 
 
