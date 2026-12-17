@@ -22,7 +22,7 @@ member of the folder as about a made-up person.
 
 Known bug (dev 1e898a3fa5, from 5180e81407): the search refuses the name or email of an archived
 assignee, though their tasks stay theirs and the folder's Assignee filter shows them
-(`test_the_model_finds_the_tasks_an_archived_assignee_still_holds`, no issue filed yet).
+(`test_the_model_finds_the_tasks_an_archived_assignee_still_holds`, open-webui/open-webui#36612).
 
 Known bug (dev 22fbeabe5, from 7de92922f): losing write access through a group leaves the person
 assigned, whether they are removed from the group, the group is deleted or moved under another
