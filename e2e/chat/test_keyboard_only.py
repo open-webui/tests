@@ -1,15 +1,17 @@
 """Journey: the main chat flow, the settings dialog and the search with the keyboard alone.
 
 On a desktop, with Tab, Shift+Tab, Enter, Escape and the arrow keys only, and the focused element
-checked at every step. The chat opens with the focus in the message box and Enter sends; the
-reply's buttons follow the conversation in the Tab order, so Shift+Tab reaches Regenerate, whose
-menu takes the focus, tries again from Try Again and gives the focus back on Escape, and Copy puts
-the reply on the clipboard. The model selector is reached with Tab and opened with Enter into its
-search field; the arrow keys and Enter pick a model and leave the focus in the message box. Skip
-to main content, reached with Shift+Tab and shown once focused, leads to the main content.
-Settings open from the user menu with Enter, start with the focus on Back, keep it inside the
-dialog however often Tab is pressed, open a tab with Enter and close on Escape. Ctrl+K puts the
-focus in the search field and Escape gives it back to the message box.
+checked at every step. The chat opens with the focus in the message box and Enter sends; while the
+reply is written Tab reaches Stop, and Enter on it ends the reply and leaves the focus in the
+message box, ready for the next question. The reply's buttons follow the conversation in the Tab
+order, so Shift+Tab reaches Regenerate, whose menu takes the focus, tries again from Try Again and
+gives the focus back on Escape, and Copy puts the reply on the clipboard. The model selector is
+reached with Tab and opened with Enter into its search field; the arrow keys and Enter pick a model
+and leave the focus in the message box. Skip to main content, reached with Shift+Tab and shown once
+focused, leads to the main content. Settings open from the user menu with Enter, start with the
+focus on Back, keep it inside the dialog however often Tab is pressed, open a tab with Enter and
+close on Escape. Ctrl+K puts the focus in the search field and Escape gives it back to the message
+box.
 
 Discriminates: passes on the ba34b1c47 build. In frontend builds of ebc6add67: with the dialogs'
 focus trap dropped the Tab cycle and Ctrl+K tests go red; with Enter in the message box sending
@@ -23,12 +25,17 @@ focus back on closing to the menu's Settings entry, which is gone by then, so th
 page itself and the next Tab started over at the top of the page (open-webui/open-webui#32017, fixed
 by c7e7dbf98).
 
+The Stop test is red on dev ee4b7d5e0: the Stop button vanished under the focus, which fell to the
+page itself, so typing went nowhere and the next Tab started wherever the browser chose
+(open-webui/open-webui#36597). It passes on a build of fix branch
+Classic298:fix/stop-keyboard-focus (82234a069).
+
 The skip link test was red from b29f7781a: the skip link reset the new chat, which wiped the typed
 text and put the focus back in the message box (open-webui/open-webui#33396, fixed on dev by
 3814b7b2f; the page needs open-webui/open-webui#33459 to set itself up on a fresh load).
 
-The five chat tests (Enter sends, the Regenerate menu with Try Again and Escape, Copy, the model
-selector) run in the main chat and in a side chat (`utils/chat_surface.py`); the skip link,
+The six chat tests (Enter sends, Stop, the Regenerate menu with Try Again and Escape, Copy, the
+model selector) run in the main chat and in a side chat (`utils/chat_surface.py`); the skip link,
 sign-in page, settings and search tests are about the page and stay as they were. In a side chat
 the Regenerate button is missing on dev c15f28649 (open-webui/open-webui#34014, fix PR
 open-webui/open-webui#34064). Picking a model with the keys leaves the focus off a side chat's
@@ -44,6 +51,7 @@ reverted (the link keeps the focus; the button is 22 pixels wide).
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 
 import pytest
@@ -53,7 +61,7 @@ from harness import upstream as reply
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import ChatSurface
-from utils.chat_ui import chat_input, conversation, expect_reply
+from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, stop_button
 from utils.clipboard import wait_for_text
 from utils.model_selector import model_search
 from utils.user_menu import settings_item
@@ -133,6 +141,42 @@ def test_enter_sends_from_the_message_box_and_leaves_the_focus_there(keyboard_ch
     expect(chat_input(keyboard_chat)).to_be_focused()
     expect(chat_input(keyboard_chat)).to_be_empty()
     expect(keyboard_chat.page).to_have_url(re.compile(r"/c/"))
+
+
+def test_enter_on_stop_ends_the_reply_and_leaves_the_focus_in_the_message_box(
+    keyboard_chat, upstream
+):
+    """Stop vanished under the focus, which fell to the page: open-webui/open-webui#36597."""
+    question = f"tell a long story {uuid.uuid4().hex[:6]}"
+    rest_of_reply = threading.Event()
+    upstream.queue(
+        reply.text(
+            ["Once upon a time ", "the story went on."],
+            hold=rest_of_reply,
+            hold_after=2,  # the role chunk, then the first piece
+            match=reply.answering(question),
+        )
+    )
+    try:
+        keyboard_chat.page.keyboard.type(question)
+        keyboard_chat.page.keyboard.press("Enter")
+        expect(last_reply(keyboard_chat)).to_contain_text("Once upon a time")
+        stop = stop_button(keyboard_chat)
+        press_until_focused(keyboard_chat, "Tab", stop, limit=10)
+
+        keyboard_chat.page.keyboard.press("Enter")
+
+        expect(stop).to_have_count(0)
+        expect(
+            chat_input(keyboard_chat),
+            "Enter on Stop dropped the keyboard focus to the page (open-webui/open-webui#36597)",
+        ).to_be_focused()
+    finally:
+        rest_of_reply.set()
+    keyboard_chat.page.wait_for_timeout(1500)  # a reply still streaming would show its rest here
+    expect(last_reply(keyboard_chat)).not_to_contain_text("the story went on")
+    keyboard_chat.page.keyboard.type("And then?")
+    expect(chat_input(keyboard_chat)).to_contain_text("And then?")
 
 
 def test_shift_tab_reaches_regenerate_and_try_again_adds_a_version(keyboard_chat, upstream):
