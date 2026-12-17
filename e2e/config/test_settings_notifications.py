@@ -255,6 +255,8 @@ def test_the_desktop_app_shows_no_toast_for_a_reply_read_in_view(page_for, make_
     page.get_by_role("link", name="New Chat").click()
     expect(conversation(page)).to_have_count(0)
     send(page, away)
+    # page_for holds a new chat's events until the page has the chat's id, so leave only after
+    expect(page).to_have_url(re.compile(r"/c/"))
     expect(conversation(page)).to_contain_text(away)
     page.get_by_role("link", name="New Chat").click()
     expect(conversation(page)).to_have_count(0)
