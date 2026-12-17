@@ -15,6 +15,7 @@ two narrow together, "No results found" shows when nothing matches, and the Auto
 entry shows only while neither is set.
 Since dev 792dcb2ff the Create dialog picks Code from its Action menu and calls its title box Name.
 Since dev 3fe26a867 New automation opens a menu whose Create manually opens the dialog.
+Since dev e295907fb (#36571) the Action value is named after the action it shows (Action: Code).
 
 The integration twin, integration/models/test_automation_code_actions.py, pins what runs do over
 the API; these tests pin what the pages show and let a person do.
@@ -49,6 +50,7 @@ from harness.backends import wait_until
 from harness.upstream import MOCK_MODEL_ID
 from utils.admin_settings import save
 from utils.automations_page import (
+    action_button,
     automation_page,
     create_manually,
     dialog_name_box,
@@ -141,9 +143,8 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
     automation_id = page.url.rsplit("/", 1)[-1]
     expect(name_box(page)).to_have_value(title)
-    expect(automation_page(page).get_by_role("button", name="Action", exact=True)).to_have_text(
-        "Code"
-    )
+    expect(action_button(automation_page(page))).to_have_text("Code")
+    expect(action_button(automation_page(page))).to_have_accessible_name("Action: Code")
     expect_code(page, first_code)
     page.reload()
     expect_code(page, first_code)
