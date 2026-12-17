@@ -20,7 +20,9 @@ no-op, the folder check back on `ilike`, the skill id check removed, the public 
 from the read-only filter, the ORDER BY removed from either folder query): the note body comes
 back a dict, "Notes_" is refused, "my/skill" is stored, the public note is not listed and the
 renamed folder is not listed first. Retargeted for b34885efc, where a note's data holds its
-body on each page, and for e230a7c09, where notes dropped page versions.
+body on each page, for e230a7c09, where notes dropped page versions, and for 9839ed372, where
+shared folders moved into the main folder list (still passes on dev ee4b7d5e0 and fails there
+with either ORDER BY removed).
 """
 
 from __future__ import annotations
@@ -269,6 +271,14 @@ def test_writable_and_own_notes_stay_out_of_the_read_only_list(admin, make_user)
 # ---------------------------------------------------------------- shared folder order
 
 
+def _folders_shared_with(viewer) -> list[dict]:
+    """Folders others shared with the viewer, in the order their folder list gives them."""
+    with viewer.client() as client:
+        listed = client.get("/api/v1/folders/")
+    assert listed.status_code == 200, listed.text
+    return [folder for folder in listed.json() if folder["user_id"] != viewer.id]
+
+
 def test_shared_child_folders_are_listed_most_recently_updated_first(make_user):
     owner, viewer = make_user(), make_user()
     with owner.client() as client:
@@ -290,10 +300,8 @@ def test_shared_child_folders_are_listed_most_recently_updated_first(make_user):
             f"/api/v1/folders/{second['id']}/update", json={"name": "Second, renamed"}
         ).raise_for_status()
 
-    with viewer.client() as client:
-        shared = client.get("/api/v1/folders/shared")
-    assert shared.status_code == 200, shared.text
-    children = [folder["id"] for folder in shared.json() if folder["parent_id"] == parent["id"]]
+    shared = _folders_shared_with(viewer)
+    children = [folder["id"] for folder in shared if folder["parent_id"] == parent["id"]]
 
     assert children == [second["id"], first["id"]], (
         "the shared child folders came back in storage order, not most recently updated first"
@@ -315,16 +323,13 @@ def test_shared_folders_are_listed_most_recently_updated_first(make_user):
             ).raise_for_status()
         time.sleep(1.1)  # updated_at has one-second resolution
         # the id SQLite's primary-key index lists last, so storage order cannot put it first
-        renamed = max(folders, key=lambda folder: folder["id"])
+        kept, renamed = sorted(folders, key=lambda folder: folder["id"])
         client.post(
             f"/api/v1/folders/{renamed['id']}/update", json={"name": "Renamed"}
         ).raise_for_status()
 
-    with viewer.client() as client:
-        shared_resp = client.get("/api/v1/folders/shared")
-    assert shared_resp.status_code == 200, shared_resp.text
-    shared = shared_resp.json()
+    shared = [folder["id"] for folder in _folders_shared_with(viewer)]
 
-    assert [folder["id"] for folder in shared][0] == renamed["id"], (
+    assert shared == [renamed["id"], kept["id"]], (
         "the shared folders came back in storage order, not most recently updated first"
     )
