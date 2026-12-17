@@ -9,9 +9,11 @@ another user's private folder, while excluding items inside the caller's own fol
 folders shared with the caller directly, via a parent folder or via a group. Moving an item into,
 between or back out of folders, deleting its folder without deleting contents or revoking a folder
 share while keeping item access updates `folder_id=none`, `folder_id=<id>` and `notes/tags`
-immediately.
+immediately. Items other tests on the shared instance shared with everyone rightly show in every
+account's unfiltered and unfiled lists, so the checks leave them out.
 
-Discriminates: passes on dev 73cc89edb8 (10 of 10, 5 consecutive runs plus 2 parallel runs). In
+Discriminates: passes on dev 73cc89edb8 (10 of 10, 5 consecutive runs plus 2 parallel runs) and on
+dev 2e94d3c1fc, also after other tests left public notes, canvases and artifacts. In
 backend copies of it: treating `folder_id=none` as literal equality (pre-9194be3309/5a079eeb05)
 turns all 10 tests red; dropping `folder_id` from the notes, canvases and artifacts search routers
 turns all 10 tests red; restricting `folder_id=none` to `IS NULL` alone turns the note-tag test
@@ -200,17 +202,38 @@ def library_on(admin, preserve):
     assert saved["ENABLE_FOLDERS"] is True
 
 
-def _search(actor: Actor, kind: Kind, **params) -> dict:
+def _search(actor: Actor, kind: Kind, **params) -> tuple[list[dict], int]:
+    """Every row on every page of the search under `params`, and the server's total."""
+    rows: list[dict] = []
     with actor.client() as client:
-        return _ok(client.get(kind.search_path, params=params))
+        for page in range(1, 40):
+            body = _ok(client.get(kind.search_path, params={**params, "page": page}))
+            rows += body["items"]
+            if not body["items"] or len(rows) >= body["total"]:
+                break
+    return rows, body["total"]
+
+
+def _shared_with_everyone(row: dict) -> bool:
+    return any(entry["principal_id"] == "*" for entry in row["access_grants"])
 
 
 def _labels(actor: Actor, kind: Kind, items: dict[str, str], **params) -> tuple[set[str], int]:
-    """Return matched item labels from `items` and the server's reported total."""
-    body = _search(actor, kind, **params)
+    """Return matched item labels from `items` and the total, leaving out other tests' public items.
+
+    An item another test shared with everyone belongs in every account's unfiltered and unfiled
+    lists; any other row from outside `items` fails the test.
+    """
+    rows, total = _search(actor, kind, **params)
     by_id = {item_id: label for label, item_id in items.items()}
-    matched = {by_id[row["id"]] for row in body["items"] if row["id"] in by_id}
-    return matched, body["total"]
+    outside = [row for row in rows if row["id"] not in by_id]
+    public_may_show = params.get("folder_id") in (None, "", "none")
+    stray = [
+        row["title"] for row in outside if not (public_may_show and _shared_with_everyone(row))
+    ]
+    assert not stray, f"{kind.name} search under {params} listed items outside the test: {stray}"
+    matched = {by_id[row["id"]] for row in rows if row["id"] in by_id}
+    return matched, total - len(outside)
 
 
 def _move(actor: Actor, kind: Kind, item_id: str, folder_id: str | None) -> None:
@@ -440,7 +463,9 @@ def test_note_tags_filter_by_folder_and_update_with_folder_moves_and_sharing(
         {"ro_shared"},
         1,
     )
-    assert _note_tag_counts(reader, permission="read_only", folder_id="none") == {
+    # Notes other tests shared with everyone bring their own tags into this list.
+    reader_unfiled_tags = _note_tag_counts(reader, permission="read_only", folder_id="none")
+    assert {name: count for name, count in reader_unfiled_tags.items() if name.endswith(tag)} == {
         t_ro_unfiled: 1,
         t_ro_in_private: 1,
     }
