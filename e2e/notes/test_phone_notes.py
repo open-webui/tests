@@ -24,6 +24,13 @@ test goes that way; it passes on the dev c82ceaf1f build.
 
 Since dev 71dae0210 one tap on New Note makes the note, with no menu in between; all three tests
 pass on the dev 40dfd56cc build.
+
+The quick typing test is red on the dev 49a364ecf build: a tap on a new note's text area shows the
+cursor and the keyboard before the note's live document has loaded, and the editor drops every key
+typed until it has, so on a slow connection the note loses the first letters
+(open-webui/open-webui#36646). The test opens the page with its live connection 0.4 s late each
+way and types the moment the cursor shows. It keeps only "and a torch" or "t and a torch" there,
+and passes on that build with the fix patched in by hand.
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ from utils.phone import (
     expect_reachable,
     tap_on_screen,
 )
+from utils.slow_socket import SLOW_SOCKET
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -130,6 +138,24 @@ def test_a_note_written_on_a_phone_is_stored_and_listed(phone, author):
     listed.tap()
     expect(phone).to_have_url(re.compile(note_id))
     expect_on_screen(editor(phone).get_by_text("Rain jacket and a torch"))
+
+
+@pytest.mark.regression
+def test_a_new_note_on_a_phone_keeps_what_is_typed_as_soon_as_its_cursor_shows(page_for, author):
+    text = "Rain jacket and a torch"
+    phone = page_for(author, init_script=SLOW_SOCKET, **PHONE)
+    expect_on_screen(chat_input(phone))
+    note_id = new_note(phone)
+    tap_on_screen(editor(phone))
+    expect(editor(phone)).to_be_focused()
+    phone.keyboard.type(text, delay=TYPING_DELAY_MS)
+    note = wait_until_stored(author, note_id, "torch")
+
+    stored = note["data"]["content"]["md"]
+    assert stored.strip() == text, (
+        f"the new note kept {stored!r} of {text!r}, typed the moment its cursor showed "
+        "(open-webui/open-webui#36646)"
+    )
 
 
 def test_the_note_menu_fits_the_screen(phone):

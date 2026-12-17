@@ -11,11 +11,18 @@ editor's live updates concurrently, so an update that arrives early can cancel t
 one and store its older text last, and the note keeps missing the last characters typed
 (open-webui/open-webui#31585, fix PR #31596 open).
 
+A new note shows its cursor before its live document has loaded, and the editor drops every key
+typed until it has. On a slow connection that is the first letters of whatever a person types at
+once (open-webui/open-webui#36646). The quick typing test opens the page with its live connection
+0.4 s late each way and types the moment the cursor shows.
+
 Discriminates: passes on dev ac00d40e3; in a backend copy, with the live document's save handler
 not writing the note the wait for the stored text times out, and with
 `DELETE /api/v1/notes/{id}/delete` answering true without deleting the note stays in the list.
 The Back button step passes on dev 035630ec0 and fails in its build patched by hand so that
-Back goes home.
+Back goes home. The quick typing test fails on the dev 49a364ecf build, where the note keeps only
+"and rye bread" or "lk and rye bread" (#36646), and passes on that build with the fix patched in
+by hand.
 """
 
 from __future__ import annotations
@@ -27,11 +34,14 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from utils.notes_page import create_note, note_row, open_row_menu
+from utils.slow_socket import SLOW_SOCKET
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 TITLE = "Grocery list"
 TEXT = "buy oat milk and rye bread"
+# a person's typing pace
+TYPING_DELAY_MS = 100
 
 
 def _wait_until_stored(author, note_id: str, text: str, timeout: float = 15.0) -> None:
@@ -81,3 +91,20 @@ def test_a_written_note_survives_a_reload_and_a_deleted_one_is_gone(page_for, ma
     page.reload()
     expect(page.get_by_role("main").get_by_text("No Notes")).to_be_visible()
     expect(card).to_have_count(0)
+
+
+@pytest.mark.regression
+def test_a_new_note_keeps_what_is_typed_as_soon_as_its_cursor_shows(page_for, make_user):
+    author = make_user()
+    page = page_for(author, path="/notes", init_script=SLOW_SOCKET)
+    note_id = create_note(page)
+    expect(page.get_by_role("main").get_by_label("Write something...")).to_be_focused()
+    page.keyboard.type(TEXT, delay=TYPING_DELAY_MS)
+    _wait_until_stored(author, note_id, "bread")
+
+    with author.client() as client:
+        stored = client.get(f"/api/v1/notes/{note_id}").json()["data"]["content"]["md"]
+    assert stored.strip() == TEXT, (
+        f"the new note kept {stored!r} of {TEXT!r}, typed the moment its cursor showed "
+        "(open-webui/open-webui#36646)"
+    )
