@@ -55,6 +55,21 @@ def tool_approval_on(admin, preserve) -> None:
         ).raise_for_status()
 
 
+def _call_statuses(client) -> dict:
+    """Every call's status in the account's latest reply; none until the server has stored the
+    chat, which comes a moment after the page sent a new chat's first message."""
+    chats = client.get("/api/v1/chats/").json()
+    if not chats:
+        return {}
+    history = client.get(f"/api/v1/chats/{chats[0]['id']}").json()["chat"]["history"]
+    output = history["messages"][history["currentId"]].get("output") or []
+    return {
+        item.get("call_id"): item.get("status")
+        for item in output
+        if item.get("type") == "function_call"
+    }
+
+
 def _wait_for_call(account, call_id: str, status: str) -> dict:
     """Wait for the server to store `call_id` of the account's latest reply as `status`; returns
     every call's status as last read."""
@@ -62,14 +77,7 @@ def _wait_for_call(account, call_id: str, status: str) -> dict:
     statuses: dict = {}
     with account.client() as client:
         while time.monotonic() < deadline:
-            [chat] = client.get("/api/v1/chats/").json()[:1]
-            history = client.get(f"/api/v1/chats/{chat['id']}").json()["chat"]["history"]
-            output = history["messages"][history["currentId"]].get("output") or []
-            statuses = {
-                item.get("call_id"): item.get("status")
-                for item in output
-                if item.get("type") == "function_call"
-            }
+            statuses = _call_statuses(client)
             if statuses.get(call_id) == status:
                 break
             time.sleep(0.2)
