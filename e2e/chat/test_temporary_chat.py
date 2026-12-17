@@ -15,7 +15,10 @@ through the header's Save Chat button, and an account that turned on Temporary C
 its Interface settings starts every new chat temporary. A temporary chat offers no Fork chat
 under its reply and no Fork in its / menu (#32833), since a fork copies a stored chat and there
 is none. That a temporary chat offers no per chat terminal (#33866) is pinned in
-e2e/terminals/test_terminals_per_chat.py, against a real Terminals orchestrator.
+e2e/terminals/test_terminals_per_chat.py, against a real Terminals orchestrator. The toggle
+tells a screen reader whether it is on: reached with Shift+Tab and pressed with Enter, it reads
+pressed while the chat is temporary, also after a reload, and not pressed once it is off, and it
+keeps the focus each time. It read the same on and off (open-webui/open-webui#36596).
 
 Twin of integration/chat/test_temporary_chat.py.
 
@@ -30,6 +33,8 @@ Since b598efb4e a folder's page shows no Temporary Chat label, so the folder tes
 address the reloads go by and what was saved.
 On dev f659c0d12, a frontend copy with 40b7b5201 (#33680) undone turns every test red that turns
 Temporary Chat on (no toggle on a new chat).
+The pressed state test fails on dev ee4b7d5e0 (the toggle has no pressed state, on or off) and
+passes on the build of the #36596 fix, 37d997658 on that dev.
 
 The fork test and the storage test run in a side chat (the storage test only there, as the first
 test is its main chat case), made temporary with `/temporary` as it has no header of its own
@@ -43,7 +48,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from conftest import AppConfig
 from e2e.conftest import APP_LOADED
@@ -117,6 +122,15 @@ def sidebar_entry(page: Page):
     """The sidebar link of the chat the page shows."""
     chat_id = page.url.rsplit("/", 1)[-1]
     return page.locator(f'a[href="/c/{chat_id}"]')
+
+
+def shift_tab_to(page: Page, target: Locator, limit: int = 40) -> None:
+    """Press Shift+Tab until `target` holds the focus, as someone tabbing back towards it does."""
+    for _ in range(limit):
+        if target.evaluate("(element) => element === document.activeElement"):
+            return
+        page.keyboard.press("Shift+Tab")
+    expect(target).to_be_focused()
 
 
 def test_a_temporary_chat_is_answered_and_left_out_of_history_search_and_storage(
@@ -239,6 +253,46 @@ def test_turning_temporary_chat_off_again_saves_the_chat(page_for, make_user, up
     expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
     expect(sidebar_entry(page)).to_be_visible()
     assert len(stored_chats(account, "Carinthia")) == 1
+
+
+@pytest.mark.regression
+def test_the_temporary_chat_toggle_tells_a_screen_reader_whether_it_is_on(page_for, make_user):
+    """open-webui/open-webui#36596: the toggle read the same on and off, so a screen reader user
+    could not tell whether the chat would be saved."""
+    page = page_for(make_user())
+    toggle = temporary_toggle(page)
+    expect(chat_input(page)).to_be_focused()
+    expect(
+        toggle, "the Temporary Chat toggle does not say it is off (open-webui/open-webui#36596)"
+    ).to_have_attribute("aria-pressed", "false")
+
+    shift_tab_to(page, toggle)
+    page.keyboard.press("Enter")
+
+    expect(temporary_label(page)).to_be_visible()
+    expect(
+        toggle, "Temporary Chat is on but its toggle does not say so (open-webui/open-webui#36596)"
+    ).to_have_attribute("aria-pressed", "true")
+    expect(toggle, "Enter on the Temporary Chat toggle moved the focus away").to_be_focused()
+
+    reload(page)
+    expect(chat_input(page)).to_be_focused()
+    expect(temporary_label(page)).to_be_visible()
+    expect(
+        toggle,
+        "after a reload Temporary Chat is on but its toggle does not say so"
+        " (open-webui/open-webui#36596)",
+    ).to_have_attribute("aria-pressed", "true")
+
+    shift_tab_to(page, toggle)
+    page.keyboard.press("Enter")
+
+    expect(temporary_label(page)).to_have_count(0)
+    expect(
+        toggle,
+        "Temporary Chat is off but its toggle still says it is on (open-webui/open-webui#36596)",
+    ).to_have_attribute("aria-pressed", "false")
+    expect(toggle, "Enter on the Temporary Chat toggle moved the focus away").to_be_focused()
 
 
 def test_saving_a_temporary_chat_keeps_the_conversation(page_for, make_user, upstream):
