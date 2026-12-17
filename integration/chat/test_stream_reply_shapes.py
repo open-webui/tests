@@ -32,10 +32,22 @@ test fails on dev 782f4b705 (the final request carries the empty list) and passe
 Some models kept calling tools when that request carried the instruction in the system prompt at
 the top and came back empty, so since 947510656 (open-webui/open-webui#34759) it is the last
 message, after the tool results, where the model reads it right before answering.
+
+A model that sends no separate reasoning and quotes `<think>` in a code block or inline code had
+its reply cut off at the tag: the rest went into a collapsed thinking block, was stored that way
+and went back to the model cut off on the next turn (open-webui/open-webui#36624). A reply whose
+closing tag and quoted tag arrived in one piece lost the quoted tag instead. A tag quoted in code
+now stays in the answer, while real thinking still collapses: at the start of a reply, after
+backticks mentioned in prose and after a tool call. Picking Custom reasoning tags starts with both
+tags blank, and a reply that opens with code still finishes with that setting. Discriminates: the
+quoted tag tests fail on dev 50f17fcdf (the stored answer stops at the tag or lacks it) and pass
+with the fix; the prose backticks test passes on both; the blank tag test stalls a fix that skips
+quoted tags without checking for a blank tag.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 
 import pytest
@@ -350,3 +362,149 @@ def test_at_the_tool_call_limit_the_model_is_asked_for_a_final_answer_without_to
     assert not message.get("error"), f"the reply ended with an error: {message.get('error')}"
     results = [item["output"][0]["text"] for item in _items(message, "function_call_output")]
     assert len(results) == 2 and all("current_timestamp" in result for result in results), results
+
+
+# --- a think tag quoted in code (open-webui/open-webui#36624) ------------------------------------
+
+QUOTED_IN_A_CODE_BLOCK = (
+    'Here is a parser:\n```python\nparts = text.split("<think>")\n'
+    "print(parts[-1])\n```\nThat is all."
+)
+QUOTED_IN_INLINE_CODE = (
+    "Split the reply on the `<think>` tag, then keep the last part. That is all."
+)
+QUOTED_IN_A_TILDE_BLOCK = (
+    'Here is a parser:\n~~~python\nparts = text.split("<think>")\n~~~\nThat is all.'
+)
+# a README in a code block, with the parser in a block of its own inside it
+QUOTED_IN_A_NESTED_BLOCK = (
+    "Here is the README:\n````markdown\n# Parser\n```python\n"
+    'parts = text.split("<think>")\n```\n````\nThat is all.'
+)
+
+
+def _word_pieces(text: str) -> list[str]:
+    return re.findall(r"\S+\s*|\s+", text)
+
+
+def _tag_split_pieces(text: str) -> list[str]:
+    before, after = text.split("<think>")
+    return [before + "<thi", "nk>" + after]
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    "answer",
+    [
+        QUOTED_IN_A_CODE_BLOCK,
+        QUOTED_IN_INLINE_CODE,
+        QUOTED_IN_A_TILDE_BLOCK,
+        QUOTED_IN_A_NESTED_BLOCK,
+    ],
+    ids=["code block", "inline code", "tilde code block", "nested code block"],
+)
+@pytest.mark.parametrize(
+    "split",
+    [_word_pieces, _tag_split_pieces, lambda text: [text]],
+    ids=["word by word", "tag split across pieces", "in one piece"],
+)
+def test_a_think_tag_quoted_in_code_stays_in_the_answer(make_user, upstream, answer, split):
+    prompt = f"show me a parser {uuid.uuid4().hex[:8]}"
+    follow_up = f"thanks {uuid.uuid4().hex[:8]}"
+    upstream.queue(
+        reply.text(split(answer), match=reply.answering(prompt)),
+        reply.text("You are welcome.", match=reply.answering(follow_up)),
+    )
+    with make_user().client() as client:
+        turn, message = ask(client, prompt)
+        ask(client, follow_up, chat_id=turn.chat_id, parent_id=turn.assistant_message_id)
+
+    assert _reasoning_text(message) == [], (
+        "the answer after the quoted tag was moved into a thinking block "
+        f"(open-webui/open-webui#36624): {_reasoning_text(message)!r}"
+    )
+    assert message["content"] == answer, (
+        "the stored answer was cut off at the quoted tag "
+        f"(open-webui/open-webui#36624): {message['content']!r}"
+    )
+    [next_turn] = [
+        request for request in upstream.chat_requests() if reply.answering(follow_up)(request)
+    ]
+    sent_back = [
+        entry["content"] for entry in reply.conversation(next_turn) if entry["role"] == "assistant"
+    ]
+    assert sent_back == [answer], (
+        "the model got its answer back cut off on the next turn "
+        f"(open-webui/open-webui#36624): {sent_back!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        [
+            "<think>",
+            "The user wants a parser.",
+            "</think>\n\n",
+            *_word_pieces(QUOTED_IN_A_CODE_BLOCK),
+        ],
+        # a provider that batches tokens sends the closing tag and the answer together
+        ["<think>The user wants a parser.", "</think>\n\n" + QUOTED_IN_A_CODE_BLOCK],
+    ],
+    ids=["word by word", "closing tag and answer in one piece"],
+)
+def test_a_reasoning_reply_still_collapses_and_keeps_a_tag_quoted_in_its_code(
+    make_user, upstream, pieces
+):
+    message = _ask_streamed(make_user, upstream, pieces)
+
+    assert _reasoning_text(message) == ["The user wants a parser."]
+    assert message["content"] == QUOTED_IN_A_CODE_BLOCK, (
+        "the quoted tag was cut or dropped from the answer (open-webui/open-webui#36624): "
+        f"{message['content']!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "prose",
+    ["Wrap code in ``` fences.\n", "```json``` is the format.\n"],
+    ids=["mid-line backticks", "inline code opening the line"],
+)
+def test_thinking_after_backticks_mentioned_in_prose_still_collapses(make_user, upstream, prose):
+    pieces = [prose, "<think>", "checking", "</think>", "Done."]
+    message = _ask_streamed(make_user, upstream, pieces)
+
+    assert _reasoning_text(message) == ["checking"]
+    assert _items(message, "message")[-1]["content"][0]["text"] == "Done."
+
+
+def test_thinking_after_a_tool_call_collapses_and_a_tag_quoted_in_code_stays(make_user, upstream):
+    message, results, _ = _tool_loop(
+        make_user,
+        upstream,
+        reply.tool_call(
+            "get_current_timestamp", {}, content=["<think>", "I need the time.", "</think>"]
+        ),
+        reply.text(
+            ["<think>", "Now I have it.", "</think>\n\n", *_word_pieces(QUOTED_IN_INLINE_CODE)]
+        ),
+    )
+
+    assert len(results) == 1 and "current_timestamp" in results[0], results
+    assert _reasoning_text(message) == ["I need the time.", "Now I have it."]
+    assert message["content"] == QUOTED_IN_INLINE_CODE, message["content"]
+
+
+def test_a_blank_custom_tag_pair_does_not_stall_a_reply_that_opens_with_code(make_user, upstream):
+    # picking Custom for the chat's reasoning tags starts with both tags blank
+    message = _ask_streamed(
+        make_user,
+        upstream,
+        ["```", "python\n", "print(1)\n", "```"],
+        params={"reasoning_tags": ["", ""]},
+        timeout=15,
+    )
+
+    assert message["done"] and not message.get("error"), (
+        f"a blank tag pair broke the reply (open-webui/open-webui#36624): {message!r}"
+    )
