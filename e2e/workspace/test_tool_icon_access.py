@@ -1,15 +1,14 @@
-"""Regression: shared workspace tool icons returned 404 to non-admin users, #36513.
+"""Regression: shared workspace tool icons and icon file validation, #36513 and #36516.
 
 Uploading a custom icon in the tool editor stores it as an uploaded file referenced by
-`/api/v1/files/<id>/content`. Before the fix for open-webui/open-webui#36513, file access
-control did not grant read access through shared workspace tools, so a non-admin user with read
-access to a tool saw a broken icon (404 Not Found) in Workspace > Tools. Tool create and update
-also accepted any `/api/v1/files/<id>/content` path without checking whether the caller could
-read the file or whether it was an allowed image type.
+`/api/v1/files/<id>/content`. Before the fixes for open-webui/open-webui#36513 and #36516, file
+access control did not grant read access through shared workspace tools so a non-admin reader saw
+404 Not Found in Workspace > Tools, and tool/model saves kept non-image uploaded file URLs instead
+of clearing them on tool creation and rejecting them on tool updates and model saves.
 
-Discriminates: fails on upstream/dev 885dce901c (the reader's Workspace > Tools icon request
-returns 404 with naturalWidth 0, and saving a tool pointing at another user's private file or a
-non-image file is not refused); passes on the fix branch across five consecutive runs.
+Discriminates: fails on upstream/dev 5e9668b8d8 (creating a tool with a non-image file keeps the
+file URL and updating a tool or creating a model with a non-image file is not rejected); passes on
+the fix branch across five consecutive runs.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.
 
 BLUE = (0, 80, 240)
 RED = (220, 30, 30)
-TOOLS_USER = {"workspace": {"tools": True}}
+TOOLS_AND_MODELS_USER = {"workspace": {"tools": True, "models": True}}
 SAVE_TIMEOUT_MS = 30_000
 FILE_CONTENT_PATTERN = re.compile(r"^/api/v1/files/([^/]+)/content$")
 
@@ -105,7 +104,7 @@ def grant_tools_access(admin) -> Iterator[Callable[..., None]]:
     group_ids: list[str] = []
 
     def apply(*accounts: Actor) -> None:
-        group_ids.append(make_group(admin, list(accounts), permissions=TOOLS_USER))
+        group_ids.append(make_group(admin, list(accounts), permissions=TOOLS_AND_MODELS_USER))
 
     yield apply
     with admin.client() as client:
@@ -116,11 +115,13 @@ def grant_tools_access(admin) -> Iterator[Callable[..., None]]:
 @pytest.fixture
 def created_resources(admin) -> Iterator[dict[str, list[str]]]:
     """Track tool and file ids created during a test and delete them on teardown."""
-    tracked: dict[str, list[str]] = {"tools": [], "files": []}
+    tracked: dict[str, list[str]] = {"tools": [], "files": [], "models": []}
     yield tracked
     with admin.client() as client:
         for tool_id in tracked["tools"]:
             client.delete(f"/api/v1/tools/id/{tool_id}/delete")
+        for model_id in tracked["models"]:
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
         for file_id in tracked["files"]:
             client.delete(f"/api/v1/files/{file_id}")
 
@@ -275,7 +276,8 @@ def test_regular_user_cannot_attach_inaccessible_or_non_image_file_as_tool_icon(
     page_for, admin, make_user, grant_tools_access, created_resources
 ):
     collaborator = make_user()
-    grant_tools_access(collaborator)
+    reader = make_user()
+    grant_tools_access(collaborator, reader)
 
     private_icon_id = _upload_file(admin, "admin-private.png", _png(RED), "image/png")
     created_resources["files"].append(private_icon_id)
@@ -290,6 +292,7 @@ def test_regular_user_cannot_attach_inaccessible_or_non_image_file_as_tool_icon(
         grants=[
             grant("user", collaborator.id, "read"),
             grant("user", collaborator.id, "write"),
+            grant("user", reader.id, "read"),
         ],
     )
 
@@ -300,46 +303,7 @@ def test_regular_user_cannot_attach_inaccessible_or_non_image_file_as_tool_icon(
     text_url = f"/api/v1/files/{text_file_id}/content"
     original_url = f"/api/v1/files/{shared_icon_id}/content"
 
-    with collaborator.client() as client:
-        for label, bad_url, expected_status in (
-            ("private file", private_url, 403),
-            ("non-image file", text_url, 400),
-        ):
-            new_tool_id = f"bad_icon_{uuid.uuid4().hex[:8]}"
-            created = client.post(
-                "/api/v1/tools/create",
-                json={
-                    "id": new_tool_id,
-                    "name": f"Bad {label} {new_tool_id}",
-                    "content": TOOL_SOURCE,
-                    "meta": {"description": "should fail", "profile_image_url": bad_url},
-                },
-            )
-            if created.status_code == 200:
-                created_resources["tools"].append(new_tool_id)
-            assert created.status_code == expected_status, (
-                f"creating a tool with {label} returned {created.status_code}, "
-                f"expected {expected_status}: {created.text}"
-            )
-
-            updated = client.post(
-                f"/api/v1/tools/id/{shared_tool['id']}/update",
-                json={
-                    "id": shared_tool["id"],
-                    "name": shared_tool["name"],
-                    "content": TOOL_SOURCE,
-                    "meta": {"description": "tampered", "profile_image_url": bad_url},
-                },
-            )
-            assert updated.status_code == expected_status, (
-                f"updating a shared tool with {label} returned {updated.status_code}, "
-                f"expected {expected_status}: {updated.text}"
-            )
-
-        still_blocked = client.get(private_url)
-        assert still_blocked.status_code == 404, still_blocked.text
-
-    # Collaborator can still open the shared tool, see its icon and save edits without changing it.
+    # Collaborator can open the shared tool, see its icon and save edits without changing it.
     editor_page = page_for(collaborator, path=f"/workspace/tools/edit?id={shared_tool['id']}")
     editor = editor_page.get_by_role("main")
     icon = editor.get_by_role("button", name="Upload", exact=True).locator("img")
@@ -357,3 +321,83 @@ def test_regular_user_cannot_attach_inaccessible_or_non_image_file_as_tool_icon(
         stored = client.get(f"/api/v1/tools/id/{shared_tool['id']}").json()
     assert stored["meta"]["description"] == "updated by collaborator"
     assert stored["meta"]["profile_image_url"] == original_url
+
+    # Private or non-image file URLs are stripped on tool create (import compatibility)
+    # and rejected on tool update so an existing icon is never silently wiped.
+    with collaborator.client() as client:
+        for label, bad_url, expected_update_status in (
+            ("private file", private_url, 403),
+            ("non-image file", text_url, 400),
+        ):
+            new_tool_id = f"bad_icon_{uuid.uuid4().hex[:8]}"
+            created = client.post(
+                "/api/v1/tools/create",
+                json={
+                    "id": new_tool_id,
+                    "name": f"Bad {label} {new_tool_id}",
+                    "content": TOOL_SOURCE,
+                    "meta": {"description": "should strip", "profile_image_url": bad_url},
+                    "access_grants": [grant("user", reader.id, "read")],
+                },
+            )
+            assert created.status_code == 200, created.text
+            created_resources["tools"].append(new_tool_id)
+            assert (created.json().get("meta") or {}).get("profile_image_url") is None, (
+                f"creating a tool with {label} kept profile_image_url: {created.text}"
+            )
+
+            updated = client.post(
+                f"/api/v1/tools/id/{shared_tool['id']}/update",
+                json={
+                    "id": shared_tool["id"],
+                    "name": shared_tool["name"],
+                    "content": TOOL_SOURCE,
+                    "meta": {"description": "tampered", "profile_image_url": bad_url},
+                },
+            )
+            assert updated.status_code == expected_update_status, (
+                f"updating a shared tool with {label} returned {updated.status_code}, "
+                f"expected {expected_update_status}: {updated.text}"
+            )
+
+        still_blocked = client.get(private_url)
+        assert still_blocked.status_code == 404, still_blocked.text
+
+        # Non-image file URL is also rejected for workspace model profile icons.
+        bad_model_id = f"bad-model-icon-{uuid.uuid4().hex[:8]}"
+        bad_model = client.post(
+            "/api/v1/models/create",
+            json={
+                "id": bad_model_id,
+                "base_model_id": "test-base-model",
+                "name": f"Bad Model {bad_model_id}",
+                "meta": {"profile_image_url": text_url},
+                "params": {},
+            },
+        )
+        if bad_model.status_code == 200:
+            created_resources["models"].append(bad_model_id)
+        assert bad_model.status_code == 400, (
+            f"creating a model with a non-image profile_image_url returned "
+            f"{bad_model.status_code}, expected 400: {bad_model.text}"
+        )
+
+    with reader.client() as client:
+        assert client.get(text_url).status_code == 404
+
+    with admin.client() as client:
+        admin_tool_id = f"admin_bad_icon_{uuid.uuid4().hex[:8]}"
+        admin_created = client.post(
+            "/api/v1/tools/create",
+            json={
+                "id": admin_tool_id,
+                "name": f"Admin Bad Icon {admin_tool_id}",
+                "content": TOOL_SOURCE,
+                "meta": {"description": "admin non-image", "profile_image_url": text_url},
+            },
+        )
+        assert admin_created.status_code == 200, admin_created.text
+        created_resources["tools"].append(admin_tool_id)
+        assert (admin_created.json().get("meta") or {}).get("profile_image_url") is None, (
+            f"admin creating a tool with non-image kept profile_image_url: {admin_created.text}"
+        )
