@@ -46,6 +46,12 @@ def _sign_in(page: Page, email: str, password: str) -> None:
     page.get_by_role("button", name="Sign in", exact=True).click()
 
 
+def _forget_the_session(page: Page) -> None:
+    """The browser forgets its session: the sign-in cookie and the token older releases kept."""
+    page.context.clear_cookies()
+    page.evaluate("localStorage.clear()")
+
+
 def test_imported_accounts_show_their_roles_and_sign_in_with_the_csv_password(
     make_user, page_for, context
 ):
@@ -74,10 +80,10 @@ def test_imported_accounts_show_their_roles_and_sign_in_with_the_csv_password(
     (_, member_email, member_password, _), _, (_, wait_email, wait_password, _) = rows
     _sign_in(visitor, member_email, member_password)
     expect(chat_input(visitor)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
-    visitor.evaluate("localStorage.clear()")
+    _forget_the_session(visitor)
     _sign_in(visitor, wait_email, wait_password)
     expect(visitor.get_by_text("Account Activation Pending")).to_be_visible(timeout=PAGE_TIMEOUT_MS)
-    visitor.evaluate("localStorage.clear()")
+    _forget_the_session(visitor)
     _sign_in(visitor, member_email, "not-the-password")
     expect(visitor.get_by_text("The email or password provided is incorrect.")).to_be_visible()
     expect(chat_input(visitor)).to_be_hidden()

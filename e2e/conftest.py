@@ -2,16 +2,15 @@
 
 The instance serves the checkout's built frontend (`npm run build`, or `OPEN_WEBUI_BUILD_DIR`)
 and answers every chat from the scripted provider, so a test controls what the model says.
-Each signed-in page lives in its own browser context: two accounts in one context would share
-one `localStorage` token and the second sign-in would silently replace the first. Every context
-is traced; a failing test leaves its traces in `test-results/`, which `playwright show-trace`
-replays step by step.
+Each signed-in page lives in its own browser context, signed in as the sign-in form does it: two
+accounts in one context would share one session cookie and the second sign-in would silently
+replace the first. Every context is traced; a failing test leaves its traces in `test-results/`,
+which `playwright show-trace` replays step by step.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import signal
@@ -40,6 +39,7 @@ from harness.instance import (
     resolve_backend,
     resolve_frontend_build,
 )
+from harness.mfa import new_address
 from harness.prepared_data import serving
 from harness.reply_gate import hold_new_chat_events
 from harness.terminals import wait_until_addresses_settle
@@ -56,9 +56,25 @@ MAX_POOLED_CONTEXTS_PER_ORIGIN = 4
 CLOCK_FAKED = "(realNow) => '__pwClock' in globalThis || Math.abs(Date.now() - realNow) > 5000"
 DOCKER_TERMINAL_ENVS = ("TERMINALS_SERVICE_IMAGE", "OPEN_TERMINAL_FULL_IMAGE")
 DOCKER_TERMINAL_FIXTURES = {"terminals_service", "full_open_terminal"}
+SIGN_IN_PATH = "/api/v1/auths/signin"
+DEVICE_COOKIE = "device_cookie"
+# the sign-in form's request; releases that keep the session in localStorage answer with its token
+SIGN_IN = """async ([path, email, password]) => {
+    const answer = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+    });
+    const session = await answer.json().catch(() => null);
+    if (answer.ok && session?.token) localStorage.setItem('token', session.token);
+    return [answer.status, session];
+}"""
 
 _dismissed_modals: set[tuple[str, str]] = set()
 _docker_terminals_active = False
+# a browser that brings its last device cookie has a sign-in limit of its own, so the many pages
+# a run opens for one account never reach that account's limit
+_device_cookies: dict[tuple[str, str], str] = {}
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -145,7 +161,31 @@ def e2e_instance(instance: LaunchedInstance) -> LaunchedInstance:
         pytest.skip(
             "no built frontend (run `npm run build` in the checkout or set OPEN_WEBUI_BUILD_DIR)"
         )
+    plain_http.serve_at_any_address(instance)
     return instance
+
+
+def _served_at_any_address(
+    factory: Callable[[dict[str, str]], LaunchedInstance],
+) -> Callable[[dict[str, str]], LaunchedInstance]:
+    # the browsers of one run open pages on the LAN host and on loopback
+    def launched(env: dict[str, str]) -> LaunchedInstance:
+        instance = factory(env)
+        if instance.serves_frontend:
+            plain_http.serve_at_any_address(instance)
+        return instance
+
+    return launched
+
+
+@pytest.fixture(scope="module")
+def instance_with(instance_with) -> Callable[[dict[str, str]], LaunchedInstance]:
+    return _served_at_any_address(instance_with)
+
+
+@pytest.fixture(scope="package")
+def package_instance_with(package_instance_with) -> Callable[[dict[str, str]], LaunchedInstance]:
+    return _served_at_any_address(package_instance_with)
 
 
 @pytest.fixture(scope="session")
@@ -474,30 +514,50 @@ def _loaded(
     return not dropped
 
 
+def sign_in_browser(page: Page, actor: Actor) -> None:
+    """Sign `actor` in from `page` as the sign-in form does, so its browser holds the session."""
+    page.goto("/health")
+    known = (actor.base_url, actor.id)
+    if known in _device_cookies:
+        page.context.add_cookies(
+            [
+                {
+                    "name": DEVICE_COOKIE,
+                    "value": _device_cookies[known],
+                    "domain": urlsplit(page.url).hostname,
+                    "path": SIGN_IN_PATH,
+                }
+            ]
+        )
+    status, session = page.evaluate(SIGN_IN, [SIGN_IN_PATH, actor.email, actor.password])
+    assert status == 200, f"{actor.email} could not sign in: HTTP {status} {session}"
+    for cookie in page.context.cookies(_origin(page.url) + SIGN_IN_PATH):
+        if cookie["name"] == DEVICE_COOKIE:
+            _device_cookies[known] = cookie["value"]
+
+
 def _signed_in_page(
     context: BrowserContext,
-    token: str,
+    actor: Actor,
     load_timeout_ms: float,
     hold_events: bool = True,
     path: str = "/",
     init_script: str | None = None,
     retry_on_network_change: bool | None = None,
 ) -> Page:
-    """A page on `path` whose localStorage carries the session token, handed over once loaded.
-
-    Written through an init script: the sign-in route clears the token as it loads, so a value
-    written by visiting /auth first is gone again before the app reads it.
-    """
+    """A page on `path` signed in as `actor`, handed over once loaded."""
+    # the instance limits session restores per address, and each person browses from their own
+    context.set_extra_http_headers({"X-Forwarded-For": new_address()})
     page = context.new_page()
+    retry = _docker_terminals_active if retry_on_network_change is None else retry_on_network_change
+    if retry:
+        wait_until_addresses_settle()
+    sign_in_browser(page, actor)
     if hold_events:
         hold_new_chat_events(page)
     page.add_init_script(WATCH_SOCKET)
-    page.add_init_script(
-        f"try {{ localStorage.setItem('token', {json.dumps(token)}); }} catch (e) {{}}"
-    )
     if init_script:
         page.add_init_script(init_script)
-    retry = _docker_terminals_active if retry_on_network_change is None else retry_on_network_change
     if retry:
         for _ in range(LOAD_TRIES):
             # a container that comes or goes (a terminal's machine) changes this machine's addresses
@@ -544,7 +604,7 @@ def page_for(
             browser_context = entry.context
         return _signed_in_page(
             browser_context,
-            actor.token,
+            actor,
             config.navigation_timeout,
             hold_events,
             path,

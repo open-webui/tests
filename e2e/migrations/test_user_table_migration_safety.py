@@ -25,6 +25,7 @@ from harness.instance import resolve_backend, resolve_frontend_build
 from harness.legacy_accounts import legacy_email, legacy_id, seed_legacy_accounts
 from harness.oidc_provider import shared_provider, sso_env
 from harness.prepared_data import RunningBackend, serving
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 
 pytestmark = [
@@ -78,7 +79,7 @@ def test_an_old_sso_link_signs_its_owner_in_from_the_sign_in_page(new_page, upgr
     page.get_by_role("button", name="Continue with SSO").click()
 
     expect(chat_input(page)).to_be_visible(timeout=30_000)
-    token = page.evaluate("localStorage.getItem('token')")
+    token = session_token(page)
     with upgraded.client(token) as client:
         assert client.get("/api/v1/auths/").json()["id"] == legacy_id("dana"), (
             "the SSO sign-in landed on another account"

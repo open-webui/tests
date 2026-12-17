@@ -14,11 +14,11 @@ removed from a copy of it the new chat does not open on the default model.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from playwright.sync_api import expect
 
+from e2e.conftest import sign_in_browser
+from harness.actors import admin_of
 from harness.prepared_data import with_legacy_config
 from harness.upstream import MOCK_MODEL_ID
 
@@ -48,8 +48,7 @@ def new_chat_page(browser, instance_with, tmp_path_factory):
         viewport={"width": 1920, "height": 1080}, base_url=repaired.base_url
     )
     page = context.new_page()
-    token = json.dumps(repaired.admin_token)
-    page.add_init_script(f"try {{ localStorage.setItem('token', {token}); }} catch (e) {{}}")
+    sign_in_browser(page, admin_of(repaired))
     page.goto("/")
     yield page
     context.close()

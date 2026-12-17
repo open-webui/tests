@@ -28,6 +28,7 @@ from playwright.sync_api import expect
 
 from harness.oidc_provider import oauth_settings, shared_provider, sso_env
 from harness.plain_http import serve_at_lan_host
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 
 pytestmark = [
@@ -120,8 +121,7 @@ def test_automatic_sso_signs_an_ended_session_back_in_without_a_state_mismatch(
     with oauth_settings(sso, ENABLE_OAUTH_ROLE_MANAGEMENT=True, OAUTH_AUTO_REDIRECT=True):
         page.goto("/auth")
         expect(chat_input(page)).to_be_visible()
-        token = page.evaluate("() => localStorage.token")
-        bearer = {"Authorization": f"Bearer {token}"}
+        bearer = {"Authorization": f"Bearer {session_token(page)}"}
         with httpx.Client(base_url=sso.base_url) as client:
             account_id = client.get("/api/v1/auths/", headers=bearer).json()["id"]
             with sso.client() as admin:
@@ -135,10 +135,8 @@ def test_automatic_sso_signs_an_ended_session_back_in_without_a_state_mismatch(
         logins = len(idp.requests_to("/authorize"))
         idp.authorize_gate = threading.Event()
         try:
-            page.evaluate(
-                "() => fetch('/api/v1/auths/', "
-                "{headers: {Authorization: `Bearer ${localStorage.token}`}})"
-            )
+            # not awaited: the request finds the ended session and waits for the held sign-out
+            page.evaluate("() => { fetch('/api/v1/auths/'); }")
             assert _poll(page, lambda: signouts, 15_000), "the ended session was never signed out"
             # the new sign-in may only start once the old session is signed out
             _poll(page, lambda: len(idp.requests_to("/authorize")) > logins, 3_000)

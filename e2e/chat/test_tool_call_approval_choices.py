@@ -49,6 +49,7 @@ from harness.backends import wait_until
 from harness.listener import ReceivedRequest, json_answer
 from harness.plain_http import loopback_url
 from utils.admin_settings import save
+from utils.browser_session import session_token
 from utils.chat_surface import MAIN_CHAT, SIDE_CHAT, ChatSurface, main_chat, open_new_chat_tab
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
@@ -136,7 +137,7 @@ def _wait_until_the_server_asks(page: Page) -> None:
     # the card can show before the pause is stored, and an answer sent then is refused
     expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
     chat_id = page.url.rsplit("/c/", 1)[1]
-    token = page.evaluate("localStorage.token")
+    token = session_token(page)
 
     def waiting() -> bool:
         stored = page.request.get(

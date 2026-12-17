@@ -81,6 +81,7 @@ from harness.terminal_server import (
     serving_terminal,
 )
 from harness.upstream import MOCK_MODEL_ID
+from utils.browser_session import session_token
 from utils.cached_chat import choose_terminal
 from utils.chat_controls import choose_model_control, model_control_row
 from utils.chat_surface import (
@@ -248,7 +249,7 @@ def test_once_the_agents_terminal_is_gone_its_chat_and_a_new_chat_take_the_defau
     send(page, "remember me")
     expect_reply(page, "Agent heard: remember me")
     _wait_until_saved(page)
-    token = page.evaluate("localStorage.token")
+    token = session_token(page)
     stored = page.request.get(
         loopback_url(page.url, f"/api/v1/chats/{page.url.rsplit('/c/', 1)[1]}"),
         headers={"Authorization": f"Bearer {token}"},

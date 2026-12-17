@@ -10,7 +10,9 @@ again on the same address, data and settings, as a redeploy does under a page th
 
 from __future__ import annotations
 
+import base64
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -32,6 +34,8 @@ from harness.upstream import MockUpstream
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "adminpassword123"
 WEBUI_SECRET_KEY = "integration-secret-key"  # also the key OAuth client info is encrypted with
+# a token this close to its end is signed in afresh before it goes out
+RENEW_BEFORE_S = 120
 
 BOOT_IMPORT = """
 import os, sys
@@ -130,19 +134,72 @@ def free_port(host: str = "127.0.0.1") -> int:
         return sock.getsockname()[1]
 
 
+class RenewedToken:
+    """A sign-in token that is signed in afresh shortly before it ends, as a script does.
+
+    Open WebUI ends the token of a password sign-in after 15 minutes (since dev 32476a1ca2), so an
+    account that lives for a whole run would be refused halfway through it. Its holder's
+    `sign_in_again()` returns a new token, or None when the sign-in asks for more (a second step),
+    which keeps the old one. A release's token lasts weeks and an API key has no end, so neither
+    is renewed.
+    """
+
+    def __set_name__(self, holder_class: type, name: str) -> None:
+        self.slot = f"_{name}"
+
+    def __get__(self, holder, holder_class: type | None = None) -> str:
+        if holder is None:
+            raise AttributeError(self.slot)  # a dataclass field with no default
+        token = getattr(holder, self.slot)
+        if _ends_within(token, RENEW_BEFORE_S):
+            token = holder.sign_in_again() or token
+            setattr(holder, self.slot, token)
+        return token
+
+    def __set__(self, holder, token: str) -> None:
+        setattr(holder, self.slot, token)
+
+
+def _ends_within(token: str, seconds: float) -> bool:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except ValueError:
+        return False
+    end = claims.get("exp") if isinstance(claims, dict) else None
+    return isinstance(end, (int, float)) and end - time.time() < seconds
+
+
+def password_sign_in(base_url: str, email: str, password: str) -> str | None:
+    """The token a script's password sign-in gets, or None when it gets none."""
+    answer = httpx.post(
+        f"{base_url}/api/v1/auths/signin",
+        json={"email": email, "password": password},
+        timeout=60.0,
+    )
+    return answer.json().get("token") if answer.status_code == 200 else None
+
+
 @dataclass
 class LaunchedInstance:
     base_url: str
     pid: int
     log_path: Path
     data_dir: Path
-    admin_token: str
+    admin_token: str = RenewedToken()
     upstream: MockUpstream
     serves_frontend: bool
     database_url: str = ""
     redis_url: str = ""
     stop_server: Callable[[], None] | None = field(default=None, repr=False)
     start_server: Callable[[], int] | None = field(default=None, repr=False)
+    # a no-auth instance signs its first visitor in as the admin with empty ones
+    admin_sign_in: tuple[str, str] = (ADMIN_EMAIL, ADMIN_PASSWORD)
+
+    def sign_in_again(self) -> str | None:
+        return password_sign_in(self.base_url, *self.admin_sign_in)
 
     def client(self, token: str | None = None) -> httpx.Client:
         return httpx.Client(
@@ -305,6 +362,9 @@ def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[Launch
             redis_url=env["REDIS_URL"],
             stop_server=lambda: _stop_process(processes[-1]),
             start_server=start,
+            admin_sign_in=(
+                ("", "") if env["WEBUI_AUTH"].lower() == "false" else (ADMIN_EMAIL, ADMIN_PASSWORD)
+            ),
         )
     finally:
         for process in processes:

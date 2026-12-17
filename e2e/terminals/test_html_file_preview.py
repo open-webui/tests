@@ -45,7 +45,7 @@ REPORT = (
     "<html><head><title>Report</title></head><body><h1>Cider report</h1>"
     '<img src="art/label.png" alt="the label">'
     "<script>"
-    "let seen; try { seen = localStorage.getItem('token') ? 'the token' : 'no token' }"
+    "let seen; try { seen = localStorage.getItem('cider-note') ?? 'no note' }"
     " catch (refused) { seen = 'refused' }"
     "document.body.append('script ran, storage: ' + seen)"
     "</script></body></html>"
@@ -129,11 +129,13 @@ def test_with_the_same_origin_allowed_a_page_reaches_the_picture_beside_it_and_t
     name = connect_for(admin, person, open_terminal)
     _save_settings(person, iframeSandboxAllowSameOrigin=True)
     browser = files_in(page_for(person), name, site.name)
+    # a note in the app's storage, which only a page of the app's own origin reads
+    browser.page.evaluate("localStorage.setItem('cider-note', 'the app note')")
 
     open_file(browser, "report.html")
 
     shown = _shown_page(browser)
-    expect(shown.get_by_text("script ran, storage: the token")).to_be_visible()
+    expect(shown.get_by_text("script ran, storage: the app note")).to_be_visible()
     expect(shown.get_by_role("img", name="the label")).to_have_js_property("naturalWidth", 64)
 
 

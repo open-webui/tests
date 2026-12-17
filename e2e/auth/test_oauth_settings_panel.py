@@ -27,6 +27,7 @@ from harness.actors import admin_of
 from harness.oidc_provider import OAUTH_CONFIG_PATH, session_user, shared_provider, sso_env
 from harness.plain_http import serve_at_lan_host
 from utils.admin_settings import save
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 
 pytestmark = [
@@ -143,7 +144,7 @@ def test_role_mapping_makes_a_person_with_an_admin_role_an_admin(
     continue_with(visitor)
     expect_signed_in(visitor, config)
 
-    assert session_user(sso, visitor.evaluate("localStorage.token"))["role"] == "admin"
+    assert session_user(sso, session_token(visitor))["role"] == "admin"
 
 
 def test_group_mapping_puts_a_person_in_the_groups_of_their_claim(

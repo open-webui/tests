@@ -36,7 +36,6 @@ anyone could save them. Fixed in dev 5b0f53e82; both pass on dev 1711059db and f
 
 from __future__ import annotations
 
-import json
 import re
 import urllib.parse
 import uuid
@@ -50,6 +49,7 @@ from harness.mfa import (
     Authenticator,
     MfaAccount,
     add_account,
+    admin_account,
     enrolled_account,
     new_address,
     operator_reset,
@@ -59,6 +59,7 @@ from harness.oidc_provider import shared_provider, sso_env
 from harness.plain_http import serve_at_lan_host
 from utils.admin_areas import USERS, choose_user_action, user_row
 from utils.admin_areas import users as users_tab
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 from utils.clipboard import write_text
 from utils.setting_rows import setting_button
@@ -92,14 +93,15 @@ def secured(instance_with, idp):
 
 @pytest.fixture
 def open_page(browser: Browser, secured) -> Iterator[Callable[..., Page]]:
-    """`open_page(token)` opens the app in a browser of its own, signed in when given a token.
+    """`open_page(account)` opens the app in a browser of its own, signed in when given an account.
 
-    A signed-in browser opens `path`, the chat by default. Each browser signs in from an address
-    of its own; further keywords go to the browser context.
+    A signed-in browser signs in on the sign-in page with the password and a current code, then
+    opens `path`, the chat by default. Each browser signs in from an address of its own; further
+    keywords go to the browser context.
     """
     contexts = []
 
-    def opened(token: str | None = None, path: str = "/", **context_options) -> Page:
+    def opened(account: MfaAccount | None = None, path: str = "/", **context_options) -> Page:
         options = {
             "viewport": {"width": 1920, "height": 1080},
             "extra_http_headers": {"X-Forwarded-For": new_address()},
@@ -109,13 +111,12 @@ def open_page(browser: Browser, secured) -> Iterator[Callable[..., Page]]:
         context.set_default_timeout(PAGE_TIMEOUT_MS)
         contexts.append(context)
         page = context.new_page()
-        if token:
-            page.add_init_script(
-                f"try {{ localStorage.setItem('token', {json.dumps(token)}); }} catch (e) {{}}"
-            )
+        page.goto("/auth")
+        if account:
+            at_second_step(page, account)
+            enter_code(page, "Authenticator code", account.authenticator.code())
+            expect(chat_input(page)).to_be_visible()
             page.goto(path)
-        else:
-            page.goto("/auth")
         return page
 
     yield opened
@@ -183,7 +184,7 @@ def set_up_from_the_key(page: Page) -> Authenticator:
 
 def sign_out(page: Page, secured) -> None:
     expect(chat_input(page)).to_be_visible()
-    quiet_changelog(secured, page.evaluate("localStorage.token"))
+    quiet_changelog(secured, session_token(page))
     page.reload()
     expect(chat_input(page)).to_be_visible()
     page.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
@@ -280,7 +281,7 @@ def expect_codes_kept_on_screen(page: Page) -> None:
 def test_account_settings_show_the_authenticator_and_the_codes_left(secured, open_page):
     account = enrolled_account(secured)
     quiet_changelog(secured, account.token)
-    page = open_page(account.token)
+    page = open_page(account)
     open_account_settings(page)
 
     expect(page.get_by_text("Authenticator configured")).to_be_visible()
@@ -293,7 +294,7 @@ def test_account_settings_show_the_authenticator_and_the_codes_left(secured, ope
 def test_new_recovery_codes_stay_on_screen_until_saved(secured, open_page):
     account = enrolled_account(secured)
     quiet_changelog(secured, account.token)
-    page = open_page(account.token)
+    page = open_page(account)
     open_account_settings(page)
 
     manage_with_code(page, account, "Generate recovery codes")
@@ -304,7 +305,7 @@ def test_new_recovery_codes_stay_on_screen_until_saved(secured, open_page):
 def test_a_replaced_authenticator_shows_its_codes_until_saved(secured, open_page):
     account = enrolled_account(secured)
     quiet_changelog(secured, account.token)
-    page = open_page(account.token)
+    page = open_page(account)
     open_account_settings(page)
 
     manage_with_code(page, account, "Replace authenticator")
@@ -553,9 +554,9 @@ def test_the_admins_new_password_and_sign_out_still_leave_the_second_step(secure
     account = enrolled_account(secured)
     quiet_changelog(secured, account.token)
     quiet_changelog(secured, secured.admin_token)
-    accounts_page = open_page(account.token)
+    accounts_page = open_page(account)
     expect(chat_input(accounts_page)).to_be_visible()
-    admin_page = open_page(secured.admin_token, path=USERS)
+    admin_page = open_page(admin_account(secured), path=USERS)
 
     editing = edit_user(admin_page, account.email)
     editing.get_by_role("button", name="Sign out all devices").click()

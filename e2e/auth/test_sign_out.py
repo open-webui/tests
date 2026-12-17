@@ -35,6 +35,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
 from integration.stateful_redis import StatefulRedis
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 from utils.socket_traffic import LiveConnections
 
@@ -91,7 +92,7 @@ def _sign_in(page: Page, account: Actor) -> str:
     page.get_by_label("Password", exact=True).fill(account.password)
     page.get_by_role("button", name="Sign in", exact=True).click()
     expect(chat_input(page)).to_be_visible()
-    return page.evaluate("localStorage.token")
+    return session_token(page)
 
 
 def _open_chat(instance: LaunchedInstance, token: str) -> str:

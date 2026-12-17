@@ -170,8 +170,6 @@ def test_a_port_opens_in_a_new_browser_tab_from_the_start_page(
     page, person, terminal_id, tag = _open_workbench(
         page_for, make_user, shared_terminal, scope=scope
     )
-    # a signed-in browser carries the session as a cookie too, which a new tab's request needs
-    page.context.add_cookies([{"name": "token", "value": person.token, "url": person.base_url}])
     chat = None
     if scope == "chat":
         # a Per chat terminal runs only for a saved chat

@@ -73,7 +73,7 @@ def pdf_source(file_id: str, name: str, passages: list[tuple[str, int, float]]) 
 
 # what the signed-in account gets from a link, its status and bytes
 FETCH_AS_ACCOUNT = """async (url) => {
-    const answer = await fetch(url, { headers: { Authorization: `Bearer ${localStorage.token}` } });
+    const answer = await fetch(url);
     return [answer.status, Array.from(new Uint8Array(await answer.arrayBuffer()))];
 }"""
 

@@ -18,6 +18,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 
 pytestmark = [
@@ -88,7 +89,7 @@ def test_the_owner_signs_back_in_on_a_plain_sign_in_page(visitor, fresh_install)
     _open_admin_form(visitor)
     _create_admin(visitor)
     # the changelog modal covers an admin's first page load
-    with fresh_install.client(visitor.evaluate("localStorage.token")) as client:
+    with fresh_install.client(session_token(visitor)) as client:
         dismissed = client.post(
             "/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}}
         )

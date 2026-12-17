@@ -19,6 +19,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import expect
 
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 
 pytestmark = [
@@ -48,7 +49,7 @@ def test_the_first_visitor_creates_the_admin_account_and_lands_in_chat(browser, 
         page.get_by_role("button", name="Create Admin Account").click()
 
         expect(chat_input(page)).to_be_visible(timeout=30_000)
-        token = page.evaluate("localStorage.token")
+        token = session_token(page)
     finally:
         context.close()
 

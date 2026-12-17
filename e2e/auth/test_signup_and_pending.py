@@ -35,6 +35,7 @@ from playwright.sync_api import Page, expect
 from harness.actors import Actor
 from harness.plain_http import loopback_url
 from utils.admin_areas import USERS, user_row, users
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input
 from utils.user_menu import user_management_item, user_menu_trigger
 from utils.user_roles import expect_role, role_button
@@ -216,7 +217,7 @@ def test_with_the_admin_default_role_a_newcomer_is_offered_user_management(page,
     page.request.post(
         loopback_url(page.url, "/api/v1/users/user/settings/update"),
         data={"ui": {"showChangelog": False}},
-        headers={"Authorization": f"Bearer {page.evaluate('localStorage.token')}"},
+        headers={"Authorization": f"Bearer {session_token(page)}"},
     )
     page.reload()
 

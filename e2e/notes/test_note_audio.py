@@ -166,7 +166,7 @@ def capturing_page_for(
         browser_context = _new_context(capturing_browser, config, actor.base_url)
         browser_context.add_init_script(DISPLAY_MEDIA_SPY)
         opened.append(browser_context)
-        return _signed_in_page(browser_context, actor.token, config.navigation_timeout)
+        return _signed_in_page(browser_context, actor, config.navigation_timeout)
 
     yield open_page
     for browser_context in opened:

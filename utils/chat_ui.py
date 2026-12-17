@@ -13,6 +13,7 @@ from playwright.sync_api import Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from harness.plain_http import loopback_url
+from utils.browser_session import session_token
 from utils.chat_surface import REPLY_TIMEOUT_MS as REPLY_TIMEOUT_MS
 from utils.chat_surface import (
     ChatSurface,
@@ -285,9 +286,9 @@ def open_add_context(chat: Chat) -> Locator:
 
 def _get(page: Page, path: str):
     """What `path` answers the page's account."""
-    token = page.evaluate("localStorage.token")
     answered = page.request.get(
-        loopback_url(page.url, path), headers={"Authorization": f"Bearer {token}"}
+        loopback_url(page.url, path),
+        headers={"Authorization": f"Bearer {session_token(page)}"},
     )
     assert answered.ok, f"{path} answered {answered.status}: {answered.text()}"
     return answered.json()

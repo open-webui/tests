@@ -18,14 +18,14 @@ session is refused anyway, so that check is nearby only.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Callable, Generator
 
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
-from harness.actors import create_user, sign_in
+from e2e.conftest import sign_in_browser
+from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
 from integration.stateful_redis import StatefulRedis
 from utils.chat_ui import chat_input
@@ -62,20 +62,18 @@ def redis_instance(revocation_store, instance_with) -> LaunchedInstance:
 @pytest.fixture
 def open_signed_in(
     browser: Browser, redis_instance: LaunchedInstance
-) -> Generator[Callable[[str], Page], None, None]:
-    """`open_signed_in(token)` opens a page carrying that session in a browser of its own."""
+) -> Generator[Callable[[Actor], Page], None, None]:
+    """`open_signed_in(account)` opens a page signed in as `account` in a browser of its own."""
     contexts: list[BrowserContext] = []
 
-    def open_page(token: str) -> Page:
+    def open_page(account: Actor) -> Page:
         context = browser.new_context(
             viewport={"width": 1920, "height": 1080}, base_url=redis_instance.base_url
         )
         context.set_default_timeout(PAGE_TIMEOUT_MS)
         contexts.append(context)
         page = context.new_page()
-        page.add_init_script(
-            f"try {{ localStorage.setItem('token', {json.dumps(token)}); }} catch (e) {{}}"
-        )
+        sign_in_browser(page, account)
         page.goto("/")
         return page
 
@@ -99,8 +97,8 @@ def test_changing_the_password_signs_out_the_other_browser(redis_instance, open_
     account = create_user(redis_instance)
     with account.client() as client:
         client.post("/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}})
-    acting = open_signed_in(account.token)
-    other = open_signed_in(sign_in(redis_instance, account.email, account.password))
+    acting = open_signed_in(account)
+    other = open_signed_in(account)
     expect(chat_input(other)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
 
     _change_password_in_settings(acting, account.password, NEW_PASSWORD)

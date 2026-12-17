@@ -7,7 +7,13 @@ from dataclasses import dataclass
 
 import httpx
 
-from harness.instance import ADMIN_EMAIL, ADMIN_PASSWORD, LaunchedInstance
+from harness.instance import (
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    LaunchedInstance,
+    RenewedToken,
+    password_sign_in,
+)
 
 
 @dataclass
@@ -17,8 +23,14 @@ class Actor:
     email: str
     password: str
     role: str
-    token: str
+    token: str = RenewedToken()
     base_url: str
+
+    def sign_in_again(self) -> str | None:
+        # an account that signed in by SSO has no password to sign in with
+        if not (self.password and self.base_url):
+            return None
+        return password_sign_in(self.base_url, self.email, self.password)
 
     def client(self) -> httpx.Client:
         return httpx.Client(

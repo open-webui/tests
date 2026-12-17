@@ -16,7 +16,6 @@ its closing step, the sign-up that fits, shows the form still lets a good passwo
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Callable, Iterator
 
@@ -24,6 +23,7 @@ import httpx
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
+from e2e.conftest import sign_in_browser
 from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
 from utils.admin_areas import USERS, choose_user_action, user_row, users
@@ -85,10 +85,7 @@ def open_page(browser: Browser, ruled: LaunchedInstance) -> Iterator[Callable[..
                 client.post(
                     "/api/v1/users/user/settings/update", json={"ui": {"showChangelog": False}}
                 )
-            token = json.dumps(account.token)
-            page.add_init_script(
-                f"try {{ localStorage.setItem('token', {token}); }} catch (e) {{}}"
-            )
+            sign_in_browser(page, account)
             page.goto("/")
         return page
 

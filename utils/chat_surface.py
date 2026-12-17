@@ -33,6 +33,7 @@ from harness import upstream as reply
 from harness.chat_history import seed_chat
 from harness.plain_http import loopback_url
 from harness.upstream import MOCK_MODEL_ID
+from utils.browser_session import session_token
 
 REPLY_TIMEOUT_MS = 30_000
 MAIN_CHAT = "main chat"
@@ -517,10 +518,9 @@ class ChatOpener:
 
 def _account_chats(page: Page) -> list[dict]:
     """The chats of the page's account, as its sidebar lists them."""
-    token = page.evaluate("localStorage.token")
     listed = page.request.get(
         loopback_url(page.url, "/api/v1/chats/?include_pinned=true&include_folders=true"),
-        headers={"Authorization": f"Bearer {token}"},
+        headers={"Authorization": f"Bearer {session_token(page)}"},
     )
     assert listed.ok, f"the chat list answered {listed.status}: {listed.text()}"
     return listed.json()

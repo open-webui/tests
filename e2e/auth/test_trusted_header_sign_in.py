@@ -86,8 +86,8 @@ def _account(instance: LaunchedInstance, email: str) -> dict:
 
 def _signed_in_name(page: Page) -> str:
     return page.evaluate(
-        "() => fetch('/api/v1/auths/', {headers: {Authorization: `Bearer ${localStorage.token}`}})"
-        ".then((answer) => answer.json()).then((session) => session.name)"
+        "() => fetch('/api/v1/auths/').then((answer) => answer.json())"
+        ".then((session) => session.name)"
     )
 
 

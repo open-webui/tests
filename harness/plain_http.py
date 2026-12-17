@@ -58,12 +58,24 @@ def serve_at_lan_host(instance: LaunchedInstance) -> None:
     Open WebUI sends the browser back to that URL after an SSO sign-in, and the sign-in cookies
     belong to the address the browser came from.
     """
+    _set_webui_url(instance, lan_url(instance.base_url))
+
+
+def serve_at_any_address(instance: LaunchedInstance) -> None:
+    """Leave the instance's WebUI URL empty, as a default install does.
+
+    Open WebUI then takes the address a browser asked for as its own, so a page on `LAN_HOST`
+    and a secure-context page on loopback both sign in and connect. Set to one of them, it
+    refuses the other's sign-in or live connection as coming from another site.
+    """
+    _set_webui_url(instance, "")
+
+
+def _set_webui_url(instance: LaunchedInstance, url: str) -> None:
     with instance.client() as admin:
         config = admin.get(ADMIN_CONFIG)
         config.raise_for_status()
-        saved = admin.post(
-            ADMIN_CONFIG, json={**config.json(), "WEBUI_URL": lan_url(instance.base_url)}
-        )
+        saved = admin.post(ADMIN_CONFIG, json={**config.json(), "WEBUI_URL": url})
     assert saved.status_code == 200, f"setting the WebUI URL failed: {saved.text}"
 
 

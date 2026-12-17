@@ -1,12 +1,12 @@
 """Journey: an ended session sends the person to the sign-in page and back to where they were.
 
 A page opened without a session goes to the sign-in page with the page it wanted in `redirect`,
-and signing in there lands on that page. The admin's JWT Expiration decides how long a session
-lasts: while a page is open the app watches the session's expiry, and once it is close says
-"Session expired. Please sign in again." and sends the person to sign in, keeping the page; a page
-opened later with a session that has already expired does the same without the notice. In each
-case signing in again lands on the chat the person had open. The chats are the account's own, so
-the page they land on shows its messages.
+and signing in there lands on that page. The admin's Browser Session Max Age (JWT Expiration in
+releases before it) decides how long a session lasts: while a page is open the app watches the
+session's expiry, and once it ends says "Session expired. Please sign in again." and sends the
+person to sign in, keeping the page; a page opened later with a session that has already expired
+does the same without the notice. In each case signing in again lands on the chat the person had
+open. The chats are the account's own, so the page they land on shows its messages.
 
 The sign-in page holds no live connection (open-webui/open-webui#36276, item 4, fixed by #36289):
 an ended session closes the page's socket, a sign-in page loaded fresh never opens one, and a
@@ -37,22 +37,26 @@ import pytest
 from playwright.sync_api import Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from e2e.conftest import sign_in_browser
 from harness import upstream as reply
-from harness.actors import Actor, sign_in
+from harness.actors import Actor
 from harness.chat import ask
 from harness.instance import LaunchedInstance
+from utils.browser_session import session_token
 from utils.chat_ui import expect_reply, send
 from utils.socket_traffic import LiveConnections
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 ADMIN_CONFIG = "/api/v1/auths/admin/config"
+LENGTH_KEYS = ("BROWSER_SESSION_MAX_AGE", "JWT_EXPIRES_IN")
 EXPIRED_NOTICE = "Session expired. Please sign in again."
 CONNECTION_LOST = "Connection lost. Reconnecting..."
 RECONNECTED = "Reconnected"
 PAGE_TIMEOUT_MS = 30_000
-# the app ends a session a minute before it expires and checks every 15 seconds
-EXPIRY_WATCH_MS = 40_000
+# the app checks every 15 seconds and ends a one-minute session once it expires (a minute before
+# in releases that keep the session in the page)
+EXPIRY_WATCH_MS = 90_000
 CONNECTION_TIMEOUT_S = 10
 # the app warns 2 seconds after losing its connection and retries at most 5 seconds apart
 QUIET_MS = 6_000
@@ -60,11 +64,14 @@ RECONNECT_TIMEOUT_MS = 15_000
 
 
 class SessionLength:
-    """The admin's JWT Expiration: `set("1m")` changes it, `restore()` puts the original back."""
+    """The admin's Browser Session Max Age (JWT Expiration in releases before it): `set("1m")`
+    changes it, `restore()` puts the original back."""
 
     def __init__(self, admin: Actor) -> None:
         self.admin = admin
-        self.original = self._config()["JWT_EXPIRES_IN"]
+        config = self._config()
+        self.key = next(key for key in LENGTH_KEYS if key in config)
+        self.original = config[self.key]
 
     def _config(self) -> dict:
         with self.admin.client() as client:
@@ -74,7 +81,7 @@ class SessionLength:
 
     def set(self, duration: str) -> None:
         with self.admin.client() as client:
-            saved = client.post(ADMIN_CONFIG, json={**self._config(), "JWT_EXPIRES_IN": duration})
+            saved = client.post(ADMIN_CONFIG, json={**self._config(), self.key: duration})
         assert saved.status_code == 200, saved.text
 
     def restore(self) -> None:
@@ -213,14 +220,14 @@ def test_a_page_opened_with_an_expired_session_connects_only_once_signed_in_agai
     """Regression test for #36276: a sign-in page opened its own live connection."""
     account, path, answer = chat_owner
     connections = LiveConnections(page)
-    session_length.set("2s")
-    expired = sign_in(instance, account.email, account.password)
-    session_length.restore()
-    _wait_until_refused(instance, expired)
     page.goto("/auth")
     expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
     _expect_no_connection_opened(page, connections)
-    page.evaluate("token => localStorage.setItem('token', token)", expired)
+    session_length.set("2s")
+    sign_in_browser(page, account)
+    expired = session_token(page)
+    session_length.restore()
+    _wait_until_refused(instance, expired)
 
     page.goto(path)
     expect(page).to_have_url(_sign_in_page_for(path), timeout=PAGE_TIMEOUT_MS)
