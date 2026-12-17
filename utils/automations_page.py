@@ -78,15 +78,18 @@ def dialog_name_box(dialog: Locator) -> Locator:
 
 
 def action_button(dialog: Locator) -> Locator:
-    """The Action value, reading Prompt or Code; it opens the menu that switches between them."""
-    return dialog.get_by_role("button", name="Action", exact=True)
+    """The Action value, reading Prompt or Code; it opens the menu that switches between them.
+    Since dev e295907fb (#36571) its name carries the action it shows (Action: Prompt) and the
+    menu marks the chosen action as checked."""
+    return dialog.get_by_role("button", name=re.compile(r"^Action: "))
 
 
 def pick_action(page: Page, dialog: Locator, kind: str) -> None:
     action_button(dialog).click()
-    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitemradio", name=kind, exact=True).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(action_button(dialog)).to_have_text(kind)
+    expect(action_button(dialog)).to_have_accessible_name(f"Action: {kind}")
 
 
 def dialog_trigger_kind(dialog: Locator) -> Locator:

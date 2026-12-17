@@ -12,7 +12,9 @@ switches between Prompt and Code, and the Properties rows. Since dev 3fe26a867 N
 opens a menu whose Create manually opens the dialog, and since dev d69c8ee94 a date is picked
 from a month in which the days before today are disabled for a Once schedule. Since dev
 12ab4324e (#35727) Previous month stops at the month of today and the arrow keys stop at today,
-so a past day can be neither clicked nor picked from the keyboard.
+so a past day can be neither clicked nor picked from the keyboard. Since dev e295907fb (#36571)
+a screen reader hears which action is picked: the Action value is named after it (Action:
+Prompt) and its menu marks it as checked.
 
 On the page, each field a person changes survives a reload, Save shows only while something
 differs from the saved automation (also for one the model made in a chat), and the Destination
@@ -66,14 +68,18 @@ from harness.tool_calls import run_tool
 from harness.upstream import MOCK_MODEL_ID
 from harness.workspace_search import create_folder
 from utils.automations_page import (
+    action_button,
     automation_page,
     create_manually,
     dialog_name_box,
+    dialog_trigger_kind,
     expect_instructions,
     expect_schedule,
     instructions,
     name_box,
     new_automation_button,
+    pick_action,
+    pick_trigger_kind,
     property_row,
     run_now,
     save_changes,
@@ -104,30 +110,6 @@ def instructions_box(dialog: Locator) -> Locator:
 
 def dialog_code_editor(dialog: Locator) -> Locator:
     return dialog.get_by_role("textbox", name="Code", exact=True)
-
-
-def action_button(dialog: Locator) -> Locator:
-    """The Action value, reading Prompt or Code; it opens the menu that switches between them."""
-    return dialog.get_by_role("button", name="Action", exact=True)
-
-
-def pick_action(page: Page, dialog: Locator, kind: str) -> None:
-    action_button(dialog).click()
-    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
-    expect(action_button(dialog)).to_have_text(kind)
-
-
-def dialog_trigger_kind(dialog: Locator) -> Locator:
-    """The kind of the dialog's one trigger (Schedule, Once, Custom); it opens the kind menu."""
-    return dialog.get_by_role("button", name="Trigger", exact=True)
-
-
-def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
-    dialog_trigger_kind(dialog).click()
-    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
-    expect(dialog_trigger_kind(dialog)).to_have_text(kind)
 
 
 def shown_code(editor: Locator) -> str:
@@ -365,11 +347,14 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
 
     tab_to(page, dialog, action_button(dialog))
     page.keyboard.press("Enter")
-    expect(page.get_by_role("menu").get_by_role("menuitem", name="Prompt")).to_be_focused()
+    chosen = page.get_by_role("menu").get_by_role("menuitemradio", name="Prompt")
+    expect(chosen).to_be_focused()
+    expect(chosen, "the Action menu does not mark Prompt as the chosen action").to_be_checked()
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(action_button(dialog)).to_be_focused()
     expect(action_button(dialog)).to_have_text("Prompt")
+    expect(action_button(dialog)).to_have_accessible_name("Action: Prompt")
     tab_to(page, dialog, instructions_box(dialog))
     page.keyboard.type(prompt)
 
@@ -579,14 +564,12 @@ def test_model_destination_and_action_edits_on_the_page_survive_a_reload(
         name_box(page).fill(automation["name"])
         expect(save, "Save stays after the name is back to the saved one").to_have_count(0)
 
-        automation_page(page).get_by_role("button", name="Action", exact=True).click()
-        page.get_by_role("menu").get_by_role("menuitem", name="Code", exact=True).click()
+        pick_action(page, automation_page(page), "Code")
         expect(
             automation_page(page).get_by_role("textbox", name="Code", exact=True)
         ).to_be_visible()
         expect(save).to_be_visible()
-        automation_page(page).get_by_role("button", name="Action", exact=True).click()
-        page.get_by_role("menu").get_by_role("menuitem", name="Prompt", exact=True).click()
+        pick_action(page, automation_page(page), "Prompt")
         expect(
             instructions(page), "the prompt is gone after switching to Code and back"
         ).to_have_value(prompt)
