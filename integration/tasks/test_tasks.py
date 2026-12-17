@@ -14,7 +14,15 @@ listed on it; deleting the task keeps them, unlinked. Deleting a folder deletes 
 Twin of the browser journeys in e2e/tasks/test_tasks.py.
 
 The model's task tools find, create and change tasks with the same rights as the person, and are
-offered only with Tasks on.
+offered only with Tasks on. Since 5180e81407 (v0.14.1) the search also finds tasks by who holds
+them: the name or email of someone who can edit the folder, "me", or "none" for unassigned ones. A
+name needs a folder, given or the chat's own. A person who cannot edit it, a name two people share
+and an unknown status get an error instead of tasks, and a stranger gets the same answer about a
+member of the folder as about a made-up person.
+
+Known bug (dev 1e898a3fa5, from 5180e81407): the search refuses the name or email of an archived
+assignee, though their tasks stay theirs and the folder's Assignee filter shows them
+(`test_the_model_finds_the_tasks_an_archived_assignee_still_holds`, no issue filed yet).
 
 Known bug (dev 22fbeabe5, from 7de92922f): losing write access through a group leaves the person
 assigned, whether they are removed from the group, the group is deleted or moved under another
@@ -37,7 +45,10 @@ folder move cases red; edits never written to the history turned the history tes
 and pending assignee test passes with f85ff4fb7 (#36261) and fails on dev 812bb3864 (archived or
 pending users can be assigned and moving a task keeps an archived assignee). The archived assignee
 test passes on dev 40dfd56cc and fails on 378c08e8d, the commit before e4a0054f7 (the task list
-does not mark the archived assignee).
+does not mark the archived assignee). Both search by person tests pass on dev 1e898a3fa5 and fail
+with the search part of 5180e81407 undone (a name is ignored and every task is listed); a folder
+name that also finds folders the caller cannot open turned the stranger check red. The archived
+assignee search test fails on dev 1e898a3fa5 and passes once a name search matches archived people.
 """
 
 from __future__ import annotations
@@ -1131,6 +1142,200 @@ def test_the_model_finds_creates_and_changes_tasks_as_the_user_may(crew, upstrea
     assert this_task.get("title") == title, (
         f"in a chat started from a task the model does not get that task: {this_task}"
     )
+
+
+STATUS_CATEGORIES = ("backlog", "todo", "in_progress", "waiting", "done", "canceled")
+
+
+def _search(actor: Actor, upstream, **arguments) -> dict | list:
+    return _tool(actor, upstream, "search_tasks", **arguments)
+
+
+def _found_titles(found: dict | list) -> list[str]:
+    assert isinstance(found, list), f"the model's task search answered with no tasks: {found}"
+    return sorted(entry["title"] for entry in found)
+
+
+def _refused_with_nothing_listed(found: dict | list, tasks: list[dict], why: str) -> str:
+    error = found.get("error") if isinstance(found, dict) else None
+    assert error, f"the model's task search for {why} gave no error: {found}"
+    shown = [task["title"] for task in tasks if task["title"] in json.dumps(found)]
+    assert not shown, f"the model's task search for {why} still shows {shown}: {found}"
+    return error
+
+
+def test_the_model_finds_tasks_by_the_person_they_are_assigned_to(admin, crew, make_user, upstream):
+    owner, reader, writer, _ = crew
+    group_writer = make_user()
+    tag = _tag()
+    folder_name = f"Launch {tag}"
+    folder_id = _folder(owner, folder_name)
+    group_id = make_group(admin, [group_writer])
+    _share(
+        owner,
+        folder_id,
+        [
+            grant("user", reader.id, "read"),
+            grant("user", writer.id, "read"),
+            grant("user", writer.id, "write"),
+            grant("group", group_id, "read"),
+            grant("group", group_id, "write"),
+        ],
+    )
+    other_folder = _folder(owner, f"Errands {tag}")
+    owners = _task(owner, folder_id, f"Owner's plan {tag}", assignee_id=owner.id)
+    writers = _task(owner, folder_id, f"Writer's draft {tag}", assignee_id=writer.id)
+    writers_started = _task(
+        owner, folder_id, f"Writer's build {tag}", assignee_id=writer.id, status="in_progress"
+    )
+    groups = _task(owner, folder_id, f"Group's review {tag}", assignee_id=group_writer.id)
+    unassigned = _task(owner, folder_id, f"Nobody's yet {tag}")
+    owners_errand = _task(owner, other_folder, f"Owner's errand {tag}", assignee_id=owner.id)
+    unassigned_errand = _task(owner, other_folder, f"Open errand {tag}")
+
+    writers_titles = sorted([writers["title"], writers_started["title"]])
+    for spelling in (writer.name, writer.name.lower(), writer.email, writer.email.upper()):
+        found = _search(reader, upstream, folder=folder_name, assignee=spelling)
+        assert _found_titles(found) == writers_titles, (
+            f"searching the folder for {spelling!r} lists more or less than the writer's: {found}"
+        )
+        assert {entry["assignee"] for entry in found} == {writer.name}
+    by_owner = _search(reader, upstream, folder=folder_name, assignee=owner.email)
+    assert _found_titles(by_owner) == [owners["title"]], (
+        f"searching a folder by its owner's email lists other tasks or folders: {by_owner}"
+    )
+    by_group_writer = _search(reader, upstream, folder=folder_name, assignee=group_writer.name)
+    assert _found_titles(by_group_writer) == [groups["title"]], (
+        f"a person who edits the folder through a group is not found by name: {by_group_writer}"
+    )
+    started = _search(
+        reader, upstream, folder=folder_name, assignee=writer.email, status="in_progress"
+    )
+    assert _found_titles(started) == [writers_started["title"]], (
+        f"the person and status filters do not narrow the search together: {started}"
+    )
+
+    nobodys = _search(reader, upstream, folder=folder_name, assignee="none")
+    assert _found_titles(nobodys) == [unassigned["title"]], (
+        f"searching for unassigned tasks does not list exactly the folder's open one: {nobodys}"
+    )
+    everywhere = _search(owner, upstream, query=tag, assignee="none")
+    assert _found_titles(everywhere) == sorted([unassigned["title"], unassigned_errand["title"]]), (
+        f"without a folder the unassigned tasks of every folder are not listed: {everywhere}"
+    )
+    mine = _search(owner, upstream, query=tag, assignee="me")
+    assert _found_titles(mine) == sorted([owners["title"], owners_errand["title"]]), (
+        f"'me' does not list exactly the caller's tasks across their folders: {mine}"
+    )
+    writers_own = _search(writer, upstream, folder=folder_name, assignee="me")
+    assert _found_titles(writers_own) == writers_titles, (
+        f"'me' does not list exactly the writing member's tasks: {writers_own}"
+    )
+
+    chat_id = _ok(_chat(owner, folder_id, None, f"Who does what {tag}"))["id"]
+    in_folder_chat = _search(owner, upstream, assignee=writer.name, options={"chat_id": chat_id})
+    assert _found_titles(in_folder_chat) == writers_titles, (
+        f"in a chat filed in the folder a name does not search that folder: {in_folder_chat}"
+    )
+    without_folder = _search(reader, upstream, assignee=writer.name)
+    error = _refused_with_nothing_listed(without_folder, [writers, writers_started], "no folder")
+    assert "folder" in error.lower(), (
+        f"a name searched outside any folder does not ask for the folder: {error}"
+    )
+
+
+def test_the_models_search_by_person_refuses_who_it_cannot_tell_and_tells_strangers_nothing(
+    crew, make_user, upstream
+):
+    owner, reader, writer, stranger = crew
+    namesake = make_user(name=writer.name)
+    tag = _tag()
+    folder_name = f"Payroll {tag}"
+    folder_id = _folder(owner, folder_name)
+    _share(
+        owner,
+        folder_id,
+        [
+            grant("user", reader.id, "read"),
+            grant("user", writer.id, "read"),
+            grant("user", writer.id, "write"),
+            grant("user", namesake.id, "read"),
+            grant("user", namesake.id, "write"),
+        ],
+    )
+    tasks = [
+        _task(owner, folder_id, f"Writer's {tag}", assignee_id=writer.id),
+        _task(owner, folder_id, f"Namesake's {tag}", assignee_id=namesake.id),
+        _task(owner, folder_id, f"Unclaimed {tag}"),
+    ]
+
+    by_email = _search(owner, upstream, folder=folder_name, assignee=writer.email)
+    assert _found_titles(by_email) == [tasks[0]["title"]], (
+        f"the email of one of two people sharing a name does not tell them apart: {by_email}"
+    )
+    for person, why in (
+        (reader.name, "a member who may only read the folder"),
+        (stranger.email, "someone outside the folder"),
+        (writer.name, "a name two people in the folder share"),
+        (f"Nobody {tag}", "a name nobody has"),
+    ):
+        found = _search(owner, upstream, folder=folder_name, assignee=person)
+        _refused_with_nothing_listed(found, tasks, why)
+
+    unknown_status = _search(owner, upstream, folder=folder_name, status="doing")
+    error = _refused_with_nothing_listed(unknown_status, tasks, "the status 'doing'")
+    missing = [category for category in STATUS_CATEGORIES if category not in error]
+    assert not missing, f"the error for an unknown status does not offer {missing}: {error}"
+
+    made_up_folder, made_up_person = f"Made up {tag}", f"nobody-{tag}@example.com"
+    about_member = _search(stranger, upstream, folder=folder_name, assignee=writer.email)
+    about_nobody = _search(stranger, upstream, folder=made_up_folder, assignee=made_up_person)
+    answered_about_member = (
+        json.dumps(about_member).replace(folder_name, "<folder>").replace(writer.email, "<person>")
+    )
+    answered_about_nobody = (
+        json.dumps(about_nobody)
+        .replace(made_up_folder, "<folder>")
+        .replace(made_up_person, "<person>")
+    )
+    assert answered_about_member == answered_about_nobody, (
+        "a stranger tells a folder's member from a made-up person by how the search answers: "
+        f"{about_member} versus {about_nobody}"
+    )
+    assert writer.name not in answered_about_member and folder_id not in answered_about_member
+    assert not any(task["title"] in answered_about_member for task in tasks)
+
+
+def test_the_model_finds_the_tasks_an_archived_assignee_still_holds(
+    admin, crew, make_user, upstream
+):
+    owner, reader, _, _ = crew
+    leaver = make_user()
+    tag = _tag()
+    folder_name = f"Handover {tag}"
+    folder_id = _folder(owner, folder_name)
+    _share(
+        owner,
+        folder_id,
+        [
+            grant("user", reader.id, "read"),
+            grant("user", leaver.id, "read"),
+            grant("user", leaver.id, "write"),
+        ],
+    )
+    left_behind = _task(owner, folder_id, f"Left behind {tag}", assignee_id=leaver.id)
+    _task(owner, folder_id, f"Still owned {tag}", assignee_id=owner.id)
+    _archive_user(admin, leaver)
+    assert _listed_ids(reader, folder_id=folder_id, assignee_id=leaver.id) == [left_behind["id"]], (
+        "the folder's own task list no longer filters to the archived assignee"
+    )
+
+    for spelling in (leaver.name, leaver.email):
+        found = _search(reader, upstream, folder=folder_name, assignee=spelling)
+        assert _found_titles(found) == [left_behind["title"]], (
+            f"the model's search for {spelling!r} does not find the task the archived person "
+            f"still holds, which the folder's Assignee filter shows: {found}"
+        )
 
 
 def test_the_task_tools_are_offered_only_with_tasks_on(admin, make_user, upstream, preserve):
