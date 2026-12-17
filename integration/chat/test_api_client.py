@@ -56,6 +56,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
+from harness.actors import generate_api_key
 from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, wait_for_reply
 from harness.chat_history import seed_chat
 from harness.knowledge_bases import knowledge_base
@@ -109,18 +110,12 @@ def credential(request, make_user, api_access) -> str:
     account = make_user()
     if request.param == "session token":
         return account.token
-    with account.client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return generated.json()["api_key"]
+    return generate_api_key(account)
 
 
 @pytest.fixture
 def api_key(make_user, api_access) -> str:
-    with make_user().client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return generated.json()["api_key"]
+    return generate_api_key(make_user())
 
 
 def sdk(instance, token: str) -> openai.OpenAI:

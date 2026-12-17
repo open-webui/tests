@@ -50,7 +50,7 @@ import pytest
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from harness.actors import create_user, sign_in
+from harness.actors import create_user, generate_api_key, sign_in
 from harness.backends import wait_until
 from harness.mfa import new_address
 
@@ -375,7 +375,7 @@ def test_an_api_key_cannot_approve_or_open_a_session(instance, make_user, preser
     with keyholder.client() as client:
         current = client.get(ADMIN_CONFIG).json()
         assert client.post(ADMIN_CONFIG, json={**current, "ENABLE_API_KEYS": True}).is_success
-        api_key = client.post("/api/v1/auths/api_key").json()["api_key"]
+    api_key = generate_api_key(keyholder)
     app = App(instance)
     session_id = app.opened()
 

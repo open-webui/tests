@@ -20,6 +20,13 @@ the permission (admins exempt) or the account is archived (9097db95d, #36244 / P
 stores nothing then. Deleting works even with API keys off or while the account is archived.
 Only the first admin manages the first admin's key, and an unknown account is not found.
 
+Since dev 4de45d77d2 generating or rotating a key needs a sign-in or an identity check from the
+last five minutes (v0.14.2 changelog, "Identity confirmation"). The session an admin gets on adding
+an account is no sign-in of that account, so it neither generates that account a key nor rotates
+another account's key. An API key generates no key either, and once the account signs in itself,
+it gets its key. A script confirms its identity by signing in again, which `confirmed_post` does
+when an action is refused for that, so the shared admin's sign-in may be of any age.
+
 Discriminates: fails with the endpoint-restriction check in `get_current_user_by_api_key`
 removed (the key reaches a path outside the allowed list); matching an entry as a plain string
 prefix fails the segment test, and dropping the custom header from the ASGI middleware fails the
@@ -29,7 +36,9 @@ its admin test red, as does gating the admin delete on the API keys switch. On d
 storing the plaintext key in `update_user_api_key_by_id` or returning the raw key from
 `GET /api/v1/auths/api_key` turns the generation and rotation tests red. The archived-account
 rotation test fails on dev 812bb3864 (rotating an archived user's key returns HTTP 200 and issues a
-new key) and passes with 9097db95d applied.
+new key) and passes with 9097db95d applied. The recent sign-in test fails on dev 50f17fcdf9,
+before 4de45d77d2 (the admin's session for a new account generates it a key), and in a backend
+copy of dev 675336f448 dropping the sign-in check from the admin rotation alone turns it red.
 """
 
 from __future__ import annotations
@@ -43,7 +52,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
-from harness.actors import sign_in
+from harness.actors import confirmed_post, generate_api_key, needs_identity_check, sign_in
 from harness.backends import read_rows
 from harness.upstream import MOCK_MODEL_ID
 
@@ -70,16 +79,29 @@ def allow_api_keys_for_users(admin, allowed: bool) -> None:
     assert saved.status_code == 200, saved.text
 
 
-def generate_key(account) -> str:
-    with account.client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return generated.json()["api_key"]
-
-
 def status_with_key(instance, api_key: str, path: str = OWN_ACCOUNT) -> int:
     with instance.client(api_key) as client:
         return client.get(path).status_code
+
+
+def assert_generation_refused(account) -> None:
+    # with its identity confirmed, only the switch or the permission can refuse the account
+    refused = confirmed_post(account, "/api/v1/auths/api_key")
+    assert refused.status_code == 403 and not needs_identity_check(refused), (
+        f"{account.email} was not refused a key for the switch or permission: {refused.text}"
+    )
+
+
+def admin_added_by(admin) -> dict:
+    """A new admin account and the session the admin gets on adding it, before it signs in."""
+    suffix = uuid.uuid4().hex[:16]
+    account = {"email": f"added-{suffix}@example.com", "password": "userpassword123"}
+    with admin.client() as client:
+        added = client.post(
+            "/api/v1/auths/add", json={**account, "name": f"Added {suffix}", "role": "admin"}
+        )
+    assert added.status_code == 200 and added.json().get("token"), added.text
+    return {**account, "session": added.json()["token"]}
 
 
 @pytest.fixture
@@ -114,7 +136,7 @@ def _stored_api_key_row(instance, user_id: str) -> dict:
 def test_a_key_is_generated_read_back_and_acts_as_its_owner(instance, make_user, api_keys_on):
     account = make_user()
 
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
     digest = _sha256(api_key)
     expected_hint = _hint(api_key)
     stored = _stored_api_key_row(instance, account.id)
@@ -136,9 +158,41 @@ def test_a_key_is_generated_read_back_and_acts_as_its_owner(instance, make_user,
     assert session.json()["id"] == account.id
 
 
+def test_only_a_recent_sign_in_generates_or_replaces_a_key(instance, admin, make_user, api_keys_on):
+    account = make_user()
+    account_key = generate_api_key(account)
+    added = admin_added_by(admin)
+
+    with instance.client(added["session"]) as client:
+        generated = client.post("/api/v1/auths/api_key")
+        rotated = client.post(f"/api/v1/users/{account.id}/api_key/rotate")
+        stored = client.get("/api/v1/auths/api_key")
+    with instance.client(account_key) as client:
+        generated_by_a_key = client.post("/api/v1/auths/api_key")
+    with instance.client(sign_in(instance, added["email"], added["password"])) as client:
+        generated_after_signing_in = client.post("/api/v1/auths/api_key")
+
+    assert needs_identity_check(generated), (
+        f"the admin's session for a new account generated it a key: HTTP {generated.status_code} "
+        f"{generated.text}"
+    )
+    assert needs_identity_check(rotated), (
+        f"the admin's session for a new account rotated a key: HTTP {rotated.status_code} "
+        f"{rotated.text}"
+    )
+    assert stored.status_code == 404, "a refused generation stored a key"
+    assert generated_by_a_key.status_code == 403, (
+        f"an API key generated a key: HTTP {generated_by_a_key.status_code}"
+    )
+    assert status_with_key(instance, account_key) == 200, "a refused rotation ended the key"
+    assert generated_after_signing_in.status_code == 200, (
+        f"the account was refused a key right after signing in: {generated_after_signing_in.text}"
+    )
+
+
 def test_a_deleted_key_stops_working(instance, make_user, api_keys_on):
     account = make_user()
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
 
     with account.client() as client:
         deleted = client.delete("/api/v1/auths/api_key")
@@ -151,9 +205,9 @@ def test_a_deleted_key_stops_working(instance, make_user, api_keys_on):
 
 def test_generating_again_replaces_the_old_key(instance, make_user, api_keys_on):
     account = make_user()
-    old_key = generate_key(account)
+    old_key = generate_api_key(account)
 
-    new_key = generate_key(account)
+    new_key = generate_api_key(account)
 
     assert new_key != old_key
     assert status_with_key(instance, new_key) == 200
@@ -164,14 +218,12 @@ def test_api_keys_switched_off_refuse_generation_and_existing_keys(
     instance, admin, make_user, api_keys_on
 ):
     account = make_user()
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
 
     save_admin_config(admin, ENABLE_API_KEYS=False)
 
-    with account.client() as client:
-        assert client.post("/api/v1/auths/api_key").status_code == 403
-    with admin.client() as client:
-        assert client.post("/api/v1/auths/api_key").status_code == 403
+    assert_generation_refused(account)
+    assert_generation_refused(admin)
     assert status_with_key(instance, api_key) == 403
 
 
@@ -179,19 +231,18 @@ def test_without_the_permission_a_user_gets_no_key_and_an_admin_still_does(
     instance, admin, make_user, api_keys_on
 ):
     account, other_admin = make_user(), make_user(role="admin")
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
 
     allow_api_keys_for_users(admin, False)
 
-    with account.client() as client:
-        assert client.post("/api/v1/auths/api_key").status_code == 403
+    assert_generation_refused(account)
     assert status_with_key(instance, api_key) == 403
-    assert status_with_key(instance, generate_key(other_admin)) == 200
+    assert status_with_key(instance, generate_api_key(other_admin)) == 200
 
 
 def test_a_restricted_key_reaches_only_the_allowed_paths(instance, admin, make_user, api_keys_on):
     account = make_user()
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
 
     save_admin_config(
         admin,
@@ -209,7 +260,7 @@ def test_a_restricted_key_reaches_only_the_allowed_paths(instance, admin, make_u
 
 
 def test_an_allowed_entry_covers_whole_path_segments_only(instance, admin, make_user, api_keys_on):
-    api_key = generate_key(make_user())
+    api_key = generate_api_key(make_user())
 
     save_admin_config(
         admin,
@@ -224,7 +275,7 @@ def test_an_allowed_entry_covers_whole_path_segments_only(instance, admin, make_
 def test_a_key_restricted_to_the_chat_routes_runs_a_client_and_nothing_more(
     instance, admin, make_user, api_keys_on, upstream
 ):
-    api_key = generate_key(make_user())
+    api_key = generate_api_key(make_user())
     prompt = f"are you there? {uuid.uuid4().hex[:8]}"
     upstream.queue(reply.text("still answering", match=reply.answering(prompt)))
     save_admin_config(
@@ -250,7 +301,7 @@ def test_a_key_in_the_x_api_key_header_acts_as_its_owner_under_the_restrictions(
     instance, admin, make_user, api_keys_on
 ):
     account = make_user()
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
 
     with httpx.Client(
         base_url=instance.base_url, headers={"x-api-key": api_key}, timeout=30.0
@@ -271,8 +322,7 @@ def test_a_key_in_the_x_api_key_header_acts_as_its_owner_under_the_restrictions(
 
 
 def rotate_for(admin, account_id: str) -> httpx.Response:
-    with admin.client() as client:
-        return client.post(f"/api/v1/users/{account_id}/api_key/rotate")
+    return confirmed_post(admin, f"/api/v1/users/{account_id}/api_key/rotate")
 
 
 def delete_for(admin, account_id: str) -> httpx.Response:
@@ -289,7 +339,7 @@ def test_an_admin_rotates_an_accounts_key_and_only_the_new_one_works(
     instance, admin, make_user, api_keys_on
 ):
     account = make_user()
-    old_key = generate_key(account)
+    old_key = generate_api_key(account)
 
     rotated = rotate_for(admin, account.id)
 
@@ -322,7 +372,7 @@ def test_an_admin_deletes_an_accounts_key_even_with_api_keys_switched_off(
     instance, admin, make_user, api_keys_on
 ):
     account = make_user()
-    api_key = generate_key(account)
+    api_key = generate_api_key(account)
     save_admin_config(admin, ENABLE_API_KEYS=False)
 
     deleted = delete_for(admin, account.id)
@@ -390,7 +440,7 @@ def test_an_admin_cannot_rotate_an_archived_accounts_key_but_can_delete_it(
 ):
     account = make_user()
     other_admin = make_user(role="admin")
-    old_key = generate_key(account)
+    old_key = generate_api_key(account)
     assert status_with_key(instance, old_key) == 200
 
     with admin.client() as client:

@@ -28,7 +28,7 @@ import httpx
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
 
-from harness.actors import Actor
+from harness.actors import Actor, generate_api_key
 from harness.instance import LaunchedInstance
 from utils import admin_areas
 from utils.admin_settings import save
@@ -67,13 +67,6 @@ def _status(path: str, key: str, base_url: str) -> int:
     return httpx.get(f"{base_url}{path}", headers={"Authorization": f"Bearer {key}"}).status_code
 
 
-def _new_api_key(account: Actor) -> str:
-    with account.client() as client:
-        created = client.post("/api/v1/auths/api_key")
-    assert created.status_code == 200, created.text
-    return created.json()["api_key"]
-
-
 @pytest.fixture
 def authentication_settings(make_user, page_for) -> Callable[[], Locator]:
     """Opens the Authentication tab for a fresh admin, so nothing here touches the shared admin's
@@ -95,7 +88,7 @@ def keyed_account(admin, make_user, preserve) -> tuple[Actor, str]:
     _change_admin_config(admin, ENABLE_API_KEYS=True, ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=False)
     _allow_api_keys_by_default(admin)
     account = make_user()
-    return account, _new_api_key(account)
+    return account, generate_api_key(account)
 
 
 @pytest.fixture

@@ -56,7 +56,7 @@ import pytest
 
 from harness import backends
 from harness import upstream as reply
-from harness.actors import admin_of, create_user
+from harness.actors import admin_of, create_user, generate_api_key
 from harness.chat import ask
 from harness.chroma_server import chroma_env, serving_chroma
 from harness.knowledge_bases import add_text_file, knowledge_base
@@ -128,10 +128,7 @@ def test_a_request_span_carries_its_route_status_and_signed_in_user(exporting, c
 
 def test_a_request_signed_with_an_api_key_is_marked_as_one(exporting, collector):
     admin = admin_of(exporting)
-    with admin.client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    with exporting.client(generated.json()["api_key"]) as client:
+    with exporting.client(generate_api_key(admin)) as client:
         client.get("/api/v1/auths/api_key").raise_for_status()
 
     def keyed_reads():

@@ -32,7 +32,7 @@ import secrets
 import pytest
 
 from harness import upstream as reply
-from harness.actors import admin_of, create_user
+from harness.actors import admin_of, create_user, generate_api_key
 from harness.chat import ask, send_message, wait_for_reply
 from harness.listener import json_answer, text_answer
 from harness.mcp_server import TOOL_SERVERS
@@ -152,10 +152,7 @@ def test_a_browser_session_is_forwarded_as_jwt(forwarding, provider):
 
 def test_an_api_key_is_forwarded_as_api_key(forwarding, provider):
     admin = admin_of(forwarding)
-    with admin.client() as client:
-        created = client.post("/api/v1/auths/api_key")
-    assert created.status_code == 200, created.text
-    admin.token = created.json()["api_key"]
+    admin.token = generate_api_key(admin)
 
     with admin.client() as client:
         _complete(client)

@@ -23,6 +23,7 @@ import pytest
 from playwright.sync_api import expect
 
 from harness import upstream as reply
+from harness.actors import generate_api_key
 from harness.chat import NO_BACKGROUND_TASKS
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_ui import REPLY_TIMEOUT_MS, conversation, last_reply
@@ -56,10 +57,7 @@ def key_holder(admin, make_user, preserve):
         saved = client.post(DEFAULT_PERMISSIONS, json=permissions)
         assert saved.status_code == 200, saved.text
     account = make_user()
-    with account.client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return account, generated.json()["api_key"]
+    return account, generate_api_key(account)
 
 
 def _create_chat(client: httpx.Client) -> tuple[str, str]:

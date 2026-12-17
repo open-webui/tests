@@ -32,6 +32,12 @@ class Actor:
             return None
         return password_sign_in(self.base_url, self.email, self.password)
 
+    def confirm_identity(self) -> None:
+        """Sign in again, which is how a script proves who it is for an action that asks."""
+        token = self.sign_in_again()
+        assert token, f"{self.email} could not sign in again to confirm who it is"
+        self.token = token
+
     def client(self) -> httpx.Client:
         return httpx.Client(
             base_url=self.base_url,
@@ -85,6 +91,34 @@ def create_user(
         token=password_sign_in(instance.base_url, email, password) or body["token"],
         base_url=instance.base_url,
     )
+
+
+def needs_identity_check(answer: httpx.Response) -> bool:
+    """Open WebUI refused the action until the account confirms who it is."""
+    return answer.status_code == 403 and answer.json().get("detail") == "reauthentication_required"
+
+
+def confirmed_post(account: Actor, path: str, **request) -> httpx.Response:
+    """POST an action that asks for a recent sign-in, as the web UI sends it.
+
+    Since dev 4de45d77d2 creating or replacing an API key needs a sign-in or an identity check
+    from the last five minutes. As the web UI does, a request refused for that is sent once more
+    after the account confirms who it is, which for a script means signing in again.
+    """
+    with account.client() as client:
+        answer = client.post(path, **request)
+    if not needs_identity_check(answer):
+        return answer
+    account.confirm_identity()
+    with account.client() as client:
+        return client.post(path, **request)
+
+
+def generate_api_key(account: Actor) -> str:
+    """A new API key for the account, which Open WebUI shows in full only this once."""
+    generated = confirmed_post(account, "/api/v1/auths/api_key")
+    assert generated.status_code == 200, f"{account.email} got no API key: {generated.text}"
+    return generated.json()["api_key"]
 
 
 def sign_in(instance: LaunchedInstance, email: str, password: str) -> str:

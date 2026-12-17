@@ -64,6 +64,7 @@ import httpx
 import pytest
 
 from harness.access import grant
+from harness.actors import generate_api_key
 from harness.agent_carrier import (
     MODEL,
     SESSION,
@@ -498,10 +499,7 @@ def test_mcp_endpoints_enforce_authentication_and_streamable_http_protocol(
         saved_perms = admin_client.post("/api/v1/users/default/permissions", json=perms_body)
         assert saved_perms.status_code == 200, saved_perms.text
 
-    with person.client() as person_client:
-        key_resp = person_client.post("/api/v1/auths/api_key")
-        assert key_resp.status_code == 200, key_resp.text
-        api_key = key_resp.json()["api_key"]
+    api_key = generate_api_key(person)
 
     with serving_mcp() as url:
         _save_tool_servers(admin, preserve, mcp_connection(url, server_id, [read_grant(person.id)]))

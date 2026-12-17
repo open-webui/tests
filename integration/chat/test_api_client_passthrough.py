@@ -19,6 +19,7 @@ import openai
 import pytest
 
 from harness import upstream as reply
+from harness.actors import generate_api_key
 from harness.listener import json_answer
 from harness.ollama_provider import (
     EMBEDDING,
@@ -58,10 +59,7 @@ def api_key(admin, make_user, preserve) -> str:
         permissions["features"]["api_keys"] = True
         saved = client.post(DEFAULT_PERMISSIONS, json=permissions)
         assert saved.status_code == 200, saved.text
-    with make_user().client() as client:
-        generated = client.post("/api/v1/auths/api_key")
-    assert generated.status_code == 200, generated.text
-    return generated.json()["api_key"]
+    return generate_api_key(make_user())
 
 
 def _responses_answer(request) -> tuple:
