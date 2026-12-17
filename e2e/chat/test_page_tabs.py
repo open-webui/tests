@@ -24,12 +24,14 @@ from the drop) and whose reply links to the home page are no page tab the link t
 The new chat test passes on dev 5d2539555 and fails on dev cd1f6d570, before 063c00c80 gave Home
 tabs of its own (the chat's Notes tab was carried onto Home). Its folder steps failed on dev
 5fc1b1b59, before ee7846286 made a folder reopened from outside come back as it was left (the
-folder's own tab was in front).
+folder's own tab was in front). The tab list test fails on dev ee4b7d5e0, where the Chat actions
+and Close Notes buttons sit inside the tab list among the tabs (open-webui/open-webui#36599), and
+passes with its fix.
 
 Since 8a0ea3d55 the sidebar's Notes entry is Library, which opens the notes list at /library/notes
 in a tab named Notes, and a reply's link to /notes leads there too. Since 9638439e2 an open chat
 keeps its own /c/<id> address while a page tab is in front, whereas Home and a folder still show
-the page tab's address. All six tests pass on dev 5168c0b61.
+the page tab's address. The first six tests pass on dev 5168c0b61.
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ from harness import upstream as reply
 from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_calendar_id, to_ns
 from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
+from utils.chat_surface import main_chat
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, expect_reply, send
 from utils.page_tabs import page_tab
 from utils.sidebar_chats import chat_row
@@ -70,6 +73,16 @@ def _tabs(page: Page) -> Locator:
 
 def _tab(page: Page, name: str) -> Locator:
     return _tabs(page).get_by_role("tab", name=name, exact=True)
+
+
+def _expect_only_tabs(page: Page, names: list[str]) -> None:
+    """A screen reader finds exactly these tabs in the tab list, and nothing else in it."""
+    tabs = "\n".join(f'  - tab "{name}"' for name in names)
+    expect(
+        _tabs(page),
+        "the tab list holds more than its tabs, so screen readers meet the buttons beside them "
+        "as part of it (open-webui/open-webui#36599)",
+    ).to_match_aria_snapshot(f'- tablist "Tabs":\n  - /children: equal\n{tabs}')
 
 
 def _saved_chat(account, title: str) -> str:
@@ -355,6 +368,52 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
     drawer.get_by_role("button", name="Hide tabs").click()
     expect(drawer).to_have_count(0)
     expect(tabs_button).to_have_attribute("aria-expanded", "false")
+
+
+@pytest.mark.regression
+def test_the_tab_list_holds_only_the_tabs_and_tab_moves_on_to_their_buttons(page_for, make_user):
+    """Regression open-webui/open-webui#36599: the chat's Chat actions button and each other tab's
+    Close button sat inside the tab list, which may hold only tabs."""
+    account = make_user()
+    page, _, title = _open_chat(page_for, account)
+    chat = main_chat(page)
+    bar = chat.tab_bar
+    chat_tab = chat.tab
+    expect(chat_tab).to_have_accessible_name(title)
+    actions = bar.get_by_role("button", name="Chat actions", exact=True)
+    _expect_only_tabs(page, [title])
+
+    # the chat's menu is the next stop after its tab and opens from the keyboard
+    chat_tab.click()
+    expect(chat_tab).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(actions, "Tab from the chat's tab does not reach Chat actions").to_be_focused()
+    page.keyboard.press("Enter")
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name="Rename")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+
+    _library_link(page).click()
+    notes_tab = bar.get_by_role("tab", name="Notes", exact=True)
+    expect(notes_tab).to_have_attribute("aria-selected", "true")
+    _expect_only_tabs(page, [title, "Notes"])
+
+    # the arrow keys move between the tabs, and Tab moves on to the selected tab's own button
+    chat_tab.click()
+    expect(chat_tab).to_be_focused()
+    page.keyboard.press("ArrowRight")
+    expect(notes_tab, "ArrowRight on the chat's tab does not move to Notes").to_be_focused()
+    expect(notes_tab).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("Tab")
+    expect(bar.get_by_role("button", name="Close Notes", exact=True)).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(notes_tab).to_be_focused()
+    page.keyboard.press("ArrowLeft")
+    expect(chat_tab, "ArrowLeft on Notes does not move back to the chat's tab").to_be_focused()
+    expect(chat_tab).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("Tab")
+    expect(actions, "Tab from the chat's tab does not reach Chat actions").to_be_focused()
 
 
 def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page_for, make_user):
