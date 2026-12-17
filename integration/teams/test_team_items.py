@@ -10,8 +10,9 @@ Leaving the team or being removed takes the access away and rejoining gives it b
 the team withdraws its shares while the items stay with their owner. Sharing with a team follows
 the "Teams" sharing permission like sharing with users and groups follows theirs.
 
-Discriminates: passes on dev 22fbeabe5; in a backend copy, `team_principal` matching every team
-turns the stranger and leaving tests red (they still read the base), the pin filter in
+Discriminates: passes on dev ee4b7d5e0; in a backend copy, `team_principal` matching every team
+turns the stranger and leaving tests red (they still read the base), the folder list leaving out
+shared folders turns the reach test red (the member misses the folder), the pin filter in
 `get_team_items` keeping unshared pins turns the pin test red (the Overview fails), and
 `delete_team_by_id` keeping the team's access grants turns the delete test red (the grant is still
 listed on the base).
@@ -134,10 +135,11 @@ def _listed_knowledge_ids(actor: Actor) -> set[str]:
 
 
 def _shared_folder_ids(actor: Actor) -> set[str]:
+    """Folders others shared with the actor, as the sidebar tells them apart from their own."""
     with actor.client() as client:
-        listed = client.get("/api/v1/folders/shared")
+        listed = client.get("/api/v1/folders/")
     assert listed.status_code == OK, listed.text
-    return {entry["id"] for entry in listed.json()}
+    return {entry["id"] for entry in listed.json() if entry["user_id"] != actor.id}
 
 
 def _reads_folder(actor: Actor, folder_id: str) -> int:
