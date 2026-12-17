@@ -22,7 +22,8 @@ member of the folder as about a made-up person.
 
 Known bug (dev 1e898a3fa5, from 5180e81407): the search refuses the name or email of an archived
 assignee, though their tasks stay theirs and the folder's Assignee filter shows them
-(`test_the_model_finds_the_tasks_an_archived_assignee_still_holds`, open-webui/open-webui#36612).
+(`test_the_model_finds_the_tasks_an_archived_assignee_still_holds`, open-webui/open-webui#36612,
+fix PR #36633). The same test checks that the model still cannot assign an archived person a task.
 
 Known bug (dev 22fbeabe5, from 7de92922f): losing write access through a group leaves the person
 assigned, whether they are removed from the group, the group is deleted or moved under another
@@ -48,7 +49,8 @@ test passes on dev 40dfd56cc and fails on 378c08e8d, the commit before e4a0054f7
 does not mark the archived assignee). Both search by person tests pass on dev 1e898a3fa5 and fail
 with the search part of 5180e81407 undone (a name is ignored and every task is listed); a folder
 name that also finds folders the caller cannot open turned the stranger check red. The archived
-assignee search test fails on dev 1e898a3fa5 and passes once a name search matches archived people.
+assignee search test fails on dev 1e898a3fa5 and passes with #36633; with either of that fix's two
+assign refusals removed, its create or update check turns red.
 """
 
 from __future__ import annotations
@@ -1324,7 +1326,7 @@ def test_the_model_finds_the_tasks_an_archived_assignee_still_holds(
         ],
     )
     left_behind = _task(owner, folder_id, f"Left behind {tag}", assignee_id=leaver.id)
-    _task(owner, folder_id, f"Still owned {tag}", assignee_id=owner.id)
+    still_owned = _task(owner, folder_id, f"Still owned {tag}", assignee_id=owner.id)
     _archive_user(admin, leaver)
     assert _listed_ids(reader, folder_id=folder_id, assignee_id=leaver.id) == [left_behind["id"]], (
         "the folder's own task list no longer filters to the archived assignee"
@@ -1336,6 +1338,41 @@ def test_the_model_finds_the_tasks_an_archived_assignee_still_holds(
             f"the model's search for {spelling!r} does not find the task the archived person "
             f"still holds, which the folder's Assignee filter shows: {found}"
         )
+
+    # Finding an archived person must not let the model assign them a task.
+    handed_over = _tool(
+        owner,
+        upstream,
+        "manage_task",
+        method="create",
+        folder=folder_name,
+        task={"title": f"Hand over {tag}", "assignee": leaver.name},
+    )
+    assert "error" in handed_over, f"the model gave the archived person a new task: {handed_over}"
+    reassigned = _tool(
+        owner,
+        upstream,
+        "manage_task",
+        method="update",
+        number=str(still_owned["number"]),
+        folder=folder_name,
+        task={"assignee": leaver.email},
+    )
+    assert "error" in reassigned, f"the model moved a task onto the archived person: {reassigned}"
+    assert _listed_ids(owner, folder_id=folder_id, assignee_id=leaver.id) == [left_behind["id"]], (
+        "the archived person holds a task the model was refused"
+    )
+    taken_on = _tool(
+        owner,
+        upstream,
+        "manage_task",
+        method="create",
+        folder=folder_name,
+        task={"title": f"Hand over {tag}", "assignee": "me"},
+    )
+    assert taken_on.get("assignee") == owner.name, (
+        f"the same new task with an active assignee was refused too: {taken_on}"
+    )
 
 
 def test_the_task_tools_are_offered_only_with_tasks_on(admin, make_user, upstream, preserve):
