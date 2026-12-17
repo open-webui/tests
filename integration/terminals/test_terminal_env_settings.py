@@ -2,7 +2,8 @@
 
 Three of them. `MACHINE_CONNECTIONS` names the terminal connections of a new instance,
 which are connected (and their tool lists fetched) while it boots. `MACHINE_PROXY_HEADERS`
-adds response headers to every answer of the terminal proxy, ahead of the terminal's own.
+adds response headers to every answer of the terminal proxy, ahead of the terminal's own. Since
+dev eb31f5ced1 Open WebUI sends a sandbox policy of its own with every answer, beside the admin's.
 `AIOHTTP_CLIENT_TIMEOUT_MACHINE` is how long a chat waits for its terminal: unset it takes
 `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA`, a value that is no number means 60 seconds, empty
 and `0` mean no limit. Past the limit the message fails with
@@ -17,13 +18,17 @@ c15f28649 and on v0.13.3 (open-webui/open-webui#34092): a header of `MACHINE_PRO
 whose name is written in another case than the terminal's was sent beside the terminal's own,
 where the docs say the admin's takes precedence. It passes on dev 485103cde (fixed in edecad351).
 
-Discriminates: every other test passes on dev c15f28649. In backend copies of it, one edit each:
+Discriminates: every other test passes on dev c15f28649, the header test on dev a76bef5a3 (on
+0d6473ef8, before eb31f5ced1, the sandbox policy is missing). In backend copies of them, one edit
+each:
 * `terminal_server.connections` defaulting to an empty list: the first-boot test and every
   test that uses the named terminal fail;
 * the start-up call of `set_terminal_servers` dropped: the first-boot test and the test with
   a terminal that is down fail (no tool list was fetched while booting);
 * `MACHINE_PROXY_HEADERS` no longer merged into the answer: the three cases of the header
   test fail, and the test of the other case on its first check;
+* Open WebUI's sandbox policy added before `MACHINE_PROXY_HEADERS` is merged: the three cases
+  of the header test fail (the admin's policy replaces it);
 * the fallback around its JSON parsing dropped: the instance with unreadable headers does not
   boot;
 * a failed tool list raising out of the fetch (`return_exceptions=False`): the test with a
@@ -63,6 +68,8 @@ ADMIN_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+# Open WebUI's own policy on every answer of a machine, beside the admin's (dev eb31f5ced1)
+OPEN_WEBUI_SANDBOX = "sandbox allow-scripts allow-downloads allow-forms"
 # named in lower case, see open-webui/open-webui#34092 in the module docstring
 LOWER_CASE_HEADER = {"x-harbour-zone": "admin"}
 STILL_STARTING = "timed out. It may still be starting. Please try again."
@@ -280,10 +287,13 @@ def test_the_admins_headers_are_on_every_answer_of_the_terminal_and_win_over_its
         own_route = client.get("/api/v1/machines/")
 
     expected = {name.lower(): [value] for name, value in ADMIN_HEADERS.items()}
-    sent = {name: answered.headers.get_list(name) for name in expected}
-    assert sent == expected, (
-        f"the answer of {path} ({answered.status_code}) carries {sent}; the admin set {expected} "
-        "and the terminal sent X-Frame-Options: SAMEORIGIN on the two it has"
+    expected["content-security-policy"].append(OPEN_WEBUI_SANDBOX)
+    # a browser enforces every policy it gets, whatever their order
+    sent = {name: sorted(answered.headers.get_list(name)) for name in expected}
+    assert sent == {name: sorted(values) for name, values in expected.items()}, (
+        f"the answer of {path} ({answered.status_code}) carries {sent}; the admin set "
+        f"{ADMIN_HEADERS}, Open WebUI adds {OPEN_WEBUI_SANDBOX!r} and the terminal sent "
+        "X-Frame-Options: SAMEORIGIN on the two it has"
     )
     still_there = {name: answered.headers.get(name) for name in kept}
     assert still_there == kept, f"the terminal's other headers were lost: {dict(answered.headers)}"
