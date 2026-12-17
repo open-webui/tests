@@ -1,33 +1,39 @@
-"""Journey: personal folder-scoped memories and Folder only isolation.
+"""Journey: folder memories shared with the folder and Folder only isolation.
 
-Open WebUI 0.14.0 adds personal project memories scoped to a folder. A memory created with a
-`folder_id` (through the API or by the model's memory tools inside a folder chat) belongs to that
-user and that folder alone. In a shared folder each person keeps their own personal folder memories
-and can neither see nor change anyone else's, and a stranger without folder access cannot attach a
-memory to the folder.
+Open WebUI 0.14.0 adds project memories scoped to a folder, and 0.14.1 (928f9853c, #36471) makes
+them belong to the folder. A memory created with a `folder_id` (through the API or by the model's
+memory tools inside a folder chat) is listed with that folder together with who added it, while
+Settings > Personalization lists only the person's own account memories, which stay private.
+Everyone who can open a shared folder sees its memories and gets them in their chats there, only
+those who can edit the folder may add, change or delete them, and a stranger without folder access
+can neither list nor attach one.
 
 In default mode a chat inside a folder recalls both the user's account memories (`[User Memory]`)
 and that folder's memories (`[Folder Memory]`) while leaving out every other folder's memories. A
 chat outside any folder never recalls folder-scoped memories. When a folder is set to Folder only
 (`data.memory == "folder"`), chats in that folder recall and query only that folder's memories and
 keep `search_chats` and `view_chat` within that folder, while chats outside that folder cannot
-search or view past chats inside it. Deleting a folder removes its and its subfolders' memories for
-every user who had memories there while leaving account memories and other folders untouched.
+search or view past chats inside it. Deleting a folder removes its and its subfolders' memories,
+whoever added them, while leaving account memories and other folders untouched; an admin, who may
+change any folder memory, finds none of them left.
 
 Discriminates: on dev c4588285f seven tests pass and
 `test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder` fails because
 `get_chat_search_condition` filters `Folder.user_id == user.id`, letting a collaborator's chat in a
 shared Folder only folder leak into global `search_chats` and `view_chat` (removing that owner
-filter in a backend copy turns all eight green). In a backend copy, setting
-`operation["folder_id"] = None` in `routers/memories.py:update_memories` turned the lifecycle test
-red; skipping `check_folder_read_access` in
-`routers/memories.py:add_memory` turned the shared-folder privacy test red; dropping the folder
-condition in `Memories.get_chat_memories` turned the default-folder, outside-folders and Folder only
-memory tests red; ignoring `folder_only` in `Memories.get_chat_memories` turned only the Folder only
-memory test red while default-folder and outside-folders stayed green; returning `None` from
-`get_chat_search_condition` turned the past-chat isolation tests red; and skipping
-`Memories.delete_memories_by_folder_ids` in `routers/folders.py:delete_folder_by_id` turned the
-folder-deletion cleanup test red.
+filter in a backend copy turns all eight green). On dev ee4b7d5e0, in a backend copy: listing
+`Memories.get_memories_by_user_id` in `routers/memories.py:get_memories` turned the lifecycle,
+shared-folder and folder-deletion tests red; passing `folder_id=None` to `apply_memory_operations`
+in `apply_memory_updates` turned the lifecycle test red; limiting the folder condition in
+`Memories.get_chat_memories` to the user's own memories and dropping the write check in
+`add_memory` each turned the shared-folder test red; letting only the author change a folder
+memory in `get_writable_memory` turned the shared-folder and folder-deletion tests red; and
+skipping `Memories.delete_memories_by_folder_ids` in `routers/folders.py:delete_folder_by_id`
+turned only the folder-deletion test red. All three fail on 928f9853c^, before the change. On dev
+c4588285f, dropping the folder condition in `Memories.get_chat_memories` turned the
+default-folder, outside-folders and Folder only memory tests red; ignoring `folder_only` there
+turned only the Folder only memory test red while default-folder and outside-folders stayed green;
+and returning `None` from `get_chat_search_condition` turned the past-chat isolation tests red.
 """
 
 from __future__ import annotations
@@ -72,10 +78,21 @@ def _set_folder_memory_mode(actor: Actor, folder_id: str, mode: str | None) -> N
     assert updated.status_code == 200, f"updating folder memory mode failed: {updated.text}"
 
 
-def _share_folder(owner: Actor, folder_id: str, member: Actor, *, write: bool = True) -> None:
-    grants = [{"principal_type": "user", "principal_id": member.id, "permission": "read"}]
-    if write:
-        grants.append({"principal_type": "user", "principal_id": member.id, "permission": "write"})
+def _share_folder(
+    owner: Actor,
+    folder_id: str,
+    *,
+    writers: tuple[Actor, ...] = (),
+    readers: tuple[Actor, ...] = (),
+) -> None:
+    grants = [
+        {"principal_type": "user", "principal_id": member.id, "permission": "read"}
+        for member in (*writers, *readers)
+    ]
+    grants += [
+        {"principal_type": "user", "principal_id": member.id, "permission": "write"}
+        for member in writers
+    ]
     with owner.client() as client:
         shared = client.post(
             f"/api/v1/folders/{folder_id}/access/update",
@@ -103,11 +120,32 @@ def _add_memory(
     return added.json()
 
 
-def _list_memories(actor: Actor) -> list[dict]:
+def _list_memories(actor: Actor, folder_id: str | None = None) -> list[dict]:
+    """The account memories Settings > Personalization lists, or with `folder_id` the folder's."""
+    params = {"folder_id": folder_id} if folder_id is not None else None
     with actor.client() as client:
-        listed = client.get("/api/v1/memories/")
+        listed = client.get("/api/v1/memories/", params=params)
     assert listed.status_code == 200, f"listing memories failed: {listed.text}"
     return listed.json()
+
+
+def _authors(memories: list[dict]) -> dict[str, str | None]:
+    """Each memory's content and the name of who added it, as a folder's memory list shows them."""
+    return {mem["content"]: (mem.get("user") or {}).get("name") for mem in memories}
+
+
+def _attributed(recalled: str, content: str, author: Actor) -> bool:
+    return any(content in line and author.name in line for line in recalled.splitlines())
+
+
+def _still_stored(admin: Actor, memory: dict) -> bool:
+    """An admin may change any folder memory, so one a deleted folder left behind still answers."""
+    with admin.client() as client:
+        probe = client.post(
+            f"/api/v1/memories/{memory['id']}/update", json={"content": memory["content"]}
+        )
+    assert probe.status_code in (200, 404), f"probing memory {memory['id']} failed: {probe.text}"
+    return probe.status_code == 200
 
 
 def _chat_request_for(
@@ -175,10 +213,19 @@ def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_
     assert global_mem["folder_id"] is None
     assert folder_mem["folder_id"] == folder_id
 
-    stored = {mem["id"]: mem for mem in _list_memories(account)}
-    assert stored[global_mem["id"]]["folder_id"] is None
-    assert stored[folder_mem["id"]]["folder_id"] == folder_id
-    assert stored[folder_mem["id"]]["path"] == "project/database"
+    account_listed = _list_memories(account)
+    assert [mem["id"] for mem in account_listed] == [global_mem["id"]], (
+        f"Settings > Personalization did not list exactly the account memory: {account_listed}"
+    )
+    folder_listed = {mem["id"]: mem for mem in _list_memories(account, folder_id)}
+    assert list(folder_listed) == [folder_mem["id"]], (
+        f"the folder did not list exactly its own memory: {folder_listed}"
+    )
+    assert folder_listed[folder_mem["id"]]["folder_id"] == folder_id
+    assert folder_listed[folder_mem["id"]]["path"] == "project/database"
+    assert _authors(list(folder_listed.values())) == {"uses postgres 16 for alpha": account.name}, (
+        f"the folder's memory list did not show who added the memory: {folder_listed}"
+    )
 
     with account.client() as client:
         updated = client.post(
@@ -235,22 +282,23 @@ def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_
         f"update_memory outside a folder failed: {global_write}"
     )
 
-    by_content = {mem["content"]: mem for mem in _list_memories(account)}
-    assert by_content["alpha runs pytest with uv"]["folder_id"] == folder_id, (
-        "update_memory (user) inside a folder chat did not scope the memory to the folder"
-    )
-    assert by_content["alpha deploys on fridays"]["folder_id"] == folder_id, (
-        "update_memory (context) inside a folder chat did not scope the memory to the folder"
-    )
-    assert by_content["global note from outside folder"]["folder_id"] is None, (
-        "update_memory outside a folder unexpectedly attached a folder_id"
-    )
+    in_folder = {mem["content"]: mem["folder_id"] for mem in _list_memories(account, folder_id)}
+    assert in_folder == {
+        "uses postgres 17 for alpha": folder_id,
+        "alpha runs pytest with uv": folder_id,
+        "alpha deploys on fridays": folder_id,
+    }, f"update_memory inside a folder chat did not save to the folder: {in_folder}"
+    in_account = {mem["content"]: mem["folder_id"] for mem in _list_memories(account)}
+    assert in_account == {
+        "prefers concise answers": None,
+        "global note from outside folder": None,
+    }, f"update_memory outside a folder did not save exactly an account memory: {in_account}"
 
     with account.client() as client:
         deleted = client.delete(f"/api/v1/memories/{folder_mem['id']}")
     assert deleted.status_code == 200, deleted.text
     assert deleted.json() is True
-    assert folder_mem["id"] not in {mem["id"] for mem in _list_memories(account)}
+    assert folder_mem["id"] not in {mem["id"] for mem in _list_memories(account, folder_id)}
 
     _, provider_body = _chat_request_for(
         account,
@@ -266,10 +314,12 @@ def test_folder_memory_lifecycle_and_model_writes_scope_to_the_chat_folder(make_
     assert "alpha runs pytest with uv" in recalled
 
 
-def test_shared_folder_memories_stay_private_to_each_person(make_user, upstream):
-    owner, collaborator, stranger = make_user(), make_user(), make_user()
+def test_shared_folder_memories_reach_every_member_while_account_memories_stay_private(
+    make_user, upstream
+):
+    owner, writer, reader, stranger = make_user(), make_user(), make_user(), make_user()
     folder_id = _create_folder(owner, "shared-project")
-    _share_folder(owner, folder_id, collaborator, write=True)
+    _share_folder(owner, folder_id, writers=(writer,), readers=(reader,))
 
     with stranger.client() as client:
         refused_stranger = client.post(
@@ -280,76 +330,125 @@ def test_shared_folder_memories_stay_private_to_each_person(make_user, upstream)
             "/api/v1/memories/add",
             json={"content": "ghost folder", "type": "user", "folder_id": str(uuid.uuid4())},
         )
+        refused_listing = client.get("/api/v1/memories/", params={"folder_id": folder_id})
     assert refused_stranger.status_code == 403, (
         f"stranger without folder access could add a folder memory: {refused_stranger.status_code}"
     )
     assert refused_missing.status_code == 404, (
         f"unknown folder_id did not answer 404: {refused_missing.status_code}"
     )
-    assert _list_memories(stranger) == []
+    assert refused_listing.status_code == 403, (
+        f"stranger without folder access could list the folder's memories: {refused_listing.text}"
+    )
+    with reader.client() as client:
+        refused_reader = client.post(
+            "/api/v1/memories/add",
+            json={"content": "reader addition", "type": "user", "folder_id": folder_id},
+        )
+    assert refused_reader.status_code == 403, (
+        f"a member who can only open the folder could add a folder memory: {refused_reader.text}"
+    )
+    assert _list_memories(stranger) == [] and _list_memories(reader) == []
 
-    owner_secret = "owner private convention for shared project"
-    collab_secret = "collaborator private convention for shared project"
-    owner_mem = _add_memory(owner, owner_secret, folder_id=folder_id)
-    collab_mem = _add_memory(collaborator, collab_secret, folder_id=folder_id)
+    owner_private = "owner private preference for shared project"
+    writer_private = "writer private preference for shared project"
+    owner_note = "owner convention for shared project"
+    writer_note = "writer convention for shared project"
+    owner_private_mem = _add_memory(owner, owner_private)
+    writer_private_mem = _add_memory(writer, writer_private)
+    owner_mem = _add_memory(owner, owner_note, folder_id=folder_id)
+    writer_mem = _add_memory(writer, writer_note, folder_id=folder_id)
 
-    assert [mem["content"] for mem in _list_memories(owner)] == [owner_secret]
-    assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_secret]
+    # Settings > Personalization lists only each person's own account memories.
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_private]
+    assert [mem["content"] for mem in _list_memories(writer)] == [writer_private]
+    assert _list_memories(reader) == []
 
-    # Neither collaborator nor folder owner may alter or delete the other person's folder memory.
-    for actor, target_id in ((collaborator, owner_mem["id"]), (owner, collab_mem["id"])):
+    # Everyone who can open the folder sees all its memories and who added each one.
+    for member in (owner, writer, reader):
+        shown = _authors(_list_memories(member, folder_id))
+        assert shown == {owner_note: owner.name, writer_note: writer.name}, (
+            f"a folder member did not see every folder memory with who added it: {shown}"
+        )
+
+    # Nobody changes another person's account memory, and a reader changes no folder memory.
+    for actor, target_id in (
+        (writer, owner_private_mem["id"]),
+        (owner, writer_private_mem["id"]),
+        (reader, owner_mem["id"]),
+        (reader, writer_mem["id"]),
+    ):
         with actor.client() as client:
             edit = client.post(f"/api/v1/memories/{target_id}/update", json={"content": "tampered"})
             remove = client.delete(f"/api/v1/memories/{target_id}")
-        assert edit.status_code == 404, f"foreign memory update was not refused: {edit.text}"
+        assert edit.status_code == 404, f"memory update was not refused: {edit.text}"
         assert remove.status_code == 200 and remove.json() is False, (
-            f"foreign memory delete was not refused: {remove.text}"
+            f"memory delete was not refused: {remove.text}"
+        )
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_private]
+    assert [mem["content"] for mem in _list_memories(writer)] == [writer_private]
+    assert set(_authors(_list_memories(reader, folder_id))) == {owner_note, writer_note}
+
+    # Each member's chat in the folder recalls every folder memory with who added it, and only
+    # their own account memories.
+    for member, own_private, other_private in (
+        (writer, writer_private, owner_private),
+        (owner, owner_private, writer_private),
+    ):
+        _, body = _chat_request_for(
+            member,
+            upstream,
+            "what are our project conventions?",
+            folder_id=folder_id,
+            features={"memory": True},
+        )
+        recalled = _recalled_context(body)
+        assert "[Folder Memory]" in recalled, f"no folder memories recalled: {recalled}"
+        assert _attributed(recalled, owner_note, owner) and _attributed(
+            recalled, writer_note, writer
+        ), f"a member's chat did not recall every folder memory with who added it: {recalled}"
+        assert "[User Memory]" in recalled and own_private in recalled, (
+            f"a member's chat missed their own account memory: {recalled}"
+        )
+        assert other_private not in str(body), (
+            f"another member's account memory leaked into the chat: {recalled}"
         )
 
-    assert [mem["content"] for mem in _list_memories(owner)] == [owner_secret]
-    assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_secret]
-
-    # Recall and memory tools in the shared folder stay strictly personal to the chatting user.
-    _, collab_body = _chat_request_for(
-        collaborator,
-        upstream,
-        "what are our project conventions?",
-        folder_id=folder_id,
-        features={"memory": True},
-    )
-    collab_recall = _recalled_context(collab_body)
-    assert "[Folder Memory]" in collab_recall and collab_secret in collab_recall, (
-        f"collaborator's own folder memory was not recalled: {collab_recall}"
-    )
-    assert owner_secret not in str(collab_body), (
-        "owner's personal folder memory leaked into collaborator's chat"
-    )
-
-    collab_listed = _call_tool_in_chat(
-        collaborator,
+    writer_listed = _call_tool_in_chat(
+        writer,
         upstream,
         "list_memories",
         {},
         folder_id=folder_id,
         features={"memory": True},
     )
-    assert [entry["content"] for entry in collab_listed] == [collab_secret], (
-        f"collaborator's list_memories saw wrong entries: {collab_listed}"
+    listed_contents = {entry["content"] for entry in writer_listed}
+    assert listed_contents == {writer_private, owner_note, writer_note}, (
+        f"list_memories in the shared folder saw wrong entries: {writer_listed}"
     )
+    for entry in writer_listed:
+        author = {owner_note: owner, writer_note: writer}.get(entry["content"])
+        assert author is None or author.name in json.dumps(entry), (
+            f"list_memories did not say who added a folder memory: {entry}"
+        )
 
-    _, owner_body = _chat_request_for(
-        owner,
-        upstream,
-        "what are my project conventions?",
-        folder_id=folder_id,
-        features={"memory": True},
+    # Anyone who can edit the folder changes or deletes any of its memories.
+    revised_note = "owner convention for shared project, revised by the writer"
+    with writer.client() as client:
+        edited = client.post(
+            f"/api/v1/memories/{owner_mem['id']}/update", json={"content": revised_note}
+        )
+    assert edited.status_code == 200, (
+        f"a folder editor could not change a folder memory someone else added: {edited.text}"
     )
-    owner_recall = _recalled_context(owner_body)
-    assert "[Folder Memory]" in owner_recall and owner_secret in owner_recall, (
-        f"owner's own folder memory was not recalled: {owner_recall}"
+    with owner.client() as client:
+        removed = client.delete(f"/api/v1/memories/{writer_mem['id']}")
+    assert removed.status_code == 200 and removed.json() is True, (
+        f"the folder owner could not delete a folder memory a member added: {removed.text}"
     )
-    assert collab_secret not in str(owner_body), (
-        "collaborator's personal folder memory leaked into owner's chat"
+    shown = _authors(_list_memories(reader, folder_id))
+    assert shown == {revised_note: owner.name}, (
+        f"folder members did not see the edit and the deletion: {shown}"
     )
 
 
@@ -682,7 +781,7 @@ def test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder
     """open-webui/open-webui#35818 (red on dev c4588285f)."""
     owner, collaborator = make_user(), make_user()
     shared_isolated = _create_folder(owner, "shared-vault", data={"memory": "folder"})
-    _share_folder(owner, shared_isolated, collaborator, write=True)
+    _share_folder(owner, shared_isolated, writers=(collaborator,))
 
     needle = f"beryl-{uuid.uuid4().hex[:8]}"
     global_chat_id, _ = _chat_request_for(collaborator, upstream, f"global note on {needle}")
@@ -716,13 +815,13 @@ def test_shared_folder_only_isolates_collaborators_past_chats_outside_the_folder
 
 
 def test_deleting_a_folder_removes_folder_memories_while_keeping_account_memories(
-    make_user, upstream
+    admin, make_user, upstream
 ):
     owner, collaborator = make_user(), make_user()
     parent_folder = _create_folder(owner, "parent-project")
     child_folder = _create_folder(owner, "child-project", parent_id=parent_folder)
     other_folder = _create_folder(owner, "other-project")
-    _share_folder(owner, parent_folder, collaborator, write=True)
+    _share_folder(owner, parent_folder, writers=(collaborator,))
 
     owner_global = "owner account memory survives folder deletion"
     owner_parent = "parent folder memory removed on delete"
@@ -732,21 +831,31 @@ def test_deleting_a_folder_removes_folder_memories_while_keeping_account_memorie
     collab_parent = "collaborator memory in deleted shared folder"
 
     _add_memory(owner, owner_global)
-    _add_memory(owner, owner_parent, folder_id=parent_folder)
-    _add_memory(owner, owner_child, folder_id=child_folder)
-    _add_memory(owner, owner_other, folder_id=other_folder)
+    removed_with_parent = [
+        _add_memory(owner, owner_parent, folder_id=parent_folder),
+        _add_memory(owner, owner_child, folder_id=child_folder),
+        _add_memory(collaborator, collab_parent, folder_id=parent_folder),
+    ]
+    other_mem = _add_memory(owner, owner_other, folder_id=other_folder)
     _add_memory(collaborator, collab_global)
-    _add_memory(collaborator, collab_parent, folder_id=parent_folder)
+    assert set(_authors(_list_memories(owner, parent_folder))) == {owner_parent, collab_parent}
+    assert set(_authors(_list_memories(owner, child_folder))) == {owner_child}
 
     with owner.client() as client:
         deleted = client.delete(f"/api/v1/folders/{parent_folder}")
     assert deleted.status_code == 200, deleted.text
 
-    assert {mem["content"] for mem in _list_memories(owner)} == {owner_global, owner_other}, (
-        "deleting a folder did not clean up its and its subfolder's memories cleanly"
+    left_behind = [mem["content"] for mem in removed_with_parent if _still_stored(admin, mem)]
+    assert left_behind == [], (
+        f"deleting a folder left its and its subfolder's memories stored: {left_behind}"
     )
+    assert _still_stored(admin, other_mem), "an admin could not reach another folder's memory"
+    assert [mem["content"] for mem in _list_memories(owner, other_folder)] == [owner_other], (
+        "deleting a folder touched another folder's memories"
+    )
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_global]
     assert [mem["content"] for mem in _list_memories(collaborator)] == [collab_global], (
-        "deleting a shared folder left the collaborator's folder memories behind"
+        "deleting a shared folder touched the collaborator's account memories"
     )
 
     _, provider_body = _chat_request_for(
@@ -758,7 +867,10 @@ def test_deleting_a_folder_removes_folder_memories_while_keeping_account_memorie
     )
     recalled = _recalled_context(provider_body)
     assert owner_global in recalled and owner_other in recalled
-    assert owner_parent not in str(provider_body) and owner_child not in str(provider_body)
+    for removed in (owner_parent, owner_child, collab_parent):
+        assert removed not in str(provider_body), (
+            f"a deleted folder's memory was recalled: {removed}"
+        )
 
     # Deleting with delete_contents=false still cleans up folder-scoped memories.
     with owner.client() as client:
@@ -766,6 +878,7 @@ def test_deleting_a_folder_removes_folder_memories_while_keeping_account_memorie
             f"/api/v1/folders/{other_folder}", params={"delete_contents": "false"}
         )
     assert deleted_keep_chats.status_code == 200, deleted_keep_chats.text
-    assert [mem["content"] for mem in _list_memories(owner)] == [owner_global], (
+    assert not _still_stored(admin, other_mem), (
         "deleting a folder with delete_contents=false left its folder memories behind"
     )
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_global]
