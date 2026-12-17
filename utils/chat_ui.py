@@ -105,9 +105,13 @@ def tool_step(scope: Locator, label: str, tool_name: str) -> Locator:
     )
 
 
-def steps_summary(scope: Locator) -> Locator:
-    """The summary line of a reply's group of collapsed steps, which opens and closes them."""
-    return scope.get_by_role("button", name="Toggle details")
+def steps_summary(
+    scope: Locator, shows: str | re.Pattern[str], expanded: bool | None = None
+) -> Locator:
+    """The summary line of a reply's group of collapsed steps, which opens and closes them, found
+    by the text it shows. That text is its name since open-webui/open-webui#36598, where it was
+    named "Toggle details"."""
+    return scope.get_by_role("button", expanded=expanded).filter(has_text=shows)
 
 
 def side_chat_tab(page: Page, question: str) -> Locator:

@@ -58,7 +58,7 @@ from harness.python_tools import python_tool
 from utils.admin_settings import save
 from utils.cached_chat import turn_on_tool
 from utils.chat_surface import MAIN_CHAT, ChatSurface
-from utils.chat_ui import chat_input, conversation, expect_reply, send, tool_step
+from utils.chat_ui import chat_input, conversation, expect_reply, send, steps_summary, tool_step
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -213,13 +213,14 @@ def test_consecutive_tool_calls_show_only_the_latest_step_while_working_and_expa
     )
     send(chat, question)
 
-    summary = conversation(chat).get_by_role("button", name="Toggle details")
     try:
+        summary = steps_summary(conversation(chat), LOOKED["completed"])
         expect(summary).to_have_attribute("aria-expanded", "false")
         expect(summary).to_have_text(LOOKED["completed"])
         expect(summary).not_to_contain_text(CHECKED["completed"])
 
         allow_step_3.set()
+        summary = steps_summary(conversation(chat), NORTH["completed"])
         expect(summary).to_have_text(NORTH["completed"])
         expect(summary).not_to_contain_text(CHECKED["completed"])
         expect(summary).not_to_contain_text(LOOKED["completed"])
@@ -228,9 +229,9 @@ def test_consecutive_tool_calls_show_only_the_latest_step_while_working_and_expa
         allow_final.set()
 
     expect_reply(chat, "All three checks are in.")
-    expect(summary).to_have_text(
-        f"{CHECKED['completed']}, {LOOKED['completed']}, {NORTH['completed']}"
-    )
+    every_label = f"{CHECKED['completed']}, {LOOKED['completed']}, {NORTH['completed']}"
+    summary = steps_summary(conversation(chat), every_label)
+    expect(summary).to_have_text(every_label)
 
     summary.click()
     expect(summary).to_have_attribute("aria-expanded", "true")
@@ -276,8 +277,8 @@ def test_a_group_with_one_unlabelled_call_keeps_the_other_labels(
     )
     send(chat, question)
 
-    summary = conversation(chat).get_by_role("button", name="Toggle details")
     try:
+        summary = steps_summary(conversation(chat), SOUTH["running"])
         expect(summary).to_contain_text(SOUTH["running"])
         # while the calls run the summary shows only the latest one
         expect(summary).not_to_contain_text(NORTH["running"])
@@ -286,6 +287,7 @@ def test_a_group_with_one_unlabelled_call_keeps_the_other_labels(
         release.touch()
 
     expect_reply(chat, "The tide is rising.")
+    summary = steps_summary(conversation(chat), NORTH["completed"])
     expect(summary).to_have_count(1)
     expect(summary).to_contain_text(NORTH["completed"])
     expect(summary).to_contain_text(SOUTH["completed"])

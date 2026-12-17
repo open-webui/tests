@@ -15,10 +15,10 @@ from playwright.sync_api import Locator, expect
 from utils.chat_ui import steps_summary
 
 
-def open_steps(reply: Locator) -> None:
-    """Open the reply's group of steps from its summary line."""
-    reply.get_by_role("button", name="Toggle details", expanded=False).click()
-    expect(steps_summary(reply)).to_have_attribute("aria-expanded", "true")
+def open_steps(reply: Locator, summary: str | re.Pattern[str]) -> None:
+    """Open the reply's group of steps from its summary line, which shows `summary`."""
+    steps_summary(reply, summary, expanded=False).click()
+    expect(steps_summary(reply, summary)).to_have_attribute("aria-expanded", "true")
 
 
 def step(reply: Locator, label: str) -> Locator:

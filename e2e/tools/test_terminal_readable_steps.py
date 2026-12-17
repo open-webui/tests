@@ -55,8 +55,8 @@ def _wait_until_saved(page: Page) -> None:
 
 def _expect_readable_steps(answer: Locator, *, exit_code_shown: bool) -> None:
     """The reply's steps: summed up, then each command, read and edit as what it did."""
-    expect(steps_summary(answer)).to_have_text(SUMMARY)
-    open_steps(answer)
+    expect(steps_summary(answer, SUMMARY)).to_have_text(SUMMARY)
+    open_steps(answer, SUMMARY)
     for name in READS:
         expect(step(answer, f"Read {name}")).to_be_visible()
 

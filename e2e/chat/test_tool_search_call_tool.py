@@ -105,6 +105,7 @@ from utils.chat_ui import (
     regenerate_buttons,
     send,
     set_tool_approval_mode,
+    steps_summary,
     turn_on_integration,
     turn_temporary,
 )
@@ -116,6 +117,8 @@ pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.req
 FEATURES = "/settings/admin/features"
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
 REJECTED = "Error: tool call rejected by user."
+# calls without labels are summed up as "Exploring" or "Explored" and the tools they call
+UNLABELLED_CALLS = re.compile(r"^\s*Explor(ing|ed)\b")
 SHOUTING_TOOL = '''
 class Tools:
     async def shout(self, text: str) -> str:
@@ -610,7 +613,7 @@ def test_a_mixed_round_asks_each_call_in_turn_and_a_second_round_asks_again(
         buttons = last_reply(chat).get_by_role("button", name=action, exact=True)
         expect(buttons).not_to_have_count(0, timeout=REPLY_TIMEOUT_MS)
         card = last_reply(chat).get_by_text("Allow shout?")
-        closed_group = last_reply(chat).get_by_role("button", name="Toggle details", expanded=False)
+        closed_group = steps_summary(last_reply(chat), UNLABELLED_CALLS, expanded=False)
         # the card hides briefly while the next call renders; clicking an open group closes it
         expect(card.or_(closed_group).first).to_be_visible()
         if not card.is_visible() and closed_group.count():
@@ -1032,7 +1035,7 @@ def test_each_call_of_a_batch_asks_for_approval_in_turn(
         buttons = last_reply(chat).get_by_role("button", name=action, exact=True)
         expect(buttons).not_to_have_count(0, timeout=REPLY_TIMEOUT_MS)
         card = last_reply(chat).get_by_text(f"Allow {name}?")
-        closed_group = last_reply(chat).get_by_role("button", name="Toggle details", expanded=False)
+        closed_group = steps_summary(last_reply(chat), UNLABELLED_CALLS, expanded=False)
         # the pending calls sit in a folded group; clicking an open group closes it
         expect(card.or_(closed_group).first).to_be_visible()
         if not card.is_visible() and closed_group.count():

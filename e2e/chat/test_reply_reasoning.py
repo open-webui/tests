@@ -194,7 +194,7 @@ def test_collapse_intermediate_steps_folds_reasoning_and_tool_calls_and_persists
 
     reply_box = last_reply(chat)
     expect(_steps_toggle(chat)).to_have_count(0)
-    expect(steps_summary(reply_box)).to_be_visible()
+    expect(steps_summary(reply_box, "Checked the time")).to_be_visible()
 
     _set_collapse_intermediate_steps(chat.page, True)
     toggle = _steps_toggle(chat)
@@ -207,7 +207,7 @@ def test_collapse_intermediate_steps_folds_reasoning_and_tool_calls_and_persists
 
     toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "true")
-    inner_group = steps_summary(reply_box)
+    inner_group = steps_summary(reply_box, "Checked the time")
     if inner_group.is_visible():
         inner_group.click()
     expect(time_step).to_be_visible()
@@ -235,4 +235,4 @@ def test_collapse_intermediate_steps_folds_reasoning_and_tool_calls_and_persists
     _set_collapse_intermediate_steps(chat.page, False)
     expect(_steps_toggle(chat)).to_have_count(0)
     expect(reloaded_reply).to_contain_text(final_answer)
-    expect(steps_summary(reloaded_reply)).to_be_visible()
+    expect(steps_summary(reloaded_reply, "Checked the time")).to_be_visible()

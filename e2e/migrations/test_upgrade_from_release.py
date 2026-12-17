@@ -69,7 +69,15 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.admin_areas import FUNCTIONS, function_row, functions
 from utils.automations_page import automation_page, automation_row, expect_schedule, webhook_url
 from utils.cached_chat import attach_from_menu, calling, turn_on_tool
-from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, replies, send
+from utils.chat_ui import (
+    chat_input,
+    conversation,
+    expect_reply,
+    last_reply,
+    replies,
+    send,
+    steps_summary,
+)
 from utils.citations_files import expect_marked, file_panel
 from utils.notes_page import note_rows
 from utils.sidebar_chats import chat_menu, chat_row
@@ -285,7 +293,7 @@ def test_the_tool_reply_keeps_its_steps_with_the_tool_output_and_folded_reasonin
     thoughts = reply_turn.get_by_text(tooled["reasoning"])
     expect(thoughts).to_be_hidden()
 
-    reply_turn.get_by_role("button", name="Toggle details", expanded=False).click()
+    steps_summary(reply_turn, "Explored get_weather", expanded=False).click()
     reply_turn.get_by_role("button", name="View Result from get_weather").click()
 
     expect(reply_turn.get_by_text("Sunny in Graz").first).to_be_visible()

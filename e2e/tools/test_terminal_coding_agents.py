@@ -328,7 +328,7 @@ def test_in_auto_codex_runs_routine_commands_itself_and_the_person_answers_only_
     allow = conversation(page).get_by_role("button", name="Allow", exact=True)
     expect(allow).to_have_count(1, timeout=REPLY_TIMEOUT_MS)
     waiting = last_reply(page)
-    open_steps(waiting)
+    open_steps(waiting, "Ran 1 command")
     routine = open_step(waiting, f"Ran {ROUTINE}")
     expect(routine).to_contain_text(ROUTINE_OUTPUT.strip())
     request = open_step(waiting, "Allow agent_tool?")

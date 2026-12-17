@@ -177,7 +177,7 @@ def date_step(chat: Chat) -> Locator:
 
 def expect_date_group_and_thoughts(chat: Chat) -> None:
     """Open the group of the date call and its thoughts, then the thoughts."""
-    group = steps_summary(last_reply(chat))
+    group = steps_summary(last_reply(chat), "Checked the time")
     expect(group).to_have_text("Checked the time")
     group.click()
     expect(date_step(chat)).to_be_visible()

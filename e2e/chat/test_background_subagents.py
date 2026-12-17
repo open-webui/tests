@@ -103,8 +103,8 @@ def dispatch(task: str, prompt: str, call_id: str = "call_1") -> reply.Reply:
 
 
 def dispatched_row(chat: Chat, task: str) -> Locator:
-    """The delegation call in the reply, alone or as the group of steps it folds into."""
-    name = re.compile(rf"^(View Result from|Explored) {re.escape(task)}")
+    """The delegation call's own row in the reply, not the group of steps it folds into."""
+    name = re.compile(rf"^View Result from {re.escape(task)}")
     return conversation(chat).get_by_role("button", name=name)
 
 

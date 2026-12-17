@@ -42,7 +42,15 @@ from playwright.sync_api import Locator, expect
 
 from harness import upstream as reply
 from harness.subagents import delegated, report_of
-from utils.chat_ui import REPLY_TIMEOUT_MS, Chat, conversation, expect_reply, replies, send
+from utils.chat_ui import (
+    REPLY_TIMEOUT_MS,
+    Chat,
+    conversation,
+    expect_reply,
+    replies,
+    send,
+    steps_summary,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -275,7 +283,7 @@ def test_a_delegation_after_thinking_folds_into_one_group_that_names_the_task_on
 
         expect_reply(chat, "A helper checks.")
         delegating_reply = replies(chat).filter(has_text="A helper checks.")
-        group = delegating_reply.get_by_role("button", name="Toggle details")
+        group = steps_summary(delegating_reply, f"Explored {task}")
         expect(group).to_contain_text(f"Explored {task}")
         expect(task_rows(chat, task)).to_have_count(1)
     finally:

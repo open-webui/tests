@@ -164,8 +164,9 @@ def test_the_engine_set_up_by_the_admin_answers_a_chat_search(
         assert carries(sent, API_KEY), f"{engine.name} was not sent the admin's key"
 
     chat = conversation(page)
-    steps = steps_summary(last_reply(page))
-    expect(steps).to_have_text("Searched the web, Read web page")
+    shown = "Searched the web, Read web page"
+    steps = steps_summary(last_reply(page), shown)
+    expect(steps).to_have_text(shown)
     steps.click()
     tool_step(chat, "Searched the web", "search_web").click()
     expect(chat.get_by_text(engine.found(hits)[0]["snippet"]).first).to_be_visible()

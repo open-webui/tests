@@ -36,7 +36,7 @@ THINKING_SECONDS = 4.0
 
 def steps_header(chat, state: str):
     """The steps' summary label while it reads `state`, "Exploring" or "Explored", on hover."""
-    return steps_summary(last_reply(chat)).get_by_title(
+    return steps_summary(last_reply(chat), "Checked the time").get_by_title(
         f"{state} get_current_timestamp", exact=True
     )
 
