@@ -338,7 +338,9 @@ def test_a_finished_reply_forks_while_follow_ups_are_written(
 def test_a_fork_of_an_earlier_reply_waits_while_the_next_reply_streams(
     page_for, make_user, upstream
 ):
-    """The other half of #36382: a reply still streaming holds a fork back."""
+    """The other half of #36382: a reply still streaming holds a fork back. The reply's last
+    words show a moment before it is finished, so the second fork waits for the Stop button to
+    go, as a person does."""
     page = page_for(make_user())
     upstream.queue(
         reply.text("Lisbon is the capital.", match=reply.answering("capital of Portugal"))
@@ -371,7 +373,10 @@ def test_a_fork_of_an_earlier_reply_waits_while_the_next_reply_streams(
         rest.set()
 
     expect_reply(page, "About ten million people.")
+    expect(stop_button(page), "the second reply never finished").to_be_hidden()
     _shown(first_reply).get_by_role("button", name="Fork chat").click()
-    expect(page).not_to_have_url(original_url, timeout=5000)
+    expect(page, "the fork did not open once the reply finished").not_to_have_url(
+        original_url, timeout=5000
+    )
     expect_reply(page, "Lisbon is the capital.")
     expect(conversation(page).get_by_text("million people")).to_have_count(0)
