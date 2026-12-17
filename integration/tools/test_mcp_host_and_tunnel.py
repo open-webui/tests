@@ -23,7 +23,9 @@ built-ins, obey API key endpoint restrictions, reject other users and expire wit
 turn ends. A collaborator replying in a shared agent chat never opens a tunnel as the owner, and
 agents without HTTP MCP support or machines without `/tunnel` still complete their turns. So does
 an agent on a machine whose Open WebUI Access is off (new on dev in 2e9a4ec3a), which opens no
-tunnel and hands the agent no MCP server. For machine templates, shared, user-scoped and
+tunnel and hands the agent no MCP server. Since f9c64d2df (#36606) a machine has Open WebUI Access
+only once an admin turns it on, so a connection saved without the switch opens no tunnel either,
+and every tunnel test here turns it on. For machine templates, shared, user-scoped and
 model-scoped templates reuse one `/tunnel` socket across separate saved chats targeting the same
 machine instance (fix `d440a7e32d`, #36248 / #36249), while model-scoped templates isolate
 different models and chat-scoped templates keep one tunnel per chat.
@@ -40,7 +42,8 @@ and dropping check_api_key_endpoint in the tunnel auth path (endpoint restrictio
 machine template tunnel reuse regression test (#36248 / #36249) passes on dev 13c37e7fc and fails
 when d440a7e32d is undone in a backend copy (opening 2 `/tunnel` sessions across 2 chats on a
 shared template). On dev 55b4ea435, dropping the Open WebUI Access check in tunnel.py in a
-backend copy turns the agent without access test red (the turn opens a tunnel).
+backend copy turns the agent without access test red (the turn opens a tunnel). With f9c64d2df's
+backend hunks undone in a backend copy of dev 0ef83a734, its never-set case is red the same way.
 """
 
 from __future__ import annotations
@@ -91,6 +94,8 @@ pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 REPLY_TIMEOUT = 60.0
 TUNNEL_CHUNK = 65536
+# a machine opens no tunnel until an admin turns this on (f9c64d2df)
+WITH_OPEN_WEBUI_ACCESS = {"open_webui_access": True}
 AGENT_TOOLS = {
     "ask_user",
     "execute_code",
@@ -380,8 +385,10 @@ def _tunnel_terminal(
     *people,
     providers: tuple[str, ...] = ("opencode",),
     mcp_http: bool = True,
-    **settings,
+    open_webui_access: bool | None = True,
 ) -> Iterator[tuple[FakeTerminalServer, ScriptedAgents, FakeTunnelBridge, str]]:
+    """A machine shared with `people` whose `/tunnel` is the bridge; `open_webui_access=None`
+    saves the connection without the switch, as one saved before it existed."""
     preserve(TERMINAL_SERVERS_CONFIG)
     bridge = FakeTunnelBridge()
     bridge.start_http()
@@ -391,7 +398,8 @@ def _tunnel_terminal(
             agents = serving_agents(terminal, *providers, mcp_http=mcp_http)
             connection = terminal.connection()
             connection["config"]["access_grants"] = [read_grant(person.id) for person in people]
-            connection["config"].update(settings)
+            if open_webui_access is not None:
+                connection["config"]["open_webui_access"] = open_webui_access
             with admin.client() as client:
                 configure_terminals(client, connection)
             try:
@@ -437,7 +445,10 @@ def _tunnel_orchestrator(
                 server_type="orchestrator",
                 key=f"sk-{secrets.token_hex(12)}",
                 auth_type="bearer",
-                config={"access_grants": [read_grant(person.id) for person in people]},
+                config={
+                    "access_grants": [read_grant(person.id) for person in people],
+                    **WITH_OPEN_WEBUI_ACCESS,
+                },
             )
             with admin.client() as client:
                 configure_terminals(client, connection)
@@ -1148,7 +1159,7 @@ def test_agent_without_http_mcp_or_machine_without_tunnel_still_runs_cleanly(
         terminal.refuse_sessions(404, "/tunnel")
         agents = serving_agents(terminal, "opencode", mcp_http=True)
         connection = terminal.connection()
-        connection["config"]["access_grants"] = [read_grant(person.id)]
+        connection["config"].update(access_grants=[read_grant(person.id)], **WITH_OPEN_WEBUI_ACCESS)
         with admin.client() as client:
             configure_terminals(client, connection)
         with person.client() as client:
@@ -1159,12 +1170,13 @@ def test_agent_without_http_mcp_or_machine_without_tunnel_still_runs_cleanly(
     assert agents.starts[-1].requests("session/new")[-1]["mcpServers"] == []
 
 
+@pytest.mark.parametrize("access", [None, False], ids=["never-set", "off"])
 def test_without_open_webui_access_a_coding_agent_gets_no_tunnel_and_its_turn_runs(
-    admin, make_user, preserve
+    admin, make_user, preserve, access
 ):
     person = make_user()
 
-    with _tunnel_terminal(admin, preserve, person, open_webui_access=False) as (
+    with _tunnel_terminal(admin, preserve, person, open_webui_access=access) as (
         terminal,
         agents,
         _bridge,
@@ -1175,7 +1187,10 @@ def test_without_open_webui_access_a_coding_agent_gets_no_tunnel_and_its_turn_ru
         upgrades = [entry for entry in terminal.sessions if entry.path.split("?")[0] == "/tunnel"]
 
     assert reply.get("content") == "Scripted agent heard: work without open webui", reply
-    assert upgrades == [], f"Open WebUI Access is off, yet the turn opened {len(upgrades)} tunnels"
+    assert upgrades == [], (
+        f"Open WebUI Access is {'off' if access is False else 'never set'}, yet the turn opened "
+        f"{len(upgrades)} tunnels"
+    )
     run = agents.starts[-1]
     assert "tunnel" not in run.options and "mcp_servers" not in run.options, run.options
     assert run.requests("session/new")[-1]["mcpServers"] == [], (
@@ -1313,7 +1328,9 @@ def test_codex_agent_receives_tunneled_mcp_server_config(admin, make_user, prese
 
             terminal.route("POST", "/agents/codex/sessions", start_codex)
             connection = terminal.connection()
-            connection["config"]["access_grants"] = [read_grant(person.id)]
+            connection["config"].update(
+                access_grants=[read_grant(person.id)], **WITH_OPEN_WEBUI_ACCESS
+            )
             with admin.client() as client:
                 configure_terminals(client, connection)
             with person.client() as client:

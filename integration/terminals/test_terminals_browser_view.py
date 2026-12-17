@@ -117,7 +117,7 @@ def test_a_browser_tab_loads_a_page_served_in_the_machine_its_scope_gives_the_ca
     context = {
         "user": {},
         "chat": {"X-Session-Id": chat_id},
-        "model": {"X-Terminal-Model-Id": MOCK_MODEL_ID},
+        "model": {"X-Machine-Model-Id": MOCK_MODEL_ID},
     }[scope]
     machine = {
         "user": f"user:{person.id}",

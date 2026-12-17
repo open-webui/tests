@@ -11,10 +11,13 @@ fails. The address is stored without a trailing slash, the key as typed (it is t
 is sent), the auth choice as picked, except that a Terminals service is always stored with
 Bearer. A saved connection is listed at once and offered in the chat input's Machine menu
 without a reload. The Edit dialog starts from what is stored each time it opens and keeps the
-connection's switch and the entries it does not show. Access gives the terminal to people and
-groups, Advanced sets where the tool list is read from and whether cookies are forwarded, and
-Delete asks first. A save the instance refuses is reported as "Failed to save machines"
-and stores nothing. Since dev e4a0054f7 an open page leaves Admin Settings as soon as the admin
+connection's switch and the entries it does not show. Since f9c64d2df (#36606) Open WebUI Access
+shows off in a new connection and in one saved before the switch existed, and is stored off until
+the admin turns it on; Content Extraction shows only while it is on, and a later save of another
+setting keeps it on. Access gives the terminal to people and groups, Advanced sets where the tool
+list is read from and whether cookies are forwarded, and Delete asks first. A save the instance
+refuses is reported as "Failed to save machines" and stores nothing. Since dev e4a0054f7 an open
+page leaves Admin Settings as soon as the admin
 role is taken away, so the refused save test takes it away while the save is on its way.
 
 The terminal is the fake from harness/terminal_server.py; a Terminals service is the same fake
@@ -38,7 +41,9 @@ save test, on the dev 40dfd56cc build: the failure not reported (the toast taken
 built page); a backend that stores the save before it refuses it. The access test: the access
 list not stored. The Advanced test: Forward cookies not stored; the path not stored; the
 preview joining address and path whatever the path is. The delete test: Delete not asking. The
-list test: the address and New Machine fallbacks dropped.
+list test: the address and New Machine fallbacks dropped. The new connection and edit tests pass
+on the dev 310d09a build and fail on the dev ee4b7d5 build, from before f9c64d2df, where Open
+WebUI Access shows on.
 """
 
 from __future__ import annotations
@@ -85,6 +90,8 @@ SPEC = {"openapi": "3.0.0", "info": {"title": "Open Terminal", "version": "1"}, 
 NO_ANSWER = "Failed to connect to the machine"
 VERIFIED = "Server connection verified"
 TERMINALS_HINT = "Create and configure machines from the machine selector."
+NO_OPEN_WEBUI_ACCESS = "Commands and coding agents on the machine cannot reach Open WebUI."
+OPEN_WEBUI_ACCESS = "Commands and coding agents on the machine can use Open WebUI as you."
 AUTH_HINTS = {
     "Bearer": None,
     "None": "No authentication",
@@ -166,6 +173,17 @@ def _row_switch(section: Locator, name: str) -> Locator:
     return connection_row(section, name).get_by_role("switch")
 
 
+def _open_webui_access(dialog: Locator) -> Locator:
+    return dialog.get_by_role("switch", name="Open WebUI Access", exact=True)
+
+
+def _expect_no_open_webui_access(dialog: Locator) -> None:
+    """Advanced shows Open WebUI Access off, and so hides Content Extraction."""
+    expect(_open_webui_access(dialog)).not_to_be_checked()
+    expect(dialog.get_by_text(NO_OPEN_WEBUI_ACCESS, exact=True)).to_be_visible()
+    expect(dialog.get_by_role("switch", name="Content Extraction")).to_have_count(0)
+
+
 def test_a_new_connection_needs_a_name_and_an_address_and_is_offered_in_the_chat_once_saved(
     open_terminals, admin_account, terminal
 ):
@@ -178,6 +196,7 @@ def test_a_new_connection_needs_a_name_and_an_address_and_is_offered_in_the_chat
     expect(dialog.get_by_label("Chat Uploads", exact=True).locator("option:checked")).to_have_text(
         "Filesystem"
     )
+    _expect_no_open_webui_access(dialog)
     expect(dialog.get_by_role("button", name="Delete", exact=True)).to_have_count(0)
     expect(save).to_be_disabled()
     expect(check).to_be_disabled()
@@ -217,7 +236,7 @@ def test_a_new_connection_needs_a_name_and_an_address_and_is_offered_in_the_chat
             "chat_uploads": "filesystem",
             "working_directory_context": True,
             "content_extraction": False,
-            "open_webui_access": True,
+            "open_webui_access": False,
             "user_shell_tools": "auto",
         },
     }, f"the new connection was stored as {stored}"
@@ -377,6 +396,8 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
     expect(dialog.get_by_label("Chat Uploads", exact=True).locator("option:checked")).to_have_text(
         "Default"
     )
+    # a connection saved before the switch existed has Open WebUI Access off
+    _expect_no_open_webui_access(dialog)
     expect(dialog.get_by_role("button", name="Delete", exact=True)).to_be_visible()
 
     dialog.get_by_label("Name", exact=True).fill("Never saved")
@@ -393,6 +414,10 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
         "Default"
     )
     dialog.get_by_label("Name", exact=True).fill(renamed)
+    _open_webui_access(dialog).click()
+    expect(_open_webui_access(dialog)).to_be_checked()
+    expect(dialog.get_by_text(OPEN_WEBUI_ACCESS, exact=True)).to_be_visible()
+    expect(dialog.get_by_role("switch", name="Content Extraction")).not_to_be_checked()
     save_terminal(page, dialog)
 
     settings = page.get_by_role("dialog")
@@ -420,6 +445,20 @@ def test_the_edit_dialog_starts_from_what_is_stored_and_save_keeps_what_it_does_
             "user_shell_tools": "auto",
         },
     }, f"the renamed connection was stored as {saved}"
+
+    dialog = edit_terminal(section, renamed)
+    show_advanced(dialog)
+    expect(_open_webui_access(dialog)).to_be_checked()
+    dialog.get_by_label("Chat Uploads", exact=True).select_option(label="Filesystem")
+    save_terminal(page, dialog)
+
+    [resaved] = _stored_connections(admin_account)
+    kept = {
+        setting: resaved["config"].get(setting) for setting in ("chat_uploads", "open_webui_access")
+    }
+    assert kept == {"chat_uploads": "filesystem", "open_webui_access": True}, (
+        f"a save of another setting stored the connection's settings as {resaved['config']}"
+    )
 
 
 def _make_a_user(admin, account) -> None:

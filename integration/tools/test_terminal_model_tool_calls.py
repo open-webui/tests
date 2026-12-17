@@ -149,9 +149,9 @@ def member(make_user):
     return make_user()
 
 
-def _connect(admin, server: FakeTerminalServer, member, **fields) -> str:
+def _connect(admin, server: FakeTerminalServer, member, **settings) -> str:
     """Save the terminal as the admin's dialog does, shared with `member`; returns its id."""
-    connection = server.connection(config={"access_grants": [read_grant(member.id)]}, **fields)
+    connection = server.connection(config={"access_grants": [read_grant(member.id)], **settings})
     with admin.client() as client:
         configure_terminals(client, connection)
     server.clear()
@@ -675,7 +675,8 @@ def test_a_coding_agent_turn_exposes_machine_tab_tools_over_mcp_and_opens_tabs(
             )
             server.script_sessions(bridge.serve_tunnel, "/tunnel")
             agents = serving_agents(server, "opencode", mcp_http=True)
-            terminal_id = _connect(admin, server, member)
+            # the agent reaches the MCP server through the tunnel, opened only with this on
+            terminal_id = _connect(admin, server, member, open_webui_access=True)
 
             def exercise_tab_tools(run: AgentRun, _params: dict) -> None:
                 servers = run.requests("session/new")[-1].get("mcpServers") or []

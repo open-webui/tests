@@ -181,7 +181,7 @@ def way_to(request, admin, make_user, preserve) -> Iterator[Callable[[str], Way]
             terminal_id = create_template(client, connection)["machine_id"]
             share_template(client, terminal_id, grant)
         # what Open WebUI names the person and their terminal by to the orchestrator
-        named = {"X-User-Id": person.id, "X-Terminal-Template-Id": terminal_id.split(":")[2]}
+        named = {"X-User-Id": person.id, "X-Machine-Template-Id": terminal_id.split(":")[2]}
         directly = terminals.base_url.replace("http://", "ws://", 1) + "/events"
         key = {"type": "auth", "token": terminals.api_key}
         # the person's machine starts with the first page that watches it

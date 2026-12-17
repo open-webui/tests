@@ -539,7 +539,7 @@ def execute(
 
     `chat_id` and `model_id` name the chat and the model the page sends with the request.
     """
-    context = {"X-Session-Id": chat_id, "X-Terminal-Model-Id": model_id}
+    context = {"X-Session-Id": chat_id, "X-Machine-Model-Id": model_id}
     return client.post(
         f"/api/v1/machines/{terminal_id}/execute",
         params={"wait": 30},

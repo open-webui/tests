@@ -108,7 +108,7 @@ def _write(shell: Locator, note: str) -> None:
 
 def _shells(person: Actor, terminal_id: str, model_id: str, chat_id: str = "") -> list[str]:
     """The shells running in the machine of `model_id`, as the page would list them."""
-    headers = {"X-Terminal-Model-Id": model_id, **({"X-Session-Id": chat_id} if chat_id else {})}
+    headers = {"X-Machine-Model-Id": model_id, **({"X-Session-Id": chat_id} if chat_id else {})}
     with person.client() as client:
         listed = client.get(f"/api/v1/machines/{terminal_id}/api/terminals", headers=headers)
     assert listed.status_code == 200, listed.text

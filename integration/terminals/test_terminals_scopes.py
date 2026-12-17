@@ -50,6 +50,17 @@ While the owner of a shared chat is archived, a collaborator's command in the ch
 machine is refused, and it runs again once the owner is restored (open-webui/open-webui#36245,
 fix PR #36269). Red on dev 812bb3864 (the collaborator's command runs on the archived owner's
 access) until the fix (fix branch fix/archived-machine-access) merges. Passes on the fix branch.
+
+Since b647269fc (dev after 0.14.1) the page names a person's or a model's machine with
+`X-Machine-User-Id` and `X-Machine-Model-Id`, and Open WebUI names the template and the chat to
+the orchestrator with `X-Machine-Template-Id` and `X-Machine-Chat-Id`. The headers test forges the
+old and the new names at once, and naming the owner's machine with `X-Machine-User-Id` is refused.
+Discriminates, each in a backend copy of dev 0ef83a734 with Terminals 0.5.2: the page's headers
+read under their old names fails the headers test (403 for the old user header), the
+someone-else's-chat test (the new one is ignored and the command runs) and both per-model tests
+(409, the model is not named); the caller's `X-Machine-Template-Id` and `X-Machine-Chat-Id`
+passed on over the resolved ones fails the headers test (the command prints the other person's
+file).
 """
 
 from __future__ import annotations
@@ -318,10 +329,14 @@ def test_headers_a_client_adds_pick_no_other_machine(
         others_chat = _new_chat(client)
         output_of(execute(client, per_user, f"echo theirs > ~/{secret}"))
         output_of(execute(client, per_chat, f"echo theirs > ~/{secret}", others_chat))
+    # under the names before and after b647269fc, as a client of either age sends them
     forged = {
         "X-User-Id": other.id,
+        "X-Terminal-User-Id": other.id,
         "X-Terminal-Template-Id": per_chat.rsplit(":", 1)[1],
+        "X-Machine-Template-Id": per_chat.rsplit(":", 1)[1],
         "X-Terminal-Chat-Id": others_chat,
+        "X-Machine-Chat-Id": others_chat,
     }
     look = f"touch ~/{mine}; ls ~; cat ~/{secret}"
     with person.client() as client:
@@ -379,7 +394,7 @@ def test_a_chat_of_someone_else_opens_no_machine_without_write_access_to_the_con
         as_the_owner = client.post(
             f"/api/v1/machines/{per_user}/execute",
             params={"wait": 30},
-            headers={"X-Terminal-User-Id": owner.id},
+            headers={"X-Machine-User-Id": owner.id},
             json={"command": "echo ran"},
         )
 
