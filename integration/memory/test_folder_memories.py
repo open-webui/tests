@@ -6,7 +6,9 @@ memory tools inside a folder chat) is listed with that folder together with who 
 Settings > Personalization lists only the person's own account memories, which stay private.
 Everyone who can open a shared folder sees its memories and gets them in their chats there, only
 those who can edit the folder may add, change or delete them, and a stranger without folder access
-can neither list nor attach one.
+can neither list nor attach one. The model's listing, its search and the recalled context name who
+added each folder memory. Clear memory in Settings > Personalization deletes only the person's
+account memories: what they added to a folder stays with the folder, for its chats too.
 
 In default mode a chat inside a folder recalls both the user's account memories (`[User Memory]`)
 and that folder's memories (`[Folder Memory]`) while leaving out every other folder's memories. A
@@ -34,6 +36,10 @@ c4588285f, dropping the folder condition in `Memories.get_chat_memories` turned 
 default-folder, outside-folders and Folder only memory tests red; ignoring `folder_only` there
 turned only the Folder only memory test red while default-folder and outside-folders stayed green;
 and returning `None` from `get_chat_search_condition` turned the past-chat isolation tests red.
+The Clear memory test passes on dev d1afcc925 and fails on 928f9853c^ (Clear memory deletes the
+folder memories the person added) and in a dev backend copy whose Clear memory drops the person's
+whole memory vector collection (the folder's Context memory is no longer recalled). Dropping
+`added_by` from the `search_memories` tool turns the shared-folder test red.
 """
 
 from __future__ import annotations
@@ -431,6 +437,24 @@ def test_shared_folder_memories_reach_every_member_while_account_memories_stay_p
         assert author is None or author.name in json.dumps(entry), (
             f"list_memories did not say who added a folder memory: {entry}"
         )
+    writer_found = _call_tool_in_chat(
+        writer,
+        upstream,
+        "search_memories",
+        {"query": "project"},
+        folder_id=folder_id,
+        features={"memory": True},
+    )
+    assert {entry["content"] for entry in writer_found} == {
+        writer_private,
+        owner_note,
+        writer_note,
+    }, f"search_memories in the shared folder found wrong entries: {writer_found}"
+    for entry in writer_found:
+        author = {owner_note: owner, writer_note: writer}.get(entry["content"])
+        assert author is None or author.name in json.dumps(entry), (
+            f"search_memories did not say who added a folder memory: {entry}"
+        )
 
     # Anyone who can edit the folder changes or deletes any of its memories.
     revised_note = "owner convention for shared project, revised by the writer"
@@ -450,6 +474,87 @@ def test_shared_folder_memories_reach_every_member_while_account_memories_stay_p
     assert shown == {revised_note: owner.name}, (
         f"folder members did not see the edit and the deletion: {shown}"
     )
+
+
+def _clear_memory(actor: Actor) -> None:
+    """Settings > Personalization > Clear memory."""
+    with actor.client() as client:
+        cleared = client.delete("/api/v1/memories/delete/user")
+    assert cleared.status_code == 200 and cleared.json() is True, (
+        f"Clear memory failed: {cleared.text}"
+    )
+
+
+def test_clear_memory_keeps_what_each_person_added_to_a_shared_folder(make_user, upstream):
+    owner, writer = make_user(), make_user()
+    folder_id = _create_folder(owner, "cleared-project")
+    _share_folder(owner, folder_id, writers=(writer,))
+
+    owner_private = "owner prefers short meetings"
+    writer_private = "writer prefers long walks"
+    owner_fact = "the project ships its builds from a monorepo"
+    writer_fact = "the project reviews every change in pairs"
+    # A Context memory without a path reaches a chat only through the search by meaning.
+    writer_context = "the staging cluster sits in the north datacenter"
+    _add_memory(owner, owner_private)
+    _add_memory(writer, writer_private)
+    _add_memory(owner, owner_fact, folder_id=folder_id)
+    _add_memory(writer, writer_fact, folder_id=folder_id)
+    _add_memory(writer, writer_context, memory_type="context", folder_id=folder_id)
+    folder_memories = {
+        owner_fact: owner.name,
+        writer_fact: writer.name,
+        writer_context: writer.name,
+    }
+
+    def folder_chat_recall(member: Actor) -> tuple[str, dict]:
+        _, body = _chat_request_for(
+            member,
+            upstream,
+            "where does our staging run?",
+            folder_id=folder_id,
+            features={"memory": True},
+        )
+        return _recalled_context(body), body
+
+    _clear_memory(writer)
+    recalled, body = folder_chat_recall(writer)
+    for content in (writer_fact, writer_context):
+        assert content in recalled, (
+            f"Clear memory took {content!r} out of the folder's chats: {recalled}"
+        )
+    assert writer_private not in str(body), f"a cleared account memory was recalled: {recalled}"
+    assert _list_memories(writer) == [], "Clear memory left account memories behind"
+    assert [mem["content"] for mem in _list_memories(owner)] == [owner_private], (
+        "one person's Clear memory touched another person's account memories"
+    )
+
+    _clear_memory(owner)
+    assert _list_memories(owner) == [], "Clear memory left account memories behind"
+    for member in (owner, writer):
+        shown = _authors(_list_memories(member, folder_id))
+        assert shown == folder_memories, (
+            f"Clear memory took memories out of the shared folder: {shown}"
+        )
+    recalled, body = folder_chat_recall(owner)
+    for content, author in (
+        (owner_fact, owner),
+        (writer_fact, writer),
+        (writer_context, writer),
+    ):
+        assert _attributed(recalled, content, author), (
+            f"after Clear memory a folder chat lost {content!r} or who added it: {recalled}"
+        )
+    for cleared in (owner_private, writer_private):
+        assert cleared not in str(body), f"a cleared account memory was recalled: {recalled}"
+
+    _, outside_body = _chat_request_for(
+        writer, upstream, "what do you remember about me?", features={"memory": True}
+    )
+    for content in (writer_private, owner_fact, writer_fact, writer_context):
+        assert content not in str(outside_body), (
+            f"a chat outside the folder recalled {content!r} after Clear memory"
+        )
 
 
 def test_default_folder_chat_recalls_account_and_folder_memories_but_not_other_folders(
