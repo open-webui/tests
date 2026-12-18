@@ -12,11 +12,14 @@ on an instance of its own. The process size keeps memory the server already let 
 memory check reads the peak of the server's Python heap (`harness.process_probe.heap_probing`)
 during each export and compares the many-chat export with the one-chat export. The stall check
 asks the server for its health over and over while each export runs and compares the slowest
-answers the same way.
+answers the same way. A full garbage collection pauses the server for a few hundred ms whenever
+it falls, during either export or none, so the server reports its collections and the time they
+took is not counted as a held-up answer.
 
-Discriminates: passes on PR #35456 (cc157e518), fails on dev f28453104 (the export of sixteen
-large chats peaks at about eleven times the heap of exporting one chat, and a health check
-waits about fifteen times as long as while one chat exports).
+Discriminates: passes on the fix as merged into dev (209ffacbf2) and on dev 13980d86d, fails on
+880f9aaab3 just before it (the export of 32 large chats peaks at thirteen times the heap of
+exporting one chat, and a health check waits 320 to 630 ms besides garbage collection, against
+10 to 80 ms while one chat exports).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
@@ -32,7 +36,8 @@ import pytest
 from harness.actors import Actor, admin_of, create_user
 from harness.fat_chats import import_fat_chat, stored_manifest
 from harness.instance import LaunchedInstance
-from harness.process_probe import HeapProbe, heap_probing
+from harness.plugins import installed_function
+from harness.process_probe import HeapProbe, Probe, heap_probing
 
 pytestmark = [
     pytest.mark.regression,
@@ -42,13 +47,55 @@ pytestmark = [
 ]
 
 FAT_CHAT = "fat-10mb"
-LARGE_CHATS = 16
+LARGE_CHATS = 32
 # the fix still holds one large chat at a time, and its export shares the heap with the request
 MAX_PEAK_IN_LARGE_CHATS = 3
 MAX_STALL_IN_LARGE_CHATS = 3
 # below this a slowest answer is noise on a busy runner, not a held-up request
-STALL_FLOOR = 0.35
+STALL_FLOOR = 0.15
 ONE_CHAT_EXPORTS = 5
+
+COLLECTION_PROBE = """
+import gc
+import json
+import time
+
+collections = []
+started = []
+
+
+def _timed(phase, info):
+    if info["generation"] != 2:
+        return
+    if phase == "start":
+        started[:] = [time.monotonic()]
+    elif started:
+        collections.append((started.pop(), time.monotonic()))
+
+
+class Pipe:
+    async def pipe(self, body: dict) -> str:
+        if body["messages"][-1]["content"] == "start":
+            collections.clear()
+            if _timed not in gc.callbacks:
+                gc.callbacks.append(_timed)
+            return json.dumps({"collecting": True})
+        if _timed in gc.callbacks:
+            gc.callbacks.remove(_timed)
+        return json.dumps({"collections": collections})
+"""
+
+
+class CollectionProbe(Probe):
+    @contextmanager
+    def collections(self) -> Iterator[list[tuple[float, float]]]:
+        """When the server ran each full garbage collection while the block ran, by its clock."""
+        ran: list[tuple[float, float]] = []
+        self._ask("start")
+        try:
+            yield ran
+        finally:
+            ran.extend(tuple(collection) for collection in self._ask("stop")["collections"])
 
 
 class ExportingAccount:
@@ -74,13 +121,13 @@ class ExportingAccount:
 
 
 class HealthChecks:
-    """Asks the server for its health in a loop until stopped; keeps the slowest answer."""
+    """Asks the server for its health in a loop until stopped; keeps when each answer took."""
 
     def __init__(self, instance: LaunchedInstance):
         self.instance = instance
         self.stopped = threading.Event()
         self.started = threading.Event()
-        self.slowest = 0.0
+        self.answers: list[tuple[float, float]] = []
         self.answered = 0
         self.failures: list[str] = []
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -95,7 +142,7 @@ class HealthChecks:
             while not self.stopped.is_set():
                 started = time.monotonic()
                 answer = client.get("/health", timeout=30)
-                self.slowest = max(self.slowest, time.monotonic() - started)
+                self.answers.append((started, time.monotonic()))
                 if answer.status_code == 200:
                     self.answered += 1
                 else:
@@ -110,6 +157,17 @@ class HealthChecks:
     def __exit__(self, *_) -> None:
         self.stopped.set()
         self.thread.join(timeout=60)
+
+    def slowest_besides(self, collections: list[tuple[float, float]]) -> float:
+        """The longest wait for an answer, less the full garbage collections that fell into it."""
+        slowest = 0.0
+        for started, finished in self.answers:
+            collecting = sum(
+                max(0.0, min(finished, collection_finished) - max(started, collection_started))
+                for collection_started, collection_finished in collections
+            )
+            slowest = max(slowest, finished - started - collecting)
+        return slowest
 
 
 @pytest.fixture(scope="module")
@@ -134,6 +192,15 @@ def many_large_chats(export_instance) -> ExportingAccount:
 def heap(export_instance) -> Iterator[HeapProbe]:
     with heap_probing(admin_of(export_instance)) as probe:
         yield probe
+
+
+@pytest.fixture(scope="module")
+def garbage_collections(export_instance) -> Iterator[CollectionProbe]:
+    admin = admin_of(export_instance)
+    with installed_function(admin, COLLECTION_PROBE) as function_id:
+        with admin.client() as client:
+            client.get("/api/models").raise_for_status()  # registers the pipe as a model
+        yield CollectionProbe(admin, function_id)
 
 
 def _exported_chats(path: Path) -> list[dict]:
@@ -171,20 +238,24 @@ def test_an_export_of_many_large_chats_holds_every_chat_and_about_one_at_a_time(
 
 
 def test_other_requests_keep_being_answered_while_large_chats_export(
-    export_instance, one_large_chat, many_large_chats, tmp_path
+    export_instance, one_large_chat, many_large_chats, garbage_collections, tmp_path
 ):
-    with HealthChecks(export_instance) as during_one:
-        for _ in range(ONE_CHAT_EXPORTS):
-            one_large_chat.export(tmp_path / "one.ndjson")
-    with HealthChecks(export_instance) as during_many:
-        many_large_chats.export(tmp_path / "many.ndjson")
+    with garbage_collections.collections() as during_one_collections:
+        with HealthChecks(export_instance) as during_one:
+            for _ in range(ONE_CHAT_EXPORTS):
+                one_large_chat.export(tmp_path / "one.ndjson")
+    with garbage_collections.collections() as during_many_collections:
+        with HealthChecks(export_instance) as during_many:
+            many_large_chats.export(tmp_path / "many.ndjson")
 
     for checks in (during_one, during_many):
         assert checks.answered, "no health check was answered during the export"
         assert not checks.failures, f"health checks failed during the export: {checks.failures}"
-    allowed = max(MAX_STALL_IN_LARGE_CHATS * during_one.slowest, STALL_FLOOR)
-    assert during_many.slowest <= allowed, (
+    one_slowest = during_one.slowest_besides(during_one_collections)
+    many_slowest = during_many.slowest_besides(during_many_collections)
+    allowed = max(MAX_STALL_IN_LARGE_CHATS * one_slowest, STALL_FLOOR)
+    assert many_slowest <= allowed, (
         f"while {LARGE_CHATS} large chats exported, a health check waited "
-        f"{during_many.slowest * 1000:.0f} ms, against {during_one.slowest * 1000:.0f} ms "
-        "while one exported"
+        f"{many_slowest * 1000:.0f} ms besides garbage collection, against "
+        f"{one_slowest * 1000:.0f} ms while one exported"
     )
