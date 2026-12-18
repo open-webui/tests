@@ -46,6 +46,7 @@ from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.actors import Actor, admin_of, create_user
 from harness.chat import ask
+from harness.skill_files import delete_skills_of
 from harness.tool_calls import offered_tools, run_tool, skill_list, viewed_skills
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -206,10 +207,12 @@ def test_a_public_skill_file_reaches_anyone(admin, make_user, upstream):
     owner = _owner(admin, make_user())
     secret = f"public berth {uuid.uuid4().hex[:8]}"
     skill_id = _create(owner, secret, [grant("user", "*", "read")])
-
-    result, _ = _call(make_user(), upstream, "read_skill_file", id=skill_id, path=CHECKLIST)
-
-    assert result.get("content") == secret, result
+    try:
+        result, _ = _call(make_user(), upstream, "read_skill_file", id=skill_id, path=CHECKLIST)
+        assert result.get("content") == secret, result
+    finally:
+        # a public skill left on the shared instance puts a hidden skill-list call in every reply
+        delete_skills_of(owner)
 
 
 def test_a_reader_dropped_from_the_group_can_no_longer_read_the_file(admin, make_user, upstream):
