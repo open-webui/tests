@@ -318,6 +318,8 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
             "STATIC_DIR": str(scratch / "static"),
             "FRONTEND_BUILD_DIR": str(build or scratch / "build"),
             "OFFLINE_MODE": "true",
+            # release builds check update.openwebui.com on admin load when OFFLINE_MODE is off
+            "ENABLE_VERSION_UPDATE_CHECK": "false",
             # argon2 is faster than bcrypt cost 12 at sign-up and sign-in; bcrypt tests override it
             "PASSWORD_HASH_ALGORITHM": "argon2",
             # the stand-in video provider finishes a job in one poll; 5s between polls only waits
