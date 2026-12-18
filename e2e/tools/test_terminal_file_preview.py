@@ -4,11 +4,12 @@ A real Open Terminal runs with files in its home: a Markdown note, a CSV sheet, 
 and a broken one, a PNG image, a SQLite database and a Jupyter notebook. In a chat the person
 picks the terminal from the input's Terminal menu, opens Files and clicks each file. The note
 shows rendered in the Markdown editor and as its source after the Source toggle; the sheet shows
-as a table, every row of a long one included; the document shows as a tree whose nodes fold and
-the broken one opens as its source; the image shows with working zoom buttons whose percentage
-changes; the database lists its table with its rows; the notebook shows its cells and their
-outputs. Ticking a task in a note and saving writes the tick into the file. A note renders its
-math, its alert and its Mermaid diagram, read only and writable alike.
+as a table, every row of a long one included, a quote mark inside a cell kept in that cell and a
+quoted cell's comma inside it (open-webui/open-webui#36589); the document shows as a tree whose
+nodes fold and the broken one opens as its source; the image shows with working zoom buttons whose
+percentage changes; the database lists its table with its rows; the notebook shows its cells and
+their outputs. Ticking a task in a note and saving writes the tick into the file. A note renders
+its math, its alert and its Mermaid diagram, read only and writable alike.
 
 Since b6a77a0f1 a writable note opens in a rich-text editor: text typed there is saved as
 Markdown with its front matter kept, Ctrl+S saves too, an edit typed and erased again saves the
@@ -46,6 +47,10 @@ the Source view shows no such button (open-webui/open-webui#34494). The outline 
 Resetting the zoom from below 10% returns the image to 100% and centres it again (e48c15d87, PR
 open-webui/open-webui#34080, issue #34079). The reset test passes on the dev 485103cde build and
 fails on a build of it with e48c15d87 reverted.
+
+The CSV table test passes on the dev d695b4f281 build and fails on a copy of it whose CSV reader
+opens a quoted cell at any quote mark, as the preview did before 49213ab1fe (the pear row merges
+into Pat O"Brien's cell).
 """
 
 from __future__ import annotations
@@ -106,7 +111,9 @@ def home_files(open_terminal):
     """The files the tests open, written into the terminal's home before the browser lists it."""
     home = open_terminal.home
     (home / "plan-notes.md").write_text("# Harvest plan\n\nBring **twelve** baskets.\n")
-    (home / "orchard.csv").write_text("tree,yield\napple,40\npear,25\n")
+    (home / "orchard.csv").write_text(
+        'tree,yield,keeper\napple,40,Pat O"Brien\npear,25,"Doe, Jane"\n'
+    )
     (home / "farm.json").write_text(json.dumps(FARM))
     (home / "broken.json").write_text('{"farm": ')
     (home / "label.png").write_bytes(png())
@@ -342,6 +349,9 @@ def test_a_csv_file_shows_as_a_table(browser):
     expect(table.locator("th", has_text="yield")).to_be_visible()
     expect(table.get_by_role("row", name=re.compile(r"apple\s*40"))).to_be_visible()
     expect(table.get_by_role("row", name=re.compile(r"pear\s*25"))).to_be_visible()
+    expect(table.get_by_role("cell", name='Pat O"Brien', exact=True)).to_be_visible()
+    expect(table.get_by_role("cell", name="Doe, Jane", exact=True)).to_be_visible()
+    expect(table.get_by_role("row")).to_have_count(3)
 
 
 def test_a_json_file_shows_as_a_tree(browser):

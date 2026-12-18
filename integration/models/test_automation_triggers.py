@@ -10,11 +10,13 @@ a webhook, or a schedule and a webhook together (docs: Automations > Webhooks).
   run whatever the triggers are.
 * The webhook URL `/api/v1/automations/hooks/{id}/{token}` starts a run as the owner and answers
   202. Text sent with the call (JSON body, a `variables` object or query parameters) fills the
-  `{{name}}` placeholders of the instructions the model gets; a missing required value is a 400
-  and no run. `GET` answers 405 unless Allow GET is on. A wrong token, a regenerated-away token, a
-  paused automation (409), the admin's Automation Webhooks switch off and an owner without the
-  Features > Automations permission all start nothing. A call does not move the next scheduled
-  run, and saving an edit keeps the URL.
+  `{{name}}` placeholders of the instructions the model gets; a placeholder the call leaves out
+  takes its default, blank for an empty `default=` and `v1=` whole for `default=v1=` (they were
+  "true" and "v1" before adbc83f923, #36532); a missing required value is a 400 and no run.
+  `GET` answers 405 unless Allow GET is on. A wrong token, a regenerated-away token, a paused
+  automation (409), the admin's Automation Webhooks switch off and an owner without the Features >
+  Automations permission all start nothing. A call does not move the next scheduled run, and
+  saving an edit keeps the URL.
 * Only the owner sees the token: a reader, a writer and an admin get the webhook without it, a
   writer's edit leaves the webhook as it was, and only the owner regenerates it.
 * The Calendar's Scheduled Tasks view lists the next runs of every schedule under the
@@ -24,7 +26,8 @@ Discriminates: passes on dev affe67b7d. In a backend copy, `hide_webhook_token` 
 as it is turns the token test red, the webhook route ignoring `is_active` turns the paused test
 red, the route passing no variables to the run turns both variables tests red, the calendar
 reading only the first schedule turns the calendar test red, and the next run taken from the
-first schedule only turns the two-schedule combination red.
+first schedule only turns the two-schedule combination red. With adbc83f923 reverted in the
+prompt variable parser the webhook text test goes red (the run is given "true" and "v1").
 """
 
 from __future__ import annotations
@@ -261,7 +264,10 @@ def test_an_automation_takes_at_most_one_webhook(owner):
 
 
 def test_a_webhook_call_runs_the_automation_with_the_text_it_sent(owner, upstream):
-    prompt = f"Summarise this alert {uuid.uuid4().hex[:8]}: {{{{message}}}} on {{{{host}}}}"
+    prompt = (
+        f"Summarise this alert {uuid.uuid4().hex[:8]}: {{{{message}}}} on {{{{host}}}}"
+        " [{{note | text:default=}}] {{release | text:default=v1=}}"
+    )
     automation = _create(owner, [auto.schedule(DAILY), auto.webhook()], prompt=prompt)
     next_run = automation["next_run_at"]
     path = _hook_path(automation)
@@ -273,7 +279,10 @@ def test_a_webhook_call_runs_the_automation_with_the_text_it_sent(owner, upstrea
     ]
     expected = []
     for count, (options, filled) in enumerate(calls, start=1):
-        text = prompt.replace("{{message}} on {{host}}", filled)
+        # a value the call leaves out takes its default: blank for `default=`, `v1=` kept whole
+        text = prompt.replace("{{message}} on {{host}}", filled).replace(
+            " [{{note | text:default=}}] {{release | text:default=v1=}}", " [] v1="
+        )
         expected.append(text)
         upstream.queue(reply.text("Looked into it.", match=reply.answering(text)))
         answered = _call_hook(owner, path, **options)

@@ -2,13 +2,16 @@
 
 A fresh admin owns one of each. Exporting from a workspace list downloads a file that holds the
 item; after the item is deleted, importing that file from the same list brings it back with its
-content intact, with the tool asking for a confirmation first.
+content intact, with the tool asking for a confirmation first. A prompts file exported by v0.7.x,
+which names each prompt by `title` and writes its command with a slash, imports without an error
+under its title, with the slash dropped (open-webui/open-webui#36502).
 
 Discriminates: passes on dev 176d31d1d. In a frontend copy where the prompts import sends an empty
 content, the skills import a changed content and the models import no base model, only the matching
 round trip goes red. Retargeted for 9bbb95048, where skills import through a dialog; the skill
 round trip passes on dev 178de3666. Retargeted for 303cf180f, where a saved row reads "Saved";
-passes on dev c7193760b.
+passes on dev c7193760b. The v0.7.x test passes on the dev d695b4f281 build and fails on a copy of
+it with d3229861e9 reverted (the import is refused for a missing name).
 """
 
 from __future__ import annotations
@@ -133,6 +136,49 @@ def test_an_exported_prompt_is_restored_by_importing_the_file(page_for, keeper):
         listed = client.get("/api/v1/prompts/").json()
     restored = [entry for entry in listed if entry["command"] == command]
     assert [entry["content"] for entry in restored] == [f"Say hello, take {suffix}."]
+
+
+def _v07_prompt_export(command: str, title: str, content: str) -> list[dict]:
+    """A prompts file as Open WebUI v0.7.2 exported it: a `title` and a slash command, no `name`."""
+    return [
+        {
+            "command": f"/{command}",
+            "user_id": str(uuid.uuid4()),
+            "title": title,
+            "content": content,
+            "timestamp": 1736000000,
+            "access_control": None,
+            "user": {
+                "id": str(uuid.uuid4()),
+                "name": "Former admin",
+                "email": "former-admin@example.com",
+                "role": "admin",
+                "profile_image_url": "/user.png",
+            },
+            "write_access": True,
+        }
+    ]
+
+
+@pytest.mark.regression
+def test_a_prompts_file_exported_by_v0_7_imports_under_its_title(page_for, keeper):
+    """open-webui/open-webui#36502, fix d3229861e9 (PR #36508): the import asked for a name."""
+    suffix = uuid.uuid4().hex[:8]
+    title, command = f"Old prompt {suffix}", f"oldprompt{suffix}"
+    content = f"Summarise the minutes, take {suffix}."
+    page = page_for(keeper, path="/workspace/prompts")
+
+    _import(page, "prompts", json.dumps(_v07_prompt_export(command, title, content)))
+
+    _find_in_list(page, "Search Prompts", title)
+    errors = page.locator('[data-sonner-toast][data-type="error"]')
+    expect(errors).to_have_count(0)
+    with keeper.client() as client:
+        listed = client.get("/api/v1/prompts/").json()
+    restored = [entry for entry in listed if entry["user_id"] == keeper.id]
+    assert [(entry["name"], entry["command"], entry["content"]) for entry in restored] == [
+        (title, command, content)
+    ], f"the imported prompt reads {restored}"
 
 
 def test_an_exported_tool_is_restored_by_importing_the_file(page_for, keeper):

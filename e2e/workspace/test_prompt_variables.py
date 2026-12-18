@@ -5,9 +5,11 @@ options, a `number`, a `date`, a `checkbox`). Picking the prompt from the chat's
 the Input Variables form with one field of the matching kind per variable; saving the form puts
 the answers in place of the placeholders, and that filled text is what the model is sent. A
 field marked `required` holds the form open until it has a value, and a field left alone keeps
-its `default`. A prompt written in the workspace Create Prompt dialog that mixes a variable with the
-built-in placeholders (user name, language, timezone, weekday) has the placeholders filled on
-insertion, and the form still asks for the variable only.
+its `default`: an empty `default=` stays blank and `default=v1=` keeps its last `=` (the field
+read "true" and "v1" before adbc83f923, open-webui/open-webui#36532). A prompt written in the
+workspace Create Prompt dialog that mixes a variable with the built-in placeholders (user name,
+language, timezone, weekday) has the placeholders filled on insertion, and the form still asks for
+the variable only.
 
 Discriminates: passes on the 176d31d1d build. In a copy of that build where the form's select and
 date fields fall back to the plain text area, where a bare flag such as `required` is dropped
@@ -15,7 +17,9 @@ when a variable is parsed and where the form starts every field empty in place o
 each of those three tests goes red; in a frontend build whose insertion leaves the built-in
 placeholders unfilled the Create dialog test goes red; the chat journeys pass on those copies.
 Retargeted for 37138282f, where the rewritten prompt editor names its fields Prompt Name and
-Prompt Content: the tests that fill the Create Prompt dialog pass on that build.
+Prompt Content: the tests that fill the Create Prompt dialog pass on that build. The default test
+passes on the dev d695b4f281 build and fails on a copy of it with adbc83f923 reverted in the
+frontend's variable parser (the note field reads "true").
 
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`); the Create dialog
 test makes its prompt in a page of its own and picks it in the chat. The prompt is filled in the
@@ -123,17 +127,21 @@ def test_a_variable_left_alone_keeps_its_default(chat_for, prompt_with, upstream
     account, save = prompt_with
     command = save(
         'Pack {{count | number:placeholder="How many":default=3}} bags for'
-        ' {{trip | select:options=["Hiking","Sailing"]:default="Sailing"}}.'
+        ' {{trip | select:options=["Hiking","Sailing"]:default="Sailing"}},'
+        ' note [{{note | text:placeholder="Note":default=}}],'
+        ' release {{release | text:placeholder="Release":default=v1=}}.'
     )
     chat = chat_for(account)
 
     form = _pick_prompt(chat, command)
     expect(form.get_by_placeholder("How many")).to_have_value("3")
     expect(form.get_by_role("combobox")).to_have_value("Sailing")
+    expect(form.get_by_placeholder("Note")).to_have_value("")
+    expect(form.get_by_placeholder("Release")).to_have_value("v1=")
     form.get_by_role("button", name="Save", exact=True).click()
     expect(form).to_be_hidden()
 
-    filled = "Pack 3 bags for Sailing."
+    filled = "Pack 3 bags for Sailing, note [], release v1=."
     expect(chat_input(chat)).to_have_text(filled)
     assert _send_and_read(chat, upstream, filled) == filled
 

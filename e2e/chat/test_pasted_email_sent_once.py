@@ -1,4 +1,4 @@
-"""Regression: a pasted HTML email was sent with its text repeated many times.
+"""Regression: pasted text reached the model changed, an email repeated, inline code cut short.
 
 Issue open-webui/open-webui#24657, fix c5dac0070 (PR open-webui/open-webui#31890). With Rich Text
 Input for Chat on, pasting an email or newsletter (tables nested inside other tables) looked fine
@@ -7,8 +7,14 @@ table read every row below it, nested ones included, so each inner table's conte
 again for every table around it. Only the table's own rows and cells are read now, and a plain
 table still becomes one markdown table.
 
+Pasted text with inline code in backticks shows the code formatted and keeps the character before
+the opening backtick, such as the "(" of print(`value`). The formatting deleted that character
+when it was not a space, so the model was sent print`value`) (open-webui/open-webui#36539, fix
+e2c8cfb9b5, PR open-webui/open-webui#36544).
+
 Discriminates: passes on the dev b859124f9 build, fails on that build with c5dac0070 reverted
-(the model receives the email's text several times).
+(the model receives the email's text several times). The inline code test passes on the dev
+d695b4f281 build and fails on a copy of it with e2c8cfb9b5 reverted (the "(" is gone).
 
 Every test runs in the main chat and in a side chat (`utils/chat_surface.py`).
 """
@@ -41,9 +47,9 @@ PLAIN_TABLE = """
 """
 
 PASTE = """
-(target, html) => {
+(target, [type, content]) => {
     const data = new DataTransfer();
-    data.setData('text/html', html);
+    data.setData(type, content);
     target.dispatchEvent(
         new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
     );
@@ -54,7 +60,13 @@ PASTE = """
 def paste_html(chat: ChatSurface, html: str) -> None:
     expect(chat_input(chat)).to_be_visible()
     chat_input(chat).click()
-    chat_input(chat).evaluate(PASTE, html)
+    chat_input(chat).evaluate(PASTE, ["text/html", html])
+
+
+def paste_text(chat: ChatSurface, plain: str) -> None:
+    expect(chat_input(chat)).to_be_visible()
+    chat_input(chat).click()
+    chat_input(chat).evaluate(PASTE, ["text/plain", plain])
 
 
 def sent_text(upstream, words: str) -> str:
@@ -92,3 +104,19 @@ def test_a_pasted_plain_table_still_becomes_one_markdown_table(chat_for, make_us
         "| Plum | Purple |",
         "| Lime | Green |",
     ], sent
+
+
+def test_pasted_inline_code_keeps_the_character_before_it(chat_for, make_user, upstream):
+    """open-webui/open-webui#36539, fix e2c8cfb9b5 (PR #36544)."""
+    chat = chat_for(make_user())
+    pasted = "Call print(`value`) and run `ls` twice"
+    upstream.queue(reply.text("Noted.", match=reply.answering("and run")))
+
+    paste_text(chat, pasted)
+
+    code = chat_input(chat).get_by_role("code")
+    expect(code).to_have_text(["value", "ls"])
+    expect(chat_input(chat)).to_have_text("Call print(value) and run ls twice")
+    chat.page.keyboard.press("Enter")
+    expect_reply(chat, "Noted.")
+    assert sent_text(upstream, "and run") == pasted
