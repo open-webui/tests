@@ -139,7 +139,7 @@ from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals
 from harness.upstream import MOCK_MODEL_ID, conversation
 from utils.cached_chat import ask, calling, choose_terminal
 from utils.chat_surface import show_the_folders_chat, start_on_folder_page
-from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, close_menu, expect_reply, send
+from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, chat_tab_bar, close_menu, expect_reply, send
 from utils.chat_ui import conversation as shown_conversation
 from utils.model_editor import choose_model_default_terminal, save
 from utils.model_selector import SELECTOR_BUTTON, select_model
@@ -422,7 +422,7 @@ def test_a_recently_used_folder_and_no_folder_can_be_picked_from_the_menu(
 
 
 def files_tab(page: Page, name: str) -> Locator:
-    return page.get_by_role("tablist", name="Tabs").get_by_role("tab", name=name, exact=True)
+    return chat_tab_bar(page).get_by_role("tab", name=name, exact=True)
 
 
 def back_to_the_chat(page: Page) -> None:
@@ -514,7 +514,7 @@ def test_a_new_chat_in_a_folder_starts_on_its_terminal_and_directory(
     ).click()
     expect(files_tab(page, folder.name)).to_have_attribute("aria-selected", "true")
     expect(shown_browser(page).get_by_text("charts", exact=True)).to_be_visible()
-    page.get_by_role("tablist", name="Tabs").get_by_role("tab", name=name, exact=True).click()
+    chat_tab_bar(page).get_by_role("tab", name=name, exact=True).click()
 
     expect(
         page.get_by_role("main").get_by_role("button", name=TERMINAL, exact=True)
@@ -1054,9 +1054,7 @@ def test_opening_a_directory_from_the_sidebar_creates_a_project_folder_and_reope
 
         # Reopening restores the folder as it was left (with the chat tab above it). Waiting for
         # the folder's tab waits for the restored view to settle before checking its URL.
-        folder_workspace_tab = page.get_by_role("tablist", name="Tabs").get_by_role(
-            "tab", name=project.name, exact=True
-        )
+        folder_workspace_tab = chat_tab_bar(page).get_by_role("tab", name=project.name, exact=True)
         expect(folder_workspace_tab).to_be_visible(timeout=REPLY_TIMEOUT_MS)
         folder_workspace_tab.click()
         expect(page).to_have_url(re.compile(rf"/folders/{re.escape(folder_id)}$"))

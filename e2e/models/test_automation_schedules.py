@@ -96,7 +96,7 @@ from utils.automations_page import (
     save_changes,
     wait_until_loaded,
 )
-from utils.chat_ui import chat_input, conversation, expect_reply
+from utils.chat_ui import chat_input, chat_tab_bar, conversation, expect_reply
 from utils.date_field import date_field, full_date, pick_date
 from utils.folder_page import folder_chat, show_folder_section
 from utils.menus import late_menu_entry
@@ -488,7 +488,7 @@ def rename_on_its_page(
     name.fill(renamed)
     save_changes(page)
     # the page tab and its panel carry the new name
-    tabs = page.get_by_role("tablist", name="Tabs")
+    tabs = chat_tab_bar(page)
     expect(tabs.get_by_role("tab", name=renamed, exact=True)).to_be_visible()
     expect(page_tab(page, renamed)).to_be_visible()
     return automations.rrule_of(stored(scheduler, automation_id))

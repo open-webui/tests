@@ -14,13 +14,15 @@ import re
 import httpx
 from playwright.sync_api import FrameLocator, Locator, Page, expect
 
+from utils.chat_ui import chat_tab_bar
+
 NO_SERVERS = "No servers detected"
 WEB_ADDRESSES_ONLY = "Enter an HTTP or HTTPS URL without credentials."
 SESSION_GONE = "Session no longer available"
 
 
 def tab_strip(page: Page) -> Locator:
-    return page.get_by_role("tablist", name="Tabs")
+    return chat_tab_bar(page)
 
 
 def tab(page: Page, name: str | re.Pattern) -> Locator:

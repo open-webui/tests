@@ -86,7 +86,7 @@ from harness.router_journeys import (
     save_router,
 )
 from harness.router_models import ROUTER_MODELS_CONFIG
-from utils.chat_ui import chat_input, conversation, expect_reply, send
+from utils.chat_ui import chat_input, chat_tab_bar, conversation, expect_reply, send
 from utils.model_selector import select_model
 from utils.voice_call import (
     TURN_TIMEOUT_MS,
@@ -628,7 +628,7 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_model_that_answered(
         f"routed on the conversation: title and tags {stored_chat(caller, chat_id)}, asked "
         f"{asked}, Decisions API asked to judge {judged_instructions(decider)}"
     )
-    expect(page.get_by_role("tablist", name="Tabs").get_by_role("tab").first).to_have_text(title)
+    expect(chat_tab_bar(page).get_by_role("tab").first).to_have_text(title)
 
 
 def test_a_router_model_call_is_titled_and_tagged_by_the_task_model(
@@ -680,9 +680,7 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_task_model(
             f"{stored_chat(caller, chat_id)}, asked {asked}, Decisions API asked to judge "
             f"{judged_instructions(decider)}"
         )
-        expect(page.get_by_role("tablist", name="Tabs").get_by_role("tab").first).to_have_text(
-            title
-        )
+        expect(chat_tab_bar(page).get_by_role("tab").first).to_have_text(title)
     finally:
         remove_targets(admin, upstream, task_model)
 
@@ -722,4 +720,4 @@ def test_a_router_model_call_only_the_voice_answered_is_titled_and_tagged_by_the
         f"{task_requests(upstream)} of {asked}, Decisions API asked to judge "
         f"{judged_instructions(decider)}"
     )
-    expect(page.get_by_role("tablist", name="Tabs").get_by_role("tab").first).to_have_text(title)
+    expect(chat_tab_bar(page).get_by_role("tab").first).to_have_text(title)

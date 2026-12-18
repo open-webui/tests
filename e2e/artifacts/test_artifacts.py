@@ -31,6 +31,7 @@ from harness.artifacts import (
     wait_until_artifact_state,
     wait_until_artifact_version,
 )
+from utils.chat_ui import chat_tab_bar
 from utils.page_tabs import page_tab
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -82,7 +83,7 @@ def _artifact_frame(page: Page, title: str) -> FrameLocator:
 
 
 def _open_tab_menu(page: Page, title: str) -> Locator:
-    tablist = page.get_by_role("tablist", name="Tabs").first
+    tablist = chat_tab_bar(page).first
     expect(tablist.get_by_role("tab", name=title, exact=True)).to_be_visible()
     tablist.get_by_role("button", name="More", exact=True).click()
     menu = page.get_by_role("menu").last

@@ -69,7 +69,7 @@ from harness.channel_chat import enable_channels as enable_channels_with_reply_m
 from harness.channel_quotes import enable_channels, group_channel, post_message
 from harness.upstream import MOCK_MODEL_ID
 from utils.channel_messages import message_action
-from utils.chat_ui import chat_input, open_input_menu
+from utils.chat_ui import chat_input, chat_tab_bar, open_input_menu
 from utils.sidebar_channels import channels_section
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -97,7 +97,7 @@ def _open_channel(page_for, account, channel_id: str) -> Page:
 
 
 def _page_tab(page: Page, name: str, **state) -> Locator:
-    tabs = page.get_by_role("tablist", name="Tabs")
+    tabs = chat_tab_bar(page)
     return tabs.get_by_role("tab", name=name, exact=True, **state)
 
 

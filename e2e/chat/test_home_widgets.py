@@ -30,7 +30,7 @@ from playwright.sync_api import FrameLocator, Locator, Page, expect
 from harness.actors import Actor
 from harness.artifacts import create_artifact, get_artifact, switch_artifacts
 from harness.chat_history import seed_chat
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, chat_tab_bar
 from utils.page_tabs import home_chat_tab, page_tab
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -265,7 +265,7 @@ def test_pinning_opening_removing_and_resetting_an_artifact_widget_on_home(
 
     # Re-pin from the artifact tab's Add to Home menu, then Reset Home with confirmation.
     page.get_by_role("tab", name=title, exact=True).click()
-    tablist = page.get_by_role("tablist", name="Tabs").first
+    tablist = chat_tab_bar(page).first
     tablist.get_by_role("button", name="More", exact=True).click()
     page.get_by_role("menu").last.get_by_role("menuitem", name="Add to Home", exact=True).click()
     repinned = _wait_until_home_widgets(

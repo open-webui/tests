@@ -9,7 +9,7 @@ from playwright.sync_api import Page, expect
 from conftest import AppConfig
 from e2e.conftest import APP_LOADED
 from harness.audio_engine import AudioEngine
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, chat_tab_bar
 
 TURN_TIMEOUT_MS = 20_000
 
@@ -30,13 +30,13 @@ def start_call(page: Page) -> None:
 def show_chat(page: Page) -> None:
     """Switch from the call's tab to the chat's own; on a wide screen the call covers the chat."""
     # the chat's tab leads the tab bar and is named by the chat's changing title
-    page.get_by_role("tablist", name="Tabs").get_by_role("tab").first.click()
+    chat_tab_bar(page).get_by_role("tab").first.click()
     expect(chat_input(page)).to_be_visible()
 
 
 def show_call(page: Page) -> None:
     """Switch back from the chat's tab to the running call's."""
-    page.get_by_role("tablist", name="Tabs").get_by_role("tab", name="Voice").click()
+    chat_tab_bar(page).get_by_role("tab", name="Voice").click()
     expect(end_call_button(page)).to_be_visible()
 
 

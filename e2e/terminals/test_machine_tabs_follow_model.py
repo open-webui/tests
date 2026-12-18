@@ -42,7 +42,7 @@ from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import choose_terminal, open_files_tab
 from utils.chat_surface import main_chat, open_sidebar
-from utils.chat_ui import expect_reply, send, split_screen
+from utils.chat_ui import chat_tab_bar, expect_reply, send, split_screen
 from utils.file_browser import expect_listed, file_browser, refresh
 from utils.file_views import file_text, open_file
 from utils.model_selector import model_search, select_model
@@ -333,7 +333,7 @@ def test_an_unsaved_file_edit_stays_on_the_old_models_machine_and_saves_there(
     editor.click()
     page.keyboard.press("Control+End")
     page.keyboard.insert_text("bottled on Friday")
-    unsaved = page.get_by_role("tablist").get_by_label("Unsaved changes")
+    unsaved = chat_tab_bar(page).get_by_label("Unsaved changes")
     expect(unsaved).to_have_count(1)
 
     select_model(main_chat(page), second_model["name"])

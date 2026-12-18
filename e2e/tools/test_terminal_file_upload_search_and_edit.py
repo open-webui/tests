@@ -43,6 +43,7 @@ from playwright.sync_api import expect
 from harness.backends import wait_until
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import pick_terminal
+from utils.chat_ui import chat_tab_bar
 from utils.user_menu import user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -179,7 +180,7 @@ def _leave_an_edited_file(browser, open_terminal):
     browser.page.keyboard.type("5")
     expect(browser.get_by_text("barrels = 5", exact=True)).to_be_visible()
 
-    browser.page.get_by_role("tablist", name="Tabs").get_by_role(
+    chat_tab_bar(browser.page).get_by_role(
         "button", name=f"Close {script.name}", exact=True
     ).click()
     prompt = browser.page.get_by_role("dialog", name="Unsaved changes")
@@ -195,7 +196,7 @@ def test_confirming_the_unsaved_changes_prompt_discards_the_edit(browser, open_t
     prompt.get_by_role("button", name="Confirm", exact=True).click()
 
     expect(prompt).to_have_count(0)
-    tabs = browser.page.get_by_role("tablist", name="Tabs")
+    tabs = chat_tab_bar(browser.page)
     expect(tabs.get_by_role("button", name=f"Close {script.name}", exact=True)).to_have_count(0)
     expect(browser.get_by_text(script.name, exact=True)).to_be_visible()
     expect(browser.get_by_text("barrels = ")).to_have_count(0)
@@ -208,7 +209,7 @@ def test_cancelling_the_unsaved_changes_prompt_stays_on_the_edited_file(browser,
     prompt.get_by_role("button", name="Cancel", exact=True).click()
 
     expect(prompt).to_have_count(0)
-    tabs = browser.page.get_by_role("tablist", name="Tabs")
+    tabs = chat_tab_bar(browser.page)
     expect(tabs.get_by_role("button", name=f"Close {script.name}", exact=True)).to_be_visible()
     expect(browser.get_by_text("barrels = 5", exact=True)).to_be_visible()
     expect(tabs.get_by_label("Unsaved changes")).to_have_count(1)
@@ -239,7 +240,7 @@ def test_ctrl_s_saves_an_edited_code_file_and_leaves_nothing_unsaved(browser, op
     assert wait_until(lambda: script.read_text() == "casks = 9\n", 10), (
         f"Ctrl+S left the file as {script.read_text()!r}"
     )
-    browser.page.get_by_role("tablist", name="Tabs").get_by_role(
+    chat_tab_bar(browser.page).get_by_role(
         "button", name=f"Close {script.name}", exact=True
     ).click()
     expect(browser.get_by_text(script.name, exact=True)).to_be_visible()

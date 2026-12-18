@@ -118,7 +118,7 @@ from harness.terminal_server import (
 )
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import choose_terminal
-from utils.chat_ui import conversation, expect_reply, send, tool_step
+from utils.chat_ui import chat_tab_bar, conversation, expect_reply, send, tool_step
 from utils.page_tabs import home_chat_tab
 from utils.shell_tab import (
     READABLE_SHELL,
@@ -260,7 +260,7 @@ def _prints(session: TerminalSession, text: str, start: int, truncated: bool = F
 
 
 def _tab(page: Page, name: str) -> Locator:
-    return page.get_by_role("tablist", name="Tabs").get_by_role("tab", name=name, exact=True)
+    return chat_tab_bar(page).get_by_role("tab", name=name, exact=True)
 
 
 def _tab_icon(tab: Locator) -> str:
@@ -317,7 +317,7 @@ def test_a_shell_signs_in_for_its_chat_reports_its_size_and_draws_what_the_termi
     )
 
     # another tab in front of the shell
-    page.get_by_role("tablist", name="Tabs").get_by_role("tab").first.click()
+    chat_tab_bar(page).get_by_role("tab").first.click()
     _wait_until(lambda: len(_said(session, "activity")) == 2)
     shell_tab(page).click()
     _wait_until(lambda: len(_said(session, "activity")) == 3)

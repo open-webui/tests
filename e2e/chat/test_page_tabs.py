@@ -50,7 +50,7 @@ from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_cal
 from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
 from utils.chat_surface import main_chat
-from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, expect_reply, send
+from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, chat_tab_bar, expect_reply, send
 from utils.page_tabs import page_tab
 from utils.sidebar_chats import chat_row
 from utils.sidebar_folders import folder_link
@@ -72,7 +72,8 @@ def _tabs(page: Page) -> Locator:
 
 
 def _tab(page: Page, name: str) -> Locator:
-    return _tabs(page).get_by_role("tab", name=name, exact=True)
+    # the tab list only names the tabs for screen readers, the tabs stay in the bar
+    return chat_tab_bar(page).first.get_by_role("tab", name=name, exact=True)
 
 
 def _expect_only_tabs(page: Page, names: list[str]) -> None:
@@ -175,10 +176,11 @@ def _drag_to(page: Page, source: Locator, x: float, y: float) -> None:
 
 def _empty_part_of_tab_bar(page: Page) -> tuple[float, float]:
     """A point on the tab bar past its tabs and New tab button, where a dropped page joins it."""
-    strip = _tabs(page)
-    bar = strip.locator("xpath=ancestor::div[@data-panel-tab-bar]").bounding_box()
-    tabs = strip.bounding_box()
-    return (tabs["x"] + tabs["width"] + bar["x"] + bar["width"]) / 2, bar["y"] + bar["height"] / 2
+    bar = chat_tab_bar(page).first
+    last_tab = bar.get_by_role("tab").last.bounding_box()
+    box = bar.bounding_box()
+    tabs_end = last_tab["x"] + last_tab["width"]
+    return (tabs_end + box["x"] + box["width"]) / 2, box["y"] + box["height"] / 2
 
 
 def _back_to_the_chat(page: Page, chat_id: str, title: str) -> None:
@@ -288,7 +290,7 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
             chat_area["y"] + chat_area["height"] / 2,
         )
         # dropped on the chat's right edge it opens in a pane of its own beside the chat
-        panes = page.get_by_role("tablist", name="Tabs")
+        panes = chat_tab_bar(page)
         expect(panes, "the page dropped on the chat's edge opened no pane").to_have_count(2)
         expect(panes.last.get_by_role("tab")).to_have_count(1)
         expect(panes.last.get_by_role("tab", name=label, exact=True)).to_have_attribute(

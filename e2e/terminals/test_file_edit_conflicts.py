@@ -46,7 +46,7 @@ from harness.backends import wait_until
 from harness.chat_history import seed_chat
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG
 from utils.cached_chat import calling
-from utils.chat_ui import expect_reply, send, split_screen
+from utils.chat_ui import chat_tab_bar, expect_reply, send, split_screen
 from utils.file_browser import file_browser
 from utils.file_views import file_text, files_of, open_file, tab
 from utils.sidebar_chats import chat_row
@@ -112,7 +112,7 @@ def _type_at_the_end(page: Page, text: str = TYPED) -> None:
 
 
 def _unsaved_marks(page: Page) -> Locator:
-    return page.get_by_role("tablist").get_by_label("Unsaved changes")
+    return chat_tab_bar(page).get_by_label("Unsaved changes")
 
 
 def _have_the_model_rewrite_the_file_under_an_edit(page: Page, upstream, path) -> None:

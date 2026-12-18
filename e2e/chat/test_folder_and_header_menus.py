@@ -274,7 +274,7 @@ def test_header_menu_scroll_to_top_brings_the_first_message_into_view(make_user,
 
 def _header(chat: Page | ChatSurface) -> Locator:
     """The tab bar over the chat, holding its titled tab and the "Chat actions" menu."""
-    return surface_of(chat).tab_bar.get_by_role("tablist", name="Tabs")
+    return surface_of(chat).tab_bar
 
 
 def _shown_title(chat: Page | ChatSurface) -> Locator:

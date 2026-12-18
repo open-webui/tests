@@ -68,6 +68,7 @@ from utils.automations_page import (
     trigger_card,
     wait_until_loaded,
 )
+from utils.chat_ui import chat_tab_bar
 from utils.clipboard import copied, loopback_clipboard
 from utils.page_tabs import expect_no_permission
 from utils.user_menu import settings_item
@@ -124,7 +125,7 @@ def test_an_edit_to_title_prompt_and_schedule_survives_a_reload(
     expect(name_box(page)).to_have_value(new_title)
     expect_schedule(page, "hour")
     expect(trigger_card(page).get_by_label("Time", exact=True)).to_have_count(0)
-    tabs = page.get_by_role("tablist", name="Tabs")
+    tabs = chat_tab_bar(page)
     expect(tabs.get_by_role("tab", name=new_title, exact=True)).to_be_visible()
 
 

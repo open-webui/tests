@@ -33,7 +33,7 @@ from harness.artifacts import create_artifact, switch_artifacts
 from harness.canvases import create_canvas, switch_canvas
 from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
-from utils.chat_ui import chat_input, expect_reply
+from utils.chat_ui import chat_input, chat_tab_bar, expect_reply
 from utils.notes_page import note_row, note_rows
 from utils.page_tabs import expect_no_permission
 from utils.user_menu import settings_item, user_menu_trigger
@@ -296,7 +296,7 @@ def test_library_picked_again_selects_its_tab_on_the_section_it_was_left_on(page
     assert renamed.status_code == 200, renamed.text
     page = page_for(account, path=f"/c/{chat_id}")
     expect_reply(page, "The last ferry leaves at nine.")
-    tabs = page.get_by_role("tablist", name="Tabs").first
+    tabs = chat_tab_bar(page).first
 
     _sidebar_library(page).click()
     expect(_section(page, "Notes")).to_have_attribute("aria-current", "page")

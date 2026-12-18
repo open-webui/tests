@@ -174,7 +174,7 @@ from harness.terminal_server import (
 from harness.terminals import create_template, share_template
 from utils.browser_tab import browser_view
 from utils.cached_chat import choose_terminal, home_files_tab, open_new_terminal, pick_terminal
-from utils.chat_ui import chat_input, close_menu, expect_reply, send
+from utils.chat_ui import chat_input, chat_tab_bar, close_menu, expect_reply, send
 from utils.clipboard import copied, loopback_clipboard
 from utils.git_panel import expand_git_panel
 from utils.page_tabs import HOME_CHAT_TAB, home_chat_tab
@@ -242,7 +242,7 @@ def _git(folder, *arguments: str) -> str:
 
 
 def _tab_strip(page: Page) -> Locator:
-    return page.get_by_role("tablist", name="Tabs")
+    return chat_tab_bar(page)
 
 
 def _names(strip: Locator) -> list[str]:
@@ -320,10 +320,10 @@ def test_the_new_tab_menu_opens_tabs_over_plain_http(page_for, terminal_account)
 def _panes(page: Page) -> list[list[str]]:
     """The tab names of each pane, the panes from left to right and then top to bottom."""
     # one browser snapshot prevents a layout update mid-read from returning a torn subset of panes
-    strips = page.get_by_role("tablist", name="Tabs").evaluate_all(
-        """strips => strips.map(strip => {
-            const box = strip.getBoundingClientRect();
-            const tabs = Array.from(strip.querySelectorAll('[role="tab"]'))
+    bars = chat_tab_bar(page).evaluate_all(
+        """bars => bars.map(bar => {
+            const box = bar.getBoundingClientRect();
+            const tabs = Array.from(bar.querySelectorAll('[role="tab"]'))
                 .map(tab => [tab.innerText.trim(), tab.title]);
             return { x: Math.round(box.x), y: box.y, tabs };
         }).sort((a, b) => a.x - b.x || a.y - b.y)"""
@@ -331,15 +331,15 @@ def _panes(page: Page) -> list[list[str]]:
     return [
         [
             FILES if name == HOME_TAB and tooltip.startswith("/") else name
-            for name, tooltip in strip["tabs"]
+            for name, tooltip in bar["tabs"]
         ]
-        for strip in strips
+        for bar in bars
     ]
 
 
 def _expect_panes(page: Page, expected: list[list[str]], any_order: bool = False) -> None:
     """The panes hold these tabs; `any_order` where the order inside a pane is not the point."""
-    expect(page.get_by_role("tablist", name="Tabs")).to_have_count(len(expected))
+    expect(chat_tab_bar(page)).to_have_count(len(expected))
 
     def held() -> list:
         panes = _panes(page)
@@ -453,9 +453,7 @@ def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_
     _drag_to(
         page,
         _tab_strip(page).get_by_role("tab", name=SHELL_TAB, exact=True),
-        *_empty_part_of_tab_bar(
-            page.get_by_role("tablist", name="Tabs").filter(has=home_files_tab(page))
-        ),
+        *_empty_part_of_tab_bar(chat_tab_bar(page).filter(has=home_files_tab(page))),
     )
     _expect_panes(page, [[CHAT, FILES, SHELL_TAB]])
     expect(_divider(page)).to_have_count(0)
@@ -471,9 +469,7 @@ def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_
     # a drop on the bottom edge stacks the panes, one tab bar above the other
     expect(_divider(page)).to_have_attribute("aria-orientation", "horizontal")
     _expect_panes(page, [[CHAT, SHELL_TAB], [FILES]])
-    upper, lower = (
-        strip.bounding_box() for strip in page.get_by_role("tablist", name="Tabs").all()
-    )
+    upper, lower = (bar.bounding_box() for bar in chat_tab_bar(page).all())
     assert abs(upper["x"] - lower["x"]) < 2 and abs(upper["y"] - lower["y"]) > 100, (
         f"the two panes' tab bars are at {upper} and {lower}, not one above the other"
     )
@@ -485,11 +481,12 @@ def test_a_tab_dragged_to_a_panes_edge_opens_beside_it_and_onto_a_tab_bar_joins_
     expect(_divider(page)).to_have_count(0)
 
 
-def _empty_part_of_tab_bar(strip: Locator) -> tuple[float, float]:
-    """A point on the bar holding `strip`, past its tabs and New tab button, where a drop joins."""
-    bar = strip.locator("xpath=ancestor::div[@data-panel-tab-bar]").bounding_box()
-    tabs = strip.bounding_box()
-    return (tabs["x"] + tabs["width"] + bar["x"] + bar["width"]) / 2, bar["y"] + bar["height"] / 2
+def _empty_part_of_tab_bar(bar: Locator) -> tuple[float, float]:
+    """A point on the bar past its tabs and New tab button, where a drop joins."""
+    last_tab = bar.get_by_role("tab").last.bounding_box()
+    box = bar.bounding_box()
+    tabs_end = last_tab["x"] + last_tab["width"]
+    return (tabs_end + box["x"] + box["width"]) / 2, box["y"] + box["height"] / 2
 
 
 def test_the_divider_resizes_the_panes_between_a_fifth_and_four_fifths(terminal_page):
