@@ -38,8 +38,9 @@ import json
 import pytest
 
 from harness import responses_provider as responses_api
-from harness.chat import ask
+from harness.chat import ask, send_message, wait_for_reply
 from harness.chat_history import seed_chat
+from harness.inflight import wait_until_no_reply_runs
 from harness.listener import json_answer, text_answer
 from harness.second_provider import OPENAI_CONFIG
 from harness.tool_calls import without_hidden_calls
@@ -310,6 +311,17 @@ def test_an_api_client_gets_a_non_streamed_result_in_chat_completions_shape(resp
     assert sent["tools"] == [{"type": "function", **lookup, "strict": False}]
 
 
+def _finished_reply(client, prompt: str) -> dict:
+    """The stored reply of a non-streamed chat message once its run has ended.
+
+    A failed reply is marked done with its error before the text sent ahead of the error is
+    stored, so the done flag alone can come before the rest of the reply.
+    """
+    turn = send_message(client, prompt, model=MODEL, stream=False)
+    wait_until_no_reply_runs(client, turn.chat_id)
+    return wait_for_reply(client, turn)
+
+
 @pytest.mark.regression
 def test_a_failed_response_that_is_not_streamed_shows_its_error(responses):
     provider, client = responses
@@ -336,16 +348,16 @@ def test_a_failed_response_that_is_not_streamed_shows_its_error(responses):
         f"an API client was not told the reply failed: {answered.status_code} {answered.text}"
     )
 
-    _, empty = ask(client, "tell me", model=MODEL, stream=False)
+    empty = _finished_reply(client, "tell me")
     assert (empty.get("error") or {}).get("content") == crash, (
         f"a chat shows a blank reply where the provider failed (#36094): {empty}"
     )
-    _, half = ask(client, "tell me more", model=MODEL, stream=False)
+    half = _finished_reply(client, "tell me more")
     assert half["content"] == "Half an answer", half
     assert (half.get("error") or {}).get("content") == crash, (
         f"a chat hides the error after the text the provider sent before failing: {half}"
     )
-    _, whole = ask(client, "and the rest?", model=MODEL, stream=False)
+    whole = _finished_reply(client, "and the rest?")
     assert whole["content"] == "All done." and not whole.get("error"), whole
     assert [sent["stream"] for sent in provider.sent()] == [False] * 4
 
