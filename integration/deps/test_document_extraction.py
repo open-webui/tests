@@ -37,6 +37,12 @@ workbook's text columns in pyarrow arrays.
 Windows-1251 Cyrillic is decoded with the codec chardet names, which ftfy could not repair
 after a latin-1 fallback.
 
+The chat's file preview of such a file showed nothing or broken text, as it read every file as
+UTF-8 (open-webui/open-webui#36555, fix 75331b72b9): the file's content route now names the
+charset it was read in, as a label a browser knows, and a UTF-8 file keeps UTF-8. In a backend
+copy of dev 929085ab46 whose content route names no charset (75331b72b9 undone) the CJK and
+Windows-1251 cases fail and the UTF-8 cases still pass.
+
 Chinese full-width punctuation and curly quotes were rewritten to ASCII by ftfy (issue #17087, fix
 c3fbf3638, PR #31655): text, HTML and Word uploads keep ：（），！？ and “ ” as written, while
 mojibake such as "cafÃ©" is still repaired.
@@ -94,6 +100,7 @@ which refuses a broken legacy workbook and a non-workbook with `Cannot detect fi
 from __future__ import annotations
 
 import io
+import re
 import struct
 import time
 import zipfile
@@ -642,6 +649,35 @@ def test_a_binary_workbook_keeps_its_numbers(make_user):
 # ---------------------------------------------------------------- text encodings
 
 
+# the labels a browser's TextDecoder reads as each codec, from the WHATWG Encoding Standard
+BROWSER_LABELS = {
+    "gb18030": {"gb18030", "gbk", "gb2312", "chinese", "csgb2312", "x-gbk", "gb_2312"},
+    "big5": {"big5", "big5-hkscs", "cn-big5", "csbig5", "x-x-big5"},
+    "euc-kr": {"euc-kr", "cseuckr", "korean", "ks_c_5601-1987", "ksc5601", "windows-949"},
+    "shift_jis": {"shift_jis", "shift-jis", "sjis", "ms932", "ms_kanji", "windows-31j", "x-sjis"},
+    "cp1251": {"windows-1251", "cp1251", "x-cp1251"},
+}
+CHARSET_RE = re.compile(r";\s*charset=\"?([^\";\s]+)", re.IGNORECASE)
+
+
+def _preview_charset(client: httpx.Client, file_id: str) -> tuple[str, bytes]:
+    """The charset the file's preview is served with (empty for none), and the bytes served."""
+    served = client.get(f"/api/v1/files/{file_id}/content")
+    assert served.status_code == 200, served.text
+    named = CHARSET_RE.search(served.headers.get("content-type", ""))
+    return (named[1].lower() if named else ""), served.content
+
+
+def _assert_previews_as(client: httpx.Client, file_id: str, codec: str, document: str) -> None:
+    """The chat's file preview, which decodes the file by its charset, shows `document`."""
+    charset, served = _preview_charset(client, file_id)
+    assert charset in BROWSER_LABELS[codec], (
+        f"a {codec} file is served with charset {charset or 'none'!r}, so its preview decodes "
+        "it as something else and shows broken text (#36555)"
+    )
+    assert served.decode(codec) == document, "the preview is served other bytes than the file"
+
+
 @pytest.mark.parametrize(
     ("codec", "text"),
     [
@@ -660,7 +696,9 @@ def test_a_binary_workbook_keeps_its_numbers(make_user):
 def test_a_cjk_text_file_is_decoded(make_user, codec, text):
     document = text * 8
     with make_user().client() as client:
-        content = _upload_and_read(client, "notes.txt", document.encode(codec), "text/plain")
+        file_id = _upload(client, "notes.txt", document.encode(codec), "text/plain")
+        content = _read_back(client, file_id)
+        _assert_previews_as(client, file_id, codec, document)
 
     assert content == document, f"{codec} was decoded as {content[:40]!r}"
 
@@ -669,7 +707,9 @@ def test_a_cyrillic_windows_1251_file_is_decoded_by_chardets_guess(make_user):
     # no CJK codec reads it, so the loader takes chardet's own answer before latin-1
     document = "Смотритель маяка записывает приливы и погоду в судовой журнал. " * 4
     with make_user().client() as client:
-        content = _upload_and_read(client, "notes.txt", document.encode("cp1251"), "text/plain")
+        file_id = _upload(client, "notes.txt", document.encode("cp1251"), "text/plain")
+        content = _read_back(client, file_id)
+        _assert_previews_as(client, file_id, "cp1251", document)
 
     assert content == document, f"cp1251 was decoded as {content[:40]!r}"
 
@@ -769,9 +809,13 @@ CJK_SENTENCE = "港口灯塔：预算（已批准），“通过”！是吗？"
 )
 def test_full_width_punctuation_and_curly_quotes_are_kept(make_user, name, build, content_type):
     with make_user().client() as client:
-        content = _upload_and_read(client, name, build(), content_type)
+        file_id = _upload(client, name, build(), content_type)
+        content = _read_back(client, file_id)
+        charset, _ = _preview_charset(client, file_id)
 
     assert content.strip() == CJK_SENTENCE, f"the punctuation was rewritten: {content!r}"
+    # the preview decodes a UTF-8 file as UTF-8, never in a CJK codec
+    assert charset in {"", "utf-8"}, f"a UTF-8 file is served with charset {charset!r}"
 
 
 def test_control_characters_and_terminal_colours_are_removed(make_user):

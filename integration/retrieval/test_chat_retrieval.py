@@ -55,6 +55,13 @@ turned the config validation test red; reversing the returned score list in
 `allow_redirects=True` in `DecisionsReranker.predict` turned the redirect and error resilience
 test red. Surrounding whitespace on URL/model (#35852) and `/query/collection` failing when a
 reranker returns no scores (#35853) were fixed on dev.
+
+With Retrieval Query Generation on, a blank query the System Model wrote (empty or only spaces,
+tabs or line breaks) was searched and shown under Querying, and when every query was blank the
+question itself was never searched, so no source was found (open-webui/open-webui#36547, fix
+7c49c39b2b, PR #36552). Blank queries are now left out, and with none left the question is
+searched. In a backend copy of dev 929085ab46 with 7c49c39b2b undone both cases of the blank
+query test fail: the blank queries are searched, and with all blank the question is not.
 """
 
 from __future__ import annotations
@@ -62,6 +69,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import uuid
 
 import pytest
 
@@ -275,6 +283,61 @@ def test_a_knowledge_base_attached_to_the_chat_is_searched(ranked, settings, rea
 
     assert paragraphs_in(sent) == HERON_PARAGRAPHS, sent
     assert_found_files_kept_out_of(ranked.log_since(log_offset))
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize(
+    ("generated", "searched", "found"),
+    [
+        (["", "   ", "\n\t"], None, HERON_PARAGRAPHS),
+        ([" ", "otters and grebes", ""], ["otters and grebes"], {PARAGRAPHS[1], PARAGRAPHS[3]}),
+    ],
+    ids=["all blank", "blank and real"],
+)
+def test_blank_generated_queries_are_never_searched(
+    ranked, settings, reader, embedder, preserve, generated, searched, found
+):
+    """Red with 7c49c39b2b undone: open-webui/open-webui#36547, fixed by PR #36552."""
+    settings(TOP_K=2, RAG_FULL_CONTEXT=False, ENABLE_RAG_HYBRID_SEARCH=False)
+    preserve("tasks", on=ranked)
+    with admin_of(ranked).client() as client:
+        current = client.get("/api/v1/system_model/config").json()
+        switched = client.post(
+            "/api/v1/system_model/config/update",
+            json={**current, "ENABLE_RETRIEVAL_QUERY_GENERATION": True},
+        )
+        assert switched.status_code == 200, switched.text
+    notes = attached_file(reader)
+    question = f"Where does the heron hunt? {uuid.uuid4().hex[:8]}"
+
+    def generating_queries(body: dict) -> bool:
+        task = str(body["messages"][-1].get("content"))
+        return "<chat_history>" in task and question in task
+
+    def chatting(body: dict) -> bool:
+        return reply.answering(question)(body) and not generating_queries(body)
+
+    ranked.upstream.queue(
+        reply.text(json.dumps({"queries": generated}), match=generating_queries),
+        reply.text("noted", match=chatting),
+    )
+    embedded_before = len(embedded_texts(embedder))
+    with reader.client() as client:
+        _, message = ask(client, question, files=[notes])
+
+    expected_search = searched or [question]
+    assert embedded_texts(embedder)[embedded_before:] == expected_search, (
+        f"the search ran on other texts than {expected_search}"
+    )
+    [chat_request] = [body for body in ranked.upstream.chat_requests() if chatting(body)]
+    sent = "\n".join(str(entry.get("content")) for entry in chat_request["messages"])
+    assert paragraphs_in(sent) == found, f"the model did not get the chunks searched for: {sent}"
+    shown = [
+        query
+        for status in message.get("statusHistory") or []
+        for query in status.get("queries") or []
+    ]
+    assert shown == (searched or []), f"the reply shows other queries than the real ones: {shown}"
 
 
 # a paragraph no question is about, with letters that take two bytes each

@@ -28,18 +28,31 @@ Red on dev c1f3b6fd1, each with its issue:
   its highlights stay where the page was, off the page to the left of the cited text, and resting
   the pointer on the cited text shows no card (fixed on dev by c3747e844).
 
+A cited Excel row opens on its own sheet and is marked there; another marker of the same file
+opens its own sheet, and a marker citing the whole workbook opens the first (fix 62e9c82857, PR
+open-webui/open-webui#36556, issue #36551). A cited CSV that is not UTF-8 (Shift_JIS) opens as
+its table in its own characters, with the cited row marked (fix 75331b72b9, PR #36555).
+
+Red on dev 929085ab46: a cited Excel row whose number and date cells are formatted marks none of
+them and opens the first sheet (open-webui/open-webui#36721).
+
 Discriminates: the text file and knowledge base tests pass on dev c1f3b6fd1. In copies of that
 build: a Word file left out of the marker's open-beside-the-chat check turned the knowledge base
 test red at the tab; no cited line kept for marking turned it red at the first highlight, with the
 text file test green there as the control; a marker opening the wrong source turned the text file
 test red at its first dialog. On the dev d331f062e build, before a marker marked only the lines
 its sentence draws on, the Word document test fails at its second marker and the long text file
-test at its second cited line.
+test at its second cited line. On the dev d695b4f281 build with the sheet pick undone (the
+workbook's sheet finder answering none, 62e9c82857 undone) the Excel sheet test fails at its
+first marker, the Shift_JIS test green there as the control; with the content route naming no
+charset in a backend copy of dev 929085ab46 (75331b72b9 undone) the Shift_JIS test fails at the
+tab, which shows only the retrieved text.
 """
 
 from __future__ import annotations
 
 import base64
+import datetime
 import io
 import re
 import time
@@ -461,3 +474,147 @@ def test_a_passage_cited_from_a_long_text_file_shows_where_it_sits_in_the_file(
     assert not is_marked(around_line), f"the uncited line {around!r} is marked"
     for other in cited[1:2]:
         assert not is_marked(page.get_by_text(other).first), f"{other!r} is marked, never drawn on"
+
+
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+TIDES = [("day", "tide"), ("Monday", "high at noon"), ("Tuesday", "low at dawn")]
+FERRIES = [("route", "departs"), ("North pier", "early morning"), ("South pier", "late evening")]
+
+
+def _workbook(sheets: dict[str, list[tuple]], formats: dict[str, str] | None = None) -> bytes:
+    """A workbook of `sheets` in order; `formats` gives a cell's number format by its address."""
+    openpyxl = pytest.importorskip("openpyxl")
+    workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)
+    for name, rows in sheets.items():
+        sheet = workbook.create_sheet(name)
+        for row in rows:
+            sheet.append(row)
+    for address, number_format in (formats or {}).items():
+        sheet_name, cell = address.split("!")
+        workbook[sheet_name][cell].number_format = number_format
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def _paragraph_of(request: dict, text: str) -> str:
+    """The `[N#P]` marker the model was given for the paragraph holding `text`."""
+    sent = "\n".join(str(message.get("content")) for message in request["messages"])
+    markers = re.findall(r"(\[\d+#\d+\])\s([^\[]*)", sent)
+    found = [marker for marker, paragraph in markers if text in paragraph]
+    assert len(found) == 1, f"expected one paragraph with {text!r} in what the model got: {sent}"
+    return found[0]
+
+
+def _sheet_tab(page: Page, file: str, sheet: str) -> Locator:
+    worksheets = file_panel(page, file).get_by_role("tablist", name="Worksheets")
+    return worksheets.get_by_role("tab", name=sheet, exact=True)
+
+
+def _sheet_row(page: Page, file: str, text: str) -> Locator:
+    return file_panel(page, file).get_by_role("row").filter(has_text=text)
+
+
+def test_a_cited_excel_row_opens_on_its_own_sheet(page_for, make_user, upstream):
+    """Red with 62e9c82857 undone (PR #36556): open-webui/open-webui#36551, a citation from a
+    later sheet opened the first sheet with nothing marked."""
+    page = page_for(make_user())
+    workbook = _workbook({"Tides": TIDES, "Ferries": FERRIES})
+    attach(page, page, [("harbour.xlsx", XLSX_TYPE, workbook)])
+    expect(page.get_by_role("button", name=re.compile("harbour.xlsx"))).to_be_visible()
+
+    def answer(request: dict) -> str:
+        ferries, tides = _paragraph_of(request, "North pier"), _paragraph_of(request, "Monday")
+        return (
+            f"The South pier ferry departs late evening {ferries}. On Monday the tide is high "
+            f"at noon {tides}. Both sheets [1]. End."
+        )
+
+    _ask(page, upstream, answer, "End.")
+    markers = last_reply(page).get_by_role("button", name="View source: harbour.xlsx", exact=True)
+    expect(markers).to_have_count(3)
+
+    markers.nth(0).click()
+    expect(file_tab(page, "harbour.xlsx")).to_have_attribute("aria-selected", "true")
+    expect(
+        _sheet_tab(page, "harbour.xlsx", "Ferries"), "the cited sheet is not the one open"
+    ).to_have_attribute("aria-selected", "true")
+    expect_marked(_sheet_row(page, "harbour.xlsx", "South pier"))
+    assert not is_marked(_sheet_row(page, "harbour.xlsx", "North pier")), "an uncited row is marked"
+
+    # a marker citing the first sheet switches back to it
+    markers.nth(1).click()
+    expect(_sheet_tab(page, "harbour.xlsx", "Tides")).to_have_attribute("aria-selected", "true")
+    expect_marked(_sheet_row(page, "harbour.xlsx", "Monday"))
+    assert not is_marked(_sheet_row(page, "harbour.xlsx", "Tuesday")), "an uncited row is marked"
+
+    # a marker citing the whole workbook opens it on its first sheet
+    markers.nth(0).click()
+    expect(_sheet_tab(page, "harbour.xlsx", "Ferries")).to_have_attribute("aria-selected", "true")
+    markers.nth(2).click()
+    expect(_sheet_tab(page, "harbour.xlsx", "Tides")).to_have_attribute("aria-selected", "true")
+
+
+def test_a_cited_excel_row_marks_its_number_and_date_cells(page_for, make_user, upstream):
+    """Red on dev 929085ab46: open-webui/open-webui#36721, a number or date cell shown in its
+    number format is never marked, as the cited text holds the raw value. A row cited for such
+    cells does not even open its sheet: the first sheet opens instead."""
+    fares = [
+        ("route", "fare", "sails"),
+        ("North pier", 4200, datetime.datetime(2026, 11, 2)),
+        ("South pier", 13440, datetime.datetime(2026, 12, 18)),
+    ]
+    euro, day = '#,##0.00 "EUR"', "dd.mm.yyyy"
+    workbook = _workbook(
+        {"Tides": TIDES, "Fares": fares},
+        {"Fares!B2": euro, "Fares!B3": euro, "Fares!C2": day, "Fares!C3": day},
+    )
+    page = page_for(make_user())
+    attach(page, page, [("fares.xlsx", XLSX_TYPE, workbook)])
+    expect(page.get_by_role("button", name=re.compile("fares.xlsx"))).to_be_visible()
+
+    def answer(request: dict) -> str:
+        cited = _paragraph_of(request, "South pier")
+        return f"The South pier ferry costs 13440 and sails on 2026-12-18 {cited}. End."
+
+    _ask(page, upstream, answer, "End.")
+    last_reply(page).get_by_role("button", name="View source: fares.xlsx", exact=True).click()
+
+    expect(_sheet_tab(page, "fares.xlsx", "Fares")).to_have_attribute("aria-selected", "true")
+    row = _sheet_row(page, "fares.xlsx", "South pier")
+    expect_marked(row.get_by_text("South pier", exact=True))
+    expect_marked(row.get_by_text("13,440.00 EUR", exact=True))
+    expect_marked(row.get_by_text("18.12.2026", exact=True))
+
+
+# each sailing has a code, so a Japanese sentence can name its row in a word the page matches
+SAILINGS = [
+    ("便名", "港", "出発", "行き先"),
+    ("KX-4101", "北桟橋", "早朝の便", "ひがしの島へ向かう定期船です"),
+    ("KX-4202", "南桟橋", "夕方の便", "みなみの港へ向かう高速船です"),
+    ("KX-4303", "西桟橋", "正午の便", "にしの灯台を回る観光船です"),
+    ("KX-4404", "東桟橋", "深夜の便", "きたの漁港へ向かう貨物船です"),
+]
+
+
+def test_a_cited_shift_jis_csv_opens_as_its_table_with_the_row_marked(
+    page_for, make_user, upstream
+):
+    """Red with 75331b72b9 undone (PR #36555): the tab of a cited text file that is not UTF-8
+    decoded it as UTF-8, so it never showed the file's own text."""
+    table = "".join(",".join(row) + "\n" for row in SAILINGS).encode("shift_jis")
+    page = page_for(make_user())
+    attach(page, page, [("sailings.csv", "text/csv", table)])
+    expect(page.get_by_role("button", name=re.compile("sailings.csv"))).to_be_visible()
+    _ask(page, upstream, "KX-4202 は夕方の便です [1]. End.", "End.")
+    last_reply(page).get_by_role("button", name="View source: sailings.csv", exact=True).click()
+
+    panel = _expect_file_tab(page, "sailings.csv", [row[3] for row in SAILINGS])
+    rows = panel.get_by_role("row")
+    expect(rows, "the file does not show as a table of its rows").to_have_count(len(SAILINGS))
+    for row in SAILINGS:
+        expect(rows.filter(has_text=row[0])).to_contain_text("".join(row))
+    expect_marked(rows.filter(has_text="KX-4202"))
+    for uncited in ("KX-4101", "KX-4303"):
+        assert not is_marked(rows.filter(has_text=uncited)), f"the uncited row {uncited} is marked"

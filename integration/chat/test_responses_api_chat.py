@@ -16,12 +16,19 @@ rebuilt without most of them, so the gateway could not cache where the client as
 stay on the matching input item, content part or tool, and a tool result's marker also goes on
 its item, where a gateway reads it. A request without markers is sent as before.
 
+Regression open-webui/open-webui#36094 (fix 12879a9632, PR open-webui/open-webui#36095): a reply
+that is not streamed (an API client, or a chat with Stream Chat Response off) whose Responses
+result ended `failed` lost the provider's error, so the client got an empty answer and the chat
+kept loading. The error now reaches both, after any text sent before it.
+
 Discriminates: in a backend copy, dropping the system prompt fails the payload test, leaving a
 tool in the Chat Completions shape fails the tool test, ignoring `response.reasoning_text.delta`
 fails the reasoning test, skipping url citations fails the citation test, and a non-streamed
 result returned unconverted fails the API client test. The cache marker test fails on dev
 24b0acc88 (the gateway gets no marker) and in a fix copy that leaves a tool result's marker
-inside its output, and passes on the fix.
+inside its output, and passes on the fix. The failed result test fails in a backend copy of dev
+929085ab46 whose `convert_responses_result` drops the result's `error` (12879a9632 undone): the API
+client gets no error, and with that check left out the chat's reply never finishes.
 """
 
 from __future__ import annotations
@@ -301,6 +308,46 @@ def test_an_api_client_gets_a_non_streamed_result_in_chat_completions_shape(resp
     assert sent["max_output_tokens"] == 30
     assert sent["tool_choice"] == {"type": "function", "name": "lookup"}
     assert sent["tools"] == [{"type": "function", **lookup, "strict": False}]
+
+
+@pytest.mark.regression
+def test_a_failed_response_that_is_not_streamed_shows_its_error(responses):
+    provider, client = responses
+    crash = "The model crashed mid-reply."
+    failed = {
+        "id": "resp_f",
+        "model": MODEL,
+        "status": "failed",
+        "error": {"code": "server_error", "message": crash},
+        "output": [],
+    }
+    half_text = {"type": "message", "content": [{"type": "output_text", "text": "Half an answer"}]}
+    half_done = {**failed, "output": [half_text]}
+    whole_text = {"type": "message", "content": [{"type": "output_text", "text": "All done."}]}
+    completed = {"id": "resp_c", "model": MODEL, "status": "completed", "output": [whole_text]}
+    provider.answer(*(json_answer(result) for result in (failed, failed, half_done, completed)))
+
+    answered = client.post(
+        "/api/chat/completions",
+        json={"model": MODEL, "messages": [{"role": "user", "content": "hi"}], "stream": False},
+    )
+    error = answered.json().get("error")
+    assert isinstance(error, dict) and error.get("message") == crash, (
+        f"an API client was not told the reply failed: {answered.status_code} {answered.text}"
+    )
+
+    _, empty = ask(client, "tell me", model=MODEL, stream=False)
+    assert (empty.get("error") or {}).get("content") == crash, (
+        f"a chat shows a blank reply where the provider failed (#36094): {empty}"
+    )
+    _, half = ask(client, "tell me more", model=MODEL, stream=False)
+    assert half["content"] == "Half an answer", half
+    assert (half.get("error") or {}).get("content") == crash, (
+        f"a chat hides the error after the text the provider sent before failing: {half}"
+    )
+    _, whole = ask(client, "and the rest?", model=MODEL, stream=False)
+    assert whole["content"] == "All done." and not whole.get("error"), whole
+    assert [sent["stream"] for sent in provider.sent()] == [False] * 4
 
 
 def _without_markers(value):
