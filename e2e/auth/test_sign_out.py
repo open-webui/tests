@@ -189,6 +189,7 @@ def test_signing_out_in_one_tab_sends_the_other_tab_to_sign_in(instance, make_us
 def test_signing_in_in_one_tab_brings_the_other_tab_along(
     make_user, context: BrowserContext, page: Page
 ):
+    """Regression test for #36748: after signing out and back in, the other tab stayed on sign-in (fix #36753)."""
     first, second = make_user(), make_user()
     # each person browses from an address of their own, as page_for's browsers do
     context.set_extra_http_headers({"X-Forwarded-For": new_address()})
