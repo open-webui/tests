@@ -16,6 +16,7 @@ Twin of integration/security/test_password_change_revokes_sessions.py.
 Red on dev 929085ab46: the last step. The open chat moves to the home page before the sign-in
 page, so signing in lands on a new chat; see e2e/admin/test_user_list.py, where Sign out all
 devices does the same. open-webui/open-webui#36705 fixed this for a session that runs out only.
+Filed as open-webui/open-webui#36768.
 
 Discriminates: passes on dev bbfa876af, fails with both `revoke_user_tokens` calls removed
 from the password routes (the second browser is still signed in after a reload). On dev

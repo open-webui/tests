@@ -73,6 +73,7 @@ elsewhere reloads its chat, is refused, moves to the home page and only then to 
 so signing in lands on a new chat instead of the one that was open. A password change in another
 browser does the same (e2e/security/test_password_change_revokes_sessions.py).
 open-webui/open-webui#36705 fixed this for a session that runs out, not for one ended elsewhere.
+Filed as open-webui/open-webui#36768.
 
 Discriminates (session steps): on dev 929085ab46, in a backend copy, the sessions route returning
 without ending the sessions turns the sign-out test red (no notice on the open page), an archive
