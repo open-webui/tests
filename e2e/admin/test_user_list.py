@@ -6,9 +6,11 @@ and the promoted account opens Users. Deleting an account from its row's More me
 the list, also after a refresh, and its sign-in is refused. The search box narrows the list by
 name or email, and the Name and Email column headers sort what is left, flipping direction on a
 second click. "Sign out all devices" in the edit dialog, after a confirmation that says API keys
-stay active, ends every session of that account. Add User with the role Admin creates an account
-that signs in through the auth page and opens Users, while an email already registered is refused
-in the dialog, which stays open, and no second account appears. Each test works as a fresh admin
+stay active, ends every session of that account: its open chat page says "Session expired. Please
+sign in again." and shows the sign-in page without a reload, and signing in there returns to that
+chat. Add User with the role Admin creates an account that signs in through the auth page and
+opens Users, while an email already registered is refused in the dialog, which stays open, and no
+second account appears. Each test works as a fresh admin
 on accounts of its own. The edited and the added account use an email address with letters beyond
 ASCII (the edited one in its domain too), which both dialogs and the sign-in page accept
 (open-webui/open-webui#33681).
@@ -39,10 +41,10 @@ Discriminates: passes on the fix branch fix/email-field-autocapitalize (e8a9c6d9
 4a5172623 each of the three fields fails on its own.
 
 Archiving an account from its row's More menu moves it from Active to Filter > Show > Archived,
-ends its open browser session on the next load and rejects password sign-in while still letting an
-admin open Edit User and its Chats tab. Unarchiving returns the account to Active and lets it sign
-in again. The signed-in admin's own row omits Archive User and archiving the primary admin is
-refused.
+sends its open page to the sign-in page with the same notice and rejects password sign-in while
+still letting an admin open Edit User and its Chats tab. Unarchiving returns the account to Active
+and lets it sign in again. The signed-in admin's own row omits Archive User and archiving the
+primary admin is refused.
 
 Archived accounts in Users (open-webui/open-webui#36244): Show starts on Active with no dot on the
 Filter button, and Clear filters brings Show back to Active, so archived accounts stay out of the
@@ -61,9 +63,22 @@ Discriminates: each fails on the dev 812bb3864 build and passes on the build of 
 fix/admin-users-show-filter (ce3712f63), fix/admin-archived-user-labels (68116b58f),
 fix/admin-seat-banner-refresh (a7fbf707c) and fix/pending-archived-redirect (db00b25d2). The
 archived pending account test instead passes on dev 40dfd56cc and on e4a0054f7, which took over
-#36283, and fails on 378c08e8d before it, where the page turns blank at its heartbeat. An active
-account archived or deleted with its page open is already signed out at once on dev, so it has no
-test here.
+#36283, and fails on 378c08e8d before it, where the page turns blank at its heartbeat.
+
+Since dev 32476a1ca2 sessions live in the database. An account promoted to admin with its page open
+gets User Management in its user menu after a reload, still signed in.
+
+Red on dev 929085ab46: the sign-out test's last step. A chat page whose session is ended
+elsewhere reloads its chat, is refused, moves to the home page and only then to the sign-in page,
+so signing in lands on a new chat instead of the one that was open. A password change in another
+browser does the same (e2e/security/test_password_change_revokes_sessions.py).
+open-webui/open-webui#36705 fixed this for a session that runs out, not for one ended elsewhere.
+
+Discriminates (session steps): on dev 929085ab46, in a backend copy, the sessions route returning
+without ending the sessions turns the sign-out test red (no notice on the open page), an archive
+that keeps the sessions and announces nothing turns the archive test red (no notice), and a role
+change that also ends the account's sessions turns the promotion test red (signed out after the
+reload).
 """
 
 from __future__ import annotations
@@ -80,11 +95,15 @@ from utils.admin_areas import USERS, choose_user_action, open_users, user_row
 from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
 from utils.filter_menu import choose_filter, expect_filter
+from utils.user_menu import settings_item, user_management_item, user_menu_trigger
 from utils.user_roles import expect_role
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 INVALID_CREDENTIALS = "The email or password provided is incorrect."
+SESSION_EXPIRED = "Session expired. Please sign in again."
+# the open page hears of the change over its live connection
+ACCESS_CHANGE_TIMEOUT_MS = 15_000
 ACCESS_PROHIBITED = (
     "You do not have permission to access this resource. Please contact your administrator for "
     "assistance."
@@ -103,6 +122,11 @@ def _search(users: Locator, query: str) -> None:
 
 def _sign_in(page: Page, email: str, password: str) -> None:
     page.goto("/auth")
+    _sign_in_here(page, email, password)
+
+
+def _sign_in_here(page: Page, email: str, password: str) -> None:
+    """Sign in on the sign-in page already open, keeping the page it was sent from."""
     page.get_by_label("Email").fill(email)
     page.get_by_label("Password", exact=True).fill(password)
     page.get_by_role("button", name="Sign in", exact=True).click()
@@ -234,9 +258,27 @@ def test_the_sorted_column_header_tells_assistive_technology_its_direction(admin
     expect(created_header, stale).to_have_attribute("aria-sort", "none")
 
 
+def _new_chat(account: Actor, title: str) -> str:
+    with account.client() as client:
+        created = client.post("/api/v1/chats/new", json={"chat": {"title": title}})
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+def _expect_sent_to_sign_in(page: Page) -> None:
+    """The open page, with no reload, says its session ended and shows the sign-in page."""
+    expect(page.get_by_text(SESSION_EXPIRED), "the open page was not told").to_be_visible(
+        timeout=ACCESS_CHANGE_TIMEOUT_MS
+    )
+    expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/auth"))
+    expect(chat_input(page)).to_be_hidden()
+
+
 def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, page_for):
     account = make_user()
-    accounts_page = page_for(account)
+    chat_id = _new_chat(account, f"Tide tables {uuid.uuid4().hex[:6]}")
+    accounts_page = page_for(account, path=f"/c/{chat_id}")
     expect(chat_input(accounts_page)).to_be_visible()
 
     users = users_tab(admin_page)
@@ -249,10 +291,17 @@ def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, 
     confirming.get_by_role("button", name="Confirm").click()
     expect(admin_page.get_by_text("All sessions revoked")).to_be_visible()
 
+    _expect_sent_to_sign_in(accounts_page)
     accounts_page.reload()
     expect(accounts_page).to_have_url(re.compile(r"/auth"))
     with account.client() as client:
         assert client.get("/api/v1/auths/").status_code == 401
+
+    _sign_in_here(accounts_page, account.email, account.password)
+    expect(accounts_page, "signing in again left the chat").to_have_url(
+        re.compile(rf"/c/{chat_id}$")
+    )
+    expect(chat_input(accounts_page)).to_be_visible()
 
 
 def _add_user(
@@ -346,10 +395,8 @@ def test_archiving_and_restoring_a_user_blocks_access_until_unarchived(
 ):
     account = make_user()
     chat_title = f"Archived ledger {uuid.uuid4().hex[:6]}"
-    with account.client() as client:
-        created = client.post("/api/v1/chats/new", json={"chat": {"title": chat_title}})
-        assert created.status_code == 200, created.text
-    accounts_page = page_for(account)
+    chat_id = _new_chat(account, chat_title)
+    accounts_page = page_for(account, path=f"/c/{chat_id}")
     expect(chat_input(accounts_page)).to_be_visible()
 
     users = users_tab(admin_page)
@@ -358,6 +405,7 @@ def test_archiving_and_restoring_a_user_blocks_access_until_unarchived(
     expect(admin_page.get_by_text("User archived")).to_be_visible()
     expect(user_row(users, account.email)).to_have_count(0)
 
+    _expect_sent_to_sign_in(accounts_page)
     accounts_page.reload()
     expect(accounts_page).to_have_url(re.compile(r"/auth"))
     _sign_in(accounts_page, account.email, account.password)
@@ -469,8 +517,6 @@ def test_an_archived_account_is_labelled_and_shown_offline_among_all_accounts(
 
 SEAT_LIMIT = "Exceeded the number of seats in your license."
 ACTIVATION_PENDING = "Account Activation Pending"
-# the open page hears of the change over its live connection
-ACCESS_CHANGE_TIMEOUT_MS = 15_000
 # a pending account has no live connection, so its page checks again at each heartbeat
 QUICK_HEARTBEAT = {"WEBSOCKET_HEARTBEAT_INTERVAL": "5"}
 
@@ -578,6 +624,29 @@ def test_an_open_page_shows_the_activation_screen_once_its_account_is_set_to_pen
         timeout=ACCESS_CHANGE_TIMEOUT_MS
     )
     expect(chat_input(page)).to_be_hidden()
+
+
+def test_an_account_promoted_with_its_page_open_gets_the_admin_menu_after_a_reload(
+    admin, make_user, page_for
+):
+    account = make_user()
+    with account.client() as client:
+        _dismiss_changelog(client)
+    page = page_for(account)
+    user_menu_trigger(page).click()
+    expect(settings_item(page)).to_be_visible()
+    expect(user_management_item(page)).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("menu")).to_have_count(0)
+
+    with admin.client() as client:
+        promoted = client.post(f"/api/v1/users/{account.id}/update", json={"role": "admin"})
+    assert promoted.status_code == 200 and promoted.json()["role"] == "admin", promoted.text
+
+    page.reload()
+    expect(chat_input(page), "the promotion signed the open page out").to_be_visible()
+    user_menu_trigger(page).click()
+    expect(user_management_item(page), "the promoted account has no admin menu").to_be_visible()
 
 
 @pytest.mark.regression
