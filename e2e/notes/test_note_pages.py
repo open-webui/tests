@@ -5,11 +5,13 @@ Toggle pages button in the editor's header opens. Add page and a row's Add subpa
 a page whose title field opens at once; the row's Page menu moves it up or down among its
 siblings, moves it under another page and deletes it after a confirmation. Each change is
 stored, so the panel shows the same pages at the same levels after a reload. A link with
-`?page=` opens the note on that page.
+`?page=` opens the note on that page. Since dev 9d948a4405 (#36732) the Pages tree holds only
+the pages, so a screen reader lists them without their buttons. Each tree check asserts that too.
 
 Discriminates: journey, no fix. In a frontend build whose page link ignores `?page=` the link
 test fails, and in a backend copy of dev 05e115366 whose rename, move and delete actions change
-nothing the other three fail (the panel keeps the old titles, levels or pages).
+nothing the other three fail (the panel keeps the old titles, levels or pages). The same three
+fail on the dev d695b4f281 build, whose tree also held each row's buttons.
 """
 
 from __future__ import annotations

@@ -1,13 +1,15 @@
 """The page panel of a note, located the way a person sees it.
 
 The editor's header holds a Toggle pages button (named for the open page) that opens the Pages
-panel. The panel is a tree whose items are the page titles, each nested at its level; every row
-has a Page menu button and an Add subpage button, and the panel ends with Add page. A new page
-opens with its title field focused, so a person types the name and presses Enter.
-`open_pages(page)` opens the panel and returns the tree, `page_tab` is one page's item,
-`page_menu` opens one page's menu, `add_page` creates and names a page and `expect_tree` waits
-for the panel to list the given pages at their levels. `create_page` sets a page up over the API
-for a test that starts with it in place.
+panel. The panel holds a tree whose items are the page titles, each nested at its level; every
+row has a Page menu button and an Add subpage button beside its item, and the panel ends with
+Add page. A new page opens with its title field focused, so a person types the name and presses
+Enter. Since dev 9d948a4405 the tree holds only the pages. The items sit in the panel beside
+their buttons and the tree owns them through aria-owns, so the helpers find them in the panel.
+`open_pages(page)` opens the panel and returns it, `page_tabs` are all page items, `page_tab`
+is one page's item, `page_menu` opens one page's menu, `add_page` creates and names a page and
+`expect_tree` waits for the panel to list the given pages at their levels. `create_page` sets a
+page up over the API for a test that starts with it in place.
 """
 
 from __future__ import annotations
@@ -22,17 +24,25 @@ from harness.actors import Actor
 PAGE_CHANGE = re.compile(r"/api/v1/notes/[^/]+/pages/update$")
 
 
+def pages_panel(page: Page) -> Locator:
+    return page.get_by_role("region", name="Pages")
+
+
 def open_pages(page: Page) -> Locator:
     toggle = page.get_by_role("main").get_by_role("button", name="Toggle pages")
-    tree = page.get_by_role("tree", name="Pages")
     if toggle.get_attribute("aria-expanded") != "true":
         toggle.click()
-    expect(tree).to_be_visible()
-    return tree
+    expect(pages_panel(page).get_by_role("tree", name="Pages")).to_be_attached()
+    expect(page_tabs(page).first).to_be_visible()
+    return pages_panel(page)
+
+
+def page_tabs(page: Page) -> Locator:
+    return pages_panel(page).get_by_role("treeitem")
 
 
 def page_tab(page: Page, title: str) -> Locator:
-    return page.get_by_role("tree", name="Pages").get_by_role("treeitem", name=title, exact=True)
+    return pages_panel(page).get_by_role("treeitem", name=title, exact=True)
 
 
 def page_menu(page: Page, title: str) -> Locator:
@@ -57,12 +67,12 @@ def name_new_page(page: Page, title: str) -> None:
 
 def add_page(page: Page, title: str, under: str | None = None) -> None:
     """Add a top level page, or a subpage of the page titled `under`, and name it `title`."""
-    tree = open_pages(page)
+    panel = open_pages(page)
     if under is None:
-        add = page.get_by_role("button", name="Add page", exact=True)
+        add = panel.get_by_role("button", name="Add page", exact=True)
     else:
         page_tab(page, under).hover()
-        add = tree.get_by_role("button", name=f"Add subpage to {under}", exact=True)
+        add = panel.get_by_role("button", name=f"Add subpage to {under}", exact=True)
     with page.expect_response(lambda response: bool(PAGE_CHANGE.search(response.url))) as created:
         add.click()
     assert created.value.ok, f"adding a page: HTTP {created.value.status}"
@@ -71,10 +81,14 @@ def add_page(page: Page, title: str, under: str | None = None) -> None:
 
 def expect_tree(page: Page, rows: list[tuple[str, int]]) -> None:
     """The panel lists exactly these pages, top to bottom, each as (title, nesting level)."""
-    tabs = page.get_by_role("tree", name="Pages").get_by_role("treeitem")
+    tabs = page_tabs(page)
     expect(tabs).to_have_text([title for title, _ in rows])
     for index, (_, level) in enumerate(rows):
         expect(tabs.nth(index)).to_have_attribute("aria-level", str(level))
+    announced = "\n".join(f'  - treeitem "{title}" [level={level}]' for title, level in rows)
+    expect(pages_panel(page).get_by_role("tree", name="Pages")).to_match_aria_snapshot(
+        f'- tree "Pages":\n  - /children: equal\n{announced}'
+    )
 
 
 def create_page(owner: Actor, note_id: str, title: str, text: str) -> str:

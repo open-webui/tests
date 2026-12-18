@@ -72,7 +72,7 @@ from utils.chat_ui import expect_reply
 from utils.note_chat import open_note_chat, send_in_note_chat
 from utils.note_content import note_files, note_images
 from utils.note_menu import open_note_menu
-from utils.note_pages import create_page, open_pages, page_tab
+from utils.note_pages import create_page, open_pages, page_tab, page_tabs
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -228,7 +228,7 @@ def test_a_file_uploaded_on_a_page_stays_on_that_page(page_for, make_user):
     expect(file_chip(page, FILE_NAME)).to_be_visible()
     eventually(lambda: page_file_names(owner, note_id), {"main": [], tides_id: [FILE_NAME]})
     open_pages(page)
-    page.get_by_role("tree", name="Pages").get_by_role("treeitem").first.click()
+    page_tabs(page).first.click()
     expect(editor).to_contain_text("see the file")
     expect(page.get_by_role("main").get_by_text(FILE_NAME)).to_have_count(0)
     page_tab(page, "Tides").click()
