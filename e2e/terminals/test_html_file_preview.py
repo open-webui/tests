@@ -6,17 +6,20 @@ Terminals orchestrator: the page first asks for a link signed for this person, a
 loads the page and the picture beside it from that link, which answers nobody once it is
 altered. In each the frame is sandboxed by the person's Interface settings: a page's script runs
 unless they switched scripts off, and it reaches neither the app's storage nor, on a connected
-terminal, the files beside it unless they allowed the same origin (the docs: "same-origin
-requests back to Open WebUI fail"). Source shows the page's text, where an edit is saved and then
-shows in the preview. A terminal a person added in their own settings, read by the browser, was
-removed from Open WebUI in 44d55bd0f and its tests with it.
+terminal, the files beside it (the docs: "same-origin requests back to Open WebUI fail").
+Allowing the same origin no longer changes that for a page of a terminal: since dev eb31f5ced1
+Open WebUI sends a sandbox policy of its own with every answer of a machine, so the page keeps an
+origin of its own whatever the frame allows. Source shows the page's text, where an edit is saved
+and then shows in the preview. A terminal a person added in their own settings, read by the
+browser, was removed from Open WebUI in 44d55bd0f and its tests with it.
 
 Discriminates: all pass on dev c15f28649 with Terminals 0.4.1 and Open Terminal 0.17.7. On one
 frontend build of it with these mutations each named test fails: a connected terminal's page put
 into the frame as text instead of loaded from Open WebUI, and the chat left out of its address
-(connected terminal); the frame's sandbox always allowing scripts and the same origin (frame
-settings); the signed link never asked for (orchestrator terminal); Save missing from an HTML
-page's source (source).
+(connected terminal); the frame's sandbox always allowing scripts (scripts switched off); the
+signed link never asked for (orchestrator terminal); Save missing from an HTML page's source
+(source). The test of the same origin allowed passes on dev 0ef83a734 with Open Terminal 0.19.3
+and fails on 0d6473ef8, before eb31f5ced1, where the page read the app's storage.
 """
 
 from __future__ import annotations
@@ -122,7 +125,7 @@ def test_an_html_page_opened_in_a_saved_chat_is_fetched_under_that_chat(
     expect(shown.get_by_role("heading", name="Cider report")).to_be_visible()
 
 
-def test_with_the_same_origin_allowed_a_page_reaches_the_picture_beside_it_and_the_storage(
+def test_even_with_the_same_origin_allowed_a_terminals_page_stays_away_from_the_apps_storage(
     site, person, page_for, admin, preserve, open_terminal
 ):
     preserve(TERMINAL_SERVERS_CONFIG)
@@ -135,8 +138,12 @@ def test_with_the_same_origin_allowed_a_page_reaches_the_picture_beside_it_and_t
     open_file(browser, "report.html")
 
     shown = _shown_page(browser)
-    expect(shown.get_by_text("script ran, storage: the app note")).to_be_visible()
-    expect(shown.get_by_role("img", name="the label")).to_have_js_property("naturalWidth", 64)
+    expect(shown.get_by_role("heading", name="Cider report")).to_be_visible()
+    # the frame lets the same origin in, as the person allowed
+    frame = browser.get_by_title("HTML Preview")
+    expect(frame).to_have_attribute("sandbox", re.compile(r"\ballow-same-origin\b"))
+    # and the page still runs on an origin of its own, set by the machine's answer
+    expect(shown.get_by_text("script ran, storage: refused")).to_be_visible()
 
 
 def test_with_scripts_switched_off_a_pages_script_does_not_run(
