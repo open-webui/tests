@@ -9,12 +9,23 @@ that was already used or does not exist, a malformed link and a pending account 
 "Could not complete sign-in" with the reason, and the app gets no callback. Added in 404d27a36 and
 6cd0691eb (0.13.1); the server side is integration/auth/test_native_app_sessions.py.
 
+Since dev 4de45d77d2 and the confirmation dialog commits through 329d64b07b, approving the app
+needs a recent sign-in. A person who signed in longer ago than the reauthentication window
+approves the app by name and then types the password under "Sign in on a new device", which
+shows the account's email read-only. A wrong password leaves the app without a callback, and
+Cancel there ends the sign-in as Cancel on the first prompt does. A visitor whose SSO provider
+sends no sign-in time signs in at the provider from the app's link and only approves the app by
+name (e55d2796a7).
+
 Discriminates: on dev f659c0d12, a backend copy whose approval proof skips the role check turns
 the pending test red (the pending account reaches the app's callback), and one whose approval
 skips the already-approved checks turns the used-request test red (a second visit approves again).
 A copy of the f659c0d12 build whose sign-in page ignores where to continue turns the signed-out and
 pending tests red (both land on the chat), and one without the link check on the approval page
-turns the malformed-link test red; the signed-in and used-request tests pass on that build.
+turns the malformed-link test red; the signed-in and used-request tests pass on that build. On dev
+4cbb797ff9, a backend copy whose device approval skips the recent sign-in check turns the
+long-ago test red (no password is asked), and one that never approves a sign-in without a
+sign-in time directly turns the SSO visitor test red (the app gets no callback).
 """
 
 from __future__ import annotations
@@ -29,11 +40,20 @@ from typing import Iterator
 
 import httpx
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Browser, Locator, Page, expect
 
+from e2e.auth.test_confirm_identity import (  # noqa: F401 (fixture)
+    INCORRECT_PASSWORD,
+    WINDOW,
+    account_in_page,
+    confirmation_policy,
+    wait_until_stale,
+)
 from harness.actors import Actor, sign_in
 from harness.listener import Listener, text_answer
 from harness.mfa import new_address
+from harness.oidc_provider import OidcProvider, oauth_settings, shared_provider, sso_env
+from harness.plain_http import serve_at_lan_host
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -211,3 +231,81 @@ def test_a_pending_account_cannot_sign_an_app_in(page, make_user, e2e_instance, 
     sign_in_through_the_form(page, make_user(role="pending"))
 
     expect_refusal(page, "Account approval is required.", app)
+
+
+def confirm_password(page: Page, account: Actor) -> Locator:
+    """The new device prompt that asks a stale sign-in for the password; its password field."""
+    expect(page.get_by_role("heading", name="Sign in on a new device")).to_be_visible()
+    email = page.get_by_label("Email")
+    expect(email).to_have_value(account.email)
+    expect(email).to_have_attribute("readonly", "")
+    return page.get_by_label("Password", exact=True)
+
+
+def test_a_person_signed_in_long_ago_confirms_the_password_before_the_app_signs_in(
+    page_for, make_user, e2e_instance, callback, request
+):
+    request.getfixturevalue("confirmation_policy")(e2e_instance, REAUTHENTICATION_MAX_AGE=WINDOW)
+    account = make_user()
+    app = NativeApp(e2e_instance.base_url, callback)
+    page = page_for(account)
+    wait_until_stale(page)
+
+    page.goto(app.approval_page)
+    approve(page, app, account)
+    password = confirm_password(page, account)
+    password.fill("not-the-password")
+    page.get_by_role("button", name="Sign in", exact=True).click()
+    expect(page.get_by_role("alert")).to_have_text(INCORRECT_PASSWORD)
+    assert app.received == [], "a wrong password sent the app its callback"
+    page.get_by_role("button", name="Cancel").click()
+    expect_refusal(page, "Sign-in canceled.", app)
+
+    page.goto(app.approval_page)
+    approve(page, app, account)
+    confirm_password(page, account).fill(account.password)
+    page.get_by_role("button", name="Sign in", exact=True).click()
+
+    assert app.signed_in_account(app.code_from(page)) == account.id
+    assert len(app.received) == 1
+
+
+@pytest.fixture
+def idp() -> OidcProvider:
+    return shared_provider()
+
+
+@pytest.fixture
+def sso(instance_with, idp):
+    launched = instance_with(sso_env(idp))
+    if not launched.serves_frontend:
+        pytest.skip("no built frontend (set OPEN_WEBUI_BUILD_DIR)")
+    serve_at_lan_host(launched)
+    return launched
+
+
+@pytest.mark.slow
+def test_an_sso_visitor_whose_provider_sends_no_sign_in_time_approves_the_app_by_name(
+    browser: Browser, sso, idp, callback
+):
+    app = NativeApp(sso.base_url, callback)
+    # a provider that does not say when the person signed in, so nothing counts as recent
+    person = idp.sign_in_as(roles=["user"])
+    context = browser.new_context(
+        base_url=sso.base_url, extra_http_headers={"X-Forwarded-For": new_address()}
+    )
+    try:
+        page = context.new_page()
+        with oauth_settings(sso, ENABLE_OAUTH_ROLE_MANAGEMENT=True):
+            page.goto(f"{app.approval_page}?provider=oidc")
+            expect(page.get_by_role("heading", name="Sign in on a new device")).to_be_visible()
+        prompt = page.get_by_text(f"Allow {app.name} to sign in as {person['email']}?")
+        expect(prompt).to_be_visible()
+        expect(page.get_by_label("Password", exact=True)).to_have_count(0)
+        assert app.received == [], "the app was called back before the person approved it"
+        account_id = account_in_page(page)
+        page.get_by_role("button", name="Sign in", exact=True).click()
+
+        assert app.signed_in_account(app.code_from(page)) == account_id
+    finally:
+        context.close()
