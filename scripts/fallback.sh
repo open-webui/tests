@@ -57,6 +57,14 @@ apt_install() {
 # apt_mirror picked. Its own apt-get cannot change mirrors, so the retry installs the libraries
 # through apt_install and then the browser alone.
 install_browser() {
+  if [ -f "${RUNNER_TEMP:-}/apt-mirror" ]; then
+    local deps
+    deps=$(python -m playwright install-deps --dry-run chromium 2>/dev/null | awk '/^  /{print $1}' || true)
+    if [ -n "$deps" ] && apt_install --no-install-recommends $deps &&
+      retry 5 python -m playwright install chromium; then
+      return 0
+    fi
+  fi
   timeout --kill-after=30s 5m python -m playwright install --with-deps chromium && return 0
   echo "::warning::Installing the browser with its libraries failed"
   # Playwright's apt-get runs under sudo, which outlives the timeout and holds the dpkg lock.

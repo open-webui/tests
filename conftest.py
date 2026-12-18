@@ -8,8 +8,11 @@ This module provides pytest fixtures for:
 - Console error tracking
 """
 
+import atexit
 import os
+import shutil
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Generator
@@ -17,6 +20,14 @@ from typing import Generator
 import pytest
 from dotenv import load_dotenv
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
+
+# Give each xdist worker its own temp dir so tests inspecting it never see sibling files.
+_xdist_worker = os.getenv("PYTEST_XDIST_WORKER")
+if _xdist_worker:
+    _worker_tmp = tempfile.mkdtemp(prefix=f"owui-worker-{_xdist_worker}-")
+    os.environ["TMPDIR"] = _worker_tmp
+    tempfile.tempdir = _worker_tmp
+    atexit.register(shutil.rmtree, _worker_tmp, ignore_errors=True)
 
 # Load environment variables
 load_dotenv()

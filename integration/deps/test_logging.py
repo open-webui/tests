@@ -175,7 +175,9 @@ def test_the_audit_log_rotates_into_zip_archives(json_audited):
     before = len(_archives(json_audited))
     _create_notes(json_audited, 10)
 
-    archives = _eventually(lambda: _archives(json_audited)[before:])
+    archives = _eventually(
+        lambda: [path for path in _archives(json_audited)[before:] if zipfile.is_zipfile(path)]
+    )
 
     assert archives, "the audit log was never rotated into an archive"
     with zipfile.ZipFile(archives[-1]) as archive:

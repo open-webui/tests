@@ -57,19 +57,31 @@ PLAYWRIGHT_NAMES = frozenset(
 # only module calling /api/v1/memories/add on prepared_data.serving without a mock embedder
 EMBEDDING_MODEL_MODULES = frozenset({"integration/migrations/test_lifecycle.py"})
 
+_TEXT_CACHE: dict[Path, str] = {}
 _AST_CACHE: dict[Path, ast.Module] = {}
+
+
+def _read_module(path: Path) -> str:
+    text = _TEXT_CACHE.get(path)
+    if text is None:
+        text = path.read_text(encoding="utf-8")
+        _TEXT_CACHE[path] = text
+    return text
 
 
 def _parse_module(path: Path) -> ast.Module:
     tree = _AST_CACHE.get(path)
     if tree is None:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse(_read_module(path))
         _AST_CACHE[path] = tree
     return tree
 
 
 def _has_module_marker(path: Path, marker: str) -> bool:
     """True when top-level `pytestmark` attaches `marker` to the whole module."""
+    text = _read_module(path)
+    if "pytestmark" not in text or marker not in text:
+        return False
     tree = _parse_module(path)
     for stmt in tree.body:
         value = None
@@ -95,6 +107,9 @@ def _has_module_marker(path: Path, marker: str) -> bool:
 
 
 def _uses_playwright(path: Path) -> bool:
+    text = _read_module(path)
+    if "playwright" not in text and not any(name in text for name in PLAYWRIGHT_NAMES):
+        return False
     tree = _parse_module(path)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
@@ -109,6 +124,9 @@ def _uses_playwright(path: Path) -> bool:
 
 
 def _uses_open_terminal(path: Path) -> bool:
+    text = _read_module(path)
+    if not any(name in text for name in OPEN_TERMINAL_NAMES):
+        return False
     tree = _parse_module(path)
     for node in ast.walk(tree):
         if isinstance(node, ast.arg) and node.arg in OPEN_TERMINAL_NAMES:
@@ -132,6 +150,9 @@ def _uses_open_terminal(path: Path) -> bool:
 def _uses_oix(module: str, path: Path) -> bool:
     if module.startswith(("integration/apps/", "e2e/apps/")):
         return True
+    text = _read_module(path)
+    if "harness.apps" not in text and "serving_reference_app" not in text:
+        return False
     tree = _parse_module(path)
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "harness.apps":
@@ -176,12 +197,28 @@ def module_times(
     return times
 
 
-def units(times: dict[str, float | None], splits: int) -> tuple[list[Unit], list[Unit]]:
+def module_max_tests(durations: dict[str, float]) -> dict[str, float]:
+    """Longest single test duration recorded in each module."""
+    longest: dict[str, float] = {}
+    for test, seconds in durations.items():
+        module = test.split("::", 1)[0]
+        if seconds > longest.get(module, 0.0):
+            longest[module] = seconds
+    return longest
+
+
+def units(
+    times: dict[str, float | None],
+    splits: int,
+    workers: int = 1,
+    max_tests: dict[str, float] | None = None,
+) -> tuple[list[Unit], list[Unit]]:
     """Standalone untimed modules, and timed units (atomic groups plus split standalone modules)."""
     known = [seconds for seconds in times.values() if seconds is not None]
     average = sum(known) / len(known) if known else 1.0
     total = sum(average if seconds is None else seconds for seconds in times.values())
-    largest = total / splits / 2 if total > 0 else 1.0
+    divisor = max(2.0, workers * 1.5)
+    largest = total / splits / divisor if total > 0 else 1.0
 
     grouped: dict[str, list[tuple[str, float]]] = {}
     new: list[Unit] = []
@@ -194,12 +231,20 @@ def units(times: dict[str, float | None], splits: int) -> tuple[list[Unit], list
         elif seconds is None:
             new.append(([(module, 1, 1, average)], average, module))
         else:
-            count = max(1, math.ceil(seconds / largest))
-            for part in range(1, count + 1):
-                part_seconds = seconds / count
-                timed.append(
-                    ([(module, part, count, part_seconds)], part_seconds, f"{module}:{part}")
-                )
+            max_test = (max_tests or {}).get(module, 0.0)
+            # Never split finer than the module's longest single test, which cannot be cut.
+            ceiling = max(largest, max_test)
+            count = 1 if seconds <= max(largest, max_test * 1.25) else math.ceil(seconds / ceiling)
+            if count == 1:
+                timed.append(([(module, 1, 1, seconds)], seconds, f"{module}:1"))
+            else:
+                first_seconds = max(seconds / count, max_test)
+                rest_seconds = (seconds - first_seconds) / (count - 1)
+                for part in range(1, count + 1):
+                    part_seconds = first_seconds if part == 1 else rest_seconds
+                    timed.append(
+                        ([(module, part, count, part_seconds)], part_seconds, f"{module}:{part}")
+                    )
 
     for key, members in sorted(grouped.items()):
         weight = sum(seconds for _, seconds in members)
@@ -208,8 +253,13 @@ def units(times: dict[str, float | None], splits: int) -> tuple[list[Unit], list
     return new, timed
 
 
-def shards(times: dict[str, float | None], splits: int) -> list[list[Part]]:
-    new, timed = units(times, splits)
+def shards(
+    times: dict[str, float | None],
+    splits: int,
+    workers: int = 1,
+    max_tests: dict[str, float] | None = None,
+) -> list[list[Part]]:
+    new, timed = units(times, splits, workers=workers, max_tests=max_tests)
     timed.sort(key=lambda unit: (-unit[1], unit[2]))
     groups: list[list[Part]] = [[] for _ in range(splits)]
     heap = [(0.0, group) for group in range(splits)]
@@ -221,7 +271,11 @@ def shards(times: dict[str, float | None], splits: int) -> list[list[Part]]:
 
 
 def arguments(group: list[Part], durations: str) -> list[str]:
-    modules = sorted({module for module, _, _, _ in group})
+    weights: dict[str, float] = {}
+    for module, _, _, seconds in group:
+        weights[module] = weights.get(module, 0.0) + seconds
+    # Slowest modules first so xdist schedules long scopes at the start of a shard.
+    modules = sorted(weights, key=lambda module: (-weights[module], module))
     held = {module: [part for name, part, _, _ in group if name == module] for module in modules}
     chunks = [
         f"--chunk={module}:{part}/{count}"
@@ -272,18 +326,37 @@ def main() -> None:
         metavar="MARKER",
         help="exclude modules whose module-level pytestmark includes MARKER",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="parallel xdist workers per shard (cuts modules smaller to avoid stragglers)",
+    )
     parser.add_argument("suite")
     parser.add_argument("splits", type=int)
     parser.add_argument("group", type=int)
     parser.add_argument("durations")
     parsed = parser.parse_args()
 
+    durations_map = json.loads((ROOT / parsed.durations).read_text())
     times = module_times(
         parsed.suite,
-        json.loads((ROOT / parsed.durations).read_text()),
+        durations_map,
         exclude_markers=tuple(parsed.exclude_marker),
     )
-    print(" ".join(arguments(shards(times, parsed.splits)[parsed.group - 1], parsed.durations)))
+    print(
+        " ".join(
+            arguments(
+                shards(
+                    times,
+                    parsed.splits,
+                    workers=parsed.workers,
+                    max_tests=module_max_tests(durations_map),
+                )[parsed.group - 1],
+                parsed.durations,
+            )
+        )
+    )
 
 
 if __name__ == "__main__":

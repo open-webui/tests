@@ -55,6 +55,8 @@ def _postgres_server():
         pgserver = pytest.importorskip("pgserver", reason="needs pgserver (the postgres extra)")
         pgdata = tempfile.mkdtemp(prefix="owui-pg-")
         _postgres = pgserver.get_server(pgdata, cleanup_mode="stop")
+        _postgres.psql("ALTER SYSTEM SET synchronous_commit = off;")
+        _postgres.psql("SELECT pg_reload_conf();")
         atexit.register(shutil.rmtree, pgdata, ignore_errors=True)
         atexit.register(_postgres.cleanup)
     return _postgres

@@ -48,9 +48,17 @@ MODULES = [
     "fastapi",
     "starlette.middleware.sessions",
     "sqlalchemy.ext.asyncio",
+    "sqlalchemy.dialects.postgresql.base",
+    "alembic",
+    "httpx",
     "authlib.integrations.starlette_client",
     "starsessions.stores.redis",
     "mcp.shared.auth",
+    "PIL.ImageDraw",
+    "PIL.ImageFont",
+    "joserfc.jwt",
+    "ldap3",
+    "boto3",
 ]
 
 # names the backend sets for itself before it imports any of the modules above
@@ -200,7 +208,8 @@ class _PreloadServer:
         keep_logs_in = os.getenv("OPEN_WEBUI_LOG_DIR")
         if keep_logs_in:
             Path(keep_logs_in).mkdir(parents=True, exist_ok=True)
-            shutil.copy(self.log_path, Path(keep_logs_in) / "preload-server.log")
+            log_name = f"preload-server-{self.process.pid}.log"
+            shutil.copy(self.log_path, Path(keep_logs_in) / log_name)
         shutil.rmtree(self.scratch, ignore_errors=True)
 
 
