@@ -30,6 +30,7 @@ terminal's reason not shown; a refused screen opened again, an ended one not.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -66,6 +67,7 @@ SESSION_EXPIRED = "Browser session expired. Reopen this tab."
 DESKTOP_DENIED = "Desktop access denied. Reopen this tab."
 VIEWER_TRIES = 3
 KEEP_ALIVE_MS = 60_000
+PORT_READS_SETTLE_SECONDS = 2
 
 
 @dataclass
@@ -132,6 +134,21 @@ class ScriptedBrowser:
             entry.method == "DELETE" for entry in self.terminal.requests_to(self.session_path)
         )
 
+    def settled_port_reads(self) -> int:
+        """How often the tab read the ports, once it has read none for two seconds: opening the
+        tab reads them on its own, and on a busy machine a read can land a moment later."""
+        reads = len(self.terminal.requests_to("/ports"))
+        quiet_since = time.monotonic()
+        deadline = quiet_since + 20
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            current = len(self.terminal.requests_to("/ports"))
+            if current != reads:
+                reads, quiet_since = current, time.monotonic()
+            elif time.monotonic() - quiet_since >= PORT_READS_SETTLE_SECONDS:
+                return reads
+        pytest.fail(f"the tab kept reading the ports on its own: {reads} reads in 20s")
+
 
 @pytest.fixture
 def scripted(admin, make_user, preserve, page_for):
@@ -160,7 +177,7 @@ def test_refresh_reads_the_ports_again_on_a_terminal_without_live_updates(script
     page, browser = scripted()
     view = open_browser_tab(page)
     expect(view.get_by_text(NO_SERVERS)).to_be_visible()
-    reads = len(browser.terminal.requests_to("/ports"))
+    reads = browser.settled_port_reads()
     assert reads >= 1, "the start page never asked the terminal for its ports"
 
     browser.ports = [{"port": 5173, "pid": 41, "process": "vite"}]
@@ -180,9 +197,9 @@ def test_refresh_reads_the_ports_again_on_a_terminal_without_live_updates(script
     refresh.click()
     expect(view.get_by_text(NO_SERVERS)).to_be_visible()
     expect(port_row(view, 5173)).to_have_count(0)
-    assert len(browser.terminal.requests_to("/ports")) == reads + 3, (
-        "each Refresh did not read the ports once: "
-        f"{len(browser.terminal.requests_to('/ports')) - reads} reads for three clicks"
+    clicked_reads = browser.settled_port_reads() - reads
+    assert clicked_reads == 3, (
+        f"each Refresh did not read the ports once: {clicked_reads} reads for three clicks"
     )
 
 
