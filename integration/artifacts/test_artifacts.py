@@ -38,6 +38,11 @@ reader's page made its note for the page's owner. In a backend copy of ee4b7d5e0
 Since 51ec2e377b (#36601) a preview is read only from PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF and
 ICO; PPM, PCX and TGA get 400 and leave the last preview in place. The test passes on dev
 929085ab46 and fails on 5b32954a7d, the commit before (a PPM preview is saved).
+
+Since 18568e0a92 (#36742) the frame around a page picks its sandbox and the view answer no longer
+names one, so the test reads the sandbox flags from the policy each served page carries. In a
+backend copy of dev 20e2893512 it went red when a page without tools got the closed flags, and
+when a page with tools got the open ones.
 """
 
 from __future__ import annotations
@@ -115,6 +120,16 @@ def _ok(response: httpx.Response):
 
 def _tag() -> str:
     return uuid.uuid4().hex[:8]
+
+
+def _page_sandbox(page: httpx.Response) -> set[str]:
+    """The sandbox flags a served page's own policy gives it."""
+    csp = page.headers.get("content-security-policy", "")
+    for directive in csp.split(";"):
+        name, _, flags = directive.strip().partition(" ")
+        if name == "sandbox":
+            return set(flags.split())
+    raise AssertionError(f"the page is served without a sandbox in its policy: {csp!r}")
 
 
 @pytest.fixture
@@ -648,7 +663,6 @@ def test_view_token_serves_sandboxed_html_assets_widget_and_rejects_invalid_toke
 
     assert view_live["path"].startswith(f"{ARTIFACTS}/view/") and view_live["path"].endswith("/")
     assert view_live["closed"] is False
-    assert "allow-downloads" in view_live["sandbox"] and "allow-popups" in view_live["sandbox"]
     assert view_live["state"] == {"n": 42}
 
     # Sandboxed iframe has null origin and sends no Authorization header or cookies
@@ -663,7 +677,13 @@ def test_view_token_serves_sandboxed_html_assets_widget_and_rejects_invalid_toke
         assert index_resp.text.lower().startswith("<!doctype html>"), (
             "bridge script was injected before the doctype"
         )
-        assert "sandbox " in index_resp.headers["content-security-policy"]
+        open_sandbox = _page_sandbox(index_resp)
+        assert {"allow-scripts", "allow-downloads", "allow-popups"} <= open_sandbox, (
+            f"a page without tools cannot run scripts, download or open popups: {open_sandbox}"
+        )
+        assert "allow-same-origin" not in open_sandbox, (
+            f"a page without tools runs with an origin of its own: {open_sandbox}"
+        )
         assert index_resp.headers["x-content-type-options"] == "nosniff"
         assert index_resp.headers["referrer-policy"] == "no-referrer"
         assert index_resp.headers["cache-control"] == "private, no-store"
@@ -711,14 +731,19 @@ def test_view_token_serves_sandboxed_html_assets_widget_and_rejects_invalid_toke
                 client.post(f"{ARTIFACTS}/{artifact_id}/view", json={"origin": owner.base_url})
             )
         assert closed_view["closed"] is True
-        assert "allow-downloads" not in closed_view["sandbox"]
-        assert "allow-popups" not in closed_view["sandbox"]
         assert [t["name"] for t in closed_view["tools"]] == [f"{tool_id}.ping"]
         with httpx.Client(base_url=owner.base_url, timeout=15.0) as anon:
             closed_page = anon.get(closed_view["path"])
         csp = closed_page.headers["content-security-policy"]
         directives = {part.strip() for part in csp.split(";")}
         assert closed_page.status_code == 200
+        closed_sandbox = _page_sandbox(closed_page)
+        assert "allow-scripts" in closed_sandbox, (
+            f"a page with tools cannot run its scripts: {closed_sandbox}"
+        )
+        assert not {"allow-downloads", "allow-popups", "allow-same-origin"} & closed_sandbox, (
+            f"a page with tools can still download, open popups or use an origin: {closed_sandbox}"
+        )
         assert "default-src 'none'" in directives, (
             f"closed page CSP did not lock down default-src: {csp}"
         )
