@@ -39,6 +39,14 @@ Clone repository authentication failure via the inline Sign in prompt all pass o
 In a backend copy returning 404 for `git/account` both Git account tests fail (the tab reports Git
 support unavailable and Clone repository offers no Sign in button), while the system info test
 passes as a control.
+
+Since v0.14.2 (675336f448) the Git accounts tab also renders a Commit as section backed by
+`GET` and `POST /git/identity`. Before saving it suggests the signed-in Open WebUI account (or the
+suggestion returned by the terminal, such as a GitHub private email), disables Save when a field is
+blank, surfaces save errors without marking the identity saved, and persists custom or updated
+names and emails across closing the dialog and reloading the page. Discriminates: passes on
+v0.14.3 (c1314f8247) and fails on the pre-fix dev 310d09a79a build (no Commit as region in Git
+accounts), where the system info test passes as a control.
 """
 
 from __future__ import annotations
@@ -262,6 +270,9 @@ class FakeGitAccounts:
     approve_device: threading.Event = field(default_factory=threading.Event)
     connected_tokens: list[tuple[str, str]] = field(default_factory=list)
     disconnected_hosts: list[str] = field(default_factory=list)
+    identity: dict = field(default_factory=lambda: {"name": "", "email": "", "saved": False})
+    identity_saves: list[tuple[str, str]] = field(default_factory=list)
+    identity_error: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _host_of(self, raw: str) -> str:
@@ -328,10 +339,27 @@ class FakeGitAccounts:
             self.pending_device.pop(host, None)
         return json_answer({"message": "Disconnected"})
 
+    def get_identity(self, _request: TerminalRequest):
+        with self.lock:
+            return json_answer(dict(self.identity))
+
+    def post_identity(self, request: TerminalRequest):
+        body = json.loads(request.body or b"{}")
+        with self.lock:
+            if self.identity_error:
+                return json_answer({"detail": self.identity_error}, status=500)
+            name = str(body.get("name", "")).strip()
+            email = str(body.get("email", "")).strip()
+            self.identity_saves.append((name, email))
+            self.identity = {"name": name, "email": email, "saved": True}
+            return json_answer(dict(self.identity))
+
     def mount(self, server: FakeTerminalServer) -> None:
         server.route("GET", "/git/account", self.get)
         server.route("POST", "/git/account", self.post)
         server.route("DELETE", "/git/account", self.delete)
+        server.route("GET", "/git/identity", self.get_identity)
+        server.route("POST", "/git/identity", self.post_identity)
 
 
 def _git_row(section: Locator, host: str) -> Locator:
@@ -339,8 +367,18 @@ def _git_row(section: Locator, host: str) -> Locator:
     return section.get_by_text(host, exact=True).locator("xpath=../..")
 
 
-def test_machine_settings_switches_tabs_and_manages_git_accounts(
-    page_for, make_user, admin, preserve, fake_terminal
+def _open_git_accounts(page: Page, name: str) -> Locator:
+    dialog = _open_system_info(page, name)
+    tabs = dialog.get_by_role("tablist", name="Settings")
+    tabs.get_by_role("tab", name="Git accounts", exact=True).click()
+    expect(tabs.get_by_role("tab", name="Git accounts", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    return dialog
+
+
+def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
+    page_for, make_user, admin, preserve, fake_terminal, config
 ):
     git = FakeGitAccounts()
     fake_terminal.route("GET", "/system/info", json_answer(SYSTEM_INFO))
@@ -390,6 +428,18 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts(
     expect(gitlab).to_contain_text("GitLab")
     expect(github).to_contain_text("GitHub")
 
+    # Commit as falls back to the signed-in Open WebUI account when nothing is saved yet
+    commit_as = dialog.get_by_role("region", name="Commit as")
+    expect(commit_as).to_contain_text(
+        "Not set on this machine yet. Save a name and email to commit."
+    )
+    name_input = commit_as.get_by_label("Name", exact=True)
+    email_input = commit_as.get_by_label("Email", exact=True)
+    save_identity = commit_as.get_by_role("button", name="Save", exact=True)
+    expect(name_input).to_have_value(person.name)
+    expect(email_input).to_have_value(person.email)
+    expect(save_identity).to_be_enabled()
+
     # Personal access token sign-in and disconnect
     gitlab.get_by_role("button", name="Sign in", exact=True).click()
     expect(gitlab.get_by_role("button", name="Connect", exact=True)).to_be_disabled()
@@ -437,6 +487,79 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts(
     expect(custom).to_contain_text("harbour-bot · Forgejo")
     expect(custom.get_by_role("button", name="Sign out", exact=True)).to_be_visible()
     assert ("git.example.com", "forge-pat-789") in git.connected_tokens
+
+    # A suggestion from the terminal (such as a GitHub private email) overrides the account fallback
+    git.identity = {
+        "name": "Octo Sailor",
+        "email": "octo@users.noreply.github.com",
+        "saved": False,
+    }
+    tabs.get_by_role("tab", name="Sessions", exact=True).click()
+    tabs.get_by_role("tab", name="Git accounts", exact=True).click()
+    commit_as = dialog.get_by_role("region", name="Commit as")
+    name_input = commit_as.get_by_label("Name", exact=True)
+    email_input = commit_as.get_by_label("Email", exact=True)
+    save_identity = commit_as.get_by_role("button", name="Save", exact=True)
+    expect(name_input).to_have_value("Octo Sailor")
+    expect(email_input).to_have_value("octo@users.noreply.github.com")
+    expect(commit_as).to_contain_text("Not set on this machine yet.")
+    expect(save_identity).to_be_enabled()
+
+    # Blank or whitespace-only fields disable Save
+    name_input.fill("   ")
+    expect(save_identity).to_be_disabled()
+    name_input.fill("Ada Harbour")
+    email_input.fill("")
+    expect(save_identity).to_be_disabled()
+    email_input.fill("ada@example.com")
+    expect(save_identity).to_be_enabled()
+
+    # Save errors surface in an alert and leave the identity unsaved
+    git.identity_error = "Permission denied writing gitconfig"
+    save_identity.click()
+    expect(commit_as.get_by_role("alert")).to_contain_text("Permission denied writing gitconfig")
+    expect(commit_as).to_contain_text("Not set on this machine yet.")
+    expect(save_identity).to_be_enabled()
+    assert git.identity_saves == []
+
+    # Saving persists to the terminal server and survives a reload and reopening the dialog
+    git.identity_error = None
+    save_identity.click()
+    expect(commit_as.get_by_role("alert")).to_have_count(0)
+    expect(commit_as).to_contain_text("The name and email on commits made on this machine.")
+    expect(save_identity).to_be_disabled()
+    assert git.identity_saves == [("Ada Harbour", "ada@example.com")]
+
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(dialog).to_have_count(0)
+    page.reload()
+    expect(chat_input(page)).to_be_visible(timeout=config.navigation_timeout)
+    dialog = _open_git_accounts(page, name)
+    commit_as = dialog.get_by_role("region", name="Commit as")
+    name_input = commit_as.get_by_label("Name", exact=True)
+    email_input = commit_as.get_by_label("Email", exact=True)
+    save_identity = commit_as.get_by_role("button", name="Save", exact=True)
+    expect(name_input).to_have_value("Ada Harbour")
+    expect(email_input).to_have_value("ada@example.com")
+    expect(commit_as).to_contain_text("The name and email on commits made on this machine.")
+    expect(save_identity).to_be_disabled()
+
+    # Updating a saved identity re-enables Save and persists across reopening the dialog
+    name_input.fill("Grace Hopper")
+    email_input.fill("grace@example.com")
+    expect(save_identity).to_be_enabled()
+    save_identity.click()
+    expect(save_identity).to_be_disabled()
+    assert git.identity_saves == [
+        ("Ada Harbour", "ada@example.com"),
+        ("Grace Hopper", "grace@example.com"),
+    ]
+    dialog.get_by_role("button", name="Back", exact=True).click()
+    expect(dialog).to_have_count(0)
+    dialog = _open_git_accounts(page, name)
+    commit_as = dialog.get_by_role("region", name="Commit as")
+    expect(commit_as.get_by_label("Name", exact=True)).to_have_value("Grace Hopper")
+    expect(commit_as.get_by_label("Email", exact=True)).to_have_value("grace@example.com")
 
 
 def test_clone_repository_auth_failure_opens_git_sign_in_and_retries(

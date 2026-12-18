@@ -153,6 +153,12 @@ the repository, but not when it opens another repository. Discriminates: all pas
 fails, with the push after the commit dropped the one tap and refused push tests fail, and with
 the draft tied to the folder shown (as before e6e8d16f8) the draft test fails at the subfolder,
 where the panel collapses.
+
+Since v0.14.2 (49a364ecf8, #36634) the Git panel adapts to a phone viewport: tapping a changed
+file name opens its diff, the diff header exposes Back to changes, Stage or Unstage (keeping the
+diff open while toggling) and Open file controls, and narrow diffs stay unified even when Split is
+selected. Discriminates: passes on v0.14.3 (c1314f8247); no pre-fix frontend build predating
+49a364ecf8 was present locally when added.
 """
 
 from __future__ import annotations
@@ -188,7 +194,7 @@ from utils.chat_ui import chat_input, chat_tab_bar, close_menu, expect_reply, se
 from utils.clipboard import copied, loopback_clipboard
 from utils.git_panel import expand_git_panel
 from utils.page_tabs import HOME_CHAT_TAB, home_chat_tab
-from utils.phone import PHONE
+from utils.phone import PHONE, expect_on_screen
 from utils.sidebar_chats import chat_row
 from utils.tooltips import tooltip_button
 from utils.user_settings import PREFERENCES_TAB
@@ -2070,6 +2076,7 @@ def _scripted_git_repo(scripted_terminal, person: Actor) -> tuple[dict, list[lis
     }
     staged_calls: list[list[str]] = []
     commit_messages: list[str] = []
+    state["unstaged_calls"] = []
 
     def git_status(_request):
         if not state["is_repo"]:
@@ -2101,6 +2108,15 @@ def _scripted_git_repo(scripted_terminal, person: Actor) -> tuple[dict, list[lis
                 entry["unstaged"] = False
         return json_answer({})
 
+    def git_unstage(request):
+        paths = json.loads(request.body).get("files", [])
+        state["unstaged_calls"].append(paths)
+        for entry in state["files"]:
+            if entry["path"] in paths:
+                entry["staged"] = False
+                entry["unstaged"] = True
+        return json_answer({})
+
     def git_commit(request):
         message = json.loads(request.body).get("message", "")
         commit_messages.append(message)
@@ -2125,6 +2141,7 @@ def _scripted_git_repo(scripted_terminal, person: Actor) -> tuple[dict, list[lis
     terminal.route("GET", "/git/status", git_status)
     terminal.route("GET", "/git/diff", git_diff)
     terminal.route("POST", "/git/stage", git_stage)
+    terminal.route("POST", "/git/unstage", git_unstage)
     terminal.route("POST", "/git/commit", git_commit)
     terminal.route("GET", "/git/log", lambda _request: json_answer(list(state["commits"])))
     terminal.route("GET", "/git/show", git_show)
@@ -2247,3 +2264,104 @@ def test_a_standalone_git_tab_whose_folder_is_no_longer_a_repository_says_so(
     home_files_tab(page).click()
     _tab_strip(page).get_by_role("tab", name="logbook", exact=True).click()
     expect(git_tab.get_by_text("Not a Git repository", exact=True)).to_be_visible()
+
+
+def test_on_a_phone_the_git_panel_reviews_diffs_stages_unstages_and_opens_a_file(
+    page_for, make_user, scripted_terminal
+):
+    person = make_user()
+    state, staged_calls, _ = _scripted_git_repo(scripted_terminal, person)
+    page = page_for(person, **PHONE)
+    expect(chat_input(page)).to_be_visible()
+
+    tooltip_button(page.get_by_role("main"), "Machine").tap()
+    listed_terminal(page, "Harbour").tap()
+    close_menu(page)
+
+    tabs_button = page.get_by_role("button", name="Tabs", exact=True)
+    tabs_button.tap()
+    drawer = page.get_by_role("dialog", name="Tabs")
+    git = drawer.get_by_role("region", name="Git")
+    expand = git.get_by_role("button", name="Expand Git panel", exact=True)
+    expect_on_screen(expand)
+    expand.tap()
+    expect(git.get_by_role("button", name="Collapse Git panel", exact=True)).to_be_visible()
+
+    # On a narrow screen tapping the file name opens its diff rather than the file tab.
+    file_button = git.get_by_role("button", name="View changes tides.txt", exact=True).filter(
+        has_text="tides.txt"
+    )
+    expect_on_screen(file_button)
+    file_button.tap()
+    expect(git.get_by_text("high water at six")).to_be_visible()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+    expect(drawer.get_by_role("tab", name="tides.txt", exact=True)).to_have_count(0)
+
+    back = git.get_by_role("button", name="Back to changes", exact=True)
+    stage = git.get_by_role("button", name="Stage", exact=True)
+    open_file = git.get_by_role("button", name="Open file tides.txt", exact=True)
+    expect_on_screen(back)
+    expect_on_screen(stage)
+    expect_on_screen(open_file)
+    expect(stage).to_have_attribute("aria-pressed", "false")
+
+    # Even when Split is chosen in Diff settings, a narrow phone screen stays unified.
+    _diff_setting(git, "Split").tap()
+    git.get_by_role("button", name="Diff settings").tap()
+    expect(page.get_by_role("menu")).to_have_count(0)
+    (old_x, old_y), (new_x, new_y) = (
+        _place(git.get_by_text("high water at six")),
+        _place(git.get_by_text("high water at seven")),
+    )
+    assert new_y > old_y + 5 and abs(new_x - old_x) < 2, (
+        f"phone diff split side by side: old at {(old_x, old_y)}, new at {(new_x, new_y)}"
+    )
+
+    # Staging and unstaging from the diff header keeps the diff open and updates the terminal.
+    stage.tap()
+    unstage = git.get_by_role("button", name="Unstage", exact=True)
+    expect(unstage).to_have_attribute("aria-pressed", "true")
+    expect(unstage).to_be_enabled()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+    _wait_until(lambda: staged_calls == [["tides.txt"]] and state["files"][0]["staged"], 5)
+    assert staged_calls == [["tides.txt"]], f"unexpected stage calls: {staged_calls}"
+    assert state["files"][0]["staged"] is True, "tides.txt was not staged on the terminal"
+
+    unstage.tap()
+    expect(stage).to_have_attribute("aria-pressed", "false")
+    expect(stage).to_be_enabled()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+    _wait_until(
+        lambda: state["unstaged_calls"] == [["tides.txt"]] and not state["files"][0]["staged"], 5
+    )
+    assert state["unstaged_calls"] == [["tides.txt"]], (
+        f"unexpected unstage calls: {state['unstaged_calls']}"
+    )
+    assert state["files"][0]["staged"] is False, "tides.txt stayed staged on the terminal"
+
+    # Returning to the changes list reflects the staged state, and reopening lets the user open it.
+    stage.tap()
+    expect(unstage).to_have_attribute("aria-pressed", "true")
+    expect(unstage).to_be_enabled()
+    back.tap()
+    unstage_box = git.get_by_role("checkbox", name="Unstage tides.txt", exact=True)
+    expect(unstage_box).to_have_attribute("aria-checked", "true")
+    expect(unstage_box).to_have_attribute("aria-busy", "false")
+    unstage_box.tap()
+    stage_box = git.get_by_role("checkbox", name="Stage tides.txt", exact=True)
+    expect(stage_box).to_have_attribute("aria-checked", "false")
+    expect(stage_box).to_have_attribute("aria-busy", "false")
+    _wait_until(lambda: len(state["unstaged_calls"]) == 2 and not state["files"][0]["staged"], 5)
+    assert len(state["unstaged_calls"]) == 2, f"expected two unstages: {state['unstaged_calls']}"
+    assert state["files"][0]["staged"] is False
+
+    file_button.tap()
+    expect(git.get_by_text("high water at seven")).to_be_visible()
+    expect_on_screen(open_file)
+    open_file.tap()
+    expect(drawer.get_by_role("tab", name="tides.txt", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    expect(drawer.get_by_role("tabpanel", name="tides.txt", exact=True)).to_contain_text(
+        "high water at seven"
+    )
