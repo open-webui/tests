@@ -1271,10 +1271,17 @@ def wait_until_waiting_for_approval(client: httpx.Client, turn: ChatTurn) -> Non
     deadline = time.monotonic() + 20
     seen: dict = {}
     while time.monotonic() < deadline:
-        seen = call_statuses(client, turn)
+        output = stored_reply(client, turn).get("output") or []
+        calls = [item for item in output if item.get("type") == "function_call"]
+        seen = {item.get("call_id"): item.get("status") for item in calls}
         if seen.get("call_1") == "pending":
             return
-        if seen.get("call_1") == "completed":
+        # With Redis the live reply shows the call completed once its arguments are in, a
+        # moment before it pauses for approval, so only a result proves the tool ran.
+        results = [
+            item.get("call_id") for item in output if item.get("type") == "function_call_output"
+        ]
+        if "call_1" in results:
             break
         time.sleep(0.2)
     raise AssertionError(f"the routed tool call never waited for approval; calls stood at {seen}")
