@@ -172,8 +172,13 @@ def _boot(instance_with, terminal: HeldTerminal, connections: list[dict], **env)
     launched = instance_with(
         {"MACHINE_CONNECTIONS": json.dumps(connections), **TOOL_SERVER_TIMEOUT, **env}
     )
-    fetched = len(terminal.server.requests_to("/openapi.json")) - fetched_before
-    return Booted(launched, connections, fetched)
+
+    def fetched() -> int:
+        return len(terminal.server.requests_to("/openapi.json")) - fetched_before
+
+    # the boot fetches the tool lists in the background, so it can land after the instance is up
+    wait_until(lambda: fetched() > 0, timeout=30)
+    return Booted(launched, connections, fetched())
 
 
 @pytest.fixture(scope="module")
