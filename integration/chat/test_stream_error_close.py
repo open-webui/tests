@@ -40,6 +40,7 @@ import pytest
 from harness import raw_provider
 from harness import upstream as reply
 from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, ask, send_message
+from harness.inflight import wait_until_no_reply_runs
 from harness.raw_provider import RAW_MODEL_ID, chunk, sse
 from harness.second_provider import OPENAI_CONFIG
 from harness.tool_calls import without_hidden_calls
@@ -230,9 +231,11 @@ def raw(admin, preserve, listener) -> raw_provider.RawProvider:
 
 
 def _ask_raw(admin, raw, prompt: str, **options) -> dict:
+    """The stored reply once its run has ended: a provider error marks it done before its text."""
     with admin.client() as client:
-        _, message = ask(client, prompt, model=RAW_MODEL_ID, **options)
-    return message
+        turn, _ = ask(client, prompt, model=RAW_MODEL_ID, **options)
+        wait_until_no_reply_runs(client, turn.chat_id)
+        return _stored_chat(client, turn.chat_id)["history"]["messages"][turn.assistant_message_id]
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "non-streamed"])
