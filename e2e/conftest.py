@@ -254,6 +254,14 @@ def _listener_snapshot(context: BrowserContext) -> dict[str, int] | None:
     return {name: len(handlers) for name, handlers in events.items()}
 
 
+TRACE_SNAPSHOTS = os.getenv("OWUI_TEST_TRACE_SNAPSHOTS", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+
+
 def _new_context(
     browser: Browser, config: AppConfig, base_url: str, **context_options
 ) -> BrowserContext:
@@ -261,7 +269,7 @@ def _new_context(
     context = browser.new_context(base_url=base_url, **options)
     context.set_default_timeout(config.default_timeout)
     context.set_default_navigation_timeout(config.navigation_timeout)
-    context.tracing.start(screenshots=False, snapshots=True)
+    context.tracing.start(screenshots=False, snapshots=TRACE_SNAPSHOTS)
     return context
 
 

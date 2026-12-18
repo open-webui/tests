@@ -37,6 +37,11 @@ on:
         required: false
         type: string
         default: ''
+      trace-snapshots:
+        description: Capture Playwright DOM snapshots in browser trace archives (off by default to speed up CI)
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       oix-ref:
@@ -72,6 +77,11 @@ on:
         required: false
         type: string
         default: ''
+      trace-snapshots:
+        description: Capture Playwright DOM snapshots in browser trace archives (off by default to speed up CI)
+        required: false
+        type: boolean
+        default: false
 
 # Queued rather than cancelled: a caller gating a release on this workflow would
 # otherwise see its required check go red because another run took the slot.
@@ -80,32 +90,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Every job's timeout is twice its slowest finished run, which the refresh-durations workflow
-  # records in .github/job-times.json: an hour until a job has one, never under 15 minutes. Setup
-  # steps that fetch from outside services bound, retry and switch sources through
+  # Setup steps that fetch from outside services bound, retry and switch sources through
   # scripts/fallback.sh, and a job that still fails before its tests run gets one rerun from the
   # rerun-setup-failures workflow.
-  timeouts:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      minutes: ${{ steps.minutes.outputs.minutes }}
-    steps:
-      - name: Check out the test suite
-        uses: actions/checkout@v5
-        with:
-          repository: open-webui/tests
-          ref: ${{ inputs.tests-ref }}
-
-      - name: Work out the timeouts
-        id: minutes
-        run: echo "minutes=$(jq -c '(.regression // {}) | map_values([15, (. * 2 / 60 | ceil)] | max)' .github/job-times.json)" >> "$GITHUB_OUTPUT"
-
   run:
-    needs: timeouts
     if: ${{ !inputs.select }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).run || 60 }}
+    timeout-minutes: 15
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -171,14 +162,13 @@ jobs:
   # The suite boots its own instances from the checkout. Split into shards balanced on
   # the timings in durations/; a release is gated on all of them.
   integration:
-    needs: timeouts
     if: ${{ !inputs.select || contains(inputs.select, 'integration/') }}
     runs-on: ubuntu-24.04 # Playwright 1.60 has no browser build for Ubuntu 26.04
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).integration || 60 }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -212,8 +202,9 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration.json --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 15 ${{ matrix.shard }} durations/integration.json --workers 3)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
 
       # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
@@ -307,15 +298,34 @@ jobs:
         env:
           OPEN_WEBUI_SOURCE_DIR: ${{ github.workspace }}/open-webui/backend
           OPEN_WEBUI_LOG_DIR: test-results/server-logs
-          TESTS: ${{ steps.shard.outputs.tests }}
+          PARALLEL_TESTS: ${{ steps.shard.outputs.parallel_tests }}
+          SERIAL_TESTS: ${{ steps.shard.outputs.serial_tests }}
         shell: bash
         run: |
-          pytest $TESTS -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+          if [ -z "$SERIAL_TESTS" ]; then
+            pytest $PARALLEL_TESTS -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+          else
+            rc=0
+            if [ -n "$PARALLEL_TESTS" ]; then
+              set +e
+              pytest $PARALLEL_TESTS -n 3 --dist loadscope -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              p_rc=${PIPESTATUS[0]}
+              set -e
+              [ "$p_rc" -ne 0 ] && rc=$p_rc
+            fi
+            set +e
+            pytest $SERIAL_TESTS -q --junitxml=test-results/junit-serial.xml --html=test-results/integration-serial-report.html --self-contained-html 2>&1 | cut -c -10000
+            s_rc=${PIPESTATUS[0]}
+            set -e
+            [ "$s_rc" -ne 0 ] && rc=$s_rc
+            python3 scripts/merge_junit.py test-results/junit.xml test-results/junit-parallel.xml test-results/junit-serial.xml
+            exit "$rc"
+          fi
 
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 15" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report and server logs
         if: always()
@@ -336,15 +346,14 @@ jobs:
   # The integration suite again with every instance on Postgres and Redis. Reports without
   # gating a release until that mode has settled.
   integration-postgres-redis:
-    needs: timeouts
     if: ${{ !inputs.select || contains(inputs.select, 'integration/') }}
     runs-on: ubuntu-24.04 # Playwright 1.60 has no browser build for Ubuntu 26.04
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).integration-postgres-redis || 60 }}
+    timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -378,8 +387,9 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 15 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
 
       # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
@@ -479,19 +489,38 @@ jobs:
           OWUI_TEST_DATABASE: postgres
           OWUI_TEST_REDIS: '1'
           SELECT: ${{ inputs.select }}
-          TESTS: ${{ steps.shard.outputs.tests }}
+          PARALLEL_TESTS: ${{ steps.shard.outputs.parallel_tests }}
+          SERIAL_TESTS: ${{ steps.shard.outputs.serial_tests }}
         shell: bash
         run: |
           marker_args=()
           if [ -z "$SELECT" ]; then
             marker_args=(-m "not backend_invariant")
           fi
-          pytest $TESTS "${marker_args[@]}" -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+          if [ -z "$SERIAL_TESTS" ]; then
+            pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+          else
+            rc=0
+            if [ -n "$PARALLEL_TESTS" ]; then
+              set +e
+              pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              p_rc=${PIPESTATUS[0]}
+              set -e
+              [ "$p_rc" -ne 0 ] && rc=$p_rc
+            fi
+            set +e
+            pytest $SERIAL_TESTS "${marker_args[@]}" -q --junitxml=test-results/junit-serial.xml --html=test-results/integration-serial-report.html --self-contained-html 2>&1 | cut -c -10000
+            s_rc=${PIPESTATUS[0]}
+            set -e
+            [ "$s_rc" -ne 0 ] && rc=$s_rc
+            python3 scripts/merge_junit.py test-results/junit.xml test-results/junit-parallel.xml test-results/junit-serial.xml
+            exit "$rc"
+          fi
 
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 15" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report and server logs
         if: always()
@@ -512,10 +541,10 @@ jobs:
   # Each mode's shards split on its own timings in durations/. This folds the run's timings into
   # them; the refresh-durations workflow commits the result after a completed run on main.
   durations:
-    needs: [timeouts, integration, integration-postgres-redis, e2e]
+    needs: [integration, integration-postgres-redis, e2e]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).durations || 60 }}
+    timeout-minutes: 15
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -659,15 +688,15 @@ jobs:
 
   # Reports without gating a release until the browser suite has settled.
   e2e:
-    needs: [timeouts, e2e-build]
+    needs: e2e-build
     if: ${{ !inputs.select || contains(inputs.select, 'e2e/') }}
-    runs-on: ubuntu-24.04 # Playwright 1.60 has no browser build for Ubuntu 26.04
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).e2e || 60 }}
+    runs-on: ubuntu-24.04-arm # Playwright 1.60 has no browser build for Ubuntu 26.04; Cobalt 100 is faster and uniform
+    timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -708,7 +737,7 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh e2e 32 ${{ matrix.shard }} durations/e2e.json --workers 4)
+          tests=$(bash scripts/select_tests.sh e2e 28 ${{ matrix.shard }} durations/e2e.json --workers 4)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
 
@@ -732,15 +761,6 @@ jobs:
             exit 1
           fi
 
-      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
-      - name: Install Open Terminal
-        if: steps.shard.outputs.needs_open_terminal == 'true'
-        run: |
-          . tests/scripts/fallback.sh
-          uv venv "$RUNNER_TEMP/open-terminal"
-          retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
-          echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-
       - name: Name the Playwright build
         id: playwright
         run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
@@ -749,12 +769,28 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ steps.playwright.outputs.version }}
+          key: playwright-chromium-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       # With the browser restored from the cache, this only installs its system libraries.
+      # Open Terminal installs alongside it when this shard needs it.
       - name: Install the browser
         timeout-minutes: 30
-        run: bash tests/scripts/fallback.sh install_browser
+        env:
+          NEEDS_OPEN_TERMINAL: ${{ steps.shard.outputs.needs_open_terminal }}
+        run: |
+          set -euo pipefail
+          . tests/scripts/fallback.sh
+          ot_pid=""
+          if [ "$NEEDS_OPEN_TERMINAL" = "true" ]; then
+            (uv venv "$RUNNER_TEMP/open-terminal" && retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal) > "$RUNNER_TEMP/open-terminal.log" 2>&1 &
+            ot_pid=$!
+            echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
+          fi
+          install_browser
+          if [ -n "$ot_pid" ] && ! wait "$ot_pid"; then
+            cat "$RUNNER_TEMP/open-terminal.log"
+            exit 1
+          fi
 
       - name: Check out oix
         if: steps.shard.outputs.needs_oix == 'true'
@@ -796,6 +832,7 @@ jobs:
           # Runners are slow already; disable synthetic CPU throttling and keep the twofold timeout floor.
           OWUI_TEST_SLOW: '0'
           OWUI_TEST_TIMEOUT_SCALE: '2'
+          OWUI_TEST_TRACE_SNAPSHOTS: ${{ inputs.trace-snapshots && '1' || '0' }}
           TESTS: ${{ steps.shard.outputs.tests }}
         shell: bash
         run: |
@@ -804,7 +841,7 @@ jobs:
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 32" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 28" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report, traces and server logs
         if: always()
@@ -824,10 +861,9 @@ jobs:
 
   # The vitest suite drives the frontend source, so it needs the checkout's node_modules.
   frontend:
-    needs: timeouts
     if: ${{ !inputs.select }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ fromJSON(needs.timeouts.outputs.minutes).frontend || 60 }}
+    timeout-minutes: 15
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5

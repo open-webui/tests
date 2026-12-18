@@ -56,6 +56,22 @@ PLAYWRIGHT_NAMES = frozenset(
 )
 # only module calling /api/v1/memories/add on prepared_data.serving without a mock embedder
 EMBEDDING_MODEL_MODULES = frozenset({"integration/migrations/test_lifecycle.py"})
+# modules with tight sub-second wall-clock latency floors; run serially after -n workers finish
+SERIAL_MODULES = frozenset(
+    {
+        "integration/footprint/test_chat_export_memory.py",
+        "integration/models/test_bulk_chat_operations.py",
+        "integration/security/test_nonblocking_search.py",
+        "integration/resilience/test_slow_redis_does_not_stall_requests.py",
+    }
+)
+# extra wall-clock setup seconds for optional per-shard CI dependencies (scaled by workers)
+GROUP_SETUP_SECONDS = {
+    "integration/playwright": 30.0,
+    "integration/apps": 10.0,
+    "integration/open-terminal": 5.0,
+    "e2e/apps": 10.0,
+}
 
 _TEXT_CACHE: dict[Path, str] = {}
 _AST_CACHE: dict[Path, ast.Module] = {}
@@ -228,6 +244,11 @@ def units(
         key = _group_key(module)
         if key is not None:
             grouped.setdefault(key, []).append((module, average if seconds is None else seconds))
+        elif module in SERIAL_MODULES:
+            raw = average if seconds is None else seconds
+            # Serial modules run alone after parallel workers, so they take full wall time.
+            weight = raw * max(1, workers)
+            timed.append(([(module, 1, 1, weight)], weight, f"{module}:1"))
         elif seconds is None:
             new.append(([(module, 1, 1, average)], average, module))
         else:
@@ -247,7 +268,8 @@ def units(
                     )
 
     for key, members in sorted(grouped.items()):
-        weight = sum(seconds for _, seconds in members)
+        setup_penalty = GROUP_SETUP_SECONDS.get(key, 0.0) * max(1, workers)
+        weight = sum(seconds for _, seconds in members) + setup_penalty
         timed.append(([(module, 1, 1, seconds) for module, seconds in members], weight, key))
 
     return new, timed
@@ -312,10 +334,27 @@ def needs(items: list[str]) -> dict[str, bool]:
     }
 
 
+def split_serial(items: list[str]) -> tuple[list[str], list[str]]:
+    """Split pytest arguments into parallel-safe args and serial-only latency-floor targets."""
+    parallel: list[str] = []
+    serial: list[str] = []
+    for item in items:
+        if not item.startswith("-") and item.split("::", 1)[0] in SERIAL_MODULES:
+            serial.append(item)
+        else:
+            parallel.append(item)
+    return parallel, serial
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "--needs":
         for key, value in needs(sys.argv[2:]).items():
             print(f"{key}={'true' if value else 'false'}")
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "--split-serial":
+        parallel, serial = split_serial(sys.argv[2:])
+        print(f"parallel_tests={' '.join(parallel)}")
+        print(f"serial_tests={' '.join(serial)}")
         return
 
     parser = argparse.ArgumentParser(description="Compute CI test shard arguments or setup needs.")
