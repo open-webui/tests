@@ -23,7 +23,10 @@ dev 310d09a79a build, before d6cb92a091 (the tabs land on the sign-in page), and
 context twin passes there. In backend copies, a refresh cookie that ends with the browser turns
 the restart step red, and a renewal that hands out no new access cookie turns the open page test
 red (the second chat does not open once the first access ran out). A frontend build whose sign-in
-page ignores `redirect` turns the shared link test red (the visitor lands on a new chat).
+page ignores `redirect` turns the shared link test red (the visitor lands on a new chat). On
+v0.14.3 (c1314f8247) the mid-renewal close lock-release test (open-webui/open-webui#36703, fixed by
+c69ad326f0, #36704) passes, and on the pre-fix frontend build 13980d86de it fails because closing
+the tab leaves `webui-session-lock` in localStorage.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from utils.user_menu import user_menu_trigger
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 RENEWAL = "**/api/v1/auths/sessions/refresh/browser"
+LOCK_KEY = "webui-session-lock"
 ACCESS_COOKIE = "token"
 EXPIRED_NOTICE = "Session expired. Please sign in again."
 SIGN_IN_PAGE = "Sign in"
@@ -264,6 +268,51 @@ def test_a_page_reloaded_while_it_renews_the_sign_in_keeps_every_tab_signed_in(
     _expect_chat(page, answer)
     other_tab.reload()
     _expect_chat(other_tab, answer)
+
+
+@pytest.mark.regression
+def test_closing_a_plain_http_tab_mid_renewal_releases_the_lock_for_the_next_tab(
+    page_for, make_user
+):
+    """Regression test for open-webui/open-webui#36703 (fixed by c69ad326f0, #36704): on plain HTTP
+    a tab closed while renewing its sign-in left the storage lock behind for 15 seconds."""
+    account = make_user()
+    answer = f"Guillemots nest on narrow ledges {uuid.uuid4().hex[:6]}"
+    chat_id = _seed_chat(account, "Guillemot ledges", "Where do guillemots nest?", answer)
+    opener = page_for(account, path=f"/c/{chat_id}")
+    _expect_chat(opener, answer)
+
+    tab_one = opener.context.new_page()
+    held: list[Route] = []
+
+    def hold_renewal(route: Route) -> None:
+        held.append(route)
+
+    tab_one.route(RENEWAL, hold_renewal)
+    tab_one.goto(f"/c/{chat_id}", wait_until="commit")
+    deadline = time.monotonic() + HOLD_LIMIT_S
+    while not held and time.monotonic() < deadline:
+        tab_one.wait_for_timeout(50)
+    assert held, "tab one did not start renewing its sign-in"
+    assert opener.evaluate("key => localStorage.getItem(key)", LOCK_KEY) is not None, (
+        "tab one did not hold the plain-HTTP session lock while renewing"
+    )
+
+    tab_one.close(run_before_unload=True)
+    # pagehide removes the lock immediately; a 15-second stale lock blocks the next tab
+    assert opener.evaluate("key => localStorage.getItem(key)", LOCK_KEY) is None, (
+        "closing tab one mid-renewal left the session lock behind in localStorage"
+    )
+
+    tab_two = opener.context.new_page()
+    with tab_two.expect_response(
+        lambda response: "/auths/sessions/refresh/browser" in response.url
+    ) as refreshed:
+        tab_two.goto(f"/c/{chat_id}")
+    assert refreshed.value.status == 200, (
+        f"tab two renewal failed with HTTP {refreshed.value.status}"
+    )
+    _expect_chat(tab_two, answer)
 
 
 class SlowRenewals:

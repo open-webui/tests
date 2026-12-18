@@ -21,16 +21,20 @@ that sends the stored profile picture in place of the chosen one turns the photo
 dev ebc6add67, a frontend copy whose Copy API Key copies the session token turns the copy test
 red, one whose Create new key only closes the menu turns the replacement test red, and one whose
 save keeps the picture when the name changes turns the initials test red. On dev c4588285f, a
-save that skips the profile banner upload or delete route turns the profile banner test red.
+save that skips the profile banner upload or delete route turns the profile banner test red. On
+v0.14.3 (c1314f8247) the slow-load profile overwrite test (9cc09f20b1, #36684, fixes #36681) passes,
+and on the pre-fix frontend build 310d09a79a it fails because the late profile fetch overwrites the
+typed name with the old server value.
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import httpx
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from harness.actors import Actor
 from utils.admin_areas import GROUPS, USERS, default_permissions, user_row
@@ -118,6 +122,67 @@ def test_a_changed_name_shows_in_the_user_menu_and_the_admin_user_list_after_a_r
     expect(page.get_by_role("menuitem", name=new_name)).to_be_visible()
     admin_page = page_for(make_user(role="admin"), path=USERS)
     expect(_user_row(admin_page, account)).to_contain_text(new_name)
+
+
+@pytest.mark.regression
+def test_a_name_typed_while_profile_settings_reload_is_not_overwritten(page_for, make_user):
+    """Regression: a slow GET /api/v1/auths/ on opening Profile keeps edited fields while filling
+    untouched fields (`9cc09f20b1`, #36684, fixes #36681)."""
+    account = make_user(name="Ada Lovelace")
+    page = page_for(account)
+    open_settings(page)
+
+    fresh_bio = f"Writes notes on engines {uuid.uuid4().hex[:6]}"
+    with account.client() as client:
+        current = client.get("/api/v1/auths/").json()
+        updated = client.post(
+            "/api/v1/auths/update/profile",
+            json={
+                "name": "Ada Lovelace",
+                "profile_image_url": current["profile_image_url"],
+                "bio": fresh_bio,
+            },
+        )
+    assert updated.status_code == 200, updated.text
+
+    held: list[Route] = []
+
+    def hold_profile_fetch(route: Route) -> None:
+        if route.request.method == "GET" and not held:
+            held.append(route)
+            return
+        route.continue_()
+
+    page.route("**/api/v1/auths/", hold_profile_fetch)
+    try:
+        page.get_by_role("tab", name=PROFILE_TAB).click()
+        settings = page.get_by_role("dialog")
+        name_field = settings.get_by_role("textbox", name="Name")
+        bio_field = settings.get_by_role("textbox", name="Bio")
+        expect(name_field).to_have_value("Ada Lovelace")
+        expect(bio_field).to_have_value("")
+
+        deadline = time.monotonic() + 30
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert held, "opening Profile did not request GET /api/v1/auths/"
+
+        new_name = f"Grace Hopper {uuid.uuid4().hex[:6]}"
+        name_field.fill(new_name)
+        expect(name_field).to_have_value(new_name)
+
+        held[0].continue_()
+    finally:
+        page.unroute("**/api/v1/auths/", hold_profile_fetch)
+
+    expect(bio_field).to_have_value(fresh_bio)
+    expect(name_field).to_have_value(new_name)
+    _save(page, settings)
+
+    with account.client() as client:
+        saved = client.get("/api/v1/auths/").json()
+    assert saved["name"] == new_name, f"expected saved name {new_name!r}, got {saved['name']!r}"
+    assert saved["bio"] == fresh_bio, f"expected saved bio {fresh_bio!r}, got {saved['bio']!r}"
 
 
 def test_a_saved_bio_shows_on_the_profile_card_in_the_admin_user_list(page_for, make_user):

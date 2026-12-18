@@ -20,21 +20,25 @@ the rotated key across closing the dialog and after a delete turns both API key 
 22fbeabe5, where the Users list moved into Settings and its row actions into the More menu, the
 group link test is red because the address drops to the chat once the group editor opens
 (open-webui/open-webui#35728); it passes with the fix branch fix/settings-address-on-refresh
-(8bb3c06d1).
+(8bb3c06d1). On v0.14.3 (c1314f8247), the live pending-role and group-update tests (3590a36933,
+#36699, fixes #36695 and #36696) pass; a pre-fix frontend build between adfd0e2ec8 and 3590a36933
+was not available here to prove them red before the fix.
 """
 
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import upstream as reply
 from harness.actors import Actor
 from utils.admin_areas import USERS, choose_user_action, user_row
 from utils.admin_areas import users as users_tab
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, expect_reply, last_reply, send
 from utils.user_roles import expect_role, role_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -215,6 +219,93 @@ def test_an_account_set_to_pending_meets_the_activation_screen_on_its_next_load(
         timeout=PAGE_TIMEOUT_MS
     )
     expect(chat_input(accounts_page)).to_be_hidden()
+
+
+@pytest.mark.regression
+def test_changing_a_users_role_to_pending_shows_activation_screen_without_signing_out(
+    admin_page, page_for, make_user
+):
+    """Regression: setting a user's role to pending updates their open tab to the activation screen
+    instead of redirecting to sign-in (`3590a36933`, #36699, fixes #36695)."""
+    account = make_user()
+    accounts_page = page_for(account)
+    expect(chat_input(accounts_page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
+
+    row = _user_row(admin_page, account)
+    role_button(row).click()
+    editing = admin_page.get_by_role("dialog", name="Edit User")
+    editing.get_by_role("combobox", name="Role").select_option(label="Pending")
+    editing.get_by_role("button", name="Save").click()
+    expect_role(row, "pending")
+
+    expect(accounts_page.get_by_text("Account Activation Pending")).to_be_visible(
+        timeout=PAGE_TIMEOUT_MS
+    )
+    expect(accounts_page.get_by_role("button", name="Sign in", exact=True)).to_have_count(0)
+    assert "/auth" not in accounts_page.url, (
+        f"open tab was redirected to sign-in at {accounts_page.url}"
+    )
+    expect(chat_input(accounts_page)).to_be_hidden()
+
+
+@pytest.mark.regression
+def test_updating_a_users_group_keeps_their_open_tab_signed_in_and_connected(
+    admin, crew, page_for, upstream
+):
+    """Regression: saving a group keeps a member's open tab signed in, skips unnecessary session
+    renewal and keeps its live connection working (`3590a36933`, #36699, fixes #36696)."""
+    member, _, group_name, group_id = crew
+    member_page = page_for(member)
+    expect(chat_input(member_page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
+
+    renewals: list[str] = []
+    reconnected_sockets: list[str] = []
+    member_page.on(
+        "request",
+        lambda sent: "/auths/sessions/refresh/browser" in sent.url and renewals.append(sent.url),
+    )
+    member_page.on(
+        "websocket",
+        lambda ws: "/ws/socket.io/" in ws.url and reconnected_sockets.append(ws.url),
+    )
+    member_page.evaluate("window.__appSocket = 'before_update'")
+
+    with (
+        member_page.expect_response(
+            lambda response: response.url.rstrip("/").endswith("/api/v1/auths")
+        ),
+        admin.client() as client,
+    ):
+        updated = client.post(
+            f"/api/v1/groups/id/{group_id}/update",
+            json={
+                "name": group_name,
+                "description": "",
+                "permissions": {"workspace": {"models": True}},
+            },
+        )
+    assert updated.status_code == 200, updated.text
+
+    # wait until the server disconnect triggers a fresh socket handshake that is accepted
+    member_page.wait_for_function(
+        "() => window.__appSocket === 'connected'", timeout=PAGE_TIMEOUT_MS
+    )
+    assert reconnected_sockets, "group update did not reconnect the member's Socket.IO connection"
+    assert "/auth" not in member_page.url, f"member was signed out to {member_page.url}"
+    assert not renewals, f"group update triggered unexpected session renewal(s): {renewals}"
+
+    prompt = f"still connected after group update {uuid.uuid4().hex[:6]}"
+    rest = threading.Event()
+    upstream.queue(
+        # the role chunk is piece 1, so hold after piece 2 (the first text chunk)
+        reply.text(["still ", "connected"], hold=rest, hold_after=2, match=reply.answering(prompt))
+    )
+    try:
+        send(member_page, prompt)
+        expect(last_reply(member_page)).to_contain_text("still ")
+    finally:
+        rest.set()
+    expect_reply(member_page, "still connected")
 
 
 def test_the_chats_view_lists_an_accounts_chats_and_its_search_narrows_them(admin_page, make_user):
