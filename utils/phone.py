@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import ElementHandle, Locator, Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from utils.chat_ui import chat_input
@@ -76,11 +76,14 @@ WHERE = """(element) => {
 }"""
 
 
-def _wait_until(locator: Locator, check: str, failure: str) -> None:
+def _wait_until(
+    locator: Locator, check: str, failure: str, element: ElementHandle | None = None
+) -> None:
+    element = element or locator.element_handle()
     try:
-        locator.page.wait_for_function(check, arg=locator.element_handle(), timeout=SETTLE_MS)
+        locator.page.wait_for_function(check, arg=element, timeout=SETTLE_MS)
     except PlaywrightTimeoutError:
-        raise AssertionError(f"{failure}: {locator} is {locator.evaluate(WHERE)}") from None
+        raise AssertionError(f"{failure}: {locator} is {element.evaluate(WHERE)}") from None
 
 
 def expect_on_screen(locator: Locator, failure: str = "not on the screen or covered") -> None:
@@ -97,9 +100,12 @@ def expect_reachable(locator: Locator) -> None:
 
 
 def expect_off_screen(locator: Locator, failure: str = "still on the screen") -> None:
-    if locator.count() == 0 or not locator.is_visible():
+    # one lookup that does not wait: a drawer shutting after it leaves no element to look up again
+    shown = [element for element in locator.element_handles() if element.is_visible()]
+    if not shown:
         return
-    _wait_until(locator, OFF_SCREEN, failure)
+    assert len(shown) == 1, f"{locator} matches {len(shown)} elements on the screen"
+    _wait_until(locator, OFF_SCREEN, failure, shown[0])
 
 
 def tap_on_screen(locator: Locator) -> None:
