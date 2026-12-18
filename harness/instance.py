@@ -21,9 +21,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -58,6 +60,8 @@ BOOT_SERVE = """uvicorn.run(
 )
 """
 LAUNCHER = BOOT_IMPORT + BOOT_SERVE
+# each attempt is a whole boot; a port taken on every one is held on purpose
+PORT_ATTEMPTS = 3
 
 
 # set, not just unset: open_webui.env fills unset names from the checkout's .env
@@ -132,6 +136,10 @@ def free_port(host: str = "127.0.0.1") -> int:
     with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as sock:
         sock.bind((host, 0))
         return sock.getsockname()[1]
+
+
+class PortTaken(Exception):
+    """The backend exited because another process bound its port after `free_port()` found it."""
 
 
 class RenewedToken:
@@ -263,7 +271,27 @@ class LaunchedInstance:
 
 
 def launch(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[LaunchedInstance]:
-    """Boot, seed the admin, yield, tear down. Use it as the body of a generator fixture."""
+    """Boot, seed the admin, yield, tear down. Use it as the body of a generator fixture.
+
+    A first boot whose port another process took starts over on a new port with fresh data and
+    services, unless the caller brought the data, which that boot has already written to.
+    """
+    brings_data = "DATA_DIR" in extra_env or "DATABASE_URL" in extra_env
+    for attempt in range(1, PORT_ATTEMPTS + 1):
+        booting = _launch_once(upstream, extra_env)
+        try:
+            launched = next(booting)
+        except PortTaken as taken:
+            if brings_data or attempt == PORT_ATTEMPTS:
+                pytest.fail(str(taken))
+            warnings.warn(f"booting again on a new port: {str(taken).splitlines()[0]}")
+            continue
+        with contextlib.closing(booting):
+            yield launched
+        return
+
+
+def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[LaunchedInstance]:
     backend = resolve_backend()
     if backend is None:
         pytest.skip("open-webui backend source not found (set OPEN_WEBUI_SOURCE_DIR)")
@@ -409,8 +437,13 @@ def _wait_for_health(
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
-            pytest.fail(f"backend exited during boot (code {proc.returncode}):\n{tail}")
+            log = log_path.read_text(encoding="utf-8", errors="replace")
+            failure = f"backend exited during boot (code {proc.returncode}):\n{log[-4000:]}"
+            port = urlsplit(base_url).port
+            # a forked instance logs its shutdown traceback after the bind error
+            if f"error while attempting to bind on address ('127.0.0.1', {port})" in log:
+                raise PortTaken(f"port {port} was taken before the backend bound it; {failure}")
+            pytest.fail(failure)
         try:
             if httpx.get(f"{base_url}/health", timeout=3.0).status_code == 200:
                 return
