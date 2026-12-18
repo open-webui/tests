@@ -201,6 +201,14 @@ class Scene:
         return {names[item_id] for item_id in ids if item_id in names}
 
 
+def _share(client: httpx.Client, kind: Kind, item_id: str, grants: list[dict]) -> None:
+    body = {"access_grants": grants}
+    if kind.share_id_in_body:
+        body["id"] = item_id
+    shared = client.post(kind.share_path.format(id=item_id), json=body)
+    assert shared.status_code == 200, shared.text
+
+
 def _build_scene(instance, admin: Actor, kind: Kind) -> Scene:
     suffix = _suffix()
     viewer = create_user(instance, name=f"Zed viewer {suffix}")
@@ -238,11 +246,7 @@ def _build_scene(instance, admin: Actor, kind: Kind) -> Scene:
         with owner.client() as client:
             item_id = kind.create(client, f"{label} {suffix}", tags, note)
             if grants:
-                body = {"access_grants": grants}
-                if kind.share_id_in_body:
-                    body["id"] = item_id
-                shared = client.post(kind.share_path.format(id=item_id), json=body)
-                assert shared.status_code == 200, shared.text
+                _share(client, kind, item_id, grants)
         items[label] = item_id
 
     own = {"own", "decoy"} & set(plan)
@@ -273,7 +277,12 @@ def scene_of(instance, admin):
             built[kind.name] = _build_scene(instance, admin, kind)
         return built[kind.name]
 
-    return get
+    yield get
+    # a public skill left on the shared instance adds a context round to every later chat
+    for scene in built.values():
+        if "alice public" in scene.items:
+            with scene.people["alice"].client() as client:
+                _share(client, scene.kind, scene.items["alice public"], [])
 
 
 def _listed(scene: Scene, **params) -> set[str]:

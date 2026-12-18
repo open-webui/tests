@@ -222,16 +222,27 @@ def test_a_taken_skill_id_still_says_so(skill_ids):
 # ---------------------------------------------------------------- read-only notes
 
 
-def _shared_note(owner, *grants: dict) -> str:
-    with owner.client() as client:
-        created = client.post("/api/v1/notes/create", json={"title": "shared", "data": None})
-        assert created.status_code == 200, created.text
-        note_id = created.json()["id"]
-        shared = client.post(
-            f"/api/v1/notes/{note_id}/access/update", json={"access_grants": list(grants)}
-        )
-        assert shared.status_code == 200, shared.text
-    return note_id
+@pytest.fixture
+def shared_note():
+    """`share(owner, *grants)` posts a shared note; every stored one is deleted afterwards."""
+    stored: list[tuple] = []
+
+    def share(owner, *grants: dict) -> str:
+        with owner.client() as client:
+            created = client.post("/api/v1/notes/create", json={"title": "shared", "data": None})
+            assert created.status_code == 200, created.text
+            note_id = created.json()["id"]
+            stored.append((owner, note_id))
+            shared = client.post(
+                f"/api/v1/notes/{note_id}/access/update", json={"access_grants": list(grants)}
+            )
+            assert shared.status_code == 200, shared.text
+        return note_id
+
+    yield share
+    for owner, note_id in stored:
+        with owner.client() as client:
+            client.delete(f"/api/v1/notes/{note_id}/delete")
 
 
 def _read_only_note_ids(viewer) -> set[str]:
@@ -241,26 +252,26 @@ def _read_only_note_ids(viewer) -> set[str]:
     return {note["id"] for note in listed.json()["items"]}
 
 
-def test_a_publicly_shared_note_is_listed_as_read_only(admin, make_user):
-    note_id = _shared_note(admin, EVERYONE_READS)
+def test_a_publicly_shared_note_is_listed_as_read_only(admin, make_user, shared_note):
+    note_id = shared_note(admin, EVERYONE_READS)
 
     assert note_id in _read_only_note_ids(make_user()), (
         "a note shared publicly for reading is reachable by link but listed nowhere"
     )
 
 
-def test_a_note_shared_for_reading_with_one_person_is_listed(admin, make_user):
+def test_a_note_shared_for_reading_with_one_person_is_listed(admin, make_user, shared_note):
     viewer = make_user()
-    note_id = _shared_note(admin, _grant(viewer.id, "read"))
+    note_id = shared_note(admin, _grant(viewer.id, "read"))
 
     assert note_id in _read_only_note_ids(viewer)
 
 
-def test_writable_and_own_notes_stay_out_of_the_read_only_list(admin, make_user):
+def test_writable_and_own_notes_stay_out_of_the_read_only_list(admin, make_user, shared_note):
     viewer = make_user()
     make_group(admin, [viewer], {"sharing": {"public_notes": True}})
-    writable = _shared_note(admin, _grant(viewer.id, "read"), _grant(viewer.id, "write"))
-    own = _shared_note(viewer, EVERYONE_READS)
+    writable = shared_note(admin, _grant(viewer.id, "read"), _grant(viewer.id, "write"))
+    own = shared_note(viewer, EVERYONE_READS)
 
     listed = _read_only_note_ids(viewer)
 

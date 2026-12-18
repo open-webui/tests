@@ -128,8 +128,24 @@ def _continue(client, chat_id: str, parent_id: str, content: str = "and now?", *
 
 
 def _replayed_assistant(upstream) -> dict:
-    sent = upstream.chat_requests()[-1]["messages"]
+    sent = conversation(upstream.chat_requests()[-1])
     return next(entry for entry in sent if entry["role"] == "assistant")
+
+
+def _without_other_context(messages: list[dict], kept: str) -> list[dict]:
+    """`messages` without the context rounds Open WebUI adds for tools other than `kept`."""
+    other_ids = {
+        call["id"]
+        for entry in messages
+        for call in entry.get("tool_calls") or []
+        if call["function"]["name"] in CONTEXT_TOOLS - {kept}
+    }
+    return [
+        entry
+        for entry in messages
+        if entry.get("tool_call_id") not in other_ids
+        and not any(call["id"] in other_ids for call in entry.get("tool_calls") or [])
+    ]
 
 
 def _reasoning_reply(detail: dict, model: str = MOCK_MODEL_ID) -> dict:
@@ -166,7 +182,8 @@ def test_memory_context_lists_memories_in_a_stable_order(make_user, upstream):
     # 0.13.1: the recall is a hidden tool round after the question, out of the system prompt
     messages = upstream.chat_requests()[-1]["messages"]
     last_user = max(index for index, entry in enumerate(messages) if entry["role"] == "user")
-    after = messages[last_user + 1 :]
+    # a skill shared with everyone on this instance adds its own context round
+    after = _without_other_context(messages[last_user + 1 :], "recall_memories")
     assert [entry["role"] for entry in after] == ["assistant", "tool"], (
         f"the memories do not follow the question as a tool round: {after}"
     )
@@ -580,7 +597,8 @@ def test_a_follow_up_carries_the_reasoning_only_for_vllm_and_openrouter(
     assert stored_reasoning, f"the first reply's reasoning was not kept: {first['output']}"
     requests = listener.requests_to("/v1/chat/completions")
     assert len(requests) == 2, f"the provider got {len(requests)} requests for two turns"
-    replayed = next(m for m in requests[-1].json()["messages"] if m["role"] == "assistant")
+    # a skill shared with everyone on this instance adds a context round to the first reply
+    replayed = next(m for m in conversation(requests[-1].json()) if m["role"] == "assistant")
     assert replayed["content"] == "answer", f"the earlier answer was not sent as is: {replayed}"
     assert not {"reasoning_content", "thinking"} & set(replayed), replayed
     if provider:
@@ -823,7 +841,9 @@ def test_the_models_own_tool_turn_without_text_carries_no_text(make_user, upstre
         )
         _continue(client, chat_id, last_id)
 
-    turns = [entry for entry in upstream.chat_requests()[-1]["messages"] if entry.get("tool_calls")]
+    turns = [
+        entry for entry in conversation(upstream.chat_requests()[-1]) if entry.get("tool_calls")
+    ]
     contents = [turn["content"] for turn in turns]
     # LiteLLM 1.81.14 to 1.108 fills an empty string with placeholder text the model then repeats
     assert contents == [None], f"the model's own tool turn carries text (#34264): {contents}"
@@ -862,7 +882,7 @@ def test_a_tool_call_without_text_from_an_anthropic_client_carries_no_text(make_
         for body in upstream.chat_requests()
         if any(message.get("content") == question for message in body.get("messages", []))
     ]
-    contents = [message["content"] for message in sent["messages"] if message.get("tool_calls")]
+    contents = [message["content"] for message in conversation(sent) if message.get("tool_calls")]
     assert contents == [None], (
         f"an Anthropic client's tool call turn carries text (#34264): {contents}"
     )
