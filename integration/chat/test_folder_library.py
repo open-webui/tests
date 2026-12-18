@@ -10,7 +10,10 @@ unshared or missing folder is refused, and only an item's owner (or the shared f
 within the same shared subtree) may move it. Deleting a folder either deletes the owner's notes,
 canvases and artifacts across the folder and its subfolders (`delete_contents=true`) or keeps them
 with `folder_id: null` (`delete_contents=false`), while another member's filed items are always
-detached rather than deleted and revoked folder grants stop granting access.
+detached rather than deleted and revoked folder grants stop granting access. A note, canvas or
+artifact the model makes in a saved chat of a folder goes in that folder, where the folder's
+readers open it; with `folder` false (b5d3dfb55c), in a temporary chat started in the folder
+(3867af15ea) or in a chat outside any folder it stays private.
 
 Discriminates: journey, no fix. All 8 pass on dev 73cc89edb8 (5 consecutive runs and 2 parallel
 runs). In backend copies of it: sorting `get_folder_library` oldest first turns the listing and
@@ -19,20 +22,34 @@ flag and permission test red; answering `write_access=True` for every item turns
 library and access inheritance tests red; skipping `has_folder_write_access` on canvas and artifact
 folder moves turns the invalid targets test red; dropping canvas and artifact delete and detach
 steps from `delete_folder_by_id` turns both folder delete cases red; making canvas and artifact
-folder moves a no-op turns the owned move, shared filing and group filing tests red.
+folder moves a no-op turns the owned move, shared filing and group filing tests red. The
+folder chat test passes on dev d1afcc925, fails on 3867af15ea's parent (the temporary chat's note
+is filed in the folder) and on b5d3dfb55c's parent (`folder` is refused as an unknown argument),
+and in a backend copy of d1afcc925 whose `_chat_folder_id` answers None (nothing goes in the
+folder).
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import httpx
 import pytest
 
+from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.actors import Actor
-from harness.artifacts import ARTIFACTS, create_artifact, switch_artifacts, update_artifact
+from harness.artifacts import (
+    ARTIFACTS,
+    create_artifact,
+    put_op,
+    switch_artifacts,
+    update_artifact,
+)
 from harness.canvases import CANVASES, create_canvas
+from harness.chat import ask, send_message
+from harness.socket_client import connected
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -695,6 +712,115 @@ def test_filing_canvases_and_artifacts_into_shared_folder_grants_and_revokes_acc
         with other.client() as client:
             assert client.get(f"{CANVASES}/{writer_canvas['id']}").status_code == 403
             assert client.get(f"{ARTIFACTS}/{writer_artifact['id']}").status_code == 403
+
+
+ITEM_BASES = {"note": "/api/v1/notes", "canvas": CANVASES, "artifact": ARTIFACTS}
+
+
+def _creation(kind: str, title: str) -> tuple[str, dict]:
+    """The tool and arguments the model uses to make a `kind` titled `title`."""
+    if kind == "note":
+        return "manage_note", {"method": "create", "title": title, "content": "Moorings."}
+    if kind == "canvas":
+        return "manage_canvas", {"method": "create", "title": title}
+    page = put_op("index.html", "<!doctype html><p>Moorings</p>")
+    return "manage_artifact", {"method": "create", "title": title, "operations": [page]}
+
+
+def _tool_result(upstream, answering) -> dict:
+    [*_, final] = [request for request in upstream.chat_requests() if answering(request)]
+    results = [entry["content"] for entry in reply.conversation(final) if entry["role"] == "tool"]
+    assert results, f"the model's tool call never ran: {final['messages']}"
+    try:
+        return json.loads(results[-1])
+    except ValueError:
+        return {"error": results[-1]}
+
+
+def _made_in_chat(
+    actor: Actor, upstream, kind: str, *, socket=None, extra: dict | None = None, **chat
+) -> str:
+    """Has the model make a `kind` in a chat of `actor` (temporary with `socket`); its id.
+
+    `extra` goes into the model's tool call, `chat` into the chat request.
+    """
+    tool, arguments = _creation(kind, f"Harbour {kind} {_tag()}")
+    prompt = f"make a {kind} ({_tag()})"
+    answering = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call(tool, {**arguments, **(extra or {})}, match=answering),
+        reply.text("done", match=answering),
+    )
+    with actor.client() as client:
+        if socket is None:
+            ask(client, prompt, **chat)
+        else:
+            chat_id = socket.temporary_chat_id()
+            send_message(client, prompt, chat_id=chat_id, session_id=socket.sid, **chat)
+            socket.wait_for(chat_id, "chat:completion", done=True)
+    created = _tool_result(upstream, answering)
+    assert created.get("status") == "success", f"the model could not make the {kind}: {created}"
+    return created["id"]
+
+
+def _folder_of(actor: Actor, kind: str, item_id: str) -> str | None:
+    with actor.client() as client:
+        return _ok(client.get(f"{ITEM_BASES[kind]}/{item_id}")).get("folder_id")
+
+
+def _opens(actor: Actor, kind: str, item_id: str) -> bool:
+    with actor.client() as client:
+        return client.get(f"{ITEM_BASES[kind]}/{item_id}").status_code == 200
+
+
+def _assert_private(owner: Actor, reader: Actor, made: dict[str, str], where: str) -> None:
+    for kind, item_id in made.items():
+        filed_in = _folder_of(owner, kind, item_id)
+        assert filed_in is None, f"a {kind} made in {where} was filed in folder {filed_in}"
+        assert not _opens(reader, kind, item_id), (
+            f"the folder's reader can open a {kind} made in {where}"
+        )
+
+
+def test_items_the_assistant_makes_in_a_folder_chat_go_in_the_folder_unless_kept_out(
+    library_on, crew, upstream
+):
+    owner, reader, writer, _ = crew
+    folder_id = _shared_folder(owner, reader, writer)
+
+    in_folder = {
+        kind: _made_in_chat(owner, upstream, kind, folder_id=folder_id) for kind in ITEM_BASES
+    }
+    for kind, item_id in in_folder.items():
+        filed_in = _folder_of(owner, kind, item_id)
+        assert filed_in == folder_id, (
+            f"a {kind} made in the folder's chat was filed in {filed_in}, not the folder"
+        )
+        assert _opens(reader, kind, item_id), f"the folder's reader cannot open its {kind}"
+    listed = {(item["type"], item["id"]) for item in _library(reader, folder_id)["items"]}
+    assert listed == set(in_folder.items()), (
+        f"the reader's folder library does not show what the folder's chat made: {listed}"
+    )
+
+    with connected(owner) as socket:
+        temporary = {
+            kind: _made_in_chat(owner, upstream, kind, socket=socket, folder_id=folder_id)
+            for kind in ITEM_BASES
+        }
+    _assert_private(owner, reader, temporary, "a temporary chat in the folder")
+
+    kept_out = {
+        kind: _made_in_chat(owner, upstream, kind, folder_id=folder_id, extra={"folder": False})
+        for kind in ITEM_BASES
+    }
+    _assert_private(owner, reader, kept_out, "the folder's chat asked to keep it out")
+
+    outside = {kind: _made_in_chat(owner, upstream, kind) for kind in ITEM_BASES}
+    _assert_private(owner, reader, outside, "a chat outside any folder")
+
+    assert {item["id"] for item in _library(reader, folder_id)["items"]} == set(
+        in_folder.values()
+    ), "items kept private showed in the folder library"
 
 
 def test_filing_canvases_and_artifacts_refuses_invalid_targets_and_unauthorized_movers(

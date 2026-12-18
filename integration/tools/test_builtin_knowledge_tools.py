@@ -11,7 +11,9 @@ offered wherever a knowledge base or chat file can be read and shows a file the 
 read, named in `path` by its id or content URL, at the asked page; anyone else's file, or a
 missing one, answers "File not found". A file read by a line range stops at the last whole
 line within the read size limit and says where to go on (`ad66f2c41`, PR #33696, issue #33607:
-the range came back whole, however large).
+the range came back whole, however large). Since PR #36573 (8e2cdfe2f5) `list_knowledge` pages a
+base's files in the order the knowledge base page shows them, most recently updated first, so a
+file edited there comes first, and a page of `count=0` still lists one file.
 
 The scripted model calls each tool and the test reads the result it was sent back.
 
@@ -26,13 +28,16 @@ test red; and the knowledge toggle ignored turned the toggle test red. On dev c5
 `display_file` skipping its access check turned the cannot-read test red; dropping it from
 the chat-file tools, or offering it always, turned the offered test red; and dropping the page
 turned the page test red. Reverting ad66f2c41 on dev f659c0d12 turned the line range test red
-(both tools returned all 2,500 lines, past the limit).
+(both tools returned all 2,500 lines, past the limit). The newest-first test passes on dev
+d1afcc925 and fails on 8e2cdfe2f5's parent (the edited file stays where it was and `count=0`
+lists none).
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import time
 import uuid
 from typing import Iterator
 
@@ -297,6 +302,69 @@ def test_an_attached_knowledge_base_stays_hidden_from_a_stranger(attached, upstr
     assert listed == {"knowledge_bases": [], "files": [], "notes": []}, (
         f"a stranger saw knowledge they cannot read through the model: {listed}"
     )
+
+
+def _file_stamp(client, file_id: str) -> int:
+    fetched = client.get(f"/api/v1/files/{file_id}")
+    assert fetched.status_code == 200, fetched.text
+    return fetched.json()["updated_at"]
+
+
+def _wait_past_the_second_of(stamp: int) -> None:
+    # file times have one-second resolution, so a later change needs a later second
+    time.sleep(max(0.0, stamp + 1 - time.time()))
+
+
+def _page_order(client, knowledge_id: str) -> list[str]:
+    """The files in the order the knowledge base page lists them by default."""
+    listed = client.get(
+        f"/api/v1/knowledge/{knowledge_id}/files",
+        params={"order_by": "updated_at", "direction": "desc"},
+    )
+    assert listed.status_code == 200, listed.text
+    return [entry["id"] for entry in listed.json()["items"]]
+
+
+def test_list_knowledge_pages_a_knowledge_base_newest_first(admin, make_user, upstream):
+    reader = make_user()
+    tag = uuid.uuid4().hex[:8]
+    reader_grant = {"principal_type": "user", "principal_id": reader.id, "permission": "read"}
+    with (
+        admin.client() as client,
+        knowledge_base(client, f"Tide log {tag}", [reader_grant]) as kb_id,
+    ):
+        older = add_text_file(client, kb_id, f"spring-{tag}.txt", "Spring tides.")
+        _wait_past_the_second_of(_file_stamp(client, older))
+        newer = add_text_file(client, kb_id, f"neap-{tag}.txt", "Neap tides.")
+
+        with preset(admin, [{"type": "collection", "id": kb_id, "name": "Tide log"}]) as model:
+
+            def listed(**arguments) -> list[str]:
+                result = call(
+                    reader, upstream, "list_knowledge", model=model, knowledge_id=kb_id, **arguments
+                )
+                [entry] = result["knowledge_bases"]
+                return [file["id"] for file in entry["files"]]
+
+            assert _page_order(client, kb_id) == [newer, older]
+            assert listed() == [newer, older], (
+                "the model was not shown the newest file first, as the knowledge base page shows it"
+            )
+
+            _wait_past_the_second_of(_file_stamp(client, newer))
+            edited = client.post(
+                f"/api/v1/files/{older}/data/content/update",
+                json={"content": "Spring tides, revised."},
+            )
+            assert edited.status_code == 200, edited.text
+            assert _page_order(client, kb_id) == [older, newer]
+            assert listed() == [older, newer], (
+                "a file edited on the knowledge base page did not move to the top for the model"
+            )
+
+            assert listed(skip=1, count=1) == [newer], "the second page did not hold the other file"
+            # a page of no files would never move the model on to the next one
+            assert listed(count=0) == [older], "count=0 listed no file"
 
 
 def test_the_attached_search_stays_within_the_attachment(attached, upstream):

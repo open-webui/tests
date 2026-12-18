@@ -5,10 +5,12 @@ langchain-core's `convert_to_openai_function` turns that model into the function
 is offered: the method's name, the docstring's summary as its description, each parameter's JSON
 type with its `:param` text, the choices of a `Literal` and which parameters are required. The
 spec is stored with the tool and sent to the model whenever a chat has the tool switched on, and
-the call the model makes with it runs the method.
+the call the model makes with it runs the method. Since 5180e81407 a call with a value outside
+a `Literal`'s choices is refused with the choices named, and the method does not run.
 
 Discriminates: passes on dev ef67cc3fa; in a backend copy whose conversion answers only the
-name and description (no `parameters`), both tests fail.
+name and description (no `parameters`), the first two tests fail. The choices test passes on dev
+d1afcc925 and fails on 5180e81407's parent (the berth is booked on a "medium" tide).
 """
 
 from __future__ import annotations
@@ -102,3 +104,27 @@ def test_the_model_is_offered_the_spec_and_its_call_runs_the_method(admin, harbo
     _book_berth(offered)
     [tool_message] = [entry for entry in conversation(follow_up) if entry["role"] == "tool"]
     assert "Aurora is booked for 6 hours on the low tide" in tool_message["content"]
+
+
+@pytest.mark.regression
+def test_a_value_outside_the_choices_is_refused_and_the_method_does_not_run(
+    admin, harbour_tool, upstream
+):
+    arguments = {"vessel": "Aurora", "hours": 6, "tide": "medium"}
+    prompt = f"book a berth on the medium tide {uuid.uuid4().hex[:6]}"
+    matcher = reply.answering(prompt)
+    upstream.queue(
+        reply.tool_call("book_berth", arguments, match=matcher),
+        reply.text("There is no medium tide.", match=matcher),
+    )
+
+    with admin.client() as client:
+        ask(client, prompt, tool_ids=[harbour_tool])
+
+    *_, follow_up = [body for body in upstream.chat_requests() if matcher(body)]
+    [tool_message] = [entry for entry in conversation(follow_up) if entry["role"] == "tool"]
+    result = tool_message["content"]
+    assert "booked" not in result, f"the method ran with a tide it does not offer: {result}"
+    assert "tide" in result and "high" in result and "low" in result, (
+        f"the model was not told which tides it may choose: {result}"
+    )

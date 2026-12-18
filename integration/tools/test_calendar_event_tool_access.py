@@ -13,12 +13,21 @@ Also covers `list_calendars` (visibility and `writable` flags for owned, shared 
 writable, CalDAV and subscribed iCal calendars, fixed in `df583bb55` / #35820 for #35812) and
 `manage_calendar_event` (`method="create"`) with `rrule` expanded across a date range.
 
+Since `5180e8140` an update naming another `calendar_id` moves the event there, keeping its title
+and time, when the account may write both calendars: the owner between their own, a writer into
+their own, and onto a CalDAV calendar, whose server then holds the event. A move into a calendar
+shared read-only, into a subscription or by a writer whose grant was withdrawn is refused and the
+event stays. Before, the tool answered success and left the event where it was.
+
 Discriminates: passes on dev a5f6748ce, fails with `52533c567` reverted (a writer whose grant was
 withdrawn still changes and deletes the event they created, and the owner is refused on an event
 a writer created). On dev ee4b7d5e0, letting the event's creator past the tool's check fails both
 former-writer tests. On dev a5f6748ce, hardcoding `writable=True` in `list_calendars` fails the
 shared read-only test, reverting `df583bb55` fails the subscribed-calendar `writable` test, and
-dropping `rrule` in `manage_calendar_event` fails the recurring expansion test.
+dropping `rrule` in `manage_calendar_event` fails the recurring expansion test. Both move tests
+pass on dev d1afcc925 and fail on `5180e8140`'s parent (the move is reported and not made); in a
+backend copy of d1afcc925 skipping the write check on the new calendar fails both (the event goes
+into the read-only calendar and into the subscription).
 """
 
 from __future__ import annotations
@@ -208,6 +217,77 @@ def test_a_reader_cannot_change_or_delete_an_event_in_the_shared_calendar(
     assert stored.json()["title"] == "Planning", f"the reader changed the event: {stored.json()}"
 
 
+def _move(actor, upstream, event_id: str, calendar_id: str) -> dict:
+    """What the tool answered when the model moved the event into `calendar_id` for `actor`."""
+    return _call(
+        actor,
+        upstream,
+        "manage_calendar_event",
+        method="update",
+        id=event_id,
+        event={"calendar_id": calendar_id},
+    )
+
+
+def _placed(actor, event_id: str) -> tuple[str, str, int]:
+    """The stored event's calendar, title and start, as `actor` reads it."""
+    stored = _stored_event(actor, event_id)
+    assert stored.status_code == 200, stored.text
+    event = stored.json()
+    return event["calendar_id"], event["title"], event["start_at"]
+
+
+def test_the_assistant_moves_an_event_only_into_a_calendar_the_account_may_write(
+    team, make_user, upstream
+):
+    owner, writer, team_id = team
+    outsider = make_user()
+    with outsider.client() as client:
+        board = client.post(
+            "/api/v1/calendars/create",
+            json={
+                "name": "Board",
+                "access_grants": [
+                    grant("user", owner.id, "read"),
+                    grant("user", writer.id, "read"),
+                ],
+            },
+        )
+    assert board.status_code == 200, board.text
+    board_id = board.json()["id"]
+    with owner.client() as client:
+        errands = client.post("/api/v1/calendars/create", json={"name": "Errands"})
+    assert errands.status_code == 200, errands.text
+    errands_id = errands.json()["id"]
+    with writer.client() as client:
+        writer_own = client.post("/api/v1/calendars/create", json={"name": "Mine"})
+    assert writer_own.status_code == 200, writer_own.text
+    writer_personal = writer_own.json()["id"]
+
+    event_id = _event_by(owner, team_id)
+    moved = _move(owner, upstream, event_id, errands_id)
+    assert moved.get("status") == "success", f"the owner could not move the event: {moved}"
+    assert moved["calendar_id"] == errands_id, f"the reported move left the calendar: {moved}"
+    assert _placed(owner, event_id) == (errands_id, "Planning", START_NS), (
+        "the event did not land in the other calendar unchanged"
+    )
+
+    refused = _move(owner, upstream, event_id, board_id)
+    assert _refused_for_access(refused), f"a move into a read-only calendar went through: {refused}"
+    assert _placed(owner, event_id)[0] == errands_id, "a refused move still left the calendar"
+
+    shared_id = _event_by(owner, team_id)
+    taken = _move(writer, upstream, shared_id, writer_personal)
+    assert taken.get("status") == "success", f"the writer could not move it to their own: {taken}"
+    assert _placed(writer, shared_id) == (writer_personal, "Planning", START_NS)
+
+    kept_id = _event_by(owner, team_id)
+    _withdraw_grants(owner, team_id)
+    withdrawn = _move(writer, upstream, kept_id, writer_personal)
+    assert _refused_for_access(withdrawn), f"a former writer moved the event: {withdrawn}"
+    assert _placed(owner, kept_id)[0] == team_id, "a former writer took the event away"
+
+
 @pytest.fixture(scope="module")
 def fetching_instance(instance_with):
     return instance_with(LOCAL_WEB_FETCH)
@@ -294,6 +374,49 @@ def test_list_calendars_marks_a_subscribed_calendar_as_not_writable(fetching_ins
     assert sub_id in by_id, listed
     assert by_id[sub_id]["writable"] is False, (
         f"list_calendars reported a read-only iCal subscription as writable: {by_id[sub_id]}"
+    )
+
+
+def test_the_assistant_moves_an_event_onto_a_caldav_calendar_but_never_into_a_subscription(
+    fetching_instance, listener
+):
+    feed = vcalendar(
+        [vevent("move-1@example.com", "Ferry", "20300510", "20300511", all_day=True)],
+        name="Ferry Feed",
+    )
+    listener.route("GET", "/ferries.ics", (200, {"Content-Type": "text/calendar"}, feed))
+    caldav = serve_caldav(listener)
+    member = create_user(fetching_instance)
+    upstream = fetching_instance.upstream
+    with member.client() as client:
+        personal_id = default_calendar_id(client)
+        subscribed = client.post(
+            "/api/v1/calendars/subscribe", json={"url": f"{listener.base_url}/ferries.ics"}
+        )
+        assert subscribed.status_code == 200, subscribed.text
+        connected = client.post(
+            "/api/v1/calendars/caldav/connect",
+            json={
+                "url": caldav.base_url,
+                "username": caldav.username,
+                "password": caldav.password,
+                "calendars": [{"url": caldav.calendar_url("work"), "name": "Work"}],
+            },
+        )
+        assert connected.status_code == 200, connected.text
+        caldav_id = connected.json()[0]["id"]
+    event_id = _event_by(member, personal_id)
+
+    refused = _move(member, upstream, event_id, subscribed.json()["id"])
+    assert set(refused) == {"error"}, f"an event was moved into a subscription: {refused}"
+    assert _placed(member, event_id)[0] == personal_id, "a refused move still left the calendar"
+
+    moved = _move(member, upstream, event_id, caldav_id)
+    assert moved.get("status") == "success", f"the move onto the CalDAV calendar failed: {moved}"
+    assert _placed(member, event_id)[0] == caldav_id
+    on_server = [item.content.decode() for item in caldav.stored_items("work").values()]
+    assert any("SUMMARY:Planning" in item for item in on_server), (
+        f"the CalDAV server never got the moved event: {on_server}"
     )
 
 

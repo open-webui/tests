@@ -14,12 +14,20 @@ cross-references behind. Every exposed tool spec must have a valid JSON Schema w
 the read and empty-query listing contracts live through the chat tool loop against real seeded
 state.
 
+Since 5180e81407 a built-in call carrying an argument the tool does not take, or a field its
+nested object does not have, is refused with the arguments the tool takes, marked failed, and
+nothing is made or changed; the reply still ends with the model's text. Before, the unknown
+argument was dropped and the call ran (a note asked for with a `folder_id` was made outside any
+folder).
+
 Discriminates: passes on dev b0bc1f8e6 and PR #36042 (583f42bbc). In backend copies of 583f42bbc,
 changing `view_file`'s docstring to name `search_deleted_files` fails the cross-reference test on
 `view_file`; removing `search_knowledge_files` from `get_builtin_tools` fails the cross-reference
 test on `view_file` and `display_file`; adding an undeclared `ghost_param` to
 `get_current_timestamp`'s required parameters fails the schema test; and rejecting an empty query
-in `search_knowledge_bases` fails the read-contract test.
+in `search_knowledge_bases` fails the read-contract test. The refusal test passes on dev
+d1afcc925 and fails on 5180e81407's parent (the note is made); in a backend copy of d1afcc925
+whose `CalendarEventFields` ignores unknown fields it fails at the event (the title changes).
 """
 
 from __future__ import annotations
@@ -33,10 +41,12 @@ from dataclasses import dataclass
 
 import pytest
 
+from harness import upstream as reply
 from harness.automations import create as create_automation
 from harness.automations import form as automation_form
 from harness.calendar_api import NO_REMINDER, create_event, default_calendar_id, to_ns
 from harness.channel_chat import serve_openai_images
+from harness.chat import ask
 from harness.chat_history import seed_chat
 from harness.image_engines import IMAGES_CONFIG, save_image_settings
 from harness.knowledge_bases import add_text_file, knowledge_base
@@ -44,7 +54,7 @@ from harness.prompt_caching import ADMIN_CONFIG, CAPABILITIES
 from harness.python_tools import EVERYONE_READS
 from harness.skill_files import create as create_skill
 from harness.skill_files import delete_skills_of, new_id, skill_md
-from harness.tool_calls import offered_tool_specs, run_tool
+from harness.tool_calls import offered_tool_specs, run_tool, without_hidden_calls
 from harness.upstream import MOCK_MODEL_ID
 from harness.video_providers import (
     VIDEOS_CONFIG,
@@ -539,6 +549,113 @@ def test_every_builtin_tool_spec_has_a_valid_schema_and_declared_required_params
         _validate_schema_node(parameters, f"{prefix}.parameters", defs, issues)
 
     assert not issues, "built-in tool schema violations:\n" + "\n".join(issues)
+
+
+def _parsed(result: str) -> dict:
+    try:
+        return json.loads(result)
+    except ValueError:
+        return {"error": result}
+
+
+@pytest.mark.regression
+def test_a_builtin_call_outside_its_spec_is_refused_and_changes_nothing(make_user, upstream):
+    account = make_user()
+    tag = uuid.uuid4().hex[:8]
+    filed_title, plain_title = f"Filed log {tag}", f"Plain log {tag}"
+    start = datetime.datetime(2030, 6, 15, 10, 0, tzinfo=datetime.timezone.utc)
+
+    with account.client() as client:
+        kept = client.post(
+            "/api/v1/notes/create",
+            json={"title": f"Kept {tag}", "data": {"content": {"md": "Berths."}}},
+        )
+        assert kept.status_code == 200, kept.text
+        event = create_event(
+            client,
+            default_calendar_id(client),
+            title=f"Pier check {tag}",
+            start_at=to_ns(start),
+            end_at=to_ns(start + datetime.timedelta(hours=1)),
+            **NO_REMINDER,
+        )
+        assert event.status_code == 200, event.text
+
+        prompt = f"file a note in my folder ({tag})"
+        answering = reply.answering(prompt)
+        upstream.queue(
+            reply.tool_call(
+                "manage_note",
+                {"method": "create", "title": filed_title, "content": "Tides.", "folder_id": tag},
+                match=answering,
+            ),
+            reply.text("That folder is out of my reach.", match=answering),
+        )
+        _, message = ask(client, prompt)
+        [*_, follow_up] = [body for body in upstream.chat_requests() if answering(body)]
+        [refusal] = [
+            _parsed(entry["content"])
+            for entry in reply.conversation(follow_up)
+            if entry["role"] == "tool"
+        ]
+        assert set(refusal) == {"error"}, f"a note was made with an argument it lacks: {refusal}"
+        named = [word for word in ("folder_id", "title", "content") if word in refusal["error"]]
+        assert len(named) == 3, (
+            f"the model was not told which argument is wrong and which it may use: {refusal}"
+        )
+        [shown] = [
+            item
+            for item in without_hidden_calls(message["output"])
+            if item["type"] == "function_call"
+        ]
+        assert shown["status"] == "failed", f"the refused call shows as {shown['status']}"
+        assert message["content"].endswith("That folder is out of my reach."), message["content"]
+
+        renamed = _parsed(
+            run_tool(
+                client,
+                upstream,
+                "manage_note",
+                {"method": "rename", "note_id": kept.json()["id"], "title": "Renamed"},
+            )
+        )
+        assert "error" in renamed and "status" not in renamed, (
+            f"a method manage_note lacks was not refused: {renamed}"
+        )
+        kept_title = client.get(f"/api/v1/notes/{kept.json()['id']}").json()["title"]
+        assert kept_title == f"Kept {tag}", f"a refused call renamed the note to {kept_title!r}"
+
+        recoloured = _parsed(
+            run_tool(
+                client,
+                upstream,
+                "manage_calendar_event",
+                {
+                    "method": "update",
+                    "id": event.json()["id"],
+                    "event": {"title": "Moved", "colour": "red"},
+                },
+            )
+        )
+        assert set(recoloured) == {"error"} and "colour" in recoloured["error"], (
+            f"an event field the tool lacks was not refused: {recoloured}"
+        )
+        stored_event = client.get(f"/api/v1/calendars/events/{event.json()['id']}").json()
+        assert stored_event["title"] == f"Pier check {tag}", "a refused update changed the event"
+
+        created = _parsed(
+            run_tool(
+                client,
+                upstream,
+                "manage_note",
+                {"method": "create", "title": plain_title, "content": "Tides."},
+            )
+        )
+        assert created.get("status") == "success", created
+        titles = {note["title"] for note in client.get("/api/v1/notes/").json()}
+    assert plain_title in titles and filed_title not in titles, (
+        f"a refused create still made a note, or the plain one is missing: {sorted(titles)}"
+    )
 
 
 def test_builtin_tools_honor_documented_empty_query_and_read_contracts(tool_env, upstream):
