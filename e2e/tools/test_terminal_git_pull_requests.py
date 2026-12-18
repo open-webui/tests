@@ -766,10 +766,10 @@ def test_a_pull_request_changed_from_its_code_or_checks_shows_its_new_state(page
 
     _actions(page, git).get_by_role("menuitem", name="Close pull request").click()
     _confirm(page, "Close pull request", "#12 · Chart the east channel")
-    assert [body["number"] for body in forge.asked_to("close")] == [12]
     # the panel stays on the code and offers what fits a closed pull request
     _expect_offered(page, git, ["Reopen"], "closed from its Code tab")
     expect(git.get_by_text("east channel: six metres")).to_be_visible()
+    assert [body["number"] for body in forge.asked_to("close")] == [12]
 
     _actions(page, git).get_by_role("menuitem", name="Reopen").click()
     _expect_offered(
