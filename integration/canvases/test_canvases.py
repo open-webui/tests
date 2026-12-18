@@ -45,7 +45,10 @@ list carried no preview before 30bbeafd0, and deleting a canvas answered 500 fro
 and with 1e898a3fa5 undone (#36546, whole numbers read from the live document fail the edge type
 check) the open and the closed relabel of
 `test_the_model_edits_a_sequence_diagrams_messages_on_an_open_and_a_closed_canvas` both fail with
-"Edge order has the wrong type".
+"Edge order has the wrong type". With b377d7296f undone (#36759), adding more than 5,000 elements
+in one edit, drawing a path over 100,000 characters or over 20,000 points and nesting Mermaid
+subgraphs more than 20 deep are all accepted instead of refused; the two-second edit budget is not
+timed here because wall-clock bounds flake on slow runners.
 """
 
 from __future__ import annotations
@@ -1417,3 +1420,99 @@ def test_live_cursor_broadcasts_to_authorized_viewers_and_rejects_non_readers(ma
             "a non-reader's cursor broadcast reached viewers in the canvas room: "
             f"owner={owners_cursors}, reader={readers_cursors}"
         )
+
+
+def _nested_mermaid_flowchart(depth: int) -> str:
+    opens = [f"subgraph g{level}" for level in range(depth)]
+    closes = ["end"] * depth
+    return "\n".join(["flowchart TD", *opens, "leaf[Leaf]", *closes])
+
+
+def test_the_models_canvas_edits_enforce_size_path_and_nesting_limits(
+    make_user, upstream, canvas_on
+):
+    """open-webui/open-webui#36759: canvas tool edits cap element count, path size and nesting."""
+    owner = make_user()
+    tag = _tag()
+    canvas = create_canvas(owner, f"Limits {tag}")
+    seeded = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[{"action": "add_node", "node": {"id": "keep", **_box(f"Keep {tag}")}}],
+    )
+    assert seeded.get("status") == "success", seeded
+    before = stored_elements(owner, canvas["id"])
+
+    # Explicit ids and coordinates avoid quadratic id generation and layout on pre-fix refs.
+    too_many_nodes = [
+        {
+            "action": "add_node",
+            "node": {"id": f"n{index}", "text": "x", "x": 0, "y": 0, "width": 10, "height": 10},
+        }
+        for index in range(5_001)
+    ]
+    # One line command with internal whitespace isolates the character limit from the point limit.
+    over_length_path = "M0 0" + " " * 100_000 + "L10 10"
+    assert len(over_length_path) > 100_000
+    # Each path command expands to 24 drawn points (834 * 24 = 20,016 > 20,000) in ~2.5 KB.
+    over_points_path = "M0 0 " + "H1 " * 834
+    assert len(over_points_path) <= 100_000
+
+    rejected_cases = [
+        ("more than 5,000 elements", too_many_nodes),
+        ("a path over 100,000 characters", [{"action": "draw", "path": over_length_path}]),
+        ("a path over 20,000 points", [{"action": "draw", "path": over_points_path}]),
+        (
+            "Mermaid subgraphs nested 21 deep",
+            [{"action": "mermaid", "source": _nested_mermaid_flowchart(21)}],
+        ),
+    ]
+    for label, operations in rejected_cases:
+        with owner.client() as client:
+            raw = run_tool(
+                client,
+                upstream,
+                "manage_canvas",
+                {"method": "update", "id": canvas["id"], "operations": operations},
+            )
+        assert stored_elements(owner, canvas["id"]) == before, (
+            f"refused canvas edit ({label}) still modified the canvas"
+        )
+        answered = json.loads(raw)
+        assert "error" in answered, f"canvas tool accepted {label}: {answered}"
+
+    rejected_create = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Too deep {tag}",
+        operations=[{"action": "mermaid", "source": _nested_mermaid_flowchart(21)}],
+    )
+    assert "error" in rejected_create, (
+        f"canvas create accepted Mermaid subgraphs nested 21 deep: {rejected_create}"
+    )
+    assert _found(owner, f"too deep {tag}") == [], (
+        "a refused canvas create still left a canvas behind"
+    )
+
+    valid_edit = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas["id"],
+        operations=[
+            {"action": "add_node", "node": {"id": "extra", **_box("Extra", x=240, y=0)}},
+            {"action": "draw", "path": "M0 0 L40 0 L40 40"},
+            {"action": "mermaid", "source": _nested_mermaid_flowchart(20)},
+        ],
+    )
+    assert valid_edit.get("status") == "success", f"valid canvas edit was refused: {valid_edit}"
+    after = stored_elements(owner, canvas["id"])
+    assert {"keep", "extra"} <= set(after["nodes"]), (
+        f"valid edit did not preserve existing node and add new node: {sorted(after['nodes'])}"
+    )

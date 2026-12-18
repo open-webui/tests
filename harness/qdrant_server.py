@@ -3,7 +3,8 @@
 `serving_qdrant()` yields a `FakeQdrant` speaking the REST API `qdrant-client` uses: collections,
 payload indexes, upserts, deletes, counts, scrolls and vector queries with payload filters, with
 cosine scores worked out in Python. Set `max_query_limit` to act like strict mode: a scroll or
-query asking for more points than that is refused with Qdrant's "Limit exceeded" error. A
+query asking for more points than that is refused with Qdrant's "Limit exceeded" error. Set
+`require_payload_index` to refuse scrolls or queries filtering on fields absent from `indexes`. A
 collection whose name contains one of `unavailable` answers every vector query with a 503, as a
 shard that is down does.
 The same store also answers Qdrant's gRPC API on `grpc_port`, for a client that prefers gRPC:
@@ -34,8 +35,11 @@ class FakeQdrant:
     grpc_port: int = 0
     grpc_calls: int = 0
     collections: dict[str, dict[Any, dict]] = field(default_factory=dict)
+    indexes: dict[str, set[str]] = field(default_factory=dict)
     max_query_limit: int | None = None
     refused_limits: list[int] = field(default_factory=list)
+    require_payload_index: bool = False
+    refused_unindexed: list[tuple[str, str]] = field(default_factory=list)
     unavailable: set[str] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -87,6 +91,19 @@ def _filter_holds(point: dict, point_filter: dict | None) -> bool:
     )
 
 
+def _filter_keys(point_filter: dict | None) -> list[str]:
+    if not point_filter:
+        return []
+    keys: list[str] = []
+    for clause in ("must", "should", "must_not"):
+        for condition in point_filter.get(clause) or ():
+            if any(nested in condition for nested in ("must", "should", "must_not")):
+                keys.extend(_filter_keys(condition))
+            elif "key" in condition:
+                keys.append(condition["key"])
+    return keys
+
+
 def _cosine(left: list[float], right: list[float]) -> float:
     norms = math.sqrt(sum(x * x for x in left)) * math.sqrt(sum(y * y for y in right))
     return sum(x * y for x, y in zip(left, right)) / norms if norms else 0.0
@@ -120,6 +137,16 @@ class _Api:
             return True
         return False
 
+    def _missing_index(self, name: str, point_filter: dict | None) -> str | None:
+        if not self.fake.require_payload_index:
+            return None
+        indexed = self.fake.indexes.get(name, set())
+        for key in _filter_keys(point_filter):
+            if key not in indexed:
+                self.fake.refused_unindexed.append((name, key))
+                return key
+        return None
+
     def handle(self, method: str, path: str, body: dict) -> tuple[int, Any]:
         fake = self.fake
         if method == "GET" and path == "/":
@@ -135,12 +162,16 @@ class _Api:
                 return 200, {"exists": name in fake.collections}
             if action == "" and method == "PUT":
                 fake.collections.setdefault(name, {})
+                fake.indexes.setdefault(name, set())
                 return 200, True
             if action == "" and method == "DELETE":
+                fake.indexes.pop(name, None)
                 return 200, fake.collections.pop(name, None) is not None
             if name not in fake.collections:
                 return 404, f"Not found: Collection `{name}` doesn't exist!"
             if action == "/index":
+                if field_name := body.get("field_name"):
+                    fake.indexes.setdefault(name, set()).add(field_name)
                 return 200, {"operation_id": 0, "status": "completed"}
             if action == "/points" and method == "PUT":
                 for point in _incoming_points(body):
@@ -173,6 +204,8 @@ class _Api:
         limit = body.get("limit", 10)
         if self._refuses(limit):
             return 400, f"Bad request: Limit exceeded {limit} > {self.fake.max_query_limit}"
+        if missing := self._missing_index(name, body.get("filter")):
+            return 400, f'Bad request: Index required but not found for "{missing}"'
         points = self._matching(name, body.get("filter"))
         ids = [point["id"] for point in points]
         start = ids.index(body["offset"]) if body.get("offset") in ids else 0
@@ -186,6 +219,8 @@ class _Api:
         limit = body.get("limit", 10)
         if self._refuses(limit):
             return 400, f"Bad request: Limit exceeded {limit} > {self.fake.max_query_limit}"
+        if missing := self._missing_index(name, body.get("filter")):
+            return 400, f'Bad request: Index required but not found for "{missing}"'
         query = body.get("query")
         vector = query.get("nearest", query) if isinstance(query, dict) else query
         points = self._matching(name, body.get("filter"))
@@ -256,7 +291,12 @@ def _grpc_server(api: _Api):
 
     class Points(qdrant_grpc.PointsServicer):
         def CreateFieldIndex(self, request, context):
-            answer(context, "PUT", f"/collections/{request.collection_name}/index")
+            answer(
+                context,
+                "PUT",
+                f"/collections/{request.collection_name}/index",
+                {"field_name": request.field_name},
+            )
             return done()
 
         def Upsert(self, request, context):

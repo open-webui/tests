@@ -18,7 +18,11 @@ backend copy that leaves `archived_by` unset in `set_archived`, drops the `user.
 guard in `set_scim_active` and drops the legacy `pending` promotion on `active: true` in PUT and
 PATCH turns all six SCIM archive tests red while the existing fifteen stay green. On dev 812bb3864
 (before c81bc6b51), the multi-operation pending PATCH test fails (toggling `active` true then false
-promotes the pending account to `user`) and passes with c81bc6b51 applied.
+promotes the pending account to `user`) and passes with c81bc6b51 applied. With 80e087ccf3 undone
+(#36691), blank, whitespace, null or numeric group names, plain-text member entries and unquoted or
+multi-value filters are accepted or return 500 instead of 400, an unquoted member removal leaves an
+earlier PATCH addition applied, renamed group names keep surrounding whitespace and an empty-quotes
+user search returns an unmatched account.
 """
 
 from __future__ import annotations
@@ -511,3 +515,120 @@ def test_a_scim_patch_ending_inactive_keeps_a_pending_account_pending(scim_insta
     promoted = _admin_user(scim_instance, person["id"])
     assert promoted["role"] == "user", promoted
     assert promoted["archived_at"] is None and promoted["archived_by"] is None, promoted
+
+
+SCIM_ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error"
+
+
+def _assert_scim_400(response: httpx.Response, label: str, scim_type: str | None = None) -> None:
+    assert response.status_code == 400, (
+        f"{label} returned HTTP {response.status_code} instead of 400: {response.text}"
+    )
+    body = response.json()
+    assert SCIM_ERROR_SCHEMA in (body.get("schemas") or []), (
+        f"{label} did not return a SCIM error body: {body}"
+    )
+    if scim_type is not None:
+        assert body.get("scimType") == scim_type, (
+            f"{label} returned scimType {body.get('scimType')!r} instead of {scim_type!r}: {body}"
+        )
+
+
+def test_scim_rejects_invalid_group_names_and_members_and_trims_renames(scim_instance, directory):
+    """open-webui/open-webui#36691: invalid group names, plain-text members and removals."""
+    alice, bob = provision(directory), provision(directory)
+    group = create_group(directory, alice)
+    group_id = group["id"]
+    original_name = group["displayName"]
+
+    for bad_name in ("", "   "):
+        created = directory.post(
+            "/Groups", json={"schemas": [GROUP_SCHEMA], "displayName": bad_name}
+        )
+        _assert_scim_400(created, f"POST /Groups with displayName={bad_name!r}", "invalidValue")
+
+    for bad_name in ("", "   ", None):
+        replaced = directory.put(
+            f"/Groups/{group_id}",
+            json={"schemas": [GROUP_SCHEMA], "displayName": bad_name, "members": members(alice)},
+        )
+        _assert_scim_400(replaced, f"PUT /Groups with displayName={bad_name!r}", "invalidValue")
+        assert admin_panel_group(scim_instance, group_id) == (original_name, {alice["id"]})
+
+    for bad_name in ("", "   ", None, 123):
+        patched = patch_group(
+            directory, group_id, {"op": "replace", "path": "displayName", "value": bad_name}
+        )
+        _assert_scim_400(patched, f"PATCH /Groups with displayName={bad_name!r}", "invalidValue")
+        assert admin_panel_group(scim_instance, group_id) == (original_name, {alice["id"]})
+
+    for op in ("add", "replace"):
+        plain_member = patch_group(
+            directory, group_id, {"op": op, "path": "members", "value": [bob["id"]]}
+        )
+        _assert_scim_400(plain_member, f"PATCH /Groups {op} plain-text member", "invalidValue")
+        assert admin_panel_group(scim_instance, group_id) == (original_name, {alice["id"]})
+
+    for bad_path in (f"members[value eq {alice['id']}]", 'members[value eq ""]'):
+        atomic = patch_group(
+            directory,
+            group_id,
+            {"op": "add", "path": "members", "value": members(bob)},
+            {"op": "remove", "path": bad_path},
+        )
+        _assert_scim_400(atomic, f"PATCH /Groups remove {bad_path!r}", "invalidPath")
+        assert admin_panel_group(scim_instance, group_id) == (original_name, {alice["id"]}), (
+            f"failed removal ({bad_path!r}) still applied an earlier member addition"
+        )
+
+    trimmed = f"trimmed-team-{uuid.uuid4().hex[:8]}"
+    renamed = patch_group(
+        directory, group_id, {"op": "replace", "path": "displayName", "value": f"  {trimmed}  "}
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["displayName"] == trimmed
+    assert admin_panel_group(scim_instance, group_id) == (trimmed, {alice["id"]})
+    found = directory.get("/Groups", params={"filter": f'displayName eq "{trimmed}"'})
+    assert found.status_code == 200, found.text
+    assert [item["id"] for item in found.json()["Resources"]] == [group_id]
+
+    omitted_name = directory.put(
+        f"/Groups/{group_id}", json={"schemas": [GROUP_SCHEMA], "members": members(bob)}
+    )
+    assert omitted_name.status_code == 200, omitted_name.text
+    assert admin_panel_group(scim_instance, group_id) == (trimmed, {bob["id"]})
+
+
+def test_scim_filters_reject_malformed_values_and_empty_user_search_returns_nothing(directory):
+    """open-webui/open-webui#36691: unquoted, multi-value and empty-quotes SCIM filters."""
+    alice = provision(directory)
+    group = create_group(directory, alice)
+
+    malformed = [
+        ("/Users", f"userName eq {alice['userName']}"),
+        ("/Users", f"externalId eq {alice['externalId']}"),
+        ("/Groups", f"displayName eq {group['displayName']}"),
+        ("/Users", f'userName eq "{alice["userName"]}" or userName eq "other@example.com"'),
+        ("/Users", f'externalId eq "{alice["externalId"]}" or externalId eq "other"'),
+        ("/Groups", f'displayName eq "{group["displayName"]}" or displayName eq "other"'),
+    ]
+    for path, expression in malformed:
+        answered = directory.get(path, params={"filter": expression})
+        _assert_scim_400(answered, f"GET {path}?filter={expression}", "invalidFilter")
+
+    for expression in ('userName eq ""', 'externalId eq ""'):
+        empty = directory.get("/Users", params={"filter": expression})
+        assert empty.status_code == 200, f"GET /Users?filter={expression} failed: {empty.text}"
+        payload = empty.json()
+        assert payload["totalResults"] == 0 and payload["Resources"] == [], (
+            f"empty-quotes user filter {expression!r} returned accounts: {payload}"
+        )
+
+    by_email = directory.get("/Users", params={"filter": f'userName eq "{alice["userName"]}"'})
+    assert by_email.status_code == 200 and [u["id"] for u in by_email.json()["Resources"]] == [
+        alice["id"]
+    ]
+    by_ext = directory.get("/Users", params={"filter": f'externalId eq "{alice["externalId"]}"'})
+    assert by_ext.status_code == 200 and [u["id"] for u in by_ext.json()["Resources"]] == [
+        alice["id"]
+    ]

@@ -11,16 +11,27 @@ Two fixes for issue open-webui/open-webui#31459:
   could not be read was skipped quietly, so a chat got no documents and never fell back to
   vector search. Such a collection now counts as failed, and the chat falls back.
 
+- Lazy payload indexes (d69db6409b, open-webui/open-webui#36739). Pre-existing collections lacked
+  payload indexes on `metadata.knowledge_base_id` and `metadata.folder_id`, so under strict mode
+  the builtin knowledge base search tool and folder-memory filtered searches failed. Open WebUI now
+  creates the missing payload indexes lazily on the first filtered search of each collection.
+
 Qdrant is the local stand-in from harness/qdrant_server.py, which refuses a scroll or query over
-its `max_query_limit` the way strict mode does. Both storage modes are run.
+its `max_query_limit` and (when `require_payload_index` is set) refuses filtering on an unindexed
+payload field the way strict mode does. Both storage modes are run.
 
 Discriminates: passes on dev efe63bd34. With 8a90f0fc9 reverted the stand-in refuses the
 999,999,999-point scroll: the upload and knowledge base tests fail in multitenancy mode (the
 other mode swallows the refused duplicate check) and both hybrid search tests fail in either
-mode. With eda8d8536 reverted the fallback test fails in both (the model gets no chunk).
+mode. With eda8d8536 reverted the fallback test fails in both (the model gets no chunk). With
+d69db6409b reverted the pre-existing-collection payload index test fails in both modes (the stand-in
+refuses the filtered search on `metadata.knowledge_base_id` and `metadata.folder_id`).
 """
 
 from __future__ import annotations
+
+import json
+import uuid
 
 import httpx
 import pytest
@@ -31,6 +42,7 @@ from harness.chat import ask
 from harness.file_context import file_context_ticked
 from harness.knowledge_bases import knowledge_base
 from harness.qdrant_server import FakeQdrant, qdrant_env, serving_qdrant
+from harness.tool_calls import run_tool, without_citation_context
 from harness.web_retrieval import RETRIEVAL_CONFIG
 
 pytestmark = [
@@ -86,9 +98,12 @@ def admin_client(on_qdrant, qdrant):
     """The admin of the Qdrant instance, with strict mode on at `STRICT_LIMIT`."""
     qdrant.max_query_limit = STRICT_LIMIT
     qdrant.refused_limits.clear()
+    qdrant.require_payload_index = False
+    qdrant.refused_unindexed.clear()
     with admin_of(on_qdrant).client() as client:
         yield client
     qdrant.max_query_limit = None
+    qdrant.require_payload_index = False
 
 
 def upload(client: httpx.Client, filename: str, text: str) -> httpx.Response:
@@ -187,3 +202,76 @@ def test_without_strict_mode_hybrid_search_still_answers(admin_client, qdrant):
 
     assert answered.status_code == 200, answered.text
     assert "tide 00007" in answered.json()["documents"][0]
+
+
+def test_preexisting_collections_get_missing_payload_indexes_on_first_filtered_search(
+    admin_client, on_qdrant, qdrant
+):
+    """open-webui/open-webui#36739: lazy payload index creation for KB and folder-memory search."""
+    tag = uuid.uuid4().hex[:8]
+    kb_name = f"Beacon signals {tag}"
+    memory_a = f"Signal lamp is amber {tag}"
+    memory_b = f"Foghorn sounds twice {tag}"
+    created_folders: list[str] = []
+    try:
+        for label in ("harbour-a", "harbour-b"):
+            folder = admin_client.post("/api/v1/folders/", json={"name": f"{label}-{tag}"})
+            assert folder.status_code == 200, folder.text
+            created_folders.append(folder.json()["id"])
+        folder_a, folder_b = created_folders
+
+        for folder_id, content in ((folder_a, memory_a), (folder_b, memory_b)):
+            added = admin_client.post(
+                "/api/v1/memories/add",
+                json={"content": content, "type": "user", "folder_id": folder_id},
+            )
+            assert added.status_code == 200, added.text
+
+        with knowledge_base(admin_client, kb_name) as kb_id:
+            # Drop the two new indexes to simulate collections created before #36739.
+            with qdrant.lock:
+                for indexed in qdrant.indexes.values():
+                    indexed.discard("metadata.knowledge_base_id")
+                    indexed.discard("metadata.folder_id")
+                assert not any(
+                    field in indexed
+                    for indexed in qdrant.indexes.values()
+                    for field in ("metadata.knowledge_base_id", "metadata.folder_id")
+                )
+
+            qdrant.require_payload_index = True
+            qdrant.refused_unindexed.clear()
+
+            raw_kb = run_tool(
+                admin_client,
+                on_qdrant.upstream,
+                "query_knowledge_bases",
+                {"query": kb_name, "count": 5},
+            )
+            kb_results = json.loads(without_citation_context(raw_kb))
+            assert isinstance(kb_results, list) and any(
+                entry.get("id") == kb_id for entry in kb_results
+            ), f"query_knowledge_bases failed on pre-existing collection: {kb_results}"
+            assert any(
+                "metadata.knowledge_base_id" in indexed for indexed in qdrant.indexes.values()
+            ), "metadata.knowledge_base_id index was not created lazily"
+
+            mem_resp = admin_client.post(
+                "/api/v1/memories/query",
+                json={"content": memory_a, "k": 5, "folder_id": folder_a},
+            )
+            assert mem_resp.status_code == 200, mem_resp.text
+            documents = (mem_resp.json().get("documents") or [[]])[0]
+            assert memory_a in documents and memory_b not in documents, (
+                f"folder memory search returned {documents!r}"
+            )
+            assert any("metadata.folder_id" in indexed for indexed in qdrant.indexes.values()), (
+                "metadata.folder_id index was not created lazily"
+            )
+            assert qdrant.refused_unindexed == [], (
+                f"filtered search hit unindexed fields: {qdrant.refused_unindexed}"
+            )
+    finally:
+        qdrant.require_payload_index = False
+        for folder_id in created_folders:
+            admin_client.delete(f"/api/v1/folders/{folder_id}")
