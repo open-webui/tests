@@ -4,7 +4,9 @@ open-webui 0.11.4 fixes `c1615bec2` and `6a85abb3f`: `is_valid_token` read the r
 markers from Redis with no error handling, so a Redis outage turned every authenticated request
 into a 500. It now accepts the token when Redis raises, with one rate-limited warning, so a
 sign-out may not take effect until Redis is back. While Redis answers, a signed-out token is
-still refused.
+still refused. Since v0.14.2 (from 32476a1ca2) a sign-out ends the session in the database, so
+an outage locks nobody out and no longer delays a sign-out: a token signed out before it stays
+refused, and a sign-out during it takes effect at once.
 
 open-webui 0.11.4 fix `aaaf26fb8` (following c055203f2, #27520): the stored expiry of an SSO
 session was capped at the ID token's own `exp`, so an ID token shorter than the access token
@@ -17,6 +19,7 @@ Discriminates: passes on dev ef67cc3fa; with c1615bec2 reverted in a copy the se
 after Redis vanished answers 500, with aaaf26fb8 reverted the stored expiry of the shorter ID
 token is capped at its own, and with the ID token check dropped from `get_oauth_token` the
 session whose ID token is about to expire is forwarded without a refresh.
+On dev 0ef83a7345, in a backend copy, a sign-out that keeps the session fails the Redis test.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import time
 import pytest
 
 from harness.actors import create_user
+from harness.actors import sign_in as password_sign_in
 from harness.listener import json_answer
 from harness.oidc_provider import (
     oauth_settings,
@@ -78,12 +82,17 @@ def redis():
     redis.close()
 
 
-def test_sign_out_revokes_while_redis_answers_and_an_outage_locks_nobody_out(instance_with, redis):
+def test_sign_out_takes_effect_with_or_without_redis_and_an_outage_locks_nobody_out(
+    instance_with, redis
+):
     """Nearby: with Redis up a signed-out token is refused. Narrow: once Redis is gone, a
-    signed-in request still answers instead of failing."""
+    signed-in request still answers instead of failing, a token signed out before stays refused
+    and a sign-out during the outage takes effect at once."""
     backend = instance_with({"REDIS_URL": redis.url})
-    signed_out = create_user(backend)
-    with signed_out.client() as client:
+    before, during = create_user(backend), create_user(backend)
+    signed_out_before = password_sign_in(backend, before.email, before.password)
+    signs_out_during = password_sign_in(backend, during.email, during.password)
+    with backend.client(signed_out_before) as client:
         assert client.post("/api/v1/auths/signout").status_code == 200
         assert client.get("/api/v1/auths/").status_code == 401, "sign-out did not revoke"
 
@@ -92,6 +101,17 @@ def test_sign_out_revokes_while_redis_answers_and_an_outage_locks_nobody_out(ins
         redis.vanish()
         after_outage = admin.get("/api/v1/auths/")
     assert after_outage.status_code == 200, f"HTTP {after_outage.status_code} {after_outage.text}"
+    with backend.client(signed_out_before) as client:
+        assert client.get("/api/v1/auths/").status_code == 401, (
+            "a token signed out before the outage works again"
+        )
+    with backend.client(signs_out_during) as client:
+        assert client.get("/api/v1/auths/").status_code == 200
+        signed_out = client.post("/api/v1/auths/signout")
+        assert signed_out.status_code == 200, f"signing out failed: {signed_out.text}"
+        assert client.get("/api/v1/auths/").status_code == 401, (
+            "a sign-out during the outage did not take effect"
+        )
 
 
 TOOL_SPEC = {"openapi": "3.0.0", "info": {"title": "SSO tools", "version": "1"}, "paths": {}}

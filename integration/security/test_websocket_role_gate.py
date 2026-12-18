@@ -22,6 +22,11 @@ A socket signed in as one account could also join another account's rooms with t
 token. The fix signs the socket in with the token these events carry, as `user-join` does, so
 archiving closes it and a token of a second account drops the socket.
 
+Since v0.14.2 (32476a1ca2 onward) a browser's socket signs in with its access cookie instead of
+a token the page sends, but only when the handshake comes from the instance's own page. A handshake
+from a page on another site, or one that names no page, gets a socket signed in as nobody, though
+the browser sends the cookie along.
+
 Twin of unit/security/test_websocket_role_gate.py.
 
 Discriminates: passes on dev bbfa876af, fails with the role check removed from
@@ -30,7 +35,8 @@ authentication, `user-join` acks the account, the note and channel events arrive
 handshake session serves the note's document); bypassing the check in one socket handler alone
 fails only that handler's test. The #36276 tests fail on dev 812bb3864 (the archived account's
 socket stays open and gets the updates, the signed-in socket gets the other account's updates)
-and pass with the fix applied.
+and pass with the fix applied. On dev 0ef83a7345, in a backend copy, a same-site check that
+always passes signs the other site's and the page-less handshakes in.
 """
 
 from __future__ import annotations
@@ -42,12 +48,14 @@ import uuid
 from contextlib import contextmanager
 from typing import Iterator
 
+import httpx
 import pytest
 import socketio
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from harness.channel_quotes import enable_channels, group_channel, post_message
+from harness.mfa import new_address
 from harness.socket_client import connected, note_edits, on_live
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
@@ -387,3 +395,45 @@ def test_a_socket_signed_in_as_one_account_gets_nothing_by_joining_with_another_
         f"a socket signed in as one account sent {join_event} with another account's token and "
         f"got that account's live updates {to_signed_in} (#36276)"
     )
+
+
+def test_a_cookie_signs_a_socket_in_only_from_the_instances_own_page(instance, make_user):
+    account = make_user()
+    with httpx.Client(
+        base_url=instance.base_url,
+        headers={"Origin": instance.base_url, "X-Forwarded-For": new_address()},
+        timeout=60.0,
+    ) as browser:
+        signed_in = browser.post(
+            "/api/v1/auths/signin", json={"email": account.email, "password": account.password}
+        )
+        assert signed_in.status_code == 200, signed_in.text
+        access = browser.cookies["token"]
+    pages = {
+        "the instance's own page": {"origin": instance.base_url},
+        "a page on another site": {"origin": "https://elsewhere.example.com"},
+        "no page": {"suppress_origin": True},
+    }
+
+    signed_in_as = {}
+    for page, handshake in pages.items():
+        client = socketio.Client(
+            reconnection=False, websocket_extra_options={**handshake, "cookie": f"token={access}"}
+        )
+        client.connect(
+            instance.base_url,
+            socketio_path="/ws/socket.io",
+            transports=["websocket"],
+            wait_timeout=30,
+        )
+        try:
+            joined = client.call("user-join", {}, timeout=30)
+        finally:
+            client.disconnect()
+        signed_in_as[page] = (joined or {}).get("id")
+
+    assert signed_in_as == {
+        "the instance's own page": account.id,
+        "a page on another site": None,
+        "no page": None,
+    }, signed_in_as

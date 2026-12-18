@@ -4,21 +4,25 @@ The app opens a login request with a loopback callback (`http://127.0.0.1:<port>
 challenge. A signed-in person approves it in the browser, which hands the app a one-time code on
 that callback. The app trades the code plus its verifier for an access token and a refresh token,
 and later trades the refresh token for a new pair. The access token works as the account's bearer
-token; the code and the refresh token never do. The account lists its sessions and revokes them,
-which cuts the app off at once. Only an approved account (user or admin) gets or keeps one, and
-only a signed-in person can approve, never an API key. Added in 404d27a36 with 99f4541e3,
-69189cbaa and c16b77ba0 (0.13.1). The browser side is e2e/auth/test_native_app_sign_in.py; which
-role reaches each route is in integration/security/test_route_role_sweep.py.
+token; the code and the refresh token never do. Reusing a refresh token it already traded, other
+than to retry the same request, ends the whole session. The account lists every one of its
+sessions (its browsers and script sign-ins too, since v0.14.2) and revokes them, which cuts the
+app off at once. Only an approved account (user or admin) gets or keeps one, and only a signed-in
+person can approve, never an API key (creating that key needs a recent sign-in since v0.14.2).
+Added in 404d27a36 with 99f4541e3, 69189cbaa and c16b77ba0 (0.13.1). The browser side is
+e2e/auth/test_native_app_sign_in.py; which role reaches each route is in
+integration/security/test_route_role_sweep.py.
 
 Every request carries an address of its own (`X-Forwarded-For`), since the sessions routes allow
 30 requests a minute per address.
 
-A session lasts `SESSION_EXPIRES_IN` (90 days by default) from its last refresh, while each access
-token lasts 15 minutes. With a session's access token, Tether connects to `/api/v1/tether/connect`
-and says hello; the server answers ready and the device shows in that person's terminal list as
-`tether:<connection id>` under its name, to nobody else, and only while it offers its terminal. A
-plain sign-in token, which belongs to no renewable session, is turned away, and revoking the
-session takes the device off the list.
+A session lasts `SESSION_MAX_AGE` (falling back to `SESSION_EXPIRES_IN`, 90 days by default) from
+the sign-in, and refreshing never moves that end (v0.14.2; before, it ran from the last refresh),
+while each access token lasts 15 minutes. With a session's access token, Tether connects to
+`/api/v1/tether/connect` and says hello; the server answers ready and the device shows in that
+person's terminal list as `tether:<connection id>` under its name, to nobody else, and only while
+it offers its terminal. A browser session's token is turned away, and revoking the session takes
+the device off the list.
 
 Discriminates: on dev f659c0d12, each of these edits in a backend copy turns its test red: an
 exchange that skips the consumed check and keeps the request open (code reuse), dropping the
@@ -31,7 +35,12 @@ dependency (API key), refresh tokens among the accepted token types and a limit 
 On dev e8c0ad85e, in a backend copy: a session length that ignores `SESSION_EXPIRES_IN` fails
 the env test, listing devices without their session check fails the revoke test, listing every
 account's devices to everyone fails the device test (either of the account filter or the grant
-alone still hides it) and accepting a token of no session fails the plain-token test.
+alone still hides it) and accepting a token of no session fails what was the plain-token test.
+On dev 0ef83a7345, in a backend copy: a replayed refresh token that leaves the session open
+fails the replay test, a sign-out or revoke that keeps the session its test, a list without its
+account filter the list test, a Tether check that takes browser sessions the browser-token test,
+a refresh that reads the session length again the 90-day test and dropping or swapping the
+`SESSION_EXPIRES_IN` fallback the env test.
 """
 
 from __future__ import annotations
@@ -149,11 +158,12 @@ def status_with(instance, token: str, path: str = OWN_SESSION) -> int:
         return client.get(path).status_code
 
 
-def listed(instance, token: str) -> list[dict]:
+def listed(instance, token: str) -> dict[str, str]:
+    """The account's sessions as its Settings list them: each session's name by its id."""
     with instance.client(token) as client:
         answer = client.get(SESSIONS)
     assert answer.status_code == 200, answer.text
-    return answer.json()
+    return {entry["id"]: entry["name"] for entry in answer.json()}
 
 
 def test_an_approved_app_trades_its_code_for_a_session_of_that_account(instance, make_user):
@@ -178,7 +188,7 @@ def test_an_approved_app_trades_its_code_for_a_session_of_that_account(instance,
         me = client.get(OWN_SESSION)
     assert me.status_code == 200, f"the app's access token is refused: {me.text}"
     assert me.json()["id"] == account.id
-    assert [entry["name"] for entry in listed(instance, person)] == [app.name]
+    assert listed(instance, person).get(session_id) == app.name
 
 
 def test_a_login_code_works_once(instance, make_user):
@@ -249,7 +259,7 @@ def test_a_login_request_is_approved_once_and_only_while_it_exists(instance, mak
     )
 
 
-def test_refresh_rotates_and_the_old_refresh_token_is_refused(instance, make_user):
+def test_refresh_rotates_and_replaying_the_old_refresh_token_ends_the_session(instance, make_user):
     app, first = signed_in_app(instance, make_user())
 
     rotated = app.refresh(first["refresh_token"])
@@ -257,12 +267,15 @@ def test_refresh_rotates_and_the_old_refresh_token_is_refused(instance, make_use
     second = rotated.json()
     assert second["session_id"] == first["session_id"]
     assert second["refresh_token"] != first["refresh_token"]
+    assert status_with(instance, second["token"]) == 200
     stale = app.refresh(first["refresh_token"])
-    after = app.refresh(second["refresh_token"])
 
     assert stale.status_code == 401, f"the rotated-out refresh token still works: {stale.text}"
-    assert after.status_code == 200, f"the new refresh token is refused: {after.text}"
-    assert status_with(instance, after.json()["token"]) == 200
+    after = app.refresh(second["refresh_token"])
+    assert after.status_code == 401, (
+        f"the session goes on after its old refresh token was replayed: {after.text}"
+    )
+    assert status_with(instance, second["token"]) == 401
 
 
 def test_a_retried_refresh_gets_its_answer_again_and_only_for_that_request(instance, make_user):
@@ -295,7 +308,7 @@ def test_revoking_a_session_cuts_the_app_off(instance, make_user):
     assert again.status_code == 404
     assert status_with(instance, tokens["token"]) == 401, "a revoked session's token still works"
     assert app.refresh(tokens["refresh_token"]).status_code == 401
-    assert listed(instance, person) == []
+    assert tokens["session_id"] not in listed(instance, person), "a revoked session is listed"
     assert status_with(instance, person) == 200, "revoking the app signed the browser out"
 
 
@@ -307,22 +320,26 @@ def test_signing_out_with_the_apps_token_ends_its_session(instance, make_user):
         assert client.post("/api/v1/auths/signout").status_code == 200
 
     assert app.refresh(tokens["refresh_token"]).status_code == 401
-    assert listed(instance, human_token(instance, account)) == []
+    assert tokens["session_id"] not in listed(instance, human_token(instance, account))
 
 
 def test_an_account_lists_and_revokes_only_its_own_sessions(instance, make_user):
     owner, stranger = make_user(), make_user()
-    _, owned = signed_in_app(instance, owner, name=f"Laptop {uuid.uuid4().hex[:8]}")
+    laptop = f"Laptop {uuid.uuid4().hex[:8]}"
+    _, owned = signed_in_app(instance, owner, name=laptop)
     _, theirs = signed_in_app(instance, stranger)
-    App(instance).opened()  # a request nobody approved yet is no session
+    unapproved = App(instance).opened()  # a request nobody approved yet is no session
     stranger_token = human_token(instance, stranger)
 
-    names = [entry["name"] for entry in listed(instance, human_token(instance, owner))]
+    owners = listed(instance, human_token(instance, owner))
+    strangers = listed(instance, stranger_token)
     with instance.client(stranger_token) as client:
         foreign = client.delete(f"{SESSIONS}/{owned['session_id']}")
 
-    assert len(names) == 1, f"the owner sees sessions that are not theirs: {names}"
-    assert [entry["id"] for entry in listed(instance, stranger_token)] == [theirs["session_id"]]
+    assert owners.get(owned["session_id"]) == laptop, owners
+    assert theirs["session_id"] not in owners, f"the owner sees another account's session: {owners}"
+    assert theirs["session_id"] in strangers and owned["session_id"] not in strangers, strangers
+    assert unapproved not in owners and unapproved not in strangers
     assert foreign.status_code == 404, f"another account revoked the session: {foreign.text}"
     assert status_with(instance, owned["token"]) == 200
 
@@ -396,7 +413,7 @@ def test_a_signed_in_person_opens_a_session_directly(instance, make_user):
     assert opened.status_code == 200, opened.text
     tokens = opened.json()
     assert app.refresh(tokens["refresh_token"]).status_code == 200
-    assert [entry["name"] for entry in listed(instance, tokens["token"])] == [app.name]
+    assert listed(instance, tokens["token"]).get(tokens["session_id"]) == app.name
 
 
 def test_too_many_requests_from_one_address_are_cut_off(instance):
@@ -415,17 +432,30 @@ NINETY_DAYS = 90 * 24 * 3600
 TERMINALS = "/api/v1/machines/"
 
 
-def test_a_session_lasts_ninety_days_from_its_last_use_by_default(instance, make_user):
+def test_a_session_lasts_ninety_days_from_its_sign_in_and_refreshing_never_extends_it(
+    instance, make_user
+):
     before = time.time()
-    _, tokens = signed_in_app(instance, make_user())
+    app, tokens = signed_in_app(instance, make_user())
 
     assert abs(tokens["refresh_expires_at"] - (before + NINETY_DAYS)) < 120, tokens
     assert tokens["expires_at"] <= time.time() + 15 * 60, "an access token lasts over 15 minutes"
+    time.sleep(1.5)  # a later refresh, so an end that slides with it would move
+    refreshed = app.refresh(tokens["refresh_token"])
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["refresh_expires_at"] == tokens["refresh_expires_at"], (
+        "refreshing moved the end of the session"
+    )
 
 
 @pytest.mark.slow
-def test_session_expires_in_sets_how_long_an_unused_session_lasts(instance_with):
-    launched = instance_with({"SESSION_EXPIRES_IN": "2h"})
+@pytest.mark.parametrize(
+    "env",
+    [{"SESSION_EXPIRES_IN": "2h"}, {"SESSION_MAX_AGE": "2h", "SESSION_EXPIRES_IN": "5h"}],
+    ids=["old-name", "both"],
+)
+def test_session_max_age_sets_how_long_a_session_lasts(instance_with, env):
+    launched = instance_with(env)
     before = time.time()
     _, tokens = signed_in_app(launched, create_user(launched))
 
@@ -482,13 +512,22 @@ def test_a_connected_device_shows_in_its_owners_terminal_list_only(instance, mak
     )
 
 
-def test_a_plain_sign_in_token_cannot_connect_a_device(instance, make_user):
+def test_a_browser_sessions_token_cannot_connect_a_device(instance, make_user):
     account = make_user()
-    token = human_token(instance, account)
+    with httpx.Client(
+        base_url=instance.base_url,
+        headers={"Origin": instance.base_url, "X-Forwarded-For": new_address()},
+        timeout=60.0,
+    ) as browser:
+        signed_in = browser.post(
+            "/api/v1/auths/signin", json={"email": account.email, "password": account.password}
+        )
+        assert signed_in.status_code == 200, signed_in.text
+        token = browser.cookies["token"]
 
     with connected_device(instance, token, "Laptop") as (_, answer):
-        assert answer.get("type") != "ready", "a token without a session connected"
-    assert not any(entry.startswith("tether:") for entry in terminals(instance, token))
+        assert answer.get("type") != "ready", "a browser session's token connected a device"
+    assert not any(entry.startswith("tether:") for entry in terminals(instance, account.token))
 
 
 def test_revoking_the_session_takes_its_device_off_the_list(instance, make_user):

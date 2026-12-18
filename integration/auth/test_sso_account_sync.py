@@ -10,13 +10,17 @@ avatar. Role mapping reads a separated string or a nested claim, honours the con
 names and `*`, and refuses a sign-in whose roles match none of them without creating the account.
 
 The provider's back-channel logout ends the SSO sessions of the account whose `sub` it names and
-no one else's. A logout token that is unsigned by the provider, meant for another client, lacks
-the logout event, carries a nonce, names nobody or has expired is refused and ends nothing.
+no one else's, and with them its browser sessions: the browser's cookies are refused and cannot
+renew (sessions live in the database since v0.14.2). A logout token that is unsigned by the
+provider, meant for another client, lacks the logout event, carries a nonce, names nobody or has
+expired is refused and ends nothing.
 
 Discriminates: in a backend copy, splitting a string groups claim on `,` instead of the
 configured separator turns the separated-string test red, dropping the name update on login
 turns the name test red, decoding the logout token unverified turns the foreign-key and
 other-audience cases red and decoding it without the expiry check turns the expired case red.
+On dev 0ef83a7345, in a backend copy, a logout that skips the account-wide revocation leaves the
+browser signed in and turns the logout test red.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import base64
 import secrets
 import time
+import uuid
 
 import httpx
 import pytest
@@ -45,6 +50,7 @@ PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 )
 LOGOUT = "/oauth/backchannel-logout"
+RENEW = "/api/v1/auths/sessions/refresh/browser"
 
 
 @pytest.fixture
@@ -253,27 +259,51 @@ def logout(sso, **form) -> httpx.Response:
 
 @pytest.fixture
 def two_people(sso, idp):
-    """Two accounts signed in through the provider, each holding an SSO session."""
+    """Two accounts signed in through the provider in a browser each, holding an SSO session:
+    the leaving person's claims, both accounts and both browsers."""
     leaving = idp.sign_in_as()
-    leaving_account = signed_in_user(sso)
+    leaving_sign_in = sign_in(sso)
     idp.sign_in_as()
-    staying_account = signed_in_user(sso)
-    assert has_sso_session(sso, leaving_account) and has_sso_session(sso, staying_account)
-    return leaving, leaving_account, staying_account
+    staying_sign_in = sign_in(sso)
+    browsers = (leaving_sign_in.browser, staying_sign_in.browser)
+    try:
+        assert leaving_sign_in.token and staying_sign_in.token, "a sign-in failed"
+        accounts = (
+            session_user(sso, leaving_sign_in.token),
+            session_user(sso, staying_sign_in.token),
+        )
+        assert all(has_sso_session(sso, account) for account in accounts)
+        yield leaving, *accounts, *browsers
+    finally:
+        for browser in browsers:
+            browser.close()
+
+
+def renewal(browser: httpx.Client) -> httpx.Response:
+    """What the page's renewal of its session gets."""
+    return browser.post(RENEW, json={"request_id": str(uuid.uuid4())})
 
 
 def test_a_logout_ends_that_accounts_sessions_and_no_one_elses(sso, idp, two_people):
-    person, leaving, staying = two_people
+    person, leaving, staying, leaving_browser, staying_browser = two_people
 
     answer = logout(sso, logout_token=idp.logout_token(person["sub"]))
 
     assert answer.status_code == 200, answer.text
     assert not has_sso_session(sso, leaving), "the logout left the account's SSO session"
+    assert leaving_browser.get("/api/v1/auths/").status_code == 401, (
+        "the logout left the account's browser signed in"
+    )
+    assert renewal(leaving_browser).status_code == 401, (
+        "the account's browser can still renew its session"
+    )
     assert has_sso_session(sso, staying), "the logout ended someone else's session"
+    assert staying_browser.get("/api/v1/auths/").status_code == 200
+    assert renewal(staying_browser).status_code == 200, "the logout ended another browser"
 
 
 def test_a_logout_naming_an_unknown_sub_or_only_a_sid_ends_nothing(sso, idp, two_people):
-    _, leaving, _ = two_people
+    _, leaving, *_ = two_people
 
     unknown = logout(sso, logout_token=idp.logout_token(f"sub-{secrets.token_hex(4)}"))
     sid_only = logout(sso, logout_token=idp.logout_token(None, sid=secrets.token_hex(8)))
@@ -298,7 +328,7 @@ REFUSED_TOKENS = {
 def test_a_logout_token_that_fails_a_check_is_refused_and_ends_nothing(
     sso, idp, two_people, make_token
 ):
-    person, leaving, _ = two_people
+    person, leaving, *_ = two_people
 
     answer = logout(sso, logout_token=make_token(idp, person["sub"]))
 
