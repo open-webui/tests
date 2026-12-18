@@ -168,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -202,7 +202,7 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 14 ${{ matrix.shard }} durations/integration.json --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration.json --workers 3)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
@@ -303,21 +303,27 @@ jobs:
         shell: bash
         run: |
           if [ -z "$SERIAL_TESTS" ]; then
-            pytest $PARALLEL_TESTS -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+            pytest $PARALLEL_TESTS -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
           else
             rc=0
+            saved="$RUNNER_TEMP/test-results-parallel"
             if [ -n "$PARALLEL_TESTS" ]; then
               set +e
-              pytest $PARALLEL_TESTS -n 3 --dist loadscope -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              pytest $PARALLEL_TESTS -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
               p_rc=${PIPESTATUS[0]}
               set -e
               [ "$p_rc" -ne 0 ] && rc=$p_rc
+              [ -d test-results ] && mv test-results "$saved"
             fi
             set +e
             pytest $SERIAL_TESTS -q --junitxml=test-results/junit-serial.xml --html=test-results/integration-serial-report.html --self-contained-html 2>&1 | cut -c -10000
             s_rc=${PIPESTATUS[0]}
             set -e
             [ "$s_rc" -ne 0 ] && rc=$s_rc
+            if [ -d "$saved" ]; then
+              mkdir -p test-results
+              cp -an "$saved/." test-results/
+            fi
             python3 scripts/merge_junit.py test-results/junit.xml test-results/junit-parallel.xml test-results/junit-serial.xml
             exit "$rc"
           fi
@@ -325,7 +331,7 @@ jobs:
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 14" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report and server logs
         if: always()
@@ -353,7 +359,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -387,7 +393,7 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 14 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
@@ -498,21 +504,27 @@ jobs:
             marker_args=(-m "not backend_invariant")
           fi
           if [ -z "$SERIAL_TESTS" ]; then
-            pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+            pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
           else
             rc=0
+            saved="$RUNNER_TEMP/test-results-parallel"
             if [ -n "$PARALLEL_TESTS" ]; then
               set +e
-              pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
               p_rc=${PIPESTATUS[0]}
               set -e
               [ "$p_rc" -ne 0 ] && rc=$p_rc
+              [ -d test-results ] && mv test-results "$saved"
             fi
             set +e
             pytest $SERIAL_TESTS "${marker_args[@]}" -q --junitxml=test-results/junit-serial.xml --html=test-results/integration-serial-report.html --self-contained-html 2>&1 | cut -c -10000
             s_rc=${PIPESTATUS[0]}
             set -e
             [ "$s_rc" -ne 0 ] && rc=$s_rc
+            if [ -d "$saved" ]; then
+              mkdir -p test-results
+              cp -an "$saved/." test-results/
+            fi
             python3 scripts/merge_junit.py test-results/junit.xml test-results/junit-parallel.xml test-results/junit-serial.xml
             exit "$rc"
           fi
@@ -520,7 +532,7 @@ jobs:
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 14" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report and server logs
         if: always()
@@ -696,7 +708,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -737,7 +749,7 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh e2e 30 ${{ matrix.shard }} durations/e2e.json --workers 4)
+          tests=$(bash scripts/select_tests.sh e2e 32 ${{ matrix.shard }} durations/e2e.json --workers 4)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
 
@@ -836,12 +848,12 @@ jobs:
           TESTS: ${{ steps.shard.outputs.tests }}
         shell: bash
         run: |
-          pytest $TESTS -n 4 --dist loadscope -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
+          pytest $TESTS -n 4 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
 
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 30" >> "$GITHUB_STEP_SUMMARY"
+        run: python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 32" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload report, traces and server logs
         if: always()
