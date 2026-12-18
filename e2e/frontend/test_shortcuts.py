@@ -27,7 +27,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.access import make_group
-from utils.chat_ui import chat_input
+from utils.chat_ui import chat_input, chat_tab_bar
 
 pytestmark = [pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -95,7 +95,9 @@ def test_a_chord_recorded_in_settings_moves_the_search_off_ctrl_k(page_for, make
 
     chord_button(tab, "Search").click()
     expect(tab.get_by_text("Press keys...")).to_be_visible()
-    page.keyboard.press("Control+Shift+Y")
+    with page.expect_response(lambda response: "/user/settings/update" in response.url) as saved:
+        page.keyboard.press("Control+Shift+Y")
+    assert saved.value.ok, saved.value.text()
     expect(tab.get_by_text("Press keys...")).to_have_count(0)
     page.goto("/")
     expect(chat_input(page)).to_be_visible()
@@ -119,7 +121,10 @@ def test_reset_defaults_brings_ctrl_k_back(page_for, make_user):
     page = page_for(account, path="/?settings=shortcuts")
     tab = keyboard_settings(page)
 
-    tab.get_by_role("button", name="Reset Defaults").click()
+    # the defaults show before they are saved, and leaving the page first drops the save
+    with page.expect_response(lambda response: "/user/settings/update" in response.url) as reset:
+        tab.get_by_role("button", name="Reset Defaults").click()
+    assert reset.value.ok, reset.value.text()
     expect(chord_button(tab, "Search")).not_to_contain_text("P")
     page.goto("/")
     expect(chat_input(page)).to_be_visible()
@@ -194,7 +199,7 @@ def test_a_rebound_workspace_shortcut_answers_to_its_new_chord(page_for, make_us
         )
     saved.raise_for_status()
     page = open_app(page_for, account)
-    panes = page.get_by_role("tablist", name="Tabs")
+    panes = chat_tab_bar(page)
     expect(panes).to_have_count(1)
 
     # the split toggles, so a Ctrl+Backslash that still split would be undone by Ctrl+Shift+P

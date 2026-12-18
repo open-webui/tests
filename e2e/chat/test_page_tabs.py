@@ -71,9 +71,13 @@ def _tabs(page: Page) -> Locator:
     return page.get_by_role("tablist", name="Tabs").first
 
 
+def _bar(page: Page) -> Locator:
+    # the tab list only names its tabs for screen readers, the tabs and their buttons sit in the bar
+    return chat_tab_bar(page).first
+
+
 def _tab(page: Page, name: str) -> Locator:
-    # the tab list only names the tabs for screen readers, the tabs stay in the bar
-    return chat_tab_bar(page).first.get_by_role("tab", name=name, exact=True)
+    return _bar(page).get_by_role("tab", name=name, exact=True)
 
 
 def _expect_only_tabs(page: Page, names: list[str]) -> None:
@@ -222,7 +226,7 @@ def test_a_page_from_the_sidebar_or_the_user_menu_opens_in_a_tab_beside_the_chat
     _library_link(page).click()
     _expect_selected(page, "Notes", chat_path)
     # the chat, the Library and the workspace
-    expect(_tabs(page).get_by_role("tab")).to_have_count(3)
+    expect(_bar(page).get_by_role("tab")).to_have_count(3)
 
 
 def test_calendar_automations_and_the_playground_open_from_the_user_menu_in_tabs_beside_the_chat(
@@ -240,7 +244,7 @@ def test_calendar_automations_and_the_playground_open_from_the_user_menu_in_tabs
             _expect_page_content(page, label, content)
             _back_to_the_chat(page, chat_id, title)
         # the chat and the three pages
-        expect(_tabs(page).get_by_role("tab")).to_have_count(4)
+        expect(_bar(page).get_by_role("tab")).to_have_count(4)
 
 
 def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_for, make_user):
@@ -275,7 +279,7 @@ def test_a_page_from_the_sidebar_opens_in_a_tab_or_dragged_beside_the_chat(page_
         expect(
             _tab(page, calendar), "Calendar dropped on the tab bar opened no tab"
         ).to_be_visible()
-        expect(page.get_by_role("tablist", name="Tabs")).to_have_count(1)
+        expect(chat_tab_bar(page)).to_have_count(1)
         _tab(page, calendar).click()
         _expect_selected(page, calendar, chat_path)
         _expect_page_content(page, calendar, calendar_content)
@@ -349,7 +353,7 @@ def test_a_narrow_window_shows_the_chat_once_the_tab_beside_it_is_closed(page_fo
     page, chat_id, title = _open_chat(page_for, account)
     _library_link(page).click()
     _expect_selected(page, "Notes", f"/c/{chat_id}")
-    _tabs(page).get_by_role("button", name="Close Notes", exact=True).click()
+    _bar(page).get_by_role("button", name="Close Notes", exact=True).click()
     expect(_tab(page, "Notes")).to_have_count(0)
     _expect_selected(page, title, f"/c/{chat_id}")
 
@@ -436,7 +440,7 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(_tab(page, title)).to_have_count(0)
     expect(
-        _tabs(page).get_by_role("tab"), "the chat's Notes tab was carried onto Home"
+        _bar(page).get_by_role("tab"), "the chat's Notes tab was carried onto Home"
     ).to_have_count(1)
     _library_link(page).click()
     _expect_selected(page, "Notes", LIBRARY_NOTES)
@@ -446,11 +450,11 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     chat_row(sidebar, title).click()
     _expect_selected(page, title, f"/c/{chat_id}")
     expect(_tab(page, "Notes"), "the chat lost the Notes tab opened in it").to_be_visible()
-    expect(_tabs(page).get_by_role("tab")).to_have_count(2)
+    expect(_bar(page).get_by_role("tab")).to_have_count(2)
     page.get_by_role("link", name="New Chat").first.click()
     expect(page).to_have_url(re.compile(r"/$"))
     expect(_tab(page, "Notes"), "Home lost the Notes tab opened on it").to_be_visible()
-    expect(_tabs(page).get_by_role("tab")).to_have_count(2)
+    expect(_bar(page).get_by_role("tab")).to_have_count(2)
 
     folders = sidebar.get_by_role("button", name="Folders", exact=True)
     if folders.get_attribute("aria-expanded") != "true":
@@ -470,6 +474,6 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     folder_link(sidebar, folder_name).click()
     expect(_tab(page, "Notes"), "the folder lost the Notes tab opened in it").to_be_visible()
     _expect_selected(page, "Notes", LIBRARY_NOTES)
-    expect(_tabs(page).get_by_role("tab")).to_have_count(2)
+    expect(_bar(page).get_by_role("tab")).to_have_count(2)
     _tab(page, folder_name).click()
     _expect_selected(page, folder_name, f"/folders/{folder_id}")
