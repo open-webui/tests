@@ -25,6 +25,11 @@ test goes that way; it passes on the dev c82ceaf1f build.
 Since dev 71dae0210 one tap on New Note makes the note, with no menu in between; all three tests
 pass on the dev 40dfd56cc build.
 
+A right swipe over the note's text shuts the Tabs drawer, unless the text is being typed in, where
+a sideways drag belongs to the text (bfa48651e7, #36609). The swipe test passes on the dev 929085ab4
+build and is red on that build with every swipe that starts on editable text ignored, as before the
+fix (the note stays open).
+
 The quick typing test is red on the dev 49a364ecf build: a tap on a new note's text area shows the
 cursor and the keyboard before the note's live document has loaded, and the editor drops every key
 typed until it has, so on a slow connection the note loses the first letters
@@ -42,6 +47,7 @@ import uuid
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from harness import slow_machine
 from harness.actors import Actor
 from utils.chat_ui import chat_input
 from utils.notes_page import create_note
@@ -51,6 +57,7 @@ from utils.phone import (
     drawer_page,
     expect_on_screen,
     expect_reachable,
+    swipe,
     tap_on_screen,
 )
 from utils.slow_socket import SLOW_SOCKET
@@ -156,6 +163,29 @@ def test_a_new_note_on_a_phone_keeps_what_is_typed_as_soon_as_its_cursor_shows(p
         f"the new note kept {stored!r} of {text!r}, typed the moment its cursor showed "
         "(open-webui/open-webui#36646)"
     )
+
+
+def test_a_right_swipe_over_the_text_shuts_the_note_unless_it_is_being_typed(phone):
+    new_note(phone)
+    tap_on_screen(editor(phone))
+    phone.keyboard.type("Rain jacket and a torch")
+    words = editor(phone).get_by_text("Rain jacket and a torch")
+    expect_on_screen(words)
+    tabs = phone.get_by_role("dialog", name="Tabs")
+    box = words.bounding_box()
+    middle = box["y"] + box["height"] / 2
+
+    # while the cursor is in the text a sideways drag belongs to the text
+    swipe(phone, (60, middle), (370, middle))
+    phone.wait_for_timeout(slow_machine.scaled(1) * 1000)
+    expect(tabs, "a drag in the text being typed shut the note").to_be_visible()
+    expect(editor(phone)).to_be_focused()
+
+    # the person puts the keyboard away and swipes the note aside
+    phone.evaluate("() => document.activeElement?.blur()")
+    swipe(phone, (60, middle), (370, middle))
+    expect(tabs, "a right swipe over the note's text left the note open (#36609)").to_be_hidden()
+    expect_on_screen(chat_input(phone))
 
 
 def test_the_note_menu_fits_the_screen(phone):

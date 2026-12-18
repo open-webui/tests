@@ -42,6 +42,11 @@ default model in place of the picked agent model (it passes on dev d74882eee and
 `open-webui-folder-page-agent-model-dropped`). The edit and base model test fails on a
 frontend build with the `terminal` checks of the model item menu and the base model list undone.
 
+A folder on a machine opens its chat at once and answers with the default model while the
+machine has not yet listed the agents for the folder's directory (f5e941ff9a, #36628). Its test
+holds that listing until the end; it passes on the dev 929085ab4 build and is red on that build
+with the folder page waiting for the listing again (no chat input).
+
 A Pi agent model pinned to the sidebar opens a new chat on that model (#34168, PR #34171). The
 test passes on the dev 485103cde build and fails in a backend copy that URL-quotes the model name
 in the id again (the chat opens on "Select a model").
@@ -57,6 +62,7 @@ command waits for the person in place of running).
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 
 import pytest
@@ -73,6 +79,7 @@ from harness.fake_acp_agent import (
     SELF_APPROVED,
     escalation_answer,
 )
+from harness.listener import json_answer
 from harness.plain_http import loopback_url
 from harness.terminal_server import (
     TERMINAL_SERVERS_CONFIG,
@@ -85,6 +92,7 @@ from utils.browser_session import session_token
 from utils.cached_chat import choose_terminal
 from utils.chat_controls import choose_model_control, model_control_row
 from utils.chat_surface import (
+    main_chat,
     open_chat_tab_from,
     open_sidebar,
     show_the_folders_chat,
@@ -106,6 +114,15 @@ from utils.tooltips import tooltip_button
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
+TOOL_SPEC = {
+    "openapi": "3.0.0",
+    "info": {"title": "Open Terminal", "version": "1"},
+    "paths": {
+        "/files/cwd": {
+            "get": {"operationId": "get_cwd", "responses": {"200": {"description": "The folder"}}}
+        }
+    },
+}
 AGENT_NAME = f"opencode/{FAST}"
 
 
@@ -431,6 +448,57 @@ def test_a_folders_new_chat_offers_the_agents_of_its_terminal_and_directory(
         assert agents.starts[-1].options["cwd"] == "/srv/atlas", (
             f"the folder chat's agent did not start in the folder's directory: {agents.starts[-1]}"
         )
+
+
+def test_a_folders_chat_answers_while_its_terminal_has_not_listed_its_agents(
+    page_for, make_user, admin, preserve, upstream
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    person = make_user()
+    name = f"Agent box {uuid.uuid4().hex[:6]}"
+    asked, released = threading.Event(), threading.Event()
+
+    def held_in_the_folder(folder):
+        if folder == "/srv/atlas":
+            asked.set()
+            # bounded, so a page that waits for it cannot hang the run
+            released.wait(timeout=90)
+        return catalog(agent("opencode"))
+
+    with serving_terminal() as terminal:
+        agents = serving_agents(terminal)
+        agents.catalog = held_in_the_folder
+        # a chat on the folder's machine is offered the machine's own tools
+        terminal.route("GET", "/openapi.json", json_answer(TOOL_SPEC))
+        connection = terminal.connection(name=name)
+        connection["config"]["access_grants"] = [read_grant(person.id)]
+        with admin.client() as client:
+            configure_terminals(client, connection)
+        folder_name = f"Atlas {uuid.uuid4().hex[:6]}"
+        with person.client() as client:
+            created = client.post(
+                "/api/v1/folders/",
+                json={
+                    "name": folder_name,
+                    "data": {"machine_id": connection["id"], "working_directory": "/srv/atlas"},
+                },
+            )
+        assert created.status_code == 200, f"creating the folder failed: {created.text}"
+        try:
+            page = page_for(person, path=f"/folders/{created.json()['id']}")
+            folder = page.get_by_role("main").get_by_role("region", name="Folder")
+            expect(folder.get_by_role("heading", name=folder_name, exact=True)).to_be_visible()
+            expect(
+                main_chat(page).input, "the folder's chat waits for its terminal to list agents"
+            ).to_be_visible()
+            assert asked.wait(timeout=15), "the folder page never asked its terminal for the agents"
+
+            question = f"chart the reef {uuid.uuid4().hex[:6]}"
+            upstream.queue(reply.text("The reef is charted.", match=reply.answering(question)))
+            folder_chat = start_on_folder_page(page, question)
+            expect_reply(folder_chat, "The reef is charted.")
+        finally:
+            released.set()
 
 
 def test_an_agent_model_has_no_edit_entry_and_is_not_offered_as_a_base_model(

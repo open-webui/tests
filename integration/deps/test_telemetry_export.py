@@ -7,8 +7,9 @@ the instrumentors: FastAPI's opens a span per request, which the sign-in check s
 user and how they signed in (a session or an API key). The client instrumentors open a span per
 outgoing call, which Open WebUI's hooks name after the method and URL and mark as an error on a
 4xx or 5xx answer: aiohttp's for the model provider, requests' for a Tika server and httpx's for a
-Chroma server (sync). An MCP server's calls run over the mcp SDK's vendored httpx2, which the
-httpx instrumentor does not wrap, so the SDK exports its own protocol span per request instead.
+Chroma server (sync). An MCP server's calls run over httpx2, which the httpx instrumentor does not
+wrap; since ae9fef0a3c (#36590) its httpx2 twin does, so they show as hook-named client spans again,
+beside the protocol span the mcp SDK exports per request.
 Redis's request hook stamps each command with the
 server and the statement, and SQLAlchemy's traces the synchronous engine. The metrics middleware
 counts requests by route template, observable gauges count the accounts, and the system metrics
@@ -39,8 +40,10 @@ return at once fail the three client span tests, a Redis hook that does fails th
 instrumenting no engine fails the database test, the metrics middleware counting the raw path
 fails the route test, a user gauge that yields nothing fails the gauge test, a logger that binds
 no trace to the server log fails the log trace test, `SystemMetricsInstrumentor` left out fails
-the host metrics test and headers left off the gRPC span exporter fail the gRPC test. With
-`psutil.Process.memory_info` patched to report a tenth of the memory the host metrics test fails.
+the host metrics test and headers left off the gRPC span exporter fail the gRPC test. Leaving
+httpx2 uninstrumented (the parent of ae9fef0a3c) fails the requests test at the MCP client span.
+With `psutil.Process.memory_info` patched to report a tenth of the memory the host metrics test
+fails.
 The route test fails on dev f3ef8b949, which labels the unmatched request with its raw path, and
 passes with the fix for #33576. It fails again on dev 22fbeabe5, where FastAPI 0.163.2 drops the
 router prefix from the label (`/{user_id}`), and passes with the fix for #35724.
@@ -199,8 +202,17 @@ def test_calls_through_requests_are_hook_named_and_an_mcp_server_is_a_sdk_span(
     assert extracted.attributes["http.status_code"] == 200
     assert extracted.status != STATUS_ERROR
     assert extracted.attributes["http.url"] == f"{listener.base_url}/tika/text"
-    # mcp 2 carries its traffic over the vendored httpx2, which the httpx instrumentor never sees;
-    # the SDK exports its own protocol span per request instead, under its own scope.
+    mcp_calls = collector.wait_for(
+        lambda: [
+            span
+            for span in _spans_named(collector, HTTPX_SCOPE, f"POST {mcp_url}")
+            if span.attributes.get("http.status_code") == 200
+        ],
+        "a hook-named client span of the MCP server's calls",
+    )
+    assert all(span.attributes["http.url"] == mcp_url for span in mcp_calls), mcp_calls
+    assert all(span.status != STATUS_ERROR for span in mcp_calls), mcp_calls
+    # the SDK also exports its own protocol span per request, under its own scope
     mcp_spans = collector.wait_for(
         lambda: [
             span

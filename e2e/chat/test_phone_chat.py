@@ -21,6 +21,14 @@ The photo test was retargeted for 2ca21e5f2, which turns Capture into a submenu 
 The two Download choices tests are red on dev ebc6add67: on a screen this narrow the choices open
 beside the menu, past the left edge of the screen, with their names cut off
 (open-webui/open-webui#32015, fixed by f7727e24b).
+
+Leaving the drawer for another page shuts it (f94747246e, #36621): a team joined from the Teams
+section's + or created there opens with the drawer shut, and so does a channel created there. A
+notification opened from the drawer shuts the drawer and the notifications, so the drawer opens on
+the chats next time. The team and notification tests pass on the dev 929085ab4 build and are red
+on that build with those closes undone (the drawer stays open over the team, and opens on the
+notifications again). The channel test passes there too, as a channel opens as a page tab, which
+shut the drawer before the fix as well.
 """
 
 from __future__ import annotations
@@ -34,11 +42,15 @@ from playwright.sync_api import Browser, Locator, Page, expect
 
 from conftest import AppConfig
 from harness import upstream as reply
+from harness.channel_quotes import enable_channels, group_channel, post_message
 from harness.chat import ask
+from harness.comments import mention
 from harness.python_tools import EVERYONE_READS
+from harness.teams import create_team, enable_teams, team_creator
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import this_turns_tool_results
 from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, stop_button
+from utils.menus import late_menu_entry
 from utils.model_selector import model_search
 from utils.phone import (
     PHONE,
@@ -429,3 +441,118 @@ def test_the_download_choices_of_a_chat_rows_menu_fit_the_screen(page_for, make_
 
     for choice in ("Export chat (.json)", "Plain text (.txt)", "PDF document (.pdf)"):
         expect_on_screen(page.get_by_role("menuitem", name=choice), CUT_OFF)
+
+
+# --------------------------------------------------------------------------- leaving the drawer
+
+
+def chat_history(page: Page) -> Locator:
+    # the drawer is named after the list it shows, the chats or the notifications
+    return page.get_by_role("navigation", name=re.compile(r"^(Chat history|Notifications)$"))
+
+
+def channel_box(page: Page) -> Locator:
+    # on a phone the chat's box behind the channel's tab still counts as visible
+    return page.locator("[id^='channel-input-'][id$='-main']")
+
+
+def team_heading(page: Page, name: str) -> Locator:
+    return page.get_by_role("heading", name=name, exact=True, level=2)
+
+
+def unfolded_section(page: Page, name: str) -> Locator:
+    """The drawer with one of its sections unfolded and done sliding open."""
+    heading = sidebar(page).get_by_role("button", name=name, exact=True)
+    expect_on_screen(heading)
+    if heading.get_attribute("aria-expanded") == "false":
+        heading.tap()
+    expect(heading).to_have_attribute("aria-expanded", "true")
+    heading.evaluate(
+        "heading => Promise.allSettled(document.getAnimations().map((a) => a.finished))"
+    )
+    return sidebar(page)
+
+
+def test_a_team_joined_or_created_in_the_drawer_opens_with_the_drawer_shut(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    enable_teams(admin)
+    suffix = uuid.uuid4().hex[:6]
+    joinable = create_team(
+        team_creator(admin, make_user), name=f"Open door {suffix}", is_private=False
+    )
+    page = page_for(team_creator(admin, make_user), **PHONE)
+    expect_on_screen(chat_input(page))
+
+    tap_on_screen(open_sidebar_button(page))
+    tap_on_screen(unfolded_section(page, "Teams").get_by_role("button", name="Add", exact=True))
+    tap_on_screen(late_menu_entry(page.get_by_role("menu"), joinable["name"]))
+    expect(page).to_have_url(re.compile(rf"/teams/{joinable['id']}$"))
+    expect_sidebar_closed(page)
+    expect_on_screen(team_heading(page, joinable["name"]))
+
+    created = f"Night shift {suffix}"
+    tap_on_screen(open_sidebar_button(page))
+    tap_on_screen(unfolded_section(page, "Teams").get_by_role("button", name="Add", exact=True))
+    tap_on_screen(late_menu_entry(page.get_by_role("menu"), "Create Team"))
+    creating = page.get_by_role("dialog", name="Create Team")
+    creating.get_by_label("Name", exact=True).fill(created)
+    tap_on_screen(creating.get_by_role("button", name="Save", exact=True))
+    expect(page).to_have_url(re.compile(r"/teams/[0-9a-f-]+$"))
+    expect_sidebar_closed(page)
+    expect_on_screen(team_heading(page, created))
+
+
+def test_a_channel_created_in_the_drawer_opens_with_the_drawer_shut(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    enable_channels(admin)
+    page = page_for(make_user(), **PHONE)
+    expect_on_screen(chat_input(page))
+
+    tap_on_screen(open_sidebar_button(page))
+    channels = unfolded_section(page, "Channels")
+    tap_on_screen(channels.get_by_role("button", name="Create Channel"))
+    creating = page.get_by_role("dialog").filter(has_text="Create Channel")
+    creating.get_by_placeholder("new-channel").fill(f"tide-watch-{uuid.uuid4().hex[:6]}")
+    tap_on_screen(creating.get_by_role("button", name="Create", exact=True))
+
+    expect(page).to_have_url(re.compile(r"/channels/[0-9a-f-]+"))
+    expect_off_screen(sidebar_new_chat(page), "the drawer stayed open over the new channel")
+    expect_on_screen(channel_box(page))
+
+
+def test_a_notification_opened_in_the_drawer_shuts_the_drawer_and_the_notifications(
+    page_for, make_user, admin, preserve
+):
+    preserve("admin_config")
+    enable_channels(admin)
+    with admin.client() as client:
+        current = client.get("/api/v1/auths/admin/config").json()
+        saved = client.post(
+            "/api/v1/auths/admin/config", json={**current, "ENABLE_NOTIFICATIONS": True}
+        )
+    assert saved.status_code == 200, saved.text
+    caller, called = make_user(), make_user()
+    channel_id = group_channel(caller, called)
+    text = f"the ferry is late {uuid.uuid4().hex[:6]}"
+    post_message(caller, channel_id, f"{mention(called)} {text}")
+    page = page_for(called, **PHONE)
+    expect_on_screen(chat_input(page))
+
+    tap_on_screen(open_sidebar_button(page))
+    tap_on_screen(sidebar(page).get_by_role("button", name="Notifications (1)"))
+    inbox = page.get_by_role("region", name="Notifications")
+    tap_on_screen(inbox.get_by_role("button").filter(has_text="mentioned you"))
+
+    expect(page).to_have_url(re.compile(rf"/channels/{channel_id}"))
+    # the mention opens in its thread, over the channel
+    expect_on_screen(page.locator("[id^='message-']").filter(has_text=text).last)
+    expect_off_screen(chat_history(page), "the drawer stayed open over the notification's page")
+    # the channel fills the Tabs drawer, which is shut to reach the sidebar again
+    tap_on_screen(page.get_by_role("dialog", name="Tabs").get_by_role("button", name="Hide tabs"))
+    tap_on_screen(open_sidebar_button(page))
+    expect(inbox, "the drawer opened on the notifications again, not the chats").to_be_hidden()
+    expect_on_screen(sidebar_new_chat(page))
