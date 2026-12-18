@@ -1,13 +1,13 @@
 """Journey: approving a native app's sign-in in the browser.
 
-A native app opens a login request and sends the person to `/auth/sessions/<id>`. Someone already
-signed in is handed straight back to the app's loopback callback with a one-time code and the
-app's state, and the app trades that code for a session of the same account. A signed-out visitor
-signs in first and then continues to the app the same way. A request that was already used or
-does not exist, a malformed link and a pending account each end on "Could not complete sign-in"
-with the reason, and the app gets no callback. The page has no approve or deny buttons: opening it
-while signed in is the approval. Added in 404d27a36 and 6cd0691eb (0.13.1); the server side is
-integration/auth/test_native_app_sessions.py.
+A native app opens a login request and sends the person to `/auth/sessions/<id>`. The page asks
+whether the app, by name, may sign in as the person's account, and only once they approve is the
+person handed back to the app's loopback callback with a one-time code and the app's state
+(072fc59fa4); cancelling leaves the app without a callback. The app trades that code for a session
+of the same account. A signed-out visitor signs in first and then gets the same prompt. A request
+that was already used or does not exist, a malformed link and a pending account each end on
+"Could not complete sign-in" with the reason, and the app gets no callback. Added in 404d27a36 and
+6cd0691eb (0.13.1); the server side is integration/auth/test_native_app_sessions.py.
 
 Discriminates: on dev f659c0d12, a backend copy whose approval proof skips the role check turns
 the pending test red (the pending account reaches the app's callback), and one whose approval
@@ -122,6 +122,14 @@ def sign_in_through_the_form(page: Page, account: Actor) -> None:
     page.get_by_role("button", name="Sign in", exact=True).click()
 
 
+def approve(page: Page, app: NativeApp, account: Actor) -> None:
+    """The page names the app and the account it wants, and the person approves it."""
+    expect(page.get_by_role("heading", name="Sign in on a new device")).to_be_visible()
+    expect(page.get_by_text(f"Allow {app.name} to sign in as {account.email}?")).to_be_visible()
+    assert app.received == [], "the app was called back before the person approved it"
+    page.get_by_role("button", name="Sign in", exact=True).click()
+
+
 def expect_refusal(page: Page, reason: str, app: NativeApp | None = None) -> None:
     expect(page.get_by_role("heading", name="Could not complete sign-in")).to_be_visible()
     expect(page.get_by_role("alert")).to_have_text(reason)
@@ -138,9 +146,24 @@ def test_a_signed_in_person_is_sent_back_to_the_app_signed_in(
     page = page_for(signed_in(e2e_instance, account))
 
     page.goto(app.approval_page)
+    approve(page, app, account)
 
     assert app.signed_in_account(app.code_from(page)) == account.id
     assert len(app.received) == 1
+
+
+def test_cancelling_the_prompt_leaves_the_app_signed_out(
+    page_for, make_user, e2e_instance, callback
+):
+    account = make_user()
+    app = NativeApp(e2e_instance.base_url, callback)
+    page = page_for(signed_in(e2e_instance, account))
+
+    page.goto(app.approval_page)
+    expect(page.get_by_text(f"Allow {app.name} to sign in as {account.email}?")).to_be_visible()
+    page.get_by_role("button", name="Cancel").click()
+
+    expect_refusal(page, "Sign-in canceled.", app)
 
 
 def test_a_signed_out_visitor_signs_in_first_and_then_continues_to_the_app(
@@ -151,6 +174,7 @@ def test_a_signed_out_visitor_signs_in_first_and_then_continues_to_the_app(
 
     page.goto(app.approval_page)
     sign_in_through_the_form(page, account)
+    approve(page, app, account)
 
     assert app.signed_in_account(app.code_from(page)) == account.id
 
@@ -160,6 +184,7 @@ def test_a_used_or_unknown_login_request_is_refused(page_for, make_user, e2e_ins
     app = NativeApp(e2e_instance.base_url, callback)
     page = page_for(signed_in(e2e_instance, account))
     page.goto(app.approval_page)
+    approve(page, app, account)
     code = app.code_from(page)
     callback.received.clear()
 
