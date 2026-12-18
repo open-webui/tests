@@ -4,21 +4,24 @@ Canvas (Admin Settings > Features > Canvas, `ENABLE_CANVAS`) is off by default; 
 canvas route answers 403, the live canvas does not open and the model is offered no canvas tools,
 and the canvases come back as they were when it is switched on again. A drawing made on one open
 page of a canvas reaches every other page that has it open, is saved, shows in the list's preview
-and starts the next page opened; search finds the canvas by its title, the text on its boxes and
-its arrow labels until it is deleted. Live cursor updates (`ydoc:awareness:update`) relay to
-authorized viewers in the canvas room with server-enforced user ids and reject non-readers. Only
+and starts the next page opened; edits two people make at the same moment, or a person and the model
+within half a second, are all saved (#36412). Search finds the canvas by its title, the text on its
+boxes and its arrow labels until it is deleted. Live cursor updates (`ydoc:awareness:update`) relay
+to authorized viewers in the canvas room with server-enforced user ids and reject non-readers. Only
 the owner and people with write access change the live canvas, a reader whose grant is taken away
 stops getting it, and sharing a folder opens the canvases in it and in its subfolders, while
-creating a canvas in a folder needs write access to that folder. A canvas's refs show the title of
-a note, task, chat or person only to people who may read it. The model's `manage_canvas` tool turns
-a Mermaid flowchart into boxes and arrows laid out top to bottom without overlap, places a second
-diagram to the right of the first, opens the canvas it creates beside the chat, applies a batch of
-edits whole or not at all, renders PNG screenshots of a whole canvas or a selective `ids` subset
-while refusing empty canvases and unknown ids, and acts with the rights of the person chatting.
-Attaching a canvas to a chat sends its content in retrieval context only to accounts with read
-access. The list filters by what the account owns or was shared, by read or write access and by
-owner, sorts by title and dates with totals that match, and names only owners whose canvases the
-account may open. An admin lists every canvas only while admins bypass access control.
+creating a canvas in a folder needs write access to that folder. A canvas's refs show the title of a
+note, task, chat or person only to people who may read it. The model's `manage_canvas` tool turns a
+Mermaid flowchart into boxes and arrows laid out top to bottom without overlap, places a second
+diagram to the right of the first, turns a Mermaid sequence diagram into lifelines and messages in
+their order and relabels those messages on an open and on a closed canvas (#36413), opens the canvas
+it creates beside the chat, applies a batch of edits whole or not at all, renders PNG screenshots of
+a whole canvas or a selective `ids` subset while refusing empty canvases and unknown ids, and acts
+with the rights of the person chatting. Attaching a canvas to a chat sends its content in retrieval
+context only to accounts with read access. The list filters by what the account owns or was shared,
+by read or write access and by owner, sorts by title and dates with totals that match, and names
+only owners whose canvases the account may open. An admin lists every canvas only while admins
+bypass access control.
 
 Known bugs (dev bff833f38):
 - A reader whose grant is taken away keeps getting every live edit of a canvas they have open
@@ -37,7 +40,12 @@ and missing-id validation in `manage_canvas` `screenshot` (dev 5168c0b61); dropp
 dropping the room membership check in `yjs_awareness_update` (non-reader cursor reaches viewers).
 Saving the new grants before working out who lost access turns the revoked reader test green. The
 list carried no preview before 30bbeafd0, and deleting a canvas answered 500 from 4095e2172 until
-45c424904.
+45c424904. With f6a05659b6 undone (#36545, the save takes the last sender's snapshot) both steps of
+`test_edits_made_close_together_by_two_people_or_a_person_and_the_model_are_all_kept` go red,
+and with 1e898a3fa5 undone (#36546, whole numbers read from the live document fail the edge type
+check) the open and the closed relabel of
+`test_the_model_edits_a_sequence_diagrams_messages_on_an_open_and_a_closed_canvas` both fail with
+"Edge order has the wrong type".
 """
 
 from __future__ import annotations
@@ -45,6 +53,7 @@ from __future__ import annotations
 import base64
 import json
 import struct
+import threading
 import time
 import uuid
 
@@ -63,7 +72,7 @@ from harness.canvases import (
     switch_canvas,
     wait_until_stored,
 )
-from harness.chat import ask
+from harness.chat import ask, send_message, wait_for_reply
 from harness.model_presets import preset_with_capabilities
 from harness.socket_client import SocketSession, connected
 from harness.tool_calls import offered_tools, run_tool
@@ -782,6 +791,239 @@ def test_the_models_canvas_edits_apply_whole_with_the_users_rights(make_user, up
     )
     assert _get(owner, canvas["id"]).status_code == 404, (
         "the canvas the model deleted is still there"
+    )
+
+
+def _put_before_seeing_others(page: LiveCanvas, kind: str, element_id: str, element: dict) -> None:
+    """`page.put` from a page the others' newest edits have not reached yet, as when two people
+    draw at the same moment."""
+    before = page.document.get_state()
+    with page.document.transaction():
+        page.maps[kind][element_id] = element
+    snapshot = {key: page.maps[key].to_py() or {} for key in page.maps}
+    page.session.call(
+        "ydoc:document:update",
+        {
+            "document_id": page.document_id,
+            "update": list(page.document.get_update(before)),
+            "data": {"content": snapshot},
+        },
+    )
+
+
+def _tool_right_after(step, actor: Actor, upstream, name: str, **arguments) -> dict | list:
+    """What a canvas tool returned when the scripted model called it the moment `step` was done."""
+    prompt = f"use {name} ({_tag()})"
+    answering = reply.answering(prompt)
+    released = threading.Event()
+    upstream.queue(
+        reply.tool_call(name, arguments, match=answering, hold=released),
+        reply.text("done", match=answering),
+    )
+
+    def requests() -> list[dict]:
+        return [request for request in upstream.chat_requests() if answering(request)]
+
+    with actor.client() as client:
+        turn = send_message(client, prompt)
+        try:
+            deadline = time.monotonic() + 30
+            while not requests() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert requests(), "the chat never reached the model"
+            step()
+        finally:
+            released.set()
+        wait_for_reply(client, turn)
+    sent_back = requests()[-1]["messages"]
+    results = [entry["content"] for entry in sent_back if entry["role"] == "tool"]
+    assert results, f"{name} never ran; the provider was sent {sent_back}"
+    return json.loads(results[-1])
+
+
+def test_edits_made_close_together_by_two_people_or_a_person_and_the_model_are_all_kept(
+    make_user, upstream, canvas_on
+):
+    """open-webui/open-webui#36412: only one sender's view of the canvas was saved."""
+    owner, writer = make_user(), make_user()
+    canvas = create_canvas(owner)
+    _share(owner, canvas["id"], *_readers_and_writers(writers=[writer]))
+    by_people = {"owners-box", "writers-box"}
+    with_model = by_people | {"drawn-box", "models-box"}
+
+    with connected(owner) as owners_tab, connected(writer) as writers_tab:
+        owners_page = _open(owners_tab, canvas["id"])
+        writers_page = _open(writers_tab, canvas["id"])
+        owners_page.put("nodes", "owners-box", _box("Owner's box"))
+        _put_before_seeing_others(writers_page, "nodes", "writers-box", _box("Writer's box", x=300))
+        on_owners_page = owners_page.wait_for(lambda elements: by_people <= set(elements["nodes"]))
+        on_writers_page = writers_page.wait_for(
+            lambda elements: by_people <= set(elements["nodes"])
+        )
+        stored_by_people = wait_until_stored(
+            owner, canvas["id"], lambda elements: by_people <= set(elements["nodes"])
+        )
+
+        added = _tool_right_after(
+            lambda: owners_page.put("nodes", "drawn-box", _box("Drawn by hand", y=200)),
+            owner,
+            upstream,
+            "manage_canvas",
+            method="update",
+            id=canvas["id"],
+            operations=[
+                {
+                    "action": "add_node",
+                    "node": {"id": "models-box", **_box("Added by the model", x=300, y=200)},
+                }
+            ],
+        )
+        on_page = owners_page.wait_for(lambda elements: with_model <= set(elements["nodes"]))
+        # long enough for the save the person's edit started to land after the model's edit
+        time.sleep(QUIET_PERIOD)
+        stored_with_model = stored_elements(owner, canvas["id"])
+
+    for name, seen in (("owner's", on_owners_page), ("writer's", on_writers_page)):
+        assert by_people <= set(seen["nodes"]), (
+            f"the {name} open canvas shows {sorted(seen['nodes'])}, not both people's boxes"
+        )
+    assert set(stored_by_people["nodes"]) == by_people, (
+        "two people drew on the canvas at the same moment and it was saved with only "
+        f"{sorted(stored_by_people['nodes'])}"
+    )
+    assert added.get("status") == "success", f"the model could not add to the open canvas: {added}"
+    assert set(on_page["nodes"]) == with_model, (
+        f"the open canvas shows {sorted(on_page['nodes'])} after the person and the model drew"
+    )
+    assert set(stored_with_model["nodes"]) == with_model, (
+        "the model drew right after a person and the canvas was saved with only "
+        f"{sorted(stored_with_model['nodes'])}"
+    )
+    assert len(_preview(owner, canvas["id"]).get("boxes") or []) == len(with_model), (
+        f"the canvas list's preview does not show all four boxes: {_preview(owner, canvas['id'])}"
+    )
+    with connected(owner) as later_tab:
+        reopened = _open(later_tab, canvas["id"]).elements()
+    assert set(reopened["nodes"]) == with_model, (
+        f"the canvas opened again shows {sorted(reopened['nodes'])}"
+    )
+
+
+SEQUENCE = """sequenceDiagram
+    participant B as Browser
+    participant S as Server
+    B->>S: Sign in
+    S-->>B: Session cookie
+    B->>S: Load chats"""
+
+
+def _messages(elements: dict[str, dict]) -> list[tuple]:
+    """A sequence diagram's messages from top to bottom, as (from, to, label, dashed)."""
+    texts = {node_id: node.get("text") for node_id, node in elements["nodes"].items()}
+    ordered = sorted(elements["edges"].values(), key=lambda edge: edge.get("order", 0))
+    return [
+        (
+            texts.get(edge["fromNode"]),
+            texts.get(edge["toNode"]),
+            edge.get("label"),
+            bool(edge.get("dashed")),
+        )
+        for edge in ordered
+    ]
+
+
+def _relabel(owner: Actor, upstream, canvas_id: str, message_id: str, label: str) -> dict:
+    return _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[{"action": "update", "id": message_id, "changes": {"label": label}}],
+    )
+
+
+def test_the_model_edits_a_sequence_diagrams_messages_on_an_open_and_a_closed_canvas(
+    make_user, upstream, canvas_on
+):
+    """open-webui/open-webui#36413: on an open canvas the edit failed with "Edge order has the
+    wrong type", and kept failing once the canvas was closed."""
+    owner = make_user()
+    created = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Sign-in sequence {_tag()}",
+        operations=[{"action": "mermaid", "source": SEQUENCE}],
+    )
+    assert created.get("status") == "success", f"the model could not create the canvas: {created}"
+    stored = stored_elements(owner, created["id"])
+    lifelines = {node.get("text"): node.get("shape") for node in stored["nodes"].values()}
+    assert lifelines == {"Browser": "lifeline", "Server": "lifeline"}, (
+        f"the sequence diagram's participants came out as {lifelines}"
+    )
+    drawn = [
+        ("Browser", "Server", "Sign in", False),
+        ("Server", "Browser", "Session cookie", True),
+        ("Browser", "Server", "Load chats", False),
+    ]
+    assert _messages(stored) == drawn, (
+        f"the sequence diagram's messages came out as {_messages(stored)}"
+    )
+
+    relabeled_open = [*drawn[:1], ("Server", "Browser", "Session cookie set", True), *drawn[2:]]
+    with connected(owner) as tab:
+        page = _open(tab, created["id"])
+        viewed = _tool(owner, upstream, "manage_canvas", method="view", id=created["id"])
+        message_ids = {edge.get("label"): edge.get("id") for edge in viewed.get("edges") or []}
+        relabeled = _relabel(
+            owner, upstream, created["id"], message_ids.get("Session cookie"), "Session cookie set"
+        )
+        on_page = page.wait_for(lambda elements: _messages(elements) == relabeled_open)
+        noted = _tool(
+            owner,
+            upstream,
+            "manage_canvas",
+            method="update",
+            id=created["id"],
+            operations=[{"action": "add_node", "node": {"id": "retry", "text": "Retry on 401"}}],
+        )
+        page.wait_for(lambda elements: "retry" in elements["nodes"])
+        # the person's last edit, saved after they closed the canvas
+        page.put("nodes", "checked", _box("Checked", y=400))
+    assert set(message_ids) == {"Sign in", "Session cookie", "Load chats"}, (
+        f"the model does not see the open canvas's messages: {viewed}"
+    )
+    assert relabeled.get("status") == "success", (
+        f"the model could not relabel a message on the open canvas: {relabeled}"
+    )
+    assert _messages(on_page) == relabeled_open, (
+        f"the open canvas shows the messages as {_messages(on_page)}"
+    )
+    assert noted.get("status") == "success", (
+        f"the model could not add a box to the open canvas: {noted}"
+    )
+    stored = wait_until_stored(
+        owner, created["id"], lambda elements: "checked" in elements["nodes"]
+    )
+    assert _messages(stored) == relabeled_open, (
+        f"the canvas saved the messages as {_messages(stored)}"
+    )
+
+    closed = _relabel(
+        owner, upstream, created["id"], message_ids["Load chats"], "Load the chat list"
+    )
+    assert closed.get("status") == "success", (
+        f"the model could not relabel a message once the canvas was closed: {closed}"
+    )
+    relabeled_closed = [*relabeled_open[:2], ("Browser", "Server", "Load the chat list", False)]
+    stored = stored_elements(owner, created["id"])
+    assert _messages(stored) == relabeled_closed, (
+        f"the canvas saved the messages as {_messages(stored)}"
+    )
+    assert {"retry", "checked"} <= set(stored["nodes"]), (
+        f"relabeling a message lost other boxes: {sorted(stored['nodes'])}"
     )
 
 
