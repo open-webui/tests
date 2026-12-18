@@ -31,7 +31,9 @@ Red on dev c1f3b6fd1, each with its issue:
 A cited Excel row opens on its own sheet and is marked there; another marker of the same file
 opens its own sheet, and a marker citing the whole workbook opens the first (fix 62e9c82857, PR
 open-webui/open-webui#36556, issue #36551). A cited CSV that is not UTF-8 (Shift_JIS) opens as
-its table in its own characters, with the cited row marked (fix 75331b72b9, PR #36555).
+its table in its own characters, with the cited row marked (fix 75331b72b9, PR #36555). Chinese
+and Japanese answers mark only the matching CSV row (including a short three-character cell) and
+the matching sentence inside a multi-sentence paragraph (fix c1314f8247, PR #36764, issue #36741).
 
 Red on dev 929085ab46: a cited Excel row whose number and date cells are formatted marks none of
 them and opens the first sheet (open-webui/open-webui#36721).
@@ -46,7 +48,9 @@ test at its second cited line. On the dev d695b4f281 build with the sheet pick u
 workbook's sheet finder answering none, 62e9c82857 undone) the Excel sheet test fails at its
 first marker, the Shift_JIS test green there as the control; with the content route naming no
 charset in a backend copy of dev 929085ab46 (75331b72b9 undone) the Shift_JIS test fails at the
-tab, which shows only the retrieved text.
+tab, which shows only the retrieved text. On the pre-fix build e303a10 (before c1314f8247) the
+Chinese and Japanese citation test fails because the preview either skips the three-character cell
+or marks the wrong rows and the whole Japanese paragraph; it passes on v0.14.3 (c1314f8247).
 """
 
 from __future__ import annotations
@@ -618,3 +622,105 @@ def test_a_cited_shift_jis_csv_opens_as_its_table_with_the_row_marked(
     expect_marked(rows.filter(has_text="KX-4202"))
     for uncited in ("KX-4101", "KX-4303"):
         assert not is_marked(rows.filter(has_text=uncited)), f"the uncited row {uncited} is marked"
+
+
+# whether a cited-passage mark overlaps the exact substring inside the element's text nodes
+SUBSTRING_MARKED = """(element, phrase) => {
+    const scope = element.closest('[role="tabpanel"]') ?? document;
+    const marks = Array.from(scope.querySelectorAll('[data-quote]'))
+        .map((mark) => mark.getBoundingClientRect())
+        .filter((area) => area.width > 0);
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const rects = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const index = node.nodeValue.indexOf(phrase);
+        if (index === -1) continue;
+        const range = document.createRange();
+        range.setStart(node, index);
+        range.setEnd(node, index + phrase.length);
+        for (const box of range.getClientRects()) {
+            if (box.width > 0 && box.height > 0) rects.push(box);
+        }
+    }
+    if (!rects.length) return null;
+    return rects.some((box) =>
+        marks.some(
+            (area) =>
+                area.left < box.right - 1 &&
+                area.right > box.left + 1 &&
+                area.top < box.bottom - 1 &&
+                area.bottom > box.top + 1
+        )
+    );
+}"""
+
+
+def _expect_substring_marked(panel: Locator, phrase: str) -> None:
+    panel.page.wait_for_function(
+        f"([el, text]) => ({SUBSTRING_MARKED})(el, text) === true",
+        arg=[panel.element_handle(), phrase],
+    )
+
+
+def _is_substring_marked(panel: Locator, phrase: str) -> bool:
+    result = panel.evaluate(SUBSTRING_MARKED, phrase)
+    assert result is not None, f"phrase {phrase!r} was not found in the opened panel"
+    return bool(result)
+
+
+CHINESE_PORTS = (
+    "港口,班次,说明\n"
+    "北海港,早班,前往东岛的客轮\n"
+    "南海港,晚班,前往南岛的快船\n"
+    "西海港,午班,前往西岛的货船\n"
+)
+JAPANESE_DIARY_SENTENCES = [
+    "朝は北の灯台まで歩きました。",
+    "昼は南の港で船を見ました。",
+    "夕方は西の丘から海を眺めました。",
+]
+
+
+@pytest.mark.regression
+def test_chinese_and_japanese_citations_mark_only_the_matching_row_and_sentence(
+    page_for, make_user, upstream
+):
+    """#36741 (fix c1314f8247, PR #36764): CJK answers marked nothing, every row, the wrong cell
+    or the whole paragraph instead of the matching short cell or sentence."""
+    page = page_for(make_user())
+    attach(
+        page,
+        page,
+        [
+            ("ports.csv", "text/csv", CHINESE_PORTS.encode("utf-8")),
+            ("diary.md", "text/markdown", "".join(JAPANESE_DIARY_SENTENCES).encode("utf-8")),
+        ],
+    )
+    expect(page.get_by_role("button", name=re.compile("diary.md"))).to_be_visible()
+    _ask(
+        page,
+        upstream,
+        "船从南海港出发 [1]。昼に南の港で船を見ました [2]。End.",
+        "End.",
+    )
+    shown = last_reply(page)
+
+    shown.get_by_role("button", name="View source: ports.csv", exact=True).click()
+    csv_panel = _expect_file_tab(page, "ports.csv", ["北海港", "南海港", "西海港"])
+    rows = csv_panel.get_by_role("row")
+    south_row = rows.filter(has_text="南海港")
+    expect_marked(south_row.get_by_text("南海港", exact=True))
+    for uncited in ("北海港", "西海港"):
+        assert not is_marked(rows.filter(has_text=uncited)), (
+            f"the uncited Chinese row {uncited} is marked"
+        )
+    page.get_by_role("button", name="Close ports.csv", exact=True).click()
+    expect(file_tab(page, "ports.csv")).to_have_count(0)
+
+    shown.get_by_role("button", name="View source: diary.md", exact=True).click()
+    md_panel = _expect_file_tab(page, "diary.md", JAPANESE_DIARY_SENTENCES)
+    _expect_substring_marked(md_panel, JAPANESE_DIARY_SENTENCES[1])
+    for uncited in (JAPANESE_DIARY_SENTENCES[0], JAPANESE_DIARY_SENTENCES[2]):
+        assert not _is_substring_marked(md_panel, uncited), (
+            f"the uncited Japanese sentence {uncited!r} is marked"
+        )

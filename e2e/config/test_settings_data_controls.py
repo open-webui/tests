@@ -22,6 +22,11 @@ single download is named files.zip and whose Stop is ignored, each of the seven 
 Shift test fails.
 The plain-HTTP Copy Share Link test fails on dev b6534c58f (nothing is copied) and passes with the
 fix for #33927.
+
+Opening a Markdown or code file uploaded with `process=false` in Manage Files renders it on the
+Preview tab while keeping `No content` on the Content tab (fix 929085ab46, PR #36731, issue
+#36716). That test passes on v0.14.3 (c1314f8247) and fails on the pre-fix build 13980d86 (Preview
+is empty for both files).
 """
 
 from __future__ import annotations
@@ -172,12 +177,12 @@ def test_a_file_deleted_in_manage_files_is_gone(page_for, make_user):
         assert client.get(f"/api/v1/files/{file_id}").status_code == 404
 
 
-def upload(account, name: str, text: str) -> str:
+def upload(account, name: str, text: str, content_type: str = "text/plain") -> str:
     with account.client() as client:
         uploaded = client.post(
             "/api/v1/files/",
             params={"process": "false"},
-            files={"file": (name, text.encode(), "text/plain")},
+            files={"file": (name, text.encode(), content_type)},
         )
     assert uploaded.status_code == 200, uploaded.text
     return uploaded.json()["id"]
@@ -225,6 +230,48 @@ def test_a_file_opened_in_manage_files_shows_its_text(page_for, make_user):
 
     viewer = page.get_by_role("dialog").filter(has_text="Extracted Lines")
     expect(viewer.get_by_text("pier 3 has the pilot")).to_be_visible()
+
+
+@pytest.mark.regression
+def test_unprocessed_markdown_and_code_files_preview_their_contents(page_for, make_user):
+    """#36716 (fix 929085ab46, PR #36731): Preview was empty when uploaded with process=false."""
+    account = make_user()
+    markdown = "# Harbour log\n\nThe **pilot** arrived at noon.\n"
+    python = 'def signal_harbour(code):\n    return f"beacon-{code}"\n'
+    upload(account, "notes.md", markdown, "text/markdown")
+    upload(account, "beacon.py", python, "text/x-python")
+    page = page_for(account)
+    files = open_manage_files(page)
+
+    files.get_by_text("notes.md", exact=True).click()
+    viewer = page.get_by_role("dialog", name="notes.md")
+    expect(viewer.get_by_text("No content", exact=True)).to_be_visible()
+    expect(viewer.get_by_text("Harbour log")).to_have_count(0)
+    viewer.get_by_role("button", name="Preview", exact=True).click()
+    expect(
+        viewer.get_by_role("heading", name="Harbour log"),
+        "Preview did not render the Markdown heading for an unprocessed file",
+    ).to_be_visible()
+    expect(viewer.locator("strong", has_text="pilot")).to_be_visible()
+    expect(viewer.get_by_text("No content", exact=True)).to_have_count(0)
+    viewer.get_by_role("button", name="Content", exact=True).click()
+    expect(viewer.get_by_text("No content", exact=True)).to_be_visible()
+    viewer.get_by_role("button", name="Close", exact=True).click()
+    expect(viewer).to_have_count(0)
+
+    files.get_by_text("beacon.py", exact=True).click()
+    code_viewer = page.get_by_role("dialog", name="beacon.py")
+    expect(code_viewer.get_by_text("No content", exact=True)).to_be_visible()
+    expect(code_viewer.get_by_text("signal_harbour")).to_have_count(0)
+    code_viewer.get_by_role("button", name="Preview", exact=True).click()
+    expect(
+        code_viewer.locator("code"),
+        "Preview did not show the code for an unprocessed file",
+    ).to_contain_text("signal_harbour")
+    expect(code_viewer.locator("code")).to_contain_text("beacon-")
+    expect(code_viewer.get_by_text("No content", exact=True)).to_have_count(0)
+    code_viewer.get_by_role("button", name="Content", exact=True).click()
+    expect(code_viewer.get_by_text("No content", exact=True)).to_be_visible()
 
 
 def test_a_file_deleted_with_shift_held_goes_without_asking(page_for, make_user):
