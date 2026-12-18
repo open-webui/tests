@@ -401,15 +401,21 @@ def test_an_idle_session_ends_while_a_reply_streams_and_signs_in_again_to_that_c
         f"the session ended {idle_for:.0f}s after the last key press, before its idle timeout"
     )
     assert idle_for < WAVES * WAVE_DELAY_S, "the reply ended before the session did"
+    # open-webui/open-webui#36773, fixed in #36774
     expect(page, "the sign-in page forgot the chat the person had open").to_have_url(
         _sign_in_page_for(path)
     )
     _sign_in_on_the_form(page, account)
 
     _expect_the_chat(page, path, "Wave 0 rolls in.")
-    expect(conversation(page)).to_contain_text(
-        f"Wave {WAVES - 1} rolls in.", timeout=WAVES * WAVE_DELAY_S * 1000
-    )
+    # the remaining stream outlasts IDLE_SECONDS, so keep the new session active while it finishes
+    final_wave = f"Wave {WAVES - 1} rolls in."
+    deadline = time.monotonic() + WAVES * WAVE_DELAY_S
+    while time.monotonic() < deadline:
+        if _shows_within(page, final_wave, 1_000):
+            break
+        _work_in(page)
+    expect(conversation(page)).to_contain_text(final_wave)
 
 
 def test_working_in_one_tab_keeps_every_tab_signed_in_past_the_idle_timeout(idle_timeout, page_for):
