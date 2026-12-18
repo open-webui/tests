@@ -3057,7 +3057,7 @@
     "e2e/migrations/test_upgrade_from_release.py::test_an_old_chat_continues_and_keeps_the_new_turn[v0.11.4-postgres-chromium]": 0.001,
     "e2e/migrations/test_upgrade_from_release.py::test_an_old_skill_opens_in_the_editor_and_saves_a_new_version[v0.10.2-sqlite-chromium]": 1.378,
     "e2e/migrations/test_upgrade_from_release.py::test_an_old_skill_opens_in_the_editor_and_saves_a_new_version[v0.11.4-postgres-chromium]": 0.001,
-    "e2e/migrations/test_upgrade_from_release.py::test_automations_from_v0_13_5_show_their_schedule_webhook_and_runs[chromium-v0.13.5-automations-sqlite]": 9.533,
+    "e2e/migrations/test_upgrade_from_release.py::test_automations_from_v0_13_5_show_their_schedule_webhook_and_runs[chromium-v0.13.5-automations-sqlite]": 8.061,
     "e2e/migrations/test_upgrade_from_release.py::test_every_message_of_a_chat_v0_13_saved_shows_its_text[chromium-v0.13.4-sqlite]": 11.441,
     "e2e/migrations/test_upgrade_from_release.py::test_group_and_default_permissions_shape_the_workspace_and_chat_menu[v0.10.2-sqlite-chromium]": 3.045,
     "e2e/migrations/test_upgrade_from_release.py::test_group_and_default_permissions_shape_the_workspace_and_chat_menu[v0.11.4-postgres-chromium]": 0.0,
