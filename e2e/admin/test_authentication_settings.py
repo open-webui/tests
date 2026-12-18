@@ -10,7 +10,7 @@ confirmation, a sign-up whose two passwords differ says so and creates no accoun
 passwords sign in. With Login Form switched off, the auth page offers no email and password form and
 a sign-up over the API is refused, while signing in with a password over the API still works.
 
-Discriminates: passes on dev 22fbeabe5, where Authentication and Groups are Settings tabs; in a
+Discriminates: passes on dev 0ef83a734, where Authentication and Groups are Settings tabs; in a
 frontend copy of dev 30f3f6a8f, the page saving the endpoint list as
 an empty string turns the restriction test red (the listed endpoint is refused too), the page
 saving no group turns the Default Group test red (the group stays empty), the sign-up handler
@@ -82,7 +82,7 @@ def authentication_settings(make_user, page_for) -> Callable[[], Locator]:
     def open_tab() -> Locator:
         page = page_for(make_user(role="admin"), path=AUTHENTICATION)
         settings = admin_areas.admin_tab(page, "Authentication")
-        expect(settings.get_by_text("JWT Expiration", exact=True)).to_be_visible()
+        expect(settings.get_by_text("Browser Session Max Age", exact=True)).to_be_visible()
         return settings
 
     return open_tab

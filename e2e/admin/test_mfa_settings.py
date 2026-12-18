@@ -54,7 +54,8 @@ def test_requiring_an_authenticator_signs_everyone_out_into_setup(switchable, pa
     expect(settings.get_by_role("switch", name=EXEMPT_PROXY)).not_to_be_checked()
     submit(settings)
 
-    expect(page).to_have_url(re.compile(r"/auth"))
+    # the page leaves for the sign-in page only once the save has signed everyone out
+    expect(page).to_have_url(re.compile(r"/auth(\?|$)"))
     with switchable.client(admin.token) as client:
         assert client.get("/api/v1/auths/").status_code == 401
     page.get_by_label("Email").fill(admin.email)

@@ -5,7 +5,7 @@ where the setting is, and Escape brings every tab back. A setting a person may n
 found for them: a regular account finds nothing for an admin setting an admin does find, and
 nothing for the system prompt once the default permissions take Chat System Prompt away.
 
-Discriminates: passes on dev 30f3f6a8f; in a frontend build whose search matches tab names only,
+Discriminates: passes on dev 0ef83a734; in a frontend build whose search matches tab names only,
 the narrowing and admin tests fail; in one whose access check lets every setting through, the
 system prompt test fails.
 """
@@ -53,11 +53,11 @@ def test_a_setting_narrows_the_tabs_and_enter_opens_its_tab(page_for, make_user)
 
 def test_an_admin_setting_is_found_by_an_admin_and_by_nobody_else(page_for, make_user):
     admin_dialog = open_settings(page_for, make_user(role="admin"))
-    search(admin_dialog, "JWT Expiration")
+    search(admin_dialog, "Browser Session Max Age")
     expect(admin_dialog.get_by_role("tab")).to_have_text(["Authentication"])
 
     dialog = open_settings(page_for, make_user())
-    search(dialog, "JWT Expiration")
+    search(dialog, "Browser Session Max Age")
 
     expect(dialog.get_by_role("tab")).to_have_count(0)
     expect(dialog.get_by_role("status")).to_have_text("No matches")
