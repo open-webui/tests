@@ -30,10 +30,11 @@ A tab that loses its live connection while someone types keeps every word they t
 An admin saving a group's default models disconnects every member's tab. The typing tests type a
 word every 60 ms through that save or a second offline, then more words 5 s later. Right after a
 reconnect the editor deliberately waits for the server's copy of the note and refuses keystrokes
-until it arrives, so the typist sees those letters not appear. Only letters typed in the 1 s
-around that moment may be missing from the typist's editor. Every other letter shows there,
-including all words typed before the drop and in the later burst. The other writer's editor, the
-saved note and the typist's reloaded note then hold exactly what the typist's editor shows.
+until it arrives, so the typist sees those letters not appear. Only letters typed from the tab's
+new connection opening until 0.25 s after that copy arrives may be missing from the typist's
+editor, and that wait lasts under 5 s. Every other letter shows there, including all words typed
+before the drop and in the later burst. The other writer's editor, the saved note and the typist's
+reloaded note then hold exactly what the typist's editor shows.
 Typing alone through the group save, and reopening a note and reconnecting with nothing typed
 (the note's edit time stays as it was), are the nearby checks.
 
@@ -51,7 +52,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, WebSocket, expect
 
 from harness.access import grant
 from harness.actors import Actor
@@ -279,9 +280,10 @@ DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
 # the socket retries up to 5 s apart, so it may only reconnect that long after the network returns
 RECONNECT_TIMEOUT_S = 15
 WORD_GAP_MS = 60
-# the editor's deliberate wait: it refuses keystrokes until a reconnected tab has the server's copy
-EDITOR_WAIT_BEFORE_S = 0.75
+# the editor's deliberate wait: it refuses keystrokes from the reconnect until the server's copy
+# arrives, which takes over 1 s on a busy server
 EDITOR_WAIT_AFTER_S = 0.25
+EDITOR_WAIT_LIMIT_S = 5
 
 
 @pytest.fixture
@@ -346,23 +348,33 @@ def _type_words(page: Page, words: list[str]) -> list[TypedWord]:
 
 
 class ServerCopyWatch:
-    """When a socket the tab opens from now on brings it the server's copy of the note."""
+    """When a socket the tab opens from now on brings it the server's copy of the note, and when
+    that socket opened."""
 
     def __init__(self, page: Page) -> None:
         self.page = page
+        self.opened_at: float | None = None
         self.arrived_at: float | None = None
-        page.on("websocket", lambda socket: socket.on("framereceived", self._note_frame))
+        page.on("websocket", self._watch)
 
-    def _note_frame(self, payload: str | bytes) -> None:
+    def _watch(self, socket: WebSocket) -> None:
+        opened_at = time.monotonic()
+        socket.on("framereceived", lambda payload: self._note_frame(payload, opened_at))
+
+    def _note_frame(self, payload: str | bytes, opened_at: float) -> None:
         if self.arrived_at is None and "ydoc:document:state" in str(payload):
-            self.arrived_at = time.monotonic()
+            self.opened_at, self.arrived_at = opened_at, time.monotonic()
 
-    def wait(self, timeout_s: float) -> float:
+    def wait(self, timeout_s: float) -> tuple[float, float]:
         deadline = time.monotonic() + timeout_s
         while self.arrived_at is None and time.monotonic() < deadline:
             self.page.wait_for_timeout(100)
         assert self.arrived_at is not None, "the note's tab never got the note back after the drop"
-        return self.arrived_at
+        assert self.arrived_at - self.opened_at < EDITOR_WAIT_LIMIT_S, (
+            f"the reconnected tab got the note back {self.arrived_at - self.opened_at:.1f} s after"
+            " its new connection opened, refusing keystrokes all that time"
+        )
+        return self.opened_at, self.arrived_at
 
 
 @dataclass
@@ -370,12 +382,13 @@ class TypingThroughADrop:
     words: list[TypedWord]
     before: list[str]
     later: list[str]
+    reconnected_at: float
     copy_arrived_at: float
 
     def in_editor_wait(self, word: TypedWord) -> bool:
-        """Typed in the 1 s around the moment the reconnected tab got the server's copy."""
+        """Typed from the tab's new connection opening until just after it got the server's copy."""
         return (
-            word.ended > self.copy_arrived_at - EDITOR_WAIT_BEFORE_S
+            word.ended > self.reconnected_at
             and word.started < self.copy_arrived_at + EDITOR_WAIT_AFTER_S
         )
 
@@ -393,7 +406,7 @@ def _type_through_a_drop(
     finally:
         restore()
     while_back = _type_words(page, _words("charlie", 15))
-    copy_arrived_at = server_copy.wait(RECONNECT_TIMEOUT_S)
+    reconnected_at, copy_arrived_at = server_copy.wait(RECONNECT_TIMEOUT_S)
     # the typist pauses, and what they type after that must still reach the note
     page.wait_for_timeout(5000)
     later = _type_words(page, _words("delta", 5))
@@ -401,6 +414,7 @@ def _type_through_a_drop(
         before + while_cut + while_back + later,
         [word.text for word in before],
         [word.text for word in later],
+        reconnected_at,
         copy_arrived_at,
     )
 
