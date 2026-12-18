@@ -498,12 +498,15 @@ def test_a_long_chat_keeps_answering_and_keeps_every_message(make_user, upstream
     assert len(after["messages"]) == 2 * count + 1, f"the chat holds {len(after['messages'])}"
     assert after["currentId"] == regenerated
     assert _turns(after) == [*expected[:-1], ("assistant", f"reply {count} again {tag}")]
-    latest = upstream.chat_requests()[-1]["messages"]
-    sent_texts = [
-        message["content"] for message in latest if message["role"] in ("user", "assistant")
+    # a skill another test shares with everyone on this instance adds a context round to reply 1
+    latest = reply.conversation(upstream.chat_requests()[-1])
+    sent = [
+        (message["role"], message["content"])
+        for message in latest
+        if message["role"] in ("user", "assistant")
     ]
-    assert sent_texts[:2] == [f"turn 1 {tag}", f"reply 1 {tag}"], (
-        f"the model was not sent the start of the long chat: {sent_texts[:2]}"
+    assert sent == expected[:-1], (
+        f"the model was not sent the whole long chat, it starts with {sent[:2]}"
     )
 
 
