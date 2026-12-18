@@ -31,9 +31,10 @@ fix 2ea13e650 (branch fix/user-ip-empty-for-automations).
 `test_timers_waiting_on_a_busy_long_chat_leave_the_server_idle`: a timer due while its chat is
 still answering goes back to waiting and is tried again every second, and each try read the whole
 chat before checking whether it was busy. Five timers waiting on a busy 50 MB chat kept the server
-busy for most of every second (open-webui/open-webui#35645). Discriminates: red on dev
-f1bcf9369 (7.5 CPU seconds in the 10 s window), green with the fix that drops the read before
-the busy check; the timers still fire once each after the reply ends on both.
+busy for most of every second (open-webui/open-webui#35645). The turn that sets the timers is held
+open, so they never come due on an idle chat. Discriminates: red on dev f1bcf9369 (7.5 CPU seconds
+in the 10 s window); on dev 20e289351 green, and red with fix 2b300b8bf1 undone in a backend copy
+(4.9 to 5.5 CPU seconds); the timers still fire once each after the reply ends on both.
 
 `test_a_timer_turn_keeps_the_chats_own_controls`: a turn started by a timer dropped the chat's
 Chat Controls (open-webui/open-webui#35667). The chat's temperature and max tokens never reached
@@ -200,11 +201,11 @@ def test_a_timer_run_has_no_client_address_for_the_ip_placeholders(
 BUSY_WINDOW = 10.0
 
 
-def _wait_until_asked(upstream, prompt: str, timeout: float = 60.0) -> None:
+def _wait_until_asked(upstream, prompt: str, times: int = 1, timeout: float = 60.0) -> None:
     deadline = time.monotonic() + timeout
-    while not any(map(reply.answering(prompt), upstream.chat_requests())):
+    while sum(map(reply.answering(prompt), upstream.chat_requests())) < times:
         if time.monotonic() > deadline:
-            raise AssertionError(f"the provider never received the request for {prompt!r}")
+            raise AssertionError(f"the provider never received request {times} for {prompt!r}")
         time.sleep(0.05)
 
 
@@ -229,27 +230,26 @@ def test_timers_waiting_on_a_busy_long_chat_leave_the_server_idle(
         }
         for index, prompt in enumerate(prompts)
     ]
-    setter, long_answer = f"set the checks {tag}", f"write the long report {tag}"
+    setter = f"set the checks, then write the long report {tag}"
     released = threading.Event()
+    # the turn that sets the timers answers until released, so they come due on a busy chat
     upstream.queue(
         reply.Reply(tool_calls=calls, match=reply.answering(setter)),
-        reply.text("Checks set.", match=reply.answering(setter)),
-        reply.text("The report.", hold=released, match=reply.answering(long_answer)),
+        reply.text("The report.", hold=released, match=reply.answering(setter)),
     )
     for prompt in prompts:
         upstream.queue(reply.text(f"done: {prompt}", match=reply.answering(prompt)))
 
     try:
         with owner.client() as client:
-            turn, message = ask(
+            busy_turn = send_message(
                 client, setter, chat_id=fat.chat_id, parent_id=fat.manifest["last_reply"]
             )
-            assert message["content"].endswith("Checks set."), message
-            due_at = max(timer["due_at"] for timer in _waiting_timers(client, fat.chat_id))
-            busy_turn = send_message(
-                client, long_answer, chat_id=fat.chat_id, parent_id=turn.assistant_message_id
-            )
-            _wait_until_asked(upstream, long_answer)
+            # the second request comes once the timer calls have run
+            _wait_until_asked(upstream, setter, times=2)
+            timers = _waiting_timers(client, fat.chat_id)
+            assert len(timers) == len(prompts), f"the model set {len(timers)} timers: {timers}"
+            due_at = max(timer["due_at"] for timer in timers)
             while time.time() < due_at + 1:
                 time.sleep(0.2)
 
@@ -264,7 +264,8 @@ def test_timers_waiting_on_a_busy_long_chat_leave_the_server_idle(
             ]
 
             released.set()
-            wait_for_reply(client, busy_turn)
+            message = wait_for_reply(client, busy_turn)
+            assert message["content"].endswith("The report."), message
             answers = _timer_answers(client, fat.chat_id, prompts)
     finally:
         released.set()
