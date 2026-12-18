@@ -19,6 +19,28 @@ and one whose expiry watch never ends the session turns the open-page test red. 
 an ended session fail on the dev 812bb3864 build (the sign-in page keeps the expired session's
 socket open, or opens one of its own) and pass on the #36289 build.
 
+An admin can also end a browser session left idle (`BROWSER_SESSION_IDLE_TIMEOUT`, dev
+c56c821b6a): only a key press, a click, the mouse wheel or a touch counts as activity, in any tab
+of the browser. A reply that streams and scrolls the page is not activity, so a person who only
+reads along is signed out once the idle time passes, with the same notice, and signing in again
+lands on that chat. Working in one tab keeps every tab signed in, well past the idle time, and the
+next reply streams. However much the person works, the session still ends at its max age: the
+notice shows, a reload stays on the sign-in page, and signing in lands on the chat. The HTTP side
+is in integration/auth/test_browser_sessions.py.
+
+Red on dev 4cbb797ff9 (build 929085ab46): a session that ends on a chat the person started in that
+page sends them to the sign-in page for the home page, so signing in again opens a new chat. A chat
+opened from its link returns fine. No issue yet. The sign-in page gets the app's own page address,
+which stays on the home page when a new chat takes its link.
+
+Discriminates (idle timeout and max age): on dev 4cbb797ff9 with the 929085ab46 build the max age
+and the one-tab work tests pass and the reply test is red at its sign-in page step, as above. In
+backend copies, activity that also pushes the session's end out turns the max age test red (still
+open 105s on), an idle timeout that is never enforced turns the reply test red (no notice), and
+activity reports that record nothing turn the work test red (sent to sign-in) and the max age test
+too (ended after 17s). A build copy that counts scrolling as activity turns the reply test red at
+its notice step.
+
 A pending account whose session ends while it looks at the activation screen goes to the
 sign-in page (open-webui/open-webui#36276, #36283). Discriminates: fails on the dev
 812bb3864 build (the screen stays) and passes on the fix/pending-archived-redirect
@@ -30,7 +52,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import pytest
@@ -39,11 +61,11 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from e2e.conftest import sign_in_browser
 from harness import upstream as reply
-from harness.actors import Actor
+from harness.actors import Actor, create_user
 from harness.chat import ask
 from harness.instance import LaunchedInstance
 from utils.browser_session import session_token
-from utils.chat_ui import expect_reply, send
+from utils.chat_ui import chat_input, conversation, expect_reply, last_reply, send
 from utils.socket_traffic import LiveConnections
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -65,9 +87,10 @@ RECONNECT_TIMEOUT_MS = 15_000
 
 class SessionLength:
     """The admin's Browser Session Max Age (JWT Expiration in releases before it): `set("1m")`
-    changes it, `restore()` puts the original back."""
+    changes it, `restore()` puts the original back. `admin` is the admin account or an instance
+    from `instance_with`, which calls as its admin."""
 
-    def __init__(self, admin: Actor) -> None:
+    def __init__(self, admin: Actor | LaunchedInstance) -> None:
         self.admin = admin
         config = self._config()
         self.key = next(key for key in LENGTH_KEYS if key in config)
@@ -257,3 +280,172 @@ def test_a_session_expiring_on_the_activation_screen_sends_the_pending_account_t
     ).to_be_visible(timeout=EXPIRY_WATCH_MS)
     expect(page).to_have_url(re.compile(r"/auth"))
     expect(page.get_by_text("Account Activation Pending")).to_be_hidden()
+
+
+# ---------------------------------------------------------------------------------------------
+# Max age and idle timeout while the person works: an instance with an idle timeout of its own
+# ---------------------------------------------------------------------------------------------
+
+IDLE_SECONDS = 15
+IDLE_TIMEOUT = {"BROWSER_SESSION_IDLE_TIMEOUT": f"{IDLE_SECONDS}s"}
+MAX_AGE_SECONDS = 60
+# the app checks every 15 seconds, so an ended session shows within two checks of its end
+ENDED_WITHIN_S = 35
+RENEWAL = "/api/v1/auths/sessions/refresh/browser"
+# a reply that keeps streaming, and scrolling the page, for longer than the idle session lasts
+WAVES = 120
+WAVE_DELAY_S = 0.5
+# nothing should move a signed-out page off the sign-in page once its load has settled
+SETTLE_MS = 3_000
+
+
+@pytest.fixture(scope="module")
+def idle_timeout(instance_with) -> LaunchedInstance:
+    launched = instance_with(IDLE_TIMEOUT)
+    if not launched.serves_frontend:
+        pytest.skip("no built frontend (set OPEN_WEBUI_BUILD_DIR)")
+    return launched
+
+
+def _work_in(page: Page) -> None:
+    """One trusted key press and wheel turn, as a person reading and scrolling makes."""
+    page.keyboard.press("Shift")
+    page.mouse.wheel(0, 200)
+
+
+def _work_until_ended(page: Page, limit_s: float) -> float:
+    """Keep working in `page` until the expiry notice shows; when it showed (monotonic)."""
+    deadline = time.monotonic() + limit_s
+    while time.monotonic() < deadline:
+        _work_in(page)
+        if _shows_within(page, EXPIRED_NOTICE, 1_000):
+            return time.monotonic()
+    raise AssertionError(f"the session was still open {limit_s:.0f}s on, with the person working")
+
+
+def _renewals_of(page: Page) -> list[int]:
+    """The status of every renewal the page makes from now on."""
+    renewals: list[int] = []
+    page.on(
+        "response",
+        lambda response: RENEWAL in response.url and renewals.append(response.status),
+    )
+    return renewals
+
+
+def _session_status(page: Page) -> int:
+    """What the server answers the page's own session, asked without any input from the person."""
+    return page.evaluate(
+        "async () => (await fetch('/api/v1/auths/', {credentials: 'same-origin'})).status"
+    )
+
+
+def test_a_session_ends_at_its_max_age_while_the_person_keeps_working(
+    idle_timeout, page_for, preserve
+):
+    preserve("admin_config", on=idle_timeout)
+    session_length = SessionLength(idle_timeout)
+    account = create_user(idle_timeout)
+    question = "When does the ferry leave?"
+    answer = f"The ferry leaves at dawn {uuid.uuid4().hex[:6]}"
+    idle_timeout.upstream.queue(reply.text(answer, match=reply.answering(question)))
+    with account.client() as client:
+        turn, _ = ask(client, question)
+    path = f"/c/{turn.chat_id}"
+    session_length.set(f"{MAX_AGE_SECONDS}s")
+
+    signed_in_at = time.monotonic()
+    page = page_for(account, path=path)
+    _expect_the_chat(page, path, answer)
+    ended_at = _work_until_ended(page, MAX_AGE_SECONDS + ENDED_WITHIN_S + 10)
+
+    lasted = ended_at - signed_in_at
+    assert lasted >= MAX_AGE_SECONDS - 2, (
+        f"the session ended after {lasted:.0f}s of work, before its {MAX_AGE_SECONDS}s max age:"
+        " the person's activity did not keep it past the idle timeout"
+    )
+    expect(page).to_have_url(_sign_in_page_for(path))
+    page.reload()
+    page.wait_for_timeout(SETTLE_MS)  # bounded: the reloaded page restores no session
+    expect(page).to_have_url(_sign_in_page_for(path))
+    expect(page.get_by_role("button", name="Sign in", exact=True)).to_be_visible()
+    expect(chat_input(page), "a reload opened the chat of the ended session").to_have_count(0)
+    session_length.restore()
+    _sign_in_on_the_form(page, account)
+
+    _expect_the_chat(page, path, answer)
+
+
+def test_an_idle_session_ends_while_a_reply_streams_and_signs_in_again_to_that_chat(
+    idle_timeout, page_for
+):
+    account = create_user(idle_timeout)
+    question = f"Read me the shipping forecast {uuid.uuid4().hex[:6]}"
+    waves = [f"Wave {number} rolls in.\n\n" for number in range(WAVES)]
+    idle_timeout.upstream.queue(
+        reply.text(waves, chunk_delay=WAVE_DELAY_S, match=reply.answering(question))
+    )
+    page = page_for(account)
+
+    send(page, question)
+    sent_at = time.monotonic()
+    expect(last_reply(page)).to_contain_text("Wave 0 rolls in.")
+    expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
+    path = urlsplit(page.url).path
+    # the person reads along while the reply streams and scrolls, and does nothing else
+    expect(page.get_by_text(EXPIRED_NOTICE)).to_be_visible(
+        timeout=(IDLE_SECONDS + ENDED_WITHIN_S) * 1000
+    )
+    idle_for = time.monotonic() - sent_at
+    assert idle_for >= IDLE_SECONDS - 2, (
+        f"the session ended {idle_for:.0f}s after the last key press, before its idle timeout"
+    )
+    assert idle_for < WAVES * WAVE_DELAY_S, "the reply ended before the session did"
+    expect(page, "the sign-in page forgot the chat the person had open").to_have_url(
+        _sign_in_page_for(path)
+    )
+    _sign_in_on_the_form(page, account)
+
+    _expect_the_chat(page, path, "Wave 0 rolls in.")
+    expect(conversation(page)).to_contain_text(
+        f"Wave {WAVES - 1} rolls in.", timeout=WAVES * WAVE_DELAY_S * 1000
+    )
+
+
+def test_working_in_one_tab_keeps_every_tab_signed_in_past_the_idle_timeout(idle_timeout, page_for):
+    account = create_user(idle_timeout)
+    upstream = idle_timeout.upstream
+    tag = uuid.uuid4().hex[:6]
+    question = f"Is the harbour open? {tag}"
+    answer = f"The harbour is open {tag}"
+    upstream.queue(reply.text(answer, match=reply.answering(question)))
+    with account.client() as client:
+        turn, _ = ask(client, question)
+    path = f"/c/{turn.chat_id}"
+
+    signed_in_at = time.monotonic()
+    page = page_for(account, path=path)
+    _expect_the_chat(page, path, answer)
+    other_tab = page.context.new_page()
+    other_renewals = _renewals_of(other_tab)
+    other_tab.goto(path)
+    _expect_the_chat(other_tab, path, answer)
+
+    # the person works only in the first tab, for well past the idle timeout
+    work_until = signed_in_at + IDLE_SECONDS * 3
+    while time.monotonic() < work_until:
+        _work_in(page)
+        page.wait_for_timeout(1_000)
+
+    for tab in (page, other_tab):
+        expect(tab, "the idle timeout ended a session the person worked in").to_have_url(
+            re.compile(re.escape(path) + "$")
+        )
+        expect(chat_input(tab)).to_be_visible()
+    assert other_renewals, "the other tab never renewed its sign-in"
+    assert set(other_renewals) == {200}, f"the other tab's renewals were refused: {other_renewals}"
+    assert _session_status(other_tab) == 200, "the other tab's session ended"
+    follow_up = f"And tomorrow? {tag}"
+    upstream.queue(reply.text(f"Calm seas tomorrow {tag}", match=reply.answering(follow_up)))
+    send(page, follow_up)
+    expect_reply(page, f"Calm seas tomorrow {tag}")
