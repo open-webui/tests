@@ -686,6 +686,7 @@ def test_ics_publishing_serves_public_feed_handles_etag_revokes_and_protects_tok
         assert isinstance(token, str) and len(token) >= 20
 
         # Unauthenticated GET & HEAD serve valid text/calendar with ETag 304 support.
+        # The tag changed every second until #36760 (fix #36761), so this was red now and then.
         feed_url = f"{sync_instance.base_url}/api/v1/calendars/{cal_id}/publish/{token}.ics"
         get_resp = httpx.get(feed_url, timeout=30.0)
         assert get_resp.status_code == 200, get_resp.text
