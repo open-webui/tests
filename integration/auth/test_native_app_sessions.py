@@ -2,16 +2,17 @@
 
 The app opens a login request with a loopback callback (`http://127.0.0.1:<port>`) and a PKCE
 challenge. A signed-in person approves it in the browser, which hands the app a one-time code on
-that callback. The app trades the code plus its verifier for an access token and a refresh token,
-and later trades the refresh token for a new pair. The access token works as the account's bearer
-token; the code and the refresh token never do. Reusing a refresh token it already traded, other
-than to retry the same request, ends the whole session. The account lists every one of its
-sessions (its browsers and script sign-ins too, since v0.14.2) and revokes them, which cuts the
-app off at once. Only an approved account (user or admin) gets or keeps one, and only a signed-in
-person can approve, never an API key (creating that key needs a recent sign-in since v0.14.2).
-Added in 404d27a36 with 99f4541e3, 69189cbaa and c16b77ba0 (0.13.1). The browser side is
-e2e/auth/test_native_app_sign_in.py; which role reaches each route is in
-integration/security/test_route_role_sweep.py.
+that callback. The approval first answers with a prompt naming the app and hands out the code only
+once the person approves that app by name (072fc59fa4). The app trades the code plus its verifier
+for an access token and a refresh token, and later trades the refresh token for a new pair. The
+access token works as the account's bearer token; the code and the refresh token never do.
+Reusing a refresh token it already traded, other than to retry the same request, ends the whole
+session. The account lists every one of its sessions (its browsers and script sign-ins too, since
+v0.14.2) and revokes them, which cuts the app off at once. Only an approved account (user or
+admin) gets or keeps one, and only a signed-in person can approve, never an API key (creating that
+key needs a recent sign-in since v0.14.2). Added in 404d27a36 with 99f4541e3, 69189cbaa and
+c16b77ba0 (0.13.1). The browser side is e2e/auth/test_native_app_sign_in.py; which role reaches
+each route is in integration/security/test_route_role_sweep.py.
 
 Every request carries an address of its own (`X-Forwarded-For`), since the sessions routes allow
 30 requests a minute per address.
@@ -127,8 +128,17 @@ class App:
 
 
 def approve(app: App, session_id: str, token: str) -> httpx.Response:
-    """What the approval page sends for the signed-in person in the browser."""
-    return app.post(f"/{session_id}/authorize", token=token)
+    """What the approval page sends for the signed-in person in the browser.
+
+    The first request only asks which app wants in; the person then approves that app by name.
+    """
+    asked = app.post(f"/{session_id}/authorize", token=token)
+    assert asked.status_code != 200, f"an app got a code before anyone approved it: {asked.text}"
+    detail = asked.json().get("detail") if asked.status_code == 403 else None
+    if not isinstance(detail, dict) or detail.get("code") != "confirm_device_login":
+        return asked
+    assert detail.get("name") == app.name, f"the approval prompt names another app: {detail}"
+    return app.post(f"/{session_id}/authorize?confirm=true", token=token)
 
 
 def code_from(approval: httpx.Response, app: App) -> str:
