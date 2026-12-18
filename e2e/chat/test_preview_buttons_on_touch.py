@@ -3,15 +3,16 @@
 open-webui/open-webui#34942. On a 390 by 844 touch screen a tap on Download in the full-screen
 image preview saves the image, and Download as SVG and Copy to clipboard on a Mermaid diagram save
 the SVG and copy its code. After zooming into an image, Close and Download stay on top and still
-work, as the person who reported open-webui/open-webui#34939 on an iPhone expected. Taps are Chromium touch points sent through CDP
-(`utils/image_preview.py`); WebKit's iPhone emulation gave the same results by hand.
+work, as the person who reported open-webui/open-webui#34939 on an iPhone expected. Taps are
+Chromium touch points sent through CDP (`utils/image_preview.py`); WebKit's iPhone emulation gave
+the same results by hand.
 
 A pinch whose second finger lands on a button still zooms the image.
 
 Discriminates: the three button tests are red on dev 34888d690. Download in the preview and
-Download as SVG start no download. The pinch test passes on dev and guards the fix: a first version of it
-(7a1d5e981) left that pinch dead, with "zoom requires valid numbers" on every move. All four pass
-on fix/preview-buttons-work-on-touch.
+Download as SVG start no download. The pinch test passes on dev and guards the fix: a first
+version of it (7a1d5e981) left that pinch dead, with "zoom requires valid numbers" on every move.
+All four pass on fix/preview-buttons-work-on-touch.
 """
 
 from __future__ import annotations

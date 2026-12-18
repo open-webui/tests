@@ -5,9 +5,9 @@ whether an attachment's text goes into the prompt up front or the model reads it
 tools. Left unset it is off in native mode, where the model is offered the reader of that kind
 (`view_file` for an uploaded file or a knowledge base since c4ccae698, `view_chat` for a
 referenced chat, `manage_note` with `view` for a note) and calling it returns the text. Ticked,
-the text goes into the prompt in native mode as well. Legacy function calling is out of scope. A model with Preload
-files off and the matching builtin tool category off gets nothing on purpose (closed
-open-webui/open-webui#33818), so that pairing is not tested here.
+the text goes into the prompt in native mode as well. Legacy function calling is out of scope. A
+model with Preload files off and the matching builtin tool category off gets nothing on purpose
+(closed open-webui/open-webui#33818), so that pairing is not tested here.
 
 The retrieval settings behind the preloaded text are pinned too: since 98f7a6146 Top K defaults
 to 10, the chunk size to 1024 and the new Full Text Threshold to 50000 characters, which the

@@ -38,10 +38,10 @@ from typing import Iterator
 
 import pytest
 
-from harness.knowledge_bases import add_text_file, knowledge_base
-from harness.python_tools import EVERYONE_READS
 from harness import upstream as reply
 from harness.chat import ask
+from harness.knowledge_bases import add_text_file, knowledge_base
+from harness.python_tools import EVERYONE_READS
 from harness.tool_calls import (
     offered_tool_specs,
     offered_tools,

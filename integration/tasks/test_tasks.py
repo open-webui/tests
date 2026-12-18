@@ -1480,7 +1480,8 @@ def test_an_archived_assignee_stays_on_their_tasks_marked_archived_and_teammates
     listed_people = _assignee_entries(teammate, folder_id)
     offered = [person["id"] for person in listed_people if not person.get("archived_at")]
     assert sorted(offered) == sorted([teammate.id, owner.id]), (
-        f"the assignee picker does not offer exactly the active writers (#36241, #36271): {listed_people}"
+        "the assignee picker does not offer exactly the active writers "
+        f"(#36241, #36271): {listed_people}"
     )
     # Without a search the folder's Assignee filter also gets the archived people still holding
     # its tasks, marked archived (#36358); an archived person without tasks never shows up.

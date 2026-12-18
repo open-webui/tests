@@ -46,7 +46,9 @@ def _sent_context(instance, account) -> str:
     instance.upstream.reset()
     with account.client() as client:
         ask(client, marker, features={"memory": True})
-    requests = [body for body in instance.upstream.chat_requests() if marker in str(body.get("messages"))]
+    requests = [
+        body for body in instance.upstream.chat_requests() if marker in str(body.get("messages"))
+    ]
     assert requests, "the provider never saw the question"
     prompt = "\n".join(str(msg.get("content") or "") for msg in requests[0]["messages"])
     assert "<memory_context>" in prompt, f"no memories were added to the request: {prompt[-500:]}"
@@ -92,7 +94,9 @@ def test_a_memory_longer_than_the_limit_is_skipped_and_shorter_ones_still_sent(i
     context = _sent_context(instance, account)
 
     assert "oversized" not in context, f"a memory over the limit was sent as a fragment: {context}"
-    assert "cherry" in context and "lychee" in context, f"the shorter memories were dropped: {context}"
+    assert "cherry" in context and "lychee" in context, (
+        f"the shorter memories were dropped: {context}"
+    )
     assert context.count("END") == 2, f"a memory was cut in half: {context}"
 
 

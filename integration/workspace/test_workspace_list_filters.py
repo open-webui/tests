@@ -107,9 +107,7 @@ def _automation(client: httpx.Client, name: str, tags: list[str], note: str) -> 
 
 def _note(client: httpx.Client, name: str, tags: list[str], note: str) -> str:
     return _created(
-        client.post(
-            "/api/v1/notes/create", json={"title": name, "data": {"content": {"md": note}}}
-        )
+        client.post("/api/v1/notes/create", json={"title": name, "data": {"content": {"md": note}}})
     )
 
 
@@ -303,7 +301,9 @@ def _ask(scene: Scene, path: str, **params) -> httpx.Response:
 @pytest.mark.parametrize("kind", ALL_KINDS, ids=_ids(ALL_KINDS))
 def test_the_owner_filter_lists_only_what_the_picked_people_own(scene_of, kind):
     scene = scene_of(kind)
-    alice, bob, carol, viewer = (scene.people[name].id for name in ("alice", "bob", "carol", "viewer"))
+    alice, bob, carol, viewer = (
+        scene.people[name].id for name in ("alice", "bob", "carol", "viewer")
+    )
     shown = scene.readable
 
     def owned_by(*prefixes: str) -> set[str]:
@@ -433,9 +433,7 @@ def test_the_tag_filter_lists_items_with_any_picked_tag_and_an_empty_tag_the_unt
 
 
 @pytest.mark.parametrize("kind", TAG_KINDS, ids=_ids(TAG_KINDS))
-def test_an_untagged_item_that_mentions_the_tag_in_its_text_is_not_listed_under_it(
-    scene_of, kind
-):
+def test_an_untagged_item_that_mentions_the_tag_in_its_text_is_not_listed_under_it(scene_of, kind):
     """Red for models on dev and v0.14.0, reported as open-webui/open-webui#36383."""
     scene = scene_of(kind)
 

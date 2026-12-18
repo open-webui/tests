@@ -16,7 +16,8 @@ Issue #34944: a valid workbook whose pivot table covers whole columns stores abo
 mostly empty pivot cache records, so a 4 MB file declared about 100 MB unpacked and was refused
 for every extraction engine. The pivot cache records are not sheet text, so Open WebUI now
 leaves them out of the size check: the built-in loaders read the workbook, a remote engine gets
-it as uploaded, and the stored file stays as uploaded. An archive whose other parts are over the limit is still refused.
+it as uploaded, and the stored file stays as uploaded. An archive whose other parts are over the
+limit is still refused.
 
 Twin of unit/security/test_archive_expansion_limit.py. Bounded by construction: every archive
 declares at most 16 MiB, so the pre-fix run inflates no more than that. The pivot workbook only

@@ -9,8 +9,8 @@ only when the caller owns it or holds a read grant. Over HTTP the filter shows i
 folder refuses entries the caller cannot read.
 
 open-webui#35779: the filter skipped admins entirely, so a note deleted from an admin's folder
-knowledge kept being offered to every new chat in the folder, and the model's `manage_note` view of it
-answered "Note not found". The folder page also read the stored list unfiltered, so it kept
+knowledge kept being offered to every new chat in the folder, and the model's `manage_note` view
+of it answered "Note not found". The folder page also read the stored list unfiltered, so it kept
 listing the deleted note for any owner until the sidebar's folder list had saved the cleanup.
 
 Twin of unit/security/test_folder_notes_access_filter.py.

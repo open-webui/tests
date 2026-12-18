@@ -427,4 +427,6 @@ def test_a_deleted_chat_gets_no_report_from_its_stopped_sub_agent(sub_agents, ma
 
     assert listed == [], f"chats are left after deleting the only one: {listed}"
     sent = user_texts_mentioning(upstream, REPORT_MARK)
-    assert sent == [], f"the deleted chat's model was sent {len(sent)} report(s) after the delete: {sent}"
+    assert sent == [], (
+        f"the deleted chat's model was sent {len(sent)} report(s) after the delete: {sent}"
+    )

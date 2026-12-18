@@ -134,7 +134,9 @@ def test_a_new_chat_opened_from_a_pinned_model_starts_like_any_new_chat(
     with account.client() as client:
         listed = client.get("/api/v1/chats/", params={"page": 1}).json()
     others = [chat["id"] for chat in listed if chat["id"] != neighbour_id]
-    assert len(others) == 1, f"expected the new chat in the chat list beside the saved one: {listed}"
+    assert len(others) == 1, (
+        f"expected the new chat in the chat list beside the saved one: {listed}"
+    )
     new_chat_id = others[0]
     stored = _stored_system_prompt(account, new_chat_id)
     assert not stored, f"the new chat in a tab kept the system prompt {stored!r}"
