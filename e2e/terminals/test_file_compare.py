@@ -209,8 +209,8 @@ def test_two_word_documents_are_compared_by_their_text(folder, browse):
 
     comparison = _compare(browser, "letter.docx", "letter-revised.docx")
 
-    expect(comparison.get_by_label("2 added lines")).to_have_text("+2")
-    expect(comparison.get_by_label("1 removed lines")).to_have_text("−1")
+    expect(comparison.get_by_label("2 added lines", exact=True)).to_have_text("+2")
+    expect(comparison.get_by_label("1 removed line", exact=True)).to_have_text("−1")
     expect(comparison.get_by_role("button", name="Text only")).to_be_visible()
     differences = comparison.get_by_role("region", name="File differences")
     friday = differences.get_by_text("the cider boat lands on Friday.")
@@ -223,13 +223,13 @@ def test_two_word_documents_are_compared_by_their_text(folder, browse):
     expect(comparison.get_by_role("textbox")).to_have_count(0)
 
     comparison.get_by_role("button", name="Swap", exact=True).click()
-    expect(comparison.get_by_label("1 added lines")).to_have_text("+1")
-    expect(comparison.get_by_label("2 removed lines")).to_have_text("−2")
+    expect(comparison.get_by_label("1 added line", exact=True)).to_have_text("+1")
+    expect(comparison.get_by_label("2 removed lines", exact=True)).to_have_text("−2")
     _close(page, comparison)
 
     comparison = _compare(browser, "letter.docx", "letter-copy.docx")
     expect(comparison.get_by_role("status")).to_have_text("No text differences")
-    expect(comparison.get_by_label("0 added lines")).to_have_text("+0")
+    expect(comparison.get_by_label("0 added lines", exact=True)).to_have_text("+0")
 
 
 def test_the_split_view_and_hide_whitespace_are_kept_for_the_next_comparison(folder, browse):
@@ -239,7 +239,7 @@ def test_the_split_view_and_hide_whitespace_are_kept_for_the_next_comparison(fol
     browser = browse()
     page = browser.page
     comparison = _compare(browser, "letter.docx", "letter-respaced.docx")
-    expect(comparison.get_by_label("1 added lines")).to_be_visible()
+    expect(comparison.get_by_label("1 added line", exact=True)).to_be_visible()
 
     comparison.get_by_role("button", name="Diff settings").click()
     # the settings open outside the dialog, where their buttons have no role to find them by
