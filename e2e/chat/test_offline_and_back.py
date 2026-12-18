@@ -14,7 +14,8 @@ joined its room, and the page reconnected in a loop until reloaded.
 Another pins open-webui/open-webui#36064: a message sent after the network came back but before
 the socket reconnected went out without the page's session, so the server offered the model no
 builtin tools ("Tool not found"), the page showed no reply and no Stop until a reload. The test
-keeps the socket from reconnecting until the message is out, then lets it back in.
+keeps the socket from reconnecting on either transport until the message is out, then lets it
+back in.
 
 Every test but the sign-in one runs in the main chat and in a side chat
 (`utils/chat_surface.py`); the sign-in test is about the sign-in page's sockets. On dev
@@ -24,7 +25,7 @@ no Regenerate under the reply (open-webui/open-webui#34014, fix PR open-webui/op
 Discriminates: passes on dev ebc6add67; every test fails on a build whose socket does not
 reconnect. The sign-in test passes on the dev 5032e834e build and fails on that build with
 c92bc089b reverted (over 300 more sockets in the 5 s after reconnecting). The reconnecting send
-test passes on the build of fix b5decbdf3 and fails on the dev 33db18ddc build in both places (no
+test passes on the dev d695b4f28 build and fails on the dev 33db18ddc build in both places (no
 builtin tools offered).
 """
 
@@ -59,7 +60,8 @@ RECONNECTED = "Reconnected"
 RECONNECT_TIMEOUT_MS = 15_000
 WHOLE_REPLY = "".join(SLOW_PIECES).strip()
 PROMPT = "tell me a long story"
-# while `holdSocket` is set, each socket the page opens fails at once, as before the network is back
+# while `holdSocket` is set, each socket the page opens fails at once, as while offline;
+# the page retries a refused WebSocket over long polling, so its polling requests fail as well
 HOLD_SOCKET = """(() => {
     window.WebSocket = new Proxy(window.WebSocket, {
         construct: (target, args) => {
@@ -68,6 +70,16 @@ HOLD_SOCKET = """(() => {
             return socket;
         }
     });
+    const pageOpen = XMLHttpRequest.prototype.open;
+    const pageSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        this.socketPolling = String(url).includes('/ws/socket.io/');
+        return pageOpen.call(this, method, url, ...rest);
+    };
+    XMLHttpRequest.prototype.send = function (...args) {
+        pageSend.apply(this, args);
+        if (window.holdSocket && this.socketPolling) this.abort();
+    };
 })();"""
 
 
