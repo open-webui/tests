@@ -1,7 +1,7 @@
 """Journey: how a connection the admin sets up signs a user's chats, and what headers it adds.
 
 The connection dialog's Auth choice decides what the provider is shown when a user chats: with
-None no key at all, with Session the user's own Open WebUI session in place of a key. A custom
+None no key at all, with Session the session the user's browser holds in place of a key. A custom
 header under Advanced may name the user with a placeholder such as `{{USER_NAME}}`, filled in per
 chat. Forward cookies (off by default) sends the cookies the browser holds for Open WebUI on to
 the provider (docs: starting-with-openai-compatible, Forward cookies). The provider is a listener
@@ -11,7 +11,8 @@ Discriminates: passes on the dev ebc6add67 build; in a backend copy, the None ch
 the key turns the None test red, the Session choice sending the key turns the Session test red,
 custom headers left unfilled turn the None test red and cookies forwarded whatever the switch says
 (or never) turns the Session test red. Retargeted for 792dcb2ff, which adds a connection through a
-menu of kinds.
+menu of kinds, and for 74cddd110, after which the browser keeps a session of its own in a cookie
+and renews it on every load.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from utils.admin_connections import (
     is_openai_save,
     open_admin_connections,
 )
+from utils.browser_session import session_token
 from utils.chat_ui import chat_input, expect_reply, send
 from utils.model_selector import select_model
 from utils.tooltips import tooltip_button
@@ -131,7 +133,9 @@ def test_session_auth_signs_with_the_users_session_and_cookies_follow_the_switch
 
     chat_on_page(page, f"{prefix}.keeper")
     signed = provider.requests_to("/v1/chat/completions")[-1]
-    assert signed.headers.get("Authorization") == f"Bearer {asker.token}"
+    assert signed.headers.get("Authorization") == f"Bearer {session_token(page)}", (
+        "the provider was not signed with the session the user's browser holds"
+    )
     assert "harbor_pref" not in signed.headers.get("Cookie", ""), "cookies went out while off"
 
     settings = open_admin_connections(admin_page)
@@ -146,4 +150,6 @@ def test_session_auth_signs_with_the_users_session_and_cookies_follow_the_switch
     chat_once(page, f"{prefix}.keeper")
     forwarded = provider.requests_to("/v1/chat/completions")[-1]
     assert "harbor_pref=blue" in forwarded.headers.get("Cookie", "")
-    assert forwarded.headers.get("Authorization") == f"Bearer {asker.token}"
+    assert forwarded.headers.get("Authorization") == f"Bearer {session_token(page)}", (
+        "after a reload the provider was not signed with the session the browser renewed"
+    )

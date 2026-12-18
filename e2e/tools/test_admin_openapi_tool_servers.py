@@ -4,10 +4,10 @@ The admin opens Integrations > Connectors, picks OpenAPI under Add Connection, f
 (name, URL, the auth to send), checks the connection, opens it to everyone or to a group under
 Access Control and saves. A person then finds the server under the chat's Tools, the model calls
 its operation and the reply shows what the server answered. The server is called with no
-credentials, the admin's key or the person's own session token, as the dialog's Auth says. A server
-the admin switches off or deletes is gone from the people's Tools; one shared with a group is
-offered to its members only. integration/tools/test_openapi_tool_server.py covers what a call
-sends and returns.
+credentials, the admin's key or the session the person's browser holds, as the dialog's Auth
+says. A server the admin switches off or deletes is gone from the people's Tools; one shared with
+a group is offered to its members only. integration/tools/test_openapi_tool_server.py covers what
+a call sends and returns.
 
 `test_a_server_the_admin_adds_is_called_in_chat_with_its_auth` is red now and then on dev 896056690:
 since de73bb830 the reply in a new chat sometimes stays blank until a reload although the server
@@ -19,7 +19,8 @@ from the spec fetch the switched-off test fails; with the session branch of the 
 headers sending the connection key the session case fails; with the check sending no key the
 verify test fails. In a frontend build whose dialog saves no access grants every chat test and the
 group test fail (the server stays the admins'), and in one whose delete keeps the connection in the
-saved list the deleted test fails.
+saved list the deleted test fails. Retargeted for 74cddd110, after which the browser keeps a session
+of its own in a cookie.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from harness.listener import json_answer
 from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import authorization, calls_to, openapi_connection, serve_openapi
 from utils.admin_areas import admin_tab
+from utils.browser_session import session_token
 from utils.chat_ui import expect_reply, send
 from utils.tool_servers import (
     CONNECTION_TYPES,
@@ -149,9 +151,9 @@ def test_a_server_the_admin_adds_is_called_in_chat_with_its_auth(
     expected = {
         "None": None,
         "Bearer": "Bearer harbour-master-key",
-        "Session": f"Bearer {person.token}",
+        "Session": f"Bearer {session_token(page)}",
     }
-    assert authorization(call) == expected[auth]
+    assert authorization(call) == expected[auth], f"the server was not called with the {auth} auth"
 
 
 def test_a_server_switched_off_is_no_longer_offered(
