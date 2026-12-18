@@ -59,6 +59,12 @@ the tool is not offered natively), as does leaving out the picked model's defaul
 The routed approval test (5b32954a7d, de10d71e3e in v0.14.1) passes on dev 1e898a3fa5. In a
 backend copy of it, taking the tool permission mode from the picked model's settings after routing
 turns it red (the call runs at once without asking).
+
+Since aa06146780 the router's pick event goes to the page without passing the picked model's
+stream filters, which get only the reply's chunks. The stream filter test passes on dev
+929085ab46 and fails on 5b32954a7d, the commit before: a filter that expects every event to be a
+reply chunk fails on the pick, so the web client's reply loses the model that answered and the
+API client gets an empty stream.
 """
 
 from __future__ import annotations
@@ -1829,4 +1835,84 @@ def test_structured_outputs_multi_turn_routes_cleanly_without_leaking_routing_pr
     custom_input = str(_scoring_payload(_scorer_requests(upstream, scorer_id)[-1])["input"])
     assert custom_input.strip() == f"Route this: {custom_turn2}", (
         f"a custom prompt without {{{{MESSAGES}}}} sent more than the new message: {custom_input!r}"
+    )
+
+
+# ---------------------------------------------------------------- stream filters
+
+
+def logging_stream_filter(mark: str) -> str:
+    """A stream filter that logs every event it is given and expects each to be a reply chunk."""
+    return f"""
+import json
+
+
+class Filter:
+    async def stream(self, event):
+        print("STREAM-FILTER {mark} " + json.dumps(event))
+        for choice in event["choices"]:
+            if choice.get("delta", {{}}).get("content"):
+                choice["delta"]["content"] += " [{mark}]"
+        return event
+"""
+
+
+def events_the_filter_saw(log: str, mark: str) -> list[dict]:
+    prefix = f"STREAM-FILTER {mark} "
+    return [json.loads(line.split(prefix, 1)[1]) for line in log.splitlines() if prefix in line]
+
+
+def streamed_text(response: httpx.Response) -> str:
+    text = ""
+    for line in response.text.splitlines():
+        payload = line.removeprefix("data:").strip()
+        if not line.startswith("data:") or payload == "[DONE]":
+            continue
+        for choice in json.loads(payload).get("choices") or []:
+            text += (choice.get("delta") or {}).get("content") or ""
+    return text
+
+
+@pytest.mark.parametrize("client_kind", ["web client", "API client"])
+def test_a_stream_filter_on_the_picked_model_sees_the_reply_but_never_the_routers_pick(
+    admin, make_user, instance, upstream, make_target, make_router, client_kind
+):
+    """Since aa06146780 the router's pick event goes to the page without the stream filters."""
+    mark = f"logged-{uuid.uuid4().hex[:6]}"
+    with installed_function(admin, logging_stream_filter(mark)) as filter_id:
+        harbour = make_target("harbour", meta={"filterIds": [filter_id]})
+        router = make_router([{"model_id": harbour.id}])
+        prompt = f"Where can I moor tonight? {mark}"
+        offset = instance.log_size()
+        with make_user().client() as client:
+            if client_kind == "web client":
+                turn, answer = route_through(client, upstream, router, prompt, [harbour])
+                assert answer.get("selectedModelId") == harbour.id and not answer.get("error"), (
+                    f"the routed reply names {answer.get('selectedModelId')} as its model "
+                    f"(error {answer.get('error')})"
+                )
+                shown = stored_content(client, turn, [f"[{mark}]"])
+            else:
+                queue_target_answers(upstream, prompt, [harbour])
+                streamed = client.post(
+                    "/api/chat/completions",
+                    json={
+                        "model": router,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "stream": True,
+                    },
+                )
+                assert streamed.status_code == 200, streamed.text
+                shown = streamed_text(streamed)
+        seen = events_the_filter_saw(instance.log_since(offset), mark)
+
+    assert harbour.answer in shown and f"[{mark}]" in shown, (
+        f"the {client_kind} got {shown!r}, not the routed reply as the stream filter marked it"
+    )
+    assert any(event.get("choices") for event in seen), (
+        f"the stream filter was never given a chunk of the routed reply: {seen}"
+    )
+    picks = [event for event in seen if "selected_model_id" in json.dumps(event)]
+    assert not picks, (
+        f"the stream filter was given the router's pick as if it were a reply chunk: {picks}"
     )

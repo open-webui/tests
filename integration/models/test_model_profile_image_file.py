@@ -19,11 +19,21 @@ data URI, until it changes: it comes with an ETag and `Cache-Control: private, n
 reload with that ETag gets 304 with no body. After the owner picks another picture the old ETag
 gets the new one, and once the reader loses access it gets the default logo, never 304.
 
+Since 329d64b07b and 64c64629b5 a model never shows another account's file. A profile image,
+background or voice avatar saved from someone else's file (a builder reusing a picture shared with
+them, a writer saving their own upload into the owner's model by update or import) becomes a copy
+owned by the model's owner. The picture stays when the source is unshared or deleted, and the
+model's readers see only the copy, never the source file.
+
 Discriminates: passes on dev 9d19883f1, fails on 708e6642a, just before a17581475 (the file link is
 dropped on save, so the model reads back without it, the reader gets the default logo, the foreign
 file is accepted with 200 and the export carries no picture). The ETag test passes for both kinds
 on dev 0ef83a734 and fails there with 376b1c4176 reverted (no `private, no-cache`, no 304). In a
-backend copy, never answering 304 or keeping one ETag per model turns both kinds red.
+backend copy, never answering 304 or keeping one ETag per model turns both kinds red. The copy
+tests pass on dev 929085ab46 and fail on 5b32954a7d, before 329d64b07b (the builder's model points
+at the owner's file, the writer's background stays the writer's). In a backend copy of 929085ab46,
+never copying turns all five red, and copying to the saver instead of the model's owner turns both
+writer cases red.
 """
 
 from __future__ import annotations
@@ -39,6 +49,7 @@ import pytest
 from harness.access import grant, make_group
 from harness.actors import Actor
 from harness.upstream import MOCK_MODEL_ID
+from harness.voice_avatars import animation, avatar, upload
 
 Image = pytest.importorskip("PIL.Image")
 
@@ -265,4 +276,192 @@ def test_a_model_picture_is_sent_again_only_once_it_changes_or_access_ends(
         f"a former reader reloading with the picture's ETag got HTTP {after_revoke.status_code} "
         f"{after_revoke.headers.get('location')} instead of the default logo, so their browser "
         "keeps showing a picture they can no longer see"
+    )
+
+
+PICTURE_KINDS = ["profile image", "background image", "voice avatar"]
+MODEL_BUILDER = {"workspace": {"models": True, "models_import": True}}
+
+
+def _png(color: tuple[int, int, int]) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _file_id(url: str) -> str:
+    return url.split("/")[-2]
+
+
+def _upload_picture(actor: Actor, kind: str) -> dict[str, bytes]:
+    """The files of one `kind` of model picture, uploaded by `actor`, by file id."""
+    if kind == "voice avatar":
+        contents = [avatar(), animation()]
+        return {
+            upload(actor, name, content): content
+            for name, content in zip(["pilot.vrm", "idle.vrma"], contents)
+        }
+    content = _png((20, 90, 160))
+    with actor.client() as client:
+        return {_file_id(_upload(client, content, "image/png")): content}
+
+
+def _picture_meta(kind: str, file_ids: list[str]) -> dict:
+    if kind == "voice avatar":
+        avatar_id, idle_id = file_ids
+        return {"voice_avatar": {"file_id": avatar_id, "states": {"idle": {"file_id": idle_id}}}}
+    field = "profile_image_url" if kind == "profile image" else "background_image_url"
+    return {field: f"/api/v1/files/{file_ids[0]}/content"}
+
+
+def _picture_files(kind: str, meta: dict) -> list[str]:
+    """The file ids a stored model shows as its `kind` of picture, in `_picture_meta` order."""
+    if kind == "voice avatar":
+        saved = meta.get("voice_avatar") or {}
+        idle = (saved.get("states") or {}).get("idle") or {}
+        return [saved.get("file_id"), idle.get("file_id")]
+    field = "profile_image_url" if kind == "profile image" else "background_image_url"
+    url = meta.get(field) or ""
+    return [_file_id(url)] if url.startswith("/api/v1/files/") else [url]
+
+
+def _create_with(actor: Actor, meta: dict, access_grants: list[dict]) -> str:
+    model_id = f"mascot-{uuid.uuid4().hex[:8]}"
+    form = {**_model_form(model_id, "", access_grants), "meta": meta}
+    with actor.client() as client:
+        created = client.post("/api/v1/models/create", json=form)
+    assert created.status_code == 200, created.text
+    return model_id
+
+
+def _stored_meta(actor: Actor, model_id: str) -> dict:
+    with actor.client() as client:
+        read = client.get("/api/v1/models/model", params={"id": model_id})
+    assert read.status_code == 200, read.text
+    return read.json()["meta"]
+
+
+def _owner_of(admin: Actor, file_id: str) -> str | None:
+    with admin.client() as client:
+        found = client.get(f"/api/v1/files/{file_id}")
+    return found.json()["user_id"] if found.status_code == 200 else None
+
+
+def _set_grants(owner: Actor, model_id: str, access_grants: list[dict]) -> None:
+    with owner.client() as client:
+        updated = client.post(
+            "/api/v1/models/model/access/update",
+            json={"id": model_id, "name": "Harbour mascot", "access_grants": access_grants},
+        )
+    assert updated.status_code == 200, updated.text
+
+
+def _open_picture(actor: Actor, kind: str, model_id: str, file_id: str) -> httpx.Response:
+    """The picture as the page loads it: the model's profile image route, else the file itself."""
+    if kind == "profile image":
+        return _profile_image(actor, model_id)
+    with actor.client() as client:
+        return client.get(f"/api/v1/files/{file_id}/content")
+
+
+def _file_content(actor: Actor, file_id: str) -> httpx.Response:
+    with actor.client() as client:
+        return client.get(f"/api/v1/files/{file_id}/content")
+
+
+@pytest.mark.parametrize("kind", PICTURE_KINDS)
+def test_a_model_saved_with_a_picture_shared_with_the_builder_keeps_it_after_the_unshare(
+    admin, make_user, kind
+):
+    owner, builder, reader = make_user(), make_user(), make_user()
+    make_group(admin, [owner, builder], permissions=MODEL_BUILDER)
+    originals = _upload_picture(owner, kind)
+    shared_model = _create_with(
+        owner, _picture_meta(kind, list(originals)), [grant("user", builder.id, "read")]
+    )
+    builders_model = _create_with(
+        builder, _picture_meta(kind, list(originals)), [grant("user", reader.id, "read")]
+    )
+
+    copies = _picture_files(kind, _stored_meta(builder, builders_model))
+    assert len(copies) == len(originals) and not set(copies) & set(originals), (
+        f"the builder's model still shows the {kind} from the other account's files {copies}, "
+        "so it breaks once that account stops sharing it"
+    )
+    owners = {copy_id: _owner_of(admin, copy_id) for copy_id in copies}
+    assert set(owners.values()) == {builder.id}, (
+        f"the {kind} copies of the builder's model are owned by {owners}, not by the builder"
+    )
+
+    _set_grants(owner, shared_model, [])
+    for original_id in originals:
+        assert _file_content(builder, original_id).status_code != 200, (
+            f"the builder still opens the owner's {kind} after the owner stopped sharing it"
+        )
+    for who, actor in (("the builder", builder), ("the builder's reader", reader)):
+        for copy_id, content in zip(copies, originals.values()):
+            shown = _open_picture(actor, kind, builders_model, copy_id)
+            assert shown.status_code == 200 and shown.content == content, (
+                f"{who} got HTTP {shown.status_code} with {len(shown.content)} other bytes for "
+                f"the {kind} of the builder's model once its source was unshared"
+            )
+    for original_id in originals:
+        leaked = _file_content(reader, original_id)
+        assert leaked.status_code == 404, (
+            f"the builder's reader opened the owner's original {kind} with HTTP "
+            f"{leaked.status_code}, a file nobody shared with them"
+        )
+
+
+@pytest.mark.parametrize("route", ["update", "import"])
+def test_a_writers_background_stays_on_the_model_after_the_writer_leaves(admin, make_user, route):
+    owner, writer, reader = make_user(), make_user(), make_user()
+    make_group(admin, [owner, writer], permissions=MODEL_BUILDER)
+    readers = [grant("user", reader.id, "read")]
+    writers = [grant("user", writer.id, "read"), grant("user", writer.id, "write")]
+    model_id = _create_with(owner, {}, readers + writers)
+    background = _png((30, 120, 60))
+
+    with writer.client() as client:
+        if route == "update":
+            uploaded = _upload(client, background, "image/png")
+            form = {**_model_form(model_id, "", []), "meta": {"background_image_url": uploaded}}
+            saved = client.post("/api/v1/models/model/update", params={"id": model_id}, json=form)
+        else:
+            encoded = "data:image/png;base64," + base64.b64encode(background).decode()
+            form = {**_model_form(model_id, "", []), "background_image_data": encoded}
+            del form["meta"]["profile_image_url"]
+            saved = client.post("/api/v1/models/import", json={"models": [form]})
+    assert saved.status_code == 200, saved.text
+    stored_url = _stored_meta(owner, model_id).get("background_image_url") or ""
+    assert stored_url.startswith("/api/v1/files/"), (
+        f"the {route} saved no background: {stored_url!r}"
+    )
+    stored_owner = _owner_of(admin, _file_id(stored_url))
+    assert stored_owner == owner.id, (
+        f"the background the writer saved by {route} is a file of {stored_owner}, not of the "
+        f"model's owner {owner.id}, so the model's readers lose it when the writer does"
+    )
+
+    if route == "update":
+        leaked = _file_content(reader, _file_id(uploaded))
+        assert leaked.status_code == 404, (
+            f"the reader opened the writer's own upload with HTTP {leaked.status_code}"
+        )
+
+    _set_grants(owner, model_id, readers)
+    with writer.client() as client:
+        listed = client.get("/api/v1/files/", params={"content": "false"})
+        assert listed.status_code == 200, listed.text
+        own_files = [item["id"] for item in listed.json()["items"]]
+        assert own_files, f"the writer's {route} left them no upload to delete"
+        for file_id in own_files:
+            deleted = client.delete(f"/api/v1/files/{file_id}")
+            assert deleted.status_code == 200, deleted.text
+
+    assert _stored_meta(reader, model_id).get("background_image_url") == stored_url
+    shown = _file_content(reader, _file_id(stored_url))
+    assert shown.status_code == 200 and shown.content == background, (
+        f"a reader got HTTP {shown.status_code} with {len(shown.content)} other bytes for the "
+        f"background a former writer saved by {route} and then deleted"
     )

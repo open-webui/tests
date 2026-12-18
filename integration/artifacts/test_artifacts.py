@@ -34,12 +34,17 @@ The test that a page's tool runs as the person using it passes on dev ee4b7d5e0 
 13c37e7fc, the commit before 5180e8140. There the tool ran as the account the page named, and a
 reader's page made its note for the page's owner. In a backend copy of ee4b7d5e0 that guarded only
 `__user__`, the tool still saw the chat the page named and the test went red.
+
+Since 51ec2e377b (#36601) a preview is read only from PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF and
+ICO; PPM, PCX and TGA get 400 and leave the last preview in place. The test passes on dev
+929085ab46 and fails on 5b32954a7d, the commit before (a PPM preview is saved).
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
+import io
 import json
 import time
 import uuid
@@ -63,6 +68,8 @@ from harness.chat import ask
 from harness.socket_client import SocketSession, connected
 from harness.tool_calls import offered_tools, run_tool
 from harness.upstream import conversation
+
+Image = pytest.importorskip("PIL.Image")
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -1232,3 +1239,61 @@ def test_artifact_list_filters_sorts_counts_and_owners(admin, make_user, artifac
         )
     assert too_many.status_code == 422, f"51 owners accepted: {too_many.status_code}"
     assert most.status_code == 200, f"50 owners refused: {most.text}"
+
+
+PREVIEW_COLOR = (24, 120, 200)
+COMMON_FORMATS = ["JPEG", "WEBP", "GIF", "BMP", "TIFF", "ICO"]
+# formats Pillow can read that a browser does not show
+RARE_FORMATS = ["PPM", "PCX", "TGA"]
+
+
+def _picture_in(image_format: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (16, 16), color=PREVIEW_COLOR).save(buffer, format=image_format)
+    return buffer.getvalue()
+
+
+def _upload_preview(client: httpx.Client, artifact_id: str, version_id: str, image_format: str):
+    return client.post(
+        f"{ARTIFACTS}/{artifact_id}/preview",
+        data={"version_id": version_id},
+        files={"file": (f"preview.{image_format.lower()}", _picture_in(image_format), "image/*")},
+    )
+
+
+def test_a_preview_is_taken_from_common_image_formats_only(make_user, artifacts_on):
+    """51ec2e377b (#36601): any format Pillow could open was read, PPM included."""
+    owner = make_user()
+    artifact = create_artifact(owner, f"Tide chart {_tag()}")
+    artifact_id, version_id = artifact["id"], artifact["version_id"]
+
+    with owner.client() as client:
+        for image_format in COMMON_FORMATS:
+            saved = _upload_preview(client, artifact_id, version_id, image_format)
+            assert saved.status_code == 200 and saved.json() is True, (
+                f"a {image_format} preview was refused: {saved.status_code} {saved.text}"
+            )
+            served = client.get(f"{ARTIFACTS}/{artifact_id}/preview")
+            assert served.status_code == 200, served.text
+            assert served.headers["content-type"] == "image/png"
+            with Image.open(io.BytesIO(served.content)) as shown:
+                assert shown.format == "PNG", (
+                    f"a {image_format} preview is served as {shown.format}"
+                )
+                pixel = shown.convert("RGB").getpixel((8, 8))
+            assert all(abs(got - want) <= 8 for got, want in zip(pixel, PREVIEW_COLOR)), (
+                f"the {image_format} preview is served with the colour {pixel}, "
+                f"not the {PREVIEW_COLOR} uploaded"
+            )
+        kept = served.content
+
+        for image_format in RARE_FORMATS:
+            refused = _upload_preview(client, artifact_id, version_id, image_format)
+            assert refused.status_code == 400, (
+                f"a {image_format} preview was read: {refused.status_code} {refused.text}"
+            )
+            assert refused.json()["detail"] == "Not an image"
+        served = client.get(f"{ARTIFACTS}/{artifact_id}/preview")
+    assert served.status_code == 200 and served.content == kept, (
+        "a refused preview replaced the last good one"
+    )

@@ -20,6 +20,8 @@
 * OpenAI embeddings and responses fell back to connection 0 when asked for a model no connection
   listed, and `/openai/audio/speech` did not refuse when the OpenAI API or its connection was
   disabled (`b9f35170a`, #36405).
+* The shared HTTP client kept every cookie a provider set and sent it with later requests to that
+  provider, for any user (`d91ad7f6c9`, #36618).
 
 Twin of unit/models/test_provider_connection_dispatch.py. The pipe's unused `models={}` default
 and the disabled `get_all_models` early return (its callee refuses the same way) had no
@@ -34,7 +36,9 @@ disabled request is not refused. The embeddings prefix test passes on dev f36490
 with c901bc39d reverted (the provider gets `acme.embedder`). The tool-call turn test fails on
 dev fcff23152 for the omitted case (a 400) and passes with the fix for #34441. The unknown-model
 and disabled-speech tests pass on dev 5168c0b61 and fail with b9f35170a reverted (unknown models
-fall back to connection 0 and disabled speech does not answer 503).
+fall back to connection 0 and disabled speech does not answer 503). The cookie test passes on dev
+929085ab46 and fails on 5b32954a7d, before d91ad7f6c9 (the next chat, another user's chat and the
+model list refresh carry the cookie).
 """
 
 from __future__ import annotations
@@ -48,11 +52,11 @@ import pytest
 
 from harness.backends import write_rows
 from harness.chat import ask
-from harness.listener import json_answer
+from harness.listener import json_answer, listening
 from harness.ollama_provider import OLLAMA_CONFIG, connect_ollama, serve_ollama
 from harness.plugins import installed_function
 from harness.python_tools import python_tool
-from harness.second_provider import OPENAI_CONFIG
+from harness.second_provider import OPENAI_CONFIG, attach, sse
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
@@ -570,4 +574,86 @@ def test_the_continuation_after_a_tool_call_runs_as_the_shared_preset(admin, mak
     assert answer["content"] == "answered after the tool with seed None", (
         "the continuation after the tool call was resolved as the bare pipe, whose own "
         f"settings then applied, instead of the preset the user chose: {answer['content']!r}"
+    )
+
+
+# ---------------------------------------------------------------- provider cookies
+
+
+def _answer_setting_a_cookie(cookie: str):
+    def answer(_request) -> tuple[int, dict[str, str], bytes]:
+        status, headers, body = sse({"content": "Moorings are free tonight."})
+        return status, {**headers, "Set-Cookie": f"{cookie}; Path=/"}, body
+
+    return answer
+
+
+def _cookie_of(request) -> str | None:
+    return next(
+        (value for name, value in request.headers.items() if name.lower() == "cookie"), None
+    )
+
+
+def test_a_cookie_set_by_a_provider_is_never_sent_back_with_a_later_request(
+    admin, make_user, preserve
+):
+    """d91ad7f6c9 (#36618): the shared client kept the cookie and sent it with every request."""
+    preserve(OPENAI_CONFIG)
+    tag = uuid.uuid4().hex[:8]
+    model_id = f"cookie-model-{tag}"
+    cookie = f"provider_session={tag}"
+    first_user, second_user = make_user(), make_user()
+    # a host name, as aiohttp keeps no cookie set by a bare IP address
+    with listening("localhost") as provider:
+        provider.route("POST", "/v1/chat/completions", _answer_setting_a_cookie(cookie))
+        with admin.client() as client:
+            attach(client, provider, model_id)
+            created = client.post(
+                "/api/v1/models/create",
+                json={
+                    "id": model_id,
+                    "base_model_id": None,
+                    "name": f"Cookie model {tag}",
+                    "meta": {},
+                    "params": {},
+                    "access_grants": [EVERYONE_READS],
+                },
+            )
+            assert created.status_code == 200, created.text
+        try:
+            with first_user.client() as client:
+                _, first = ask(client, f"Any moorings tonight? {tag}", model=model_id)
+                _, again = ask(client, f"And tomorrow? {tag}", model=model_id)
+            with second_user.client() as client:
+                _, other = ask(client, f"Any moorings for me? {tag}", model=model_id)
+            with admin.client() as client:
+                client.get("/api/models", params={"refresh": True}).raise_for_status()
+        finally:
+            with admin.client() as client:
+                client.post("/api/v1/models/model/delete", json={"id": model_id})
+        chats = provider.requests_to("/v1/chat/completions")
+        with provider.lock:
+            after_the_cookie = provider.received[provider.received.index(chats[0]) + 1 :]
+        listings = [
+            request for request in after_the_cookie if request.path.startswith("/v1/models")
+        ]
+
+    for who, stored in (
+        ("the first chat", first),
+        ("the next chat", again),
+        ("another user", other),
+    ):
+        assert stored.get("content") == "Moorings are free tonight." and not stored.get("error"), (
+            f"{who} got {stored.get('content')!r} (error {stored.get('error')}) from the provider"
+        )
+    assert len(chats) == 3, f"the provider got {len(chats)} chat requests, not 3"
+    assert listings, "the model list refresh never reached the provider"
+    sent = {
+        "the same user's next chat": chats[1],
+        "another user's chat": chats[2],
+        "the next model list refresh": listings[-1],
+    }
+    carried = {name: _cookie_of(request) for name, request in sent.items() if _cookie_of(request)}
+    assert not carried, (
+        f"the cookie the provider set for the first user's chat came back with {carried}"
     )
