@@ -23,7 +23,10 @@ Since 329d64b07b and 64c64629b5 a model never shows another account's file. A pr
 background or voice avatar saved from someone else's file (a builder reusing a picture shared with
 them, a writer saving their own upload into the owner's model by update or import) becomes a copy
 owned by the model's owner. The picture stays when the source is unshared or deleted, and the
-model's readers see only the copy, never the source file.
+model's readers see only the copy, never the source file. Since 6fe65be59b (PR #36749), each copy
+gets a file extension matching its actual type (the image subtype for profile and background images,
+`.vrm` for the voice avatar and `.vrma` for state and gesture animations), replacing any missing or
+mismatched extension while leaving the source file unchanged.
 
 Discriminates: passes on dev 9d19883f1, fails on 708e6642a, just before a17581475 (the file link is
 dropped on save, so the model reads back without it, the reader gets the default logo, the foreign
@@ -33,7 +36,8 @@ backend copy, never answering 304 or keeping one ETag per model turns both kinds
 tests pass on dev 929085ab46 and fail on 5b32954a7d, before 329d64b07b (the builder's model points
 at the owner's file, the writer's background stays the writer's). In a backend copy of 929085ab46,
 never copying turns all five red, and copying to the saver instead of the model's owner turns both
-writer cases red.
+writer cases red. The copy extension test passes on v0.14.3 (c1314f8247) and fails on a backend
+copy with 6fe65be59b reverted (copies keep their source's `.bin`, `.png` or missing extension).
 """
 
 from __future__ import annotations
@@ -76,11 +80,16 @@ def _large_animated_gif() -> bytes:
 LARGE_GIF = _large_animated_gif()
 
 
-def _upload(client: httpx.Client, content: bytes, content_type: str = "image/gif") -> str:
+def _upload(
+    client: httpx.Client,
+    content: bytes,
+    content_type: str = "image/gif",
+    filename: str = "mascot.gif",
+) -> str:
     uploaded = client.post(
         "/api/v1/files/",
         params={"process": "false"},
-        files={"file": ("mascot.gif", content, content_type)},
+        files={"file": (filename, content, content_type)},
     )
     assert uploaded.status_code == 200, uploaded.text
     return f"/api/v1/files/{uploaded.json()['id']}/content"
@@ -289,6 +298,12 @@ def _png(color: tuple[int, int, int]) -> bytes:
     return buffer.getvalue()
 
 
+def _jpeg(color: tuple[int, int, int]) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
 def _file_id(url: str) -> str:
     return url.split("/")[-2]
 
@@ -341,10 +356,15 @@ def _stored_meta(actor: Actor, model_id: str) -> dict:
     return read.json()["meta"]
 
 
-def _owner_of(admin: Actor, file_id: str) -> str | None:
+def _file_record(admin: Actor, file_id: str) -> dict | None:
     with admin.client() as client:
         found = client.get(f"/api/v1/files/{file_id}")
-    return found.json()["user_id"] if found.status_code == 200 else None
+    return found.json() if found.status_code == 200 else None
+
+
+def _owner_of(admin: Actor, file_id: str) -> str | None:
+    record = _file_record(admin, file_id)
+    return record["user_id"] if record else None
 
 
 def _set_grants(owner: Actor, model_id: str, access_grants: list[dict]) -> None:
@@ -391,6 +411,11 @@ def test_a_model_saved_with_a_picture_shared_with_the_builder_keeps_it_after_the
     owners = {copy_id: _owner_of(admin, copy_id) for copy_id in copies}
     assert set(owners.values()) == {builder.id}, (
         f"the {kind} copies of the builder's model are owned by {owners}, not by the builder"
+    )
+    expected_names = ["pilot.vrm", "idle.vrma"] if kind == "voice avatar" else ["mascot.png"]
+    copy_names = [(_file_record(admin, copy_id) or {}).get("filename") for copy_id in copies]
+    assert copy_names == expected_names, (
+        f"the {kind} copies got filenames {copy_names}, expected {expected_names} (#36749)"
     )
 
     _set_grants(owner, shared_model, [])
@@ -465,3 +490,121 @@ def test_a_writers_background_stays_on_the_model_after_the_writer_leaves(admin, 
         f"a reader got HTTP {shown.status_code} with {len(shown.content)} other bytes for the "
         f"background a former writer saved by {route} and then deleted"
     )
+
+
+def test_copied_model_assets_get_extensions_matching_their_type(admin, make_user):
+    owner, builder = make_user(), make_user()
+    make_group(admin, [owner, builder], permissions=MODEL_BUILDER)
+    png_bytes = _png((20, 90, 160))
+    jpeg_bytes = _jpeg((160, 70, 30))
+
+    with owner.client() as client:
+        portrait_url = _upload(client, png_bytes, "image/png", filename="portrait.bin")
+        backdrop_url = _upload(
+            client, png_bytes, "application/octet-stream", filename="backdrop.bin"
+        )
+    avatar_id = upload(owner, "pilot", avatar())
+    idle_id = upload(owner, "idle.bin", animation())
+    wave_id = upload(owner, "wave.bin", animation())
+
+    shared_meta = {
+        "profile_image_url": portrait_url,
+        "background_image_url": backdrop_url,
+        "voice_avatar": {
+            "file_id": avatar_id,
+            "states": {"idle": {"file_id": idle_id}},
+            "gestures": [{"name": "wave", "description": "Wave hello.", "file_id": wave_id}],
+        },
+    }
+    owner_model = _create_with(
+        owner,
+        shared_meta,
+        [grant("user", builder.id, "read"), grant("user", builder.id, "write")],
+    )
+    builders_model = _create_with(builder, shared_meta, [])
+
+    copied = _stored_meta(builder, builders_model)
+    copied_avatar = copied["voice_avatar"]
+    expected = [
+        (
+            "profile image",
+            _file_id(portrait_url),
+            _file_id(copied["profile_image_url"]),
+            "portrait.bin",
+            "portrait.png",
+            "image/png",
+        ),
+        (
+            "background image",
+            _file_id(backdrop_url),
+            _file_id(copied["background_image_url"]),
+            "backdrop.bin",
+            "backdrop.png",
+            "image/png",
+        ),
+        ("voice avatar", avatar_id, copied_avatar["file_id"], "pilot", "pilot.vrm", None),
+        (
+            "state animation",
+            idle_id,
+            copied_avatar["states"]["idle"]["file_id"],
+            "idle.bin",
+            "idle.vrma",
+            None,
+        ),
+        (
+            "gesture animation",
+            wave_id,
+            copied_avatar["gestures"][0]["file_id"],
+            "wave.bin",
+            "wave.vrma",
+            None,
+        ),
+    ]
+    failures = []
+    for slot, original_id, copy_id, original_name, expected_name, expected_mime in expected:
+        assert copy_id != original_id, f"{slot} was not copied for the builder"
+        copy_record = _file_record(admin, copy_id)
+        original_record = _file_record(admin, original_id)
+        assert copy_record is not None and copy_record["user_id"] == builder.id
+        if copy_record["filename"] != expected_name:
+            failures.append(
+                f"copied {slot} got filename {copy_record['filename']!r} "
+                f"instead of {expected_name!r} (#36749)"
+            )
+        if expected_mime is not None:
+            actual_mime = (copy_record.get("meta") or {}).get("content_type")
+            assert actual_mime == expected_mime, f"copied {slot} kept content_type {actual_mime!r}"
+        assert original_record is not None and original_record["filename"] == original_name, (
+            f"copying renamed the owner's original {slot} to {original_record['filename']!r}"
+        )
+
+    # Writer updating the owner's model with missing or mismatched JPEG names copies for the owner.
+    with builder.client() as client:
+        jpeg_profile_url = _upload(client, jpeg_bytes, "image/jpeg", filename="photo")
+        jpeg_bg_url = _upload(client, jpeg_bytes, "image/png", filename="scene.png")
+        updated_form = {
+            **_model_form(owner_model, "", []),
+            "meta": {
+                "profile_image_url": jpeg_profile_url,
+                "background_image_url": jpeg_bg_url,
+            },
+        }
+        updated = client.post(
+            "/api/v1/models/model/update", params={"id": owner_model}, json=updated_form
+        )
+    assert updated.status_code == 200, updated.text
+    owner_meta = _stored_meta(owner, owner_model)
+    profile_copy = _file_record(admin, _file_id(owner_meta["profile_image_url"]))
+    bg_copy = _file_record(admin, _file_id(owner_meta["background_image_url"]))
+    assert profile_copy is not None and profile_copy["user_id"] == owner.id
+    if profile_copy["filename"] != "photo.jpeg":
+        failures.append(
+            f"copied JPEG profile image got filename {profile_copy['filename']!r} (#36749)"
+        )
+    assert bg_copy is not None and bg_copy["user_id"] == owner.id
+    if bg_copy["filename"] != "scene.jpeg":
+        failures.append(
+            f"copied JPEG background image got filename {bg_copy['filename']!r} (#36749)"
+        )
+    assert (bg_copy.get("meta") or {}).get("content_type") == "image/jpeg"
+    assert not failures, "\n".join(failures)

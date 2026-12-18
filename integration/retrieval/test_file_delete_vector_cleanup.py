@@ -8,6 +8,13 @@ exists and drops it.
 Discriminates: passes on fixed 4097f459b (2 passed); fails on buggy 7c759cf5d (1 failed, 1 passed:
 the indexed file's `file-{id}` vectors stay retrievable in Chroma after `DELETE /api/v1/files/{id}`,
 while deleting an unindexed file without vectors still passes).
+
+Removing a duplicate-hash file from a knowledge base wiped the surviving file's vectors (PR #36675,
+fix 0403e704fa): file removal, file deletion, sync cleanup and folder deletion also issued a vector
+delete filtered by `file.hash`, so removing a second file with identical content cleared the kept
+file's vectors too. Open WebUI now deletes knowledge base vectors by `file_id` only.
+Discriminates: passes on v0.14.3 (c1314f8247); fails on a backend copy with 0403e704fa reverted
+(all four removal paths wipe the kept file's vectors from the knowledge base).
 """
 
 from __future__ import annotations
@@ -21,6 +28,8 @@ import httpx
 import pytest
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
+
+RETRIEVAL_CONFIG = ("/api/v1/retrieval/config", "/api/v1/retrieval/config/update")
 
 PIXEL_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -213,3 +222,157 @@ def test_deleting_an_unindexed_file_without_vectors_succeeds_cleanly(instance, m
                 f"unindexed file {filename} remained on disk after deletion: {stored_paths[0]}"
             )
             assert "Error deleting files" not in instance.log_since(log_offset)
+
+
+def _kb_file_hits(
+    client: httpx.Client, knowledge_id: str, query_text: str
+) -> list[tuple[str, str]]:
+    """Return `(file_id, document)` pairs retrieved from a knowledge base collection."""
+    response = client.post(
+        "/api/v1/retrieval/query/collection",
+        json={"collection_names": [knowledge_id], "query": query_text, "k": 10},
+    )
+    if response.status_code == 400:
+        return []
+    assert response.status_code == 200, (
+        f"querying knowledge base {knowledge_id} failed: {response.status_code} {response.text}"
+    )
+    payload = response.json() or {}
+    docs = (payload.get("documents") or [[]])[0] or []
+    metas = (payload.get("metadatas") or [[]])[0] or []
+    return [(meta.get("file_id", ""), doc) for doc, meta in zip(docs, metas)]
+
+
+def _kb_file_ids(client: httpx.Client, knowledge_id: str) -> list[str]:
+    listed = client.get(f"/api/v1/knowledge/{knowledge_id}/files")
+    assert listed.status_code == 200, listed.text
+    return [item["id"] for item in listed.json()["items"]]
+
+
+def test_removing_a_duplicate_hash_file_from_a_knowledge_base_keeps_the_other_files_vectors(
+    admin, preserve
+):
+    preserve(RETRIEVAL_CONFIG)
+    routes = ("file_remove", "file_delete", "sync_cleanup", "directory_delete")
+    tag = uuid.uuid4().hex[:8]
+    entries = []
+
+    with admin.client() as client:
+        try:
+            for route in routes:
+                created = client.post(
+                    "/api/v1/knowledge/create",
+                    json={"name": f"kb-{route}-{tag}", "description": ""},
+                )
+                assert created.status_code == 200, created.text
+                knowledge_id = created.json()["id"]
+                text = f"shared harbour ledger {route} {tag}"
+                kept = _upload_file(client, f"kept-{route}-{tag}.txt", text.encode(), "text/plain")
+                assert (kept.get("data") or {}).get("status") == "completed", kept
+                added = client.post(
+                    f"/api/v1/knowledge/{knowledge_id}/file/add", json={"file_id": kept["id"]}
+                )
+                assert added.status_code == 200, added.text
+                entries.append(
+                    {
+                        "route": route,
+                        "knowledge_id": knowledge_id,
+                        "text": text,
+                        "kept_id": kept["id"],
+                    }
+                )
+
+            # Link a second identical file while embedding is bypassed so both share a hash.
+            updated = client.post(
+                RETRIEVAL_CONFIG[1], json={"BYPASS_EMBEDDING_AND_RETRIEVAL": True}
+            )
+            assert updated.status_code == 200, updated.text
+            for entry in entries:
+                route = entry["route"]
+                knowledge_id = entry["knowledge_id"]
+                duplicate = _upload_file(
+                    client, f"dup-{route}-{tag}.txt", entry["text"].encode(), "text/plain"
+                )
+                body = {"file_id": duplicate["id"]}
+                if route == "directory_delete":
+                    folder = client.post(
+                        f"/api/v1/knowledge/{knowledge_id}/dirs/create",
+                        json={"name": f"drop-{tag}", "parent_id": None},
+                    )
+                    assert folder.status_code == 200, folder.text
+                    entry["dir_id"] = folder.json()["id"]
+                    body["directory_id"] = entry["dir_id"]
+                added = client.post(f"/api/v1/knowledge/{knowledge_id}/file/add", json=body)
+                assert added.status_code == 200, added.text
+                entry["dup_id"] = duplicate["id"]
+
+            restored = client.post(
+                RETRIEVAL_CONFIG[1], json={"BYPASS_EMBEDDING_AND_RETRIEVAL": False}
+            )
+            assert restored.status_code == 200, restored.text
+
+            failures = []
+            for entry in entries:
+                route = entry["route"]
+                knowledge_id = entry["knowledge_id"]
+                kept_id = entry["kept_id"]
+                dup_id = entry["dup_id"]
+                text = entry["text"]
+
+                kept_meta = client.get(f"/api/v1/files/{kept_id}").json()
+                dup_meta = client.get(f"/api/v1/files/{dup_id}").json()
+                assert kept_meta.get("hash") and kept_meta["hash"] == dup_meta.get("hash"), (
+                    f"{route}: expected both files to share a non-empty hash, got "
+                    f"{kept_meta.get('hash')!r} and {dup_meta.get('hash')!r}"
+                )
+                assert set(_kb_file_ids(client, knowledge_id)) == {kept_id, dup_id}
+                before_hits = _kb_file_hits(client, knowledge_id, text)
+                assert any(fid == kept_id and text in doc for fid, doc in before_hits), (
+                    f"{route}: kept file not searchable before removing duplicate: {before_hits}"
+                )
+
+                if route == "file_remove":
+                    removed = client.post(
+                        f"/api/v1/knowledge/{knowledge_id}/file/remove",
+                        params={"delete_file": "false"},
+                        json={"file_id": dup_id},
+                    )
+                elif route == "file_delete":
+                    removed = client.delete(f"/api/v1/files/{dup_id}")
+                elif route == "sync_cleanup":
+                    removed = client.post(
+                        f"/api/v1/knowledge/{knowledge_id}/sync/cleanup",
+                        json={"file_ids": [dup_id], "dir_ids": []},
+                    )
+                else:
+                    removed = client.delete(
+                        f"/api/v1/knowledge/{knowledge_id}/dirs/{entry['dir_id']}/delete",
+                        params={"move_files": "false"},
+                    )
+                assert removed.status_code == 200, f"{route} removal failed: {removed.text}"
+
+                assert _kb_file_ids(client, knowledge_id) == [kept_id], (
+                    f"{route}: expected only the kept file to remain linked"
+                )
+                after_hits = _kb_file_hits(client, knowledge_id, text)
+                if not any(fid == kept_id and text in doc for fid, doc in after_hits):
+                    failures.append(
+                        f"{route}: removing a duplicate-hash file wiped the kept file's vectors "
+                        f"from the knowledge base (#36675): {after_hits}"
+                    )
+
+                # Removing the kept file itself must still remove its own vectors.
+                removed_kept = client.post(
+                    f"/api/v1/knowledge/{knowledge_id}/file/remove",
+                    json={"file_id": kept_id},
+                )
+                assert removed_kept.status_code == 200, removed_kept.text
+                final_hits = _kb_file_hits(client, knowledge_id, text)
+                assert not any(fid == kept_id for fid, _ in final_hits), (
+                    f"{route}: removing the kept file left its vectors behind: {final_hits}"
+                )
+            assert not failures, "\n".join(failures)
+        finally:
+            client.post(RETRIEVAL_CONFIG[1], json={"BYPASS_EMBEDDING_AND_RETRIEVAL": False})
+            for entry in entries:
+                client.delete(f"/api/v1/knowledge/{entry['knowledge_id']}/delete")

@@ -64,6 +64,11 @@ the fix reverted the server burned 6.5 to 7.1 cores on a 16 thread host; on a ho
 physical core the old pools had nothing to spread over, so the case only discriminates on
 machines with more.
 
+`PDF_LOADER_MAX_CONTENT_BYTES` and `PDF_LOADER_MAX_TEXT_CHARS` (74ce4c1f73) cap each uploaded PDF
+across all of its pages on the built-in pypdf extractor: a PDF whose uncompressed content stream or
+extracted text passes either limit fails processing with a clear error instead of stalling the
+server, whether on one page or spread across pages, and the next valid PDF still extracts normally.
+
 Discriminates: passes on dev 5d2539555; on 7db983b54^ the .epub, .odt, .msg and Word-named-.doc
 reads fail (refused as needing `unstructured`), the binary .doc refusal names that package and the
 .ppt refusal carries python-pptx's error with the server path.
@@ -95,6 +100,8 @@ editing-lock and every workbook test; a copy that opens a locked PDF with its ow
 the password test. A non-PDF fails its upload whether or not pypdf raises, so that test only shows
 the refusal. On dev 44c01de6f, `ExcelLoader` opens workbooks through pandas on `python-calamine`,
 which refuses a broken legacy workbook and a non-workbook with `Cannot detect file format`.
+The per-PDF limit test passes on v0.14.3 (c1314f8247) and fails on a backend copy with 74ce4c1f73
+reverted (all four over-limit PDFs finish as completed with their text extracted).
 """
 
 from __future__ import annotations
@@ -1076,3 +1083,81 @@ def test_a_file_that_only_claims_to_be_a_pdf_is_refused(make_user):
 
     assert stored["data"].get("status") == "failed", stored["data"]
     assert stored["data"].get("error"), stored["data"]
+
+
+PDF_LIMITS = {
+    "PDF_LOADER_MAX_CONTENT_BYTES": "400",
+    "PDF_LOADER_MAX_TEXT_CHARS": "120",
+}
+
+
+def _padded_pdf(pages: list[tuple[str, int]], *, compressed: bool = False) -> bytes:
+    """One page per `(text, padding_bytes)` pair, optionally FlateDecode-compressed."""
+    page_numbers = [4 + 2 * index for index in range(len(pages))]
+    kids = b" ".join(b"%d 0 R" % number for number in page_numbers)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, len(pages)),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for number, (text, padding) in zip(page_numbers, pages):
+        raw = b" " * padding + f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+        stream = zlib.compress(raw) if compressed else raw
+        filt = b" /Filter /FlateDecode" if compressed else b""
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
+            b"/Resources << /Font << /F1 3 0 R >> >> >>" % (number + 1)
+        )
+        objects.append(b"<< /Length %d%s >>\nstream\n%s\nendstream" % (len(stream), filt, stream))
+    return _assembled_pdf(objects)
+
+
+@pytest.mark.slow
+def test_per_pdf_extraction_limits_reject_oversized_pdfs_and_keep_working(instance_with, make_user):
+    within_limits = _pdf([SENTENCE])
+    long_one_page = _pdf(["x" * 160])
+    long_two_pages = _pdf(["a" * 80, "b" * 80])
+    heavy_compressed = _padded_pdf([("hiddencompressed", 500)], compressed=True)
+    heavy_two_pages = _padded_pdf([("hiddenone", 240), ("hiddentwo", 240)], compressed=False)
+
+    # Confirm the over-limit PDFs are valid when no limit is set.
+    with make_user().client() as unlimited:
+        assert "x" * 160 in _upload_and_read(
+            unlimited, "long.pdf", long_one_page, "application/pdf"
+        )
+        assert "hiddencompressed" in _upload_and_read(
+            unlimited, "heavy.pdf", heavy_compressed, "application/pdf"
+        )
+
+    cases = [
+        ("long-one.pdf", long_one_page, "extracted text exceeds limit", "x" * 40),
+        ("long-two.pdf", long_two_pages, "extracted text exceeds limit", "a" * 40),
+        ("heavy-zip.pdf", heavy_compressed, "too large after decompression", "hiddencompressed"),
+        ("heavy-two.pdf", heavy_two_pages, "too large after decompression", "hiddentwo"),
+    ]
+    limited = instance_with(PDF_LIMITS)
+    with admin_of(limited).client() as client:
+        before = _upload_and_read(client, "small-before.pdf", within_limits, "application/pdf")
+        assert MARKER in before, f"PDF within both limits was not read: {before!r}"
+
+        failures = []
+        for filename, content, expected_error, secret in cases:
+            file_id = _upload(client, filename, content, "application/pdf")
+            stored = client.get(f"/api/v1/files/{file_id}").json()
+            if stored["data"].get("status") != "failed":
+                failures.append(
+                    f"{filename} exceeded the configured PDF limit yet finished as {stored['data']}"
+                )
+                continue
+            error = str(stored["data"].get("error") or "")
+            if expected_error not in error:
+                failures.append(
+                    f"{filename} failed with {error!r} instead of naming {expected_error!r}"
+                )
+            read = client.get(f"/api/v1/files/{file_id}/data/content")
+            if read.status_code == 200 and secret in read.json().get("content", ""):
+                failures.append(f"{filename} leaked extracted text despite being rejected")
+        assert not failures, "\n".join(failures)
+
+        after = _upload_and_read(client, "small-after.pdf", within_limits, "application/pdf")
+        assert MARKER in after, f"valid PDF uploaded after a rejected PDF was not read: {after!r}"
