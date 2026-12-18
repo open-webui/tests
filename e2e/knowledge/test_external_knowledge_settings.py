@@ -15,10 +15,11 @@ source; a chat that attaches it is sent the rows a local gRPC service played as 
 an OpenAI-compatible endpoint, Verify Connection loads the stores, so the picked store IDs show by
 name, and the source is created once its Test passes; with 'List stores as knowledge bases' on, the
 connection saves without a test and every store shows in Workspace > Knowledge as read-only, where
-a test question is answered live. Under Advanced in a source's form, switching Rerank results on
-requires re-testing, sends candidates to the configured reranker during the test and save, persists
-across reload (reopening Advanced automatically) and stops calling the reranker once switched back
-off.
+a test question is answered live; for the admin too, its row has no actions menu and its name and
+description cannot be edited (open-webui#36533). Under Advanced in a source's form, switching
+Rerank results on requires re-testing, sends candidates to the configured reranker during the test
+and save, persists across reload (reopening Advanced automatically) and stops calling the reranker
+once switched back off.
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, with the source form sending an
 empty API key on an edit the edit test fails (Qdrant gets no key), with the Create button enabled
@@ -34,7 +35,9 @@ The vector store tests pass on dev f80a4f782; in a backend copy, with the store 
 only its first page the verify test fails (two stores loaded), and with the listed stores left out
 of the knowledge search the listing test fails. On dev c4588285f, dropping `rerank` from the
 connection payload or ignoring `connection.config.rerank` in the backend turns the reranking UI
-test red.
+test red. On dev 929085ab4 with build d695b4f28, a backend copy with the backend part of 2bdc4ad3c
+reverted turns the listing test red (the store's row offers More, and with that check removed the
+name field is editable).
 """
 
 from __future__ import annotations
@@ -483,6 +486,12 @@ def test_an_openai_compatible_source_is_built_from_the_stores_verify_connection_
     assert sorted(searched) == ["vs_moorings", "vs_slipway"], sorted(searched)
 
 
+def _row_actions(page: Page, name: str) -> Locator:
+    # the whole row of the entry, from its name to its actions menu
+    link = page.get_by_role("link", name=name, exact=True)
+    return link.locator("xpath=ancestor::div[@role='presentation'][1]")
+
+
 def test_listed_stores_show_in_the_workspace_as_read_only_knowledge(page_for, curator, listener):
     name = f"Harbour stores {uuid.uuid4().hex[:6]}"
     endpoint = _vector_stores(listener)
@@ -499,23 +508,40 @@ def test_listed_stores_show_in_the_workspace_as_read_only_knowledge(page_for, cu
     settings = _open_integrations(page)
     expect(settings.get_by_text("openai · All stores")).to_be_visible()
 
-    page.goto("/workspace/knowledge")
-    for store_name in ("Slipway handbook", "Mooring plan", "Unused store"):
-        entry = page.get_by_role("link", name=store_name)
-        expect(entry).to_be_visible()
-    # the block of this one store, holding its badges
-    row = (
-        page.locator("div")
-        .filter(has=page.get_by_role("link", name="Slipway handbook"))
-        .filter(has_not=page.get_by_role("link", name="Mooring plan"))
-        .filter(has_text="Read Only")
-        .last
-    )
-    expect(row.get_by_text("Read Only")).to_be_visible()
-    expect(row.get_by_text("openai", exact=True)).to_be_visible()
+    own_name = f"Own notes {uuid.uuid4().hex[:6]}"
+    with curator.client() as client:
+        own = client.post("/api/v1/knowledge/create", json={"name": own_name, "description": ""})
+    assert own.status_code == 200, own.text
+    try:
+        page.goto("/workspace/knowledge")
+        for store_name in ("Slipway handbook", "Mooring plan", "Unused store"):
+            entry = page.get_by_role("link", name=store_name)
+            expect(entry).to_be_visible()
+        # the block of this one store, holding its badges
+        row = (
+            page.locator("div")
+            .filter(has=page.get_by_role("link", name="Slipway handbook"))
+            .filter(has_not=page.get_by_role("link", name="Mooring plan"))
+            .filter(has_text="Read Only")
+            .last
+        )
+        expect(row.get_by_text("Read Only")).to_be_visible()
+        expect(row.get_by_text("openai", exact=True)).to_be_visible()
+        # the admin changes a listed store's access on the connection, never per store (#36533)
+        expect(_row_actions(page, own_name).get_by_role("button", name="More")).to_be_visible()
+        expect(
+            _row_actions(page, "Slipway handbook").get_by_role("button", name="More")
+        ).to_have_count(0)
 
-    page.get_by_role("link", name="Slipway handbook").click()
-    expect(page.get_by_text("Read Only").first).to_be_visible()
+        page.get_by_role("link", name="Slipway handbook").click()
+        expect(page.get_by_text("Read Only").first).to_be_visible()
+        expect(page.get_by_label("Knowledge Name")).to_have_value("Slipway handbook")
+        expect(page.get_by_label("Knowledge Name")).to_be_disabled()
+        expect(page.get_by_label("Knowledge Description")).to_be_disabled()
+        expect(page.get_by_role("button", name="Access")).to_have_count(0)
+    finally:
+        with curator.client() as client:
+            client.delete(f"/api/v1/knowledge/{own.json()['id']}/delete")
     page.get_by_label("Test Query").fill("who works the winch?")
     page.get_by_role("button", name="Test", exact=True).click()
     expect(page.get_by_text("The slipway winch needs two people.")).to_be_visible()

@@ -43,6 +43,10 @@ names its model; a background title task writes its model usage with `extra.task
 The filtering tests run on a second instance at `METADATA` with the same path both included and
 excluded and anonymous auditing on.
 
+Admin policy beside a page's own (ff3bdebb8, #36592): with `CONTENT_SECURITY_POLICY` set, a
+skill file download kept only the admin's policy, which dropped its own sandbox. It now carries
+both, and every other response carries the admin's policy once.
+
 The header, audit and webhook tests run on an instance of their own, booted with security
 headers, request-and-response auditing, an emptied exclusion list and a legacy `WEBHOOK_URL` on
 loopback, which the webhook sender refuses.
@@ -66,7 +70,8 @@ checking exclusions first fails the included-paths, opt-in and status tests, cap
 only at `REQUEST_RESPONSE` fails the status and sign-in tests, not keeping the signed-in user on
 the request fails the sign-in and sign-up tests, a no-op `set_audit_model` fails the chat reply
 test, dropping `extra.task` fails the title task test and swallowing the file error under the
-check fails the startup test.
+check fails the startup test. The download policy test passes on dev 929085ab4 and fails with
+the middleware part of ff3bdebb8 reverted (the download keeps only the admin's policy).
 """
 
 from __future__ import annotations
@@ -86,6 +91,7 @@ from typing import Iterator
 import httpx
 import pytest
 
+from harness import skill_files
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
 from harness.audio_engine import serve_audio_engine, using_audio_engine
@@ -95,6 +101,7 @@ from harness.listener import ReceivedRequest, json_answer
 from harness.plugins import installed_function
 from harness.prepared_data import BootOutcome, boot_until_settled, serving
 from harness.python_tools import python_tool
+from harness.skill_files import skill_md
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [
@@ -104,8 +111,10 @@ pytestmark = [
     pytest.mark.slow,
 ]
 
+ADMIN_POLICY = "default-src 'self'; frame-ancestors 'none'"
 OBSERVED = {
     "XFRAME_OPTIONS": "DENY",
+    "CONTENT_SECURITY_POLICY": ADMIN_POLICY,
     "AUDIT_LOG_LEVEL": "REQUEST_RESPONSE",
     "AUDIT_EXCLUDED_PATHS": "",
     "WEBHOOK_URL": "http://127.0.0.1:9/hook",
@@ -190,9 +199,34 @@ def test_a_streamed_reply_arrives_whole_with_each_header_once(observed):
             body = "".join(response.iter_text())
 
     assert response.headers.get_list("x-frame-options") == ["DENY"]
+    assert response.headers.get_list("content-security-policy") == [ADMIN_POLICY]
     assert len(response.headers.get_list("x-process-time")) == 1
     assert all(piece.strip() in body for piece in pieces), body
     assert "[DONE]" in body
+
+
+def test_a_download_keeps_its_own_policy_beside_the_admins(observed):
+    page = "<html><body><script>document.title = 'ran'</script></body></html>"
+    skill = skill_files.create(
+        admin_of(observed), {"SKILL.md": skill_md("Harbour", "Read the page."), "page.html": page}
+    )
+
+    with admin_of(observed).client() as client:
+        download = client.get(
+            f"/api/v1/skills/id/{skill['id']}/files/content",
+            params={"version_id": skill["version_id"], "path": "page.html"},
+        )
+        ordinary = client.get("/api/config")
+
+    assert download.status_code == 200 and download.text == page, download.text
+    policies = download.headers.get_list("content-security-policy")
+    assert ADMIN_POLICY in policies, f"the admin's policy is missing on a download: {policies}"
+    assert any("sandbox" in policy.split() for policy in policies), (
+        f"the admin's policy replaced the download's own sandbox: {policies}"
+    )
+    assert ordinary.headers.get_list("content-security-policy") == [ADMIN_POLICY], (
+        f"an ordinary response carries {ordinary.headers.get_list('content-security-policy')}"
+    )
 
 
 # audit log

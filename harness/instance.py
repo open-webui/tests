@@ -350,6 +350,13 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
         _wait_for_health(process, base_url, log_path)
         return process.pid
 
+    # an admin from WEBUI_ADMIN_EMAIL exists from boot and has closed sign-up
+    env_admin = (env["WEBUI_ADMIN_EMAIL"], env["WEBUI_ADMIN_PASSWORD"])
+    admin_sign_in = (ADMIN_EMAIL, ADMIN_PASSWORD)
+    if env["WEBUI_AUTH"].lower() == "false":
+        admin_sign_in = ("", "")
+    elif all(env_admin):
+        admin_sign_in = env_admin
     try:
         start()
         joined_existing = False
@@ -358,6 +365,12 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
             signup = httpx.post(
                 f"{base_url}/api/v1/auths/signin",
                 json={"email": "", "password": ""},
+                timeout=60.0,
+            )
+        elif all(env_admin):
+            signup = httpx.post(
+                f"{base_url}/api/v1/auths/signin",
+                json={"email": env_admin[0], "password": env_admin[1]},
                 timeout=60.0,
             )
         else:
@@ -390,9 +403,7 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
             redis_url=env["REDIS_URL"],
             stop_server=lambda: _stop_process(processes[-1]),
             start_server=start,
-            admin_sign_in=(
-                ("", "") if env["WEBUI_AUTH"].lower() == "false" else (ADMIN_EMAIL, ADMIN_PASSWORD)
-            ),
+            admin_sign_in=admin_sign_in,
         )
     finally:
         for process in processes:

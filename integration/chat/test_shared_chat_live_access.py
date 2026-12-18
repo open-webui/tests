@@ -12,7 +12,9 @@ reply in the owner's chats only while the folder is in "Allow replies" mode, and
 list then names both of them as the people who wrote in that chat. Since dev bcff000ad a reader of
 the folder without write access gets the chat read-only, "Allow replies" or not. Only the owner
 shares a folder and sets its mode: a member with a write grant is refused, while their ordinary
-Edit Folder save still works.
+Edit Folder save still works. The same holds for a subfolder: a member with write access adds one
+to the owner's folder, owned by the owner and without a mode, but one sent with a mode is refused
+and not created, and the owner then sets its mode (6f63d1b4a, #36594).
 
 Someone who may reply in a folder also regenerates the owner's reply and edits the owner's
 question (v0.12.3, 788a61180): the new reply is stored as theirs, the owner's question keeps its
@@ -43,6 +45,9 @@ fails the refusal test; `publish_chat_presence` sending nothing fails the join, 
 presence and folder grant removal tests, as does it sending the whole socket session in place of
 id and name; `disconnect` not publishing presence fails the presence and group removal tests;
 `refresh_chat_access` not publishing it fails the folder grant removal test.
+
+The subfolder test passes on dev 929085ab4 and fails in a backend copy with 6f63d1b4a reverted
+(the subfolder is created with the writer's mode).
 """
 
 from __future__ import annotations
@@ -645,3 +650,47 @@ def test_only_the_owner_shares_a_folder_and_sets_its_mode(admin, make_user):
         (g["principal_type"], g["principal_id"], g["permission"]) for g in widened_by_owner
     }
     assert final["data"]["share_mode"] is None
+
+
+def _subfolders(account, parent_id: str) -> dict[str, dict]:
+    with account.client() as client:
+        listed = client.get("/api/v1/folders/")
+    assert listed.status_code == 200, listed.text
+    return {folder["name"]: folder for folder in listed.json() if folder["parent_id"] == parent_id}
+
+
+def test_a_folder_writer_adds_a_subfolder_but_only_the_owner_sets_its_mode(admin, make_user):
+    owner = _folder_owner(make_user, admin)
+    writer = make_user()
+    folder_id = _create_folder(owner)
+    _share_folder(owner, folder_id, _write_access(writer), "continue")
+    with_mode = f"Slipway {uuid.uuid4().hex[:6]}"
+    without_mode = f"Boathouse {uuid.uuid4().hex[:6]}"
+
+    with writer.client() as client:
+        refused = client.post(
+            "/api/v1/folders/",
+            json={"name": with_mode, "parent_id": folder_id, "data": {"share_mode": "continue"}},
+        )
+        created = client.post(
+            "/api/v1/folders/", json={"name": without_mode, "parent_id": folder_id}
+        )
+
+    assert refused.status_code == 403, (
+        f"a writer created a subfolder with its own sharing mode: {refused.status_code} "
+        f"{refused.text}"
+    )
+    assert created.status_code == 200, created.text
+    for_owner = _subfolders(owner, folder_id)
+    assert sorted(for_owner) == [without_mode], (
+        f"the owner's folder holds the subfolders {sorted(for_owner)}"
+    )
+    subfolder_id = created.json()["id"]
+    assert for_owner[without_mode]["user_id"] == owner.id, for_owner[without_mode]
+    assert (_stored_folder(owner, subfolder_id)["data"] or {}).get("share_mode") is None
+    assert without_mode in _subfolders(writer, folder_id), (
+        "the writer does not see the subfolder they added in the shared folder"
+    )
+
+    _share_folder(owner, subfolder_id, [], "continue")
+    assert _stored_folder(owner, subfolder_id)["data"]["share_mode"] == "continue"

@@ -12,7 +12,9 @@ on a template terminal still loads over HTTP through `/browser/view/files/<token
 origin, preflight, last-event-id and range headers and skipping Open WebUI's own CORS answers
 so the terminal's reach the opaque-origin frame. Outside those paths Open WebUI answers the
 frame's preflight itself, and with `CORS_ALLOW_ORIGIN=*` never lets it send credentials
-(c2cf70101, #36733). Open WebUI asks the terminal with the
+(c2cf70101, #36733). The page a preview link loads runs its scripts in a sandbox without Open
+WebUI's origin, also when the terminal's own policy asks for the origin (ff3bdebb8, #36592).
+Open WebUI asks the terminal with the
 terminal's token (for tabs), the connection's key and the person's id and chat; a terminal
 that takes the person's session and cookies gets those of the request that opened the tab. The
 token opens that one tab on that one terminal for as long as its person may use the terminal:
@@ -39,7 +41,8 @@ socket name fails the socket-name test; closing every refused socket with 1011 f
 403 and 404 cases; closing every ended viewer with 1011 fails the close-code test; a re-check
 that never ends the relay fails the open-socket test, and so does opening a tab's socket as
 the admin (it opens again after the access is gone); asking the terminal for a socket without
-the cookies the tab was opened with fails the sign-in test.
+the cookies the tab was opened with fails the sign-in test. On dev 929085ab4, dropping the sandbox
+policy the proxy adds fails both cases of the preview sandbox test.
 """
 
 from __future__ import annotations
@@ -639,6 +642,45 @@ def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_ope
             f"{response.status_code} {dict(response.headers)}"
         )
     assert asked_first.status_code == 204, f"the preflight answered {asked_first.status_code}"
+
+
+def _sandbox_flags(policies: list[str]) -> set[str] | None:
+    """What a browser lets a page do under these policies, or None when none sandboxes it."""
+    flag_sets = []
+    for policy in policies:
+        for directive in policy.split(";"):
+            name, *flags = directive.split() or [""]
+            if name.lower() == "sandbox":
+                flag_sets.append({flag.lower() for flag in flags})
+    return set.intersection(*flag_sets) if flag_sets else None
+
+
+@pytest.mark.parametrize("terminal_policy", [None, "sandbox allow-scripts allow-same-origin"])
+def test_a_file_previews_page_runs_its_scripts_without_open_webuis_origin(
+    instance, make_user, share_preview_terminal, terminal, terminal_policy
+):
+    person = make_user()
+    machine_id = share_preview_terminal(person)
+    preview_url, _ = _open_preview(person, machine_id)
+    page = b"<html><body><script>document.title = 'ran'</script></body></html>"
+    headers = {"Content-Type": "text/html"}
+    if terminal_policy:
+        headers["Content-Security-Policy"] = terminal_policy
+    terminal.route("GET", "/files/serve/report.html", (200, headers, page))
+
+    with _signed_out(instance) as frame:
+        opened = frame.get(f"{preview_url}report.html")
+
+    assert (opened.status_code, opened.content) == (200, page), (
+        f"the preview link answered {opened.status_code} {opened.text}"
+    )
+    policies = opened.headers.get_list("content-security-policy")
+    flags = _sandbox_flags(policies)
+    assert flags is not None, f"the previewed page is not sandboxed: {policies}"
+    assert "allow-same-origin" not in flags, (
+        f"the previewed page runs with Open WebUI's origin and the person's session: {policies}"
+    )
+    assert "allow-scripts" in flags, f"the previewed page's scripts are blocked: {policies}"
 
 
 @pytest.mark.parametrize("kind", ["stream", "vnc"])

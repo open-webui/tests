@@ -9,7 +9,9 @@ With sign-up off the form is refused and no account appears, while an admin can 
 accounts of any role from the admin panel. Since ad06ae09e (#36276 / PR #36280), archived accounts
 still count toward existing accounts, so a password sign-up, LDAP sign-in or OAuth sign-in when
 only archived accounts exist, or an OAuth sign-in by the sole active non-admin alongside archived
-accounts, never assigns the `admin` role as if the instance were empty.
+accounts, never assigns the `admin` role as if the instance were empty. An admin set up from
+`WEBUI_ADMIN_EMAIL` with spaces or a line break around the address is stored under the plain
+address and signs in with it, is the only account and leaves sign-up closed (1e96c53d2, #36487).
 
 Discriminates: fails with the `ui.enable_signup` check in the signup route removed (a sign-up
 with sign-up off is answered 200 and the account exists). On dev ebc6add67, a backend copy whose
@@ -18,7 +20,8 @@ check accepts a domain without a dot turns the undotted test red and one whose a
 refuses `localhost` turns the localhost test red. On dev 812bb3864 (before ad06ae09e), the
 archived-user bootstrap tests for password sign-up, LDAP sign-in, new OAuth sign-in and returning
 sole-active OAuth sign-in all fail (each promotes the account to `admin`) and pass with ad06ae09e
-applied.
+applied. The env admin test passes on dev 929085ab4 and fails on 1e96c53d2^ (the plain address is
+refused, as the stored one keeps the spaces).
 """
 
 from __future__ import annotations
@@ -319,3 +322,32 @@ def test_sole_active_oauth_user_alongside_archived_users_stays_non_admin(archive
     )
     with archived_bootstrap.client(returned.token) as client:
         assert client.get("/api/v1/users/").status_code == 401
+
+
+@pytest.mark.slow
+def test_the_admin_from_a_padded_env_address_signs_in_with_the_plain_one(instance_with):
+    plain = f"env-admin-{uuid.uuid4().hex[:8]}@example.com"
+    password = "env-admin-password-1"
+    # as a value pasted into a compose file or read from a secret file
+    booted = instance_with({"WEBUI_ADMIN_EMAIL": f"  {plain} \n", "WEBUI_ADMIN_PASSWORD": password})
+
+    signed_in = sign_in(booted, plain, password)
+
+    assert signed_in.status_code == 200, (
+        f"the admin set up from WEBUI_ADMIN_EMAIL cannot sign in with the plain address: "
+        f"HTTP {signed_in.status_code} {signed_in.text}"
+    )
+    session = signed_in.json()
+    assert session["role"] == "admin", session
+    with booted.client(session["token"]) as client:
+        own = client.get("/api/v1/auths/")
+        listed = client.get("/api/v1/users/")
+    assert own.status_code == 200, own.text
+    assert own.json()["email"] == plain, f"the stored address is {own.json()['email']!r}"
+    assert listed.status_code == 200, listed.text
+    accounts = [(account["email"], account["role"]) for account in listed.json()["users"]]
+    assert accounts == [(plain, "admin")], f"the instance holds {accounts}"
+    refused = sign_up(booted, plain)
+    assert refused.status_code == 403, (
+        f"sign-up stayed open after the env admin was set up: {refused.status_code} {refused.text}"
+    )

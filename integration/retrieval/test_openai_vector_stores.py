@@ -9,6 +9,9 @@ named, shows up as a read-only knowledge base for whoever the connection's acces
 the stores the endpoint holds, and answers a chat that attaches it. A local service plays the
 vector store API of each provider, so the tests read what it was asked and what the model was sent.
 An admin's Delete on a listed store removed the whole connection (open-webui/open-webui#35042).
+A listed store is read-only for the admin too: renaming it or changing its access is refused,
+it reads as not writable in every list and when opened, and the Write filter leaves it out
+(open-webui/open-webui#36533).
 
 Discriminates: passes on dev f80a4f782 except the delete test (#35042), which passes with its fix
 branch. In a backend copy, with the search sending the store id as the query the picked-store chat
@@ -16,7 +19,9 @@ test fails; with the listing reading only the first page the verify test fails f
 Azure (two stores of three); with the Store IDs filter ignored the listing test fails (all three
 stores listed); with the connection access check always true the access tests fail (a stranger
 sees and searches the stores); with the read-only guard dropped from the file add route the
-picked-store chat test fails (the file is added).
+picked-store chat test fails (the file is added). The admin read-only test passes on dev
+929085ab4 and fails in a backend copy with the backend part of 2bdc4ad3c reverted (the stores read
+as writable, and rename, access and source edits answer 200 while nothing changes).
 """
 
 from __future__ import annotations
@@ -270,6 +275,90 @@ def test_listed_stores_show_as_read_only_knowledge_for_whoever_the_connection_al
     assert sorted(after_narrowing) == ["Crew notes"], (
         f"with one Store ID the reader sees {sorted(after_narrowing)}"
     )
+
+
+def _connection_items(items: list[dict], connection_id: str) -> dict[str, dict]:
+    return {
+        item["name"]: item
+        for item in items
+        if (item.get("meta") or {}).get("external", {}).get("connection_id") == connection_id
+    }
+
+
+def test_an_admin_cannot_change_a_listed_store_in_the_workspace(admin, listing):
+    """Listed stores are read-only for the admin too: access to them is set on the connection
+    under Integrations (open-webui/open-webui#36533, fixed by 2bdc4ad3c)."""
+    _endpoint, form, connection_id, reader, stranger = listing
+    with admin.client() as client:
+        searched = _listed_for(client, connection_id)
+        handbook_id = searched["Harbour handbook"]["id"]
+        workspace = client.get("/api/v1/knowledge/")
+        opened = client.get(f"/api/v1/knowledge/{handbook_id}")
+        writable = client.get(
+            "/api/v1/knowledge/search", params={"source": "external", "permission": "write"}
+        )
+        changes = {
+            "rename": client.post(
+                f"/api/v1/knowledge/{handbook_id}/update",
+                json={"name": "Renamed by the admin", "description": "Changed by the admin"},
+            ),
+            "share with everyone": client.post(
+                f"/api/v1/knowledge/{handbook_id}/access/update",
+                json={"access_grants": [grant("user", "*", "read")]},
+            ),
+            "edit as a source": client.patch(
+                f"/api/v1/knowledge/external/source/{handbook_id}",
+                json={
+                    "name": "Renamed by the admin",
+                    "connection": form,
+                    "source": {"type": "collection", "name": "vs_handbook"},
+                    "test_query": "gate code",
+                },
+            ),
+        }
+    with reader.client() as client:
+        for_reader = _listed_for(client, connection_id)
+    with stranger.client() as client:
+        for_stranger = _listed_for(client, connection_id)
+        stranger_opened = client.get(f"/api/v1/knowledge/{handbook_id}")
+
+    assert sorted(searched) == ["Crew notes", "Harbour handbook", "Old archive"], sorted(searched)
+    writable_in_search = [name for name, item in searched.items() if item.get("write_access")]
+    assert writable_in_search == [], (
+        f"listed stores read as writable for the admin: {writable_in_search}"
+    )
+    assert workspace.status_code == 200, workspace.text
+    in_workspace = _connection_items(workspace.json()["items"], connection_id)
+    assert sorted(in_workspace) == sorted(searched), sorted(in_workspace)
+    writable_in_workspace = [
+        name for name, item in in_workspace.items() if item.get("write_access")
+    ]
+    assert writable_in_workspace == [], (
+        f"Workspace > Knowledge offers the admin changes to listed stores: {writable_in_workspace}"
+    )
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["write_access"] is False, (
+        "an opened listed store is editable for the admin"
+    )
+    assert writable.status_code == 200, writable.text
+    in_write_filter = sorted(_connection_items(writable.json()["items"], connection_id))
+    assert in_write_filter == [], f"the Write filter lists the stores {in_write_filter}"
+    accepted = {
+        action: f"{answer.status_code} {answer.text}"
+        for action, answer in changes.items()
+        if answer.status_code != 400 or "read-only" not in answer.text
+    }
+    assert not accepted, (
+        f"the admin's change to a listed store was not refused as read-only: {accepted}"
+    )
+    assert for_reader["Harbour handbook"]["description"] == "Rules for the harbour", (
+        f"the reader sees the store changed: {for_reader.get('Harbour handbook')}"
+    )
+    assert "Renamed by the admin" not in for_reader, sorted(for_reader)
+    assert for_stranger == {}, (
+        f"an account the connection does not allow sees {sorted(for_stranger)}"
+    )
+    assert stranger_opened.status_code in (401, 403, 404), stranger_opened.text
 
 
 def test_deleting_a_listed_store_in_the_workspace_keeps_the_connection_and_its_stores(
