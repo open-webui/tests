@@ -19,6 +19,10 @@ from utils.chat_surface import ChatSurface
 from utils.chat_ui import chat_input
 from utils.menus import late_menu_entry
 
+# settled once only endless animations (a spinner) are left; a slide is dropped when it ends
+SLID_OPEN = """(panel) => panel.getAnimations({ subtree: true }).every(
+    (animation) => animation.effect?.getComputedTiming().iterations === Infinity)"""
+
 
 def _page_and_scope(chat: Page | ChatSurface) -> tuple[Page, Page | Locator]:
     """The page, and where the chat's own buttons are: its tab panel or, for a page, the page."""
@@ -61,12 +65,14 @@ def control_button(panel: Locator, label: str) -> Locator:
 
 
 def open_section(panel: Locator, title: str) -> Locator:
-    """Expand the Controls section `title` if it reads closed."""
+    """Expand the Controls section `title` if it reads closed, and wait until it has slid open."""
     toggle = control_button(panel, title)
     expect(toggle).to_be_visible()
     if toggle.get_attribute("aria-expanded") != "true":
         toggle.click()
     expect(toggle).to_have_attribute("aria-expanded", "true")
+    # a click while the section slides open can land on the row that then slides under it
+    panel.page.wait_for_function(SLID_OPEN, arg=panel.element_handle())
     return panel
 
 
