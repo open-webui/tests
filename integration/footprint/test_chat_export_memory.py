@@ -12,14 +12,16 @@ on an instance of its own. The process size keeps memory the server already let 
 memory check reads the peak of the server's Python heap (`harness.process_probe.heap_probing`)
 during each export and compares the many-chat export with the one-chat export. The stall check
 asks the server for its health over and over while each export runs and compares the slowest
-answers the same way. A full garbage collection pauses the server for a few hundred ms whenever
-it falls, during either export or none, so the server reports its collections and the time they
-took is not counted as a held-up answer.
+answers the same way, with the single chat exported as many times as the large export holds
+chats: the slowest of many answers runs longer than the slowest of a few on a busy runner, even
+when no answer waits on more than one chat. A full garbage collection pauses the server for a
+few hundred ms whenever it falls, during either export or none, so the server reports its
+collections and the time they took is not counted as a held-up answer.
 
-Discriminates: passes on the fix as merged into dev (209ffacbf2) and on dev 13980d86d, fails on
+Discriminates: passes on the fix as merged into dev (209ffacbf2) and on dev 20e289351, fails on
 880f9aaab3 just before it (the export of 32 large chats peaks at thirteen times the heap of
-exporting one chat, and a health check waits 320 to 630 ms besides garbage collection, against
-10 to 80 ms while one chat exports).
+exporting one chat, and a health check waits 340 to 720 ms besides garbage collection, against
+20 to 70 ms while one chat exports).
 """
 
 from __future__ import annotations
@@ -53,7 +55,8 @@ MAX_PEAK_IN_LARGE_CHATS = 3
 MAX_STALL_IN_LARGE_CHATS = 3
 # below this a slowest answer is noise on a busy runner, not a held-up request
 STALL_FLOOR = 0.15
-ONE_CHAT_EXPORTS = 5
+# one-chat exports as many as the large export's chats, so both slowest answers draw on as many
+ONE_CHAT_EXPORTS = LARGE_CHATS
 
 COLLECTION_PROBE = """
 import gc
