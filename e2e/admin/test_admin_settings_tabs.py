@@ -193,6 +193,8 @@ def test_a_saved_speech_engine_reads_a_reply_aloud(
     # local Whisper would load a model on save, which an offline instance cannot
     settings.get_by_role("combobox", name="Speech-to-Text Engine").select_option(label="OpenAI")
     settings.get_by_role("combobox", name="Text-to-Speech Engine").select_option(label="OpenAI")
+    # switching the engine saves at once; edits made before that save answers count as saved
+    expect(admin_page.get_by_text("Settings saved successfully!").first).to_be_visible()
     for base_url_box in settings.get_by_role("textbox", name="API Base URL").all():
         base_url_box.fill(engine.base_url)
     for key_box in settings.get_by_role("textbox", name="API Key").all():

@@ -146,6 +146,8 @@ def pick_engines(settings: Locator, speech_to_text: str, text_to_speech: str) ->
     settings.get_by_role("combobox", name="Text-to-Speech Engine").select_option(
         label=text_to_speech
     )
+    # switching the engine saves at once; edits made before that save answers count as saved
+    expect(settings.page.get_by_text("Settings saved successfully!").first).to_be_visible()
 
 
 def _is_speech(response) -> bool:

@@ -179,6 +179,8 @@ def test_the_realtime_speech_engine_reads_a_reply_with_the_admins_prompt(
     speech.get_by_role("combobox", name="Text-to-Speech Engine").select_option(
         label="OpenAI Realtime"
     )
+    # switching the engine saves at once; edits made before that save answers count as saved
+    expect(admin_page.get_by_text("Settings saved successfully!").first).to_be_visible()
 
     expect(speech.get_by_role("combobox", name="TTS Voice")).to_have_value("marin")
     expect(speech.get_by_role("combobox", name="TTS Model")).to_have_value("gpt-realtime-2.1-mini")
