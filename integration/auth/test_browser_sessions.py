@@ -5,11 +5,14 @@ proxy header) answers without a token. The session rides on two HttpOnly cookies
 read: an access cookie for every path that lasts at most the access token lifetime (15 minutes by
 default), and a refresh cookie for the sign-in routes only that lasts until the session ends. The
 answer is never cached. A script's sign-in, which sends none of a browser's headers, still gets a
-short bearer token and no cookies.
+short bearer token and no cookies, and its session row expires with that token while browser and
+renewable app sessions keep their full lifetimes (c2c188a681, #36738, #36734, v0.14.3).
 
 Renewing from the refresh cookie hands out a new pair. A spent refresh cookie only works again for
 the same request within 30 seconds (an answer lost on the way); any other reuse ends the whole
-session. A renewal must come from the instance's own site. Signing out ends that one browser's
+session. Renewals are limited to 30 a minute per signed-in browser session, so one browser hitting
+the limit does not block another person or another browser on the same address (df07b1c948, #36697,
+#36689, v0.14.2). A renewal must come from the instance's own site. Signing out ends that browser's
 session in the database, without Redis, also when only the refresh cookie is left; the account's
 other browsers stay signed in. Sign out all devices, a password change, archiving and deleting
 the account end every session. A token from before sessions existed is refused. Any change that
@@ -18,14 +21,21 @@ another site included; a script with a bearer token is unaffected.
 
 Over HTTPS (a forwarded HTTPS scheme here) a browser session is bound to a key the browser holds:
 the sign-in sets no access cookie, the first renewal registers the key with a signed challenge,
-and every renewal after that needs a signature by that key.
+and every renewal after that needs a signature by that key. With
+`ENABLE_BROWSER_SESSION_BINDING=false`, new HTTPS browser sessions are not bound and renew without
+a challenge, while existing bound sessions keep requiring their registered key. With
+`WEBUI_AUTH_COOKIE_SECURE` off, the `oauth_session_id` and `mfa_challenge` cookies set during OAuth
+and post-MFA completion carry the `Secure` attribute only over forwarded HTTPS (4cbb797ff9, #36728,
+v0.14.3).
 
 With `BROWSER_SESSION_IDLE_TIMEOUT` set, the config announces it and a browser session ends once
 the person did nothing for that long: an activity report from the page (same site, cookie only)
 moves the end, a renewal does not, and a report after the end cannot revive it. Creating an API
 key needs a sign-in or an identity confirmation within the confirmation window, bound to that
 browser; bad windows are refused, relaxing the policy needs a fresh confirmation, and token
-exchange and silent SSO sign-ins never count as fresh. The page's live connection signs in with
+exchange and silent SSO sign-ins never count as fresh. Replacing MFA or regenerating recovery codes
+also requires a recent confirmation, and approving a device while `ENABLE_REAUTHENTICATION=false`
+keeps the old sign-in timestamp and never marks it fresh. The page's live connection signs in with
 the access cookie and takes up a renewal only when the renewal named it, within 30 seconds and
 with the same request id, so it lasts through renewals; once its session ends the server drops it
 within about 30 seconds. With `ENABLE_BEARER_SESSIONS=false` scripts and apps can no longer sign
@@ -46,13 +56,25 @@ window, the connection match or the retry's expiry cap (one step each of the con
 not keeping the renewed token on the connection or no periodic check of open connections (live
 connection), an identity check that never asks (stale session, relaxing), accepting a `0s`
 window (bad windows) and counting a token exchange or a silent SSO sign-in as fresh (one step
-each).
+each). On v0.14.3 (c1314f8247), in a backend copy, each of these edits turns its test red:
+dropping the non-renewable expiry cap in `start_session` (both script sign-ins), dropping
+`renewable=True` in `create_session` (script sign-in's app session check), reverting
+`refresh_browser` throttling from session id to client address (renewal limit), reverting
+`secure` to `WEBUI_AUTH_COOKIE_SECURE` alone on `oauth_session_id`, `mfa_challenge` and post-MFA
+`oauth_session_id` (each turns the OAuth and MFA cookie test red), removing
+`ENABLE_BROWSER_SESSION_BINDING` from `bind_browser` or skipping binding checks for existing rows
+when the switch is off (each turns the session-binding switch test red), skipping
+`require_recent_auth` in `manage_mfa` (MFA management test) and returning `int(time.time())`
+over the existing `auth_time` when `ENABLE_REAUTHENTICATION` is false (relaxing test).
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
+import secrets
 import time
+import urllib.parse
 import uuid
 from http.cookies import Morsel, SimpleCookie
 
@@ -69,7 +91,7 @@ from harness import oidc_provider
 from harness.actors import create_user
 from harness.instance import ADMIN_EMAIL, ADMIN_PASSWORD, WEBUI_SECRET_KEY
 from harness.ldap_server import LDAP_CONFIG, save_ldap_settings, serve_directory
-from harness.mfa import MFA, Authenticator, add_account, new_address, require_mfa
+from harness.mfa import MFA, Authenticator, add_account, admin_session, new_address, require_mfa
 from harness.prepared_data import serving
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -85,9 +107,14 @@ ADMIN_CONFIG = "/api/v1/auths/admin/config"
 CHATS = "/api/v1/chats"
 ACCESS_COOKIE = "token"
 REFRESH_COOKIE = "refresh_token"
+MFA_CHALLENGE_COOKIE = "mfa_challenge"
+OAUTH_SESSION_COOKIE = "oauth_session_id"
 AUTH_PATH = "/api/v1/auths"
+MFA_PATH = "/api/v1/auths/mfa"
 ACCESS_SECONDS = 15 * 60
 BROWSER_SESSION_SECONDS = 4 * 7 * 24 * 3600  # Browser Session Max Age's default, four weeks
+APP_SESSION_SECONDS = 90 * 24 * 3600  # Session Max Age's default, 90 days
+RENEWAL_LIMIT = 30
 FOREIGN_SITE = "https://elsewhere.example.com"
 NEW_PASSWORD = "a-new-password-456"
 EXCHANGE = "/api/v1/auths/oauth/oidc/token/exchange"
@@ -393,8 +420,16 @@ def test_a_browser_sign_in_keeps_the_session_in_cookies_the_page_cannot_read(
     assert me.json()["email"] == email
 
 
-def test_a_script_sign_in_gets_a_short_bearer_token_and_no_cookies(instance, make_user):
+def _session_rows(instance, token: str) -> dict[str, dict]:
+    with instance.client(token) as client:
+        listed = client.get(APP_SESSIONS)
+    assert listed.status_code == 200, f"listing sessions failed: {listed.text}"
+    return {row["id"]: row for row in listed.json()}
+
+
+def test_a_script_sign_in_gets_a_short_bearer_token_and_no_cookies(instance, make_user, browsers):
     account = make_user()
+    now = time.time()
 
     answer = httpx.post(
         f"{instance.base_url}{SIGN_IN}",
@@ -409,13 +444,39 @@ def test_a_script_sign_in_gets_a_short_bearer_token_and_no_cookies(instance, mak
     )
     token = answer.json()["token"]
     assert "refresh_token" not in answer.json(), "a script's password sign-in can renew itself"
-    assert claims_of(token)["exp"] <= time.time() + ACCESS_SECONDS + 5
-    assert answer.json()["expires_at"] == claims_of(token)["exp"]
+    token_claims = claims_of(token)
+    assert token_claims["exp"] <= now + ACCESS_SECONDS + 5
+    assert answer.json()["expires_at"] == token_claims["exp"]
     assert status_with_bearer(instance, token) == 200
+
+    browser = browsers(instance)
+    signed_in(browser, account)
+    browser_sid = claims_of(browser.cookie(ACCESS_COOKIE))["sid"]
+    opened = httpx.post(
+        f"{instance.base_url}{APP_SESSIONS}",
+        json={"name": "Desktop"},
+        headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": new_address()},
+        timeout=60.0,
+    )
+    assert opened.status_code == 200, f"opening an app session failed: {opened.text}"
+    app_sid = opened.json()["session_id"]
+
+    rows = _session_rows(instance, token)
+    script_row = rows[token_claims["sid"]]
+    assert script_row["expires_at"] == token_claims["exp"], (
+        f"a non-browser sign-in stayed active past its token: {script_row['expires_at']}"
+    )
+    assert abs(rows[browser_sid]["expires_at"] - (now + BROWSER_SESSION_SECONDS)) <= 120, (
+        f"the browser session lost its full lifetime: {rows[browser_sid]['expires_at']}"
+    )
+    assert abs(rows[app_sid]["expires_at"] - (now + APP_SESSION_SECONDS)) <= 120, (
+        f"the renewable app session lost its full lifetime: {rows[app_sid]['expires_at']}"
+    )
 
 
 @pytest.mark.slow
 def test_a_script_token_exchange_gets_a_short_bearer_token_and_no_cookies(sso, idp):
+    now = time.time()
     person = idp.sign_in_as()
     on_the_web = oidc_provider.sign_in(sso)
     on_the_web.browser.close()
@@ -431,8 +492,19 @@ def test_a_script_token_exchange_gets_a_short_bearer_token_and_no_cookies(sso, i
     assert answer.status_code == 200, answer.text
     assert not {ACCESS_COOKIE, REFRESH_COOKIE} & set_cookies(answer).keys()
     token = answer.json()["token"]
-    assert claims_of(token)["exp"] <= time.time() + ACCESS_SECONDS + 5
+    token_claims = claims_of(token)
+    assert token_claims["exp"] <= now + ACCESS_SECONDS + 5
     assert oidc_provider.session_user(sso, token)["email"] == person["email"]
+
+    rows = _session_rows(sso, token)
+    exchange_row = rows[token_claims["sid"]]
+    assert exchange_row["expires_at"] == token_claims["exp"], (
+        f"a token exchange stayed active past its token: {exchange_row['expires_at']}"
+    )
+    web_sid = claims_of(on_the_web.token)["sid"]
+    assert abs(rows[web_sid]["expires_at"] - (now + BROWSER_SESSION_SECONDS)) <= 120, (
+        f"the SSO browser session lost its full lifetime: {rows[web_sid]['expires_at']}"
+    )
 
 
 # --------------------------------------------------------------------------- renewal
@@ -541,6 +613,33 @@ def test_browser_and_app_refresh_tokens_do_not_open_each_others_door(instance, m
         assert browser.renew().status_code == 200
         renewed = app.post(f"{APP_SESSIONS}/refresh", json={"refresh_token": app_refresh})
         assert renewed.status_code == 200, renewed.text
+
+
+def test_a_browser_hitting_the_renewal_limit_does_not_block_others_on_the_same_address(
+    instance, make_user, browsers
+):
+    shared_address = new_address()
+    first_person, second_person = make_user(), make_user()
+    limited = browsers(instance, headers={"X-Forwarded-For": shared_address})
+    other_person = browsers(instance, headers={"X-Forwarded-For": shared_address})
+    other_browser = browsers(instance, headers={"X-Forwarded-For": shared_address})
+    signed_in(limited, first_person)
+    signed_in(other_person, second_person)
+    signed_in(other_browser, first_person)
+
+    for attempt in range(RENEWAL_LIMIT):
+        renewed = limited.renew()
+        assert renewed.status_code == 200, f"renewal {attempt + 1} failed early: {renewed.text}"
+
+    blocked = limited.renew()
+    assert blocked.status_code == 429, f"the browser renewed past its limit: {blocked.text}"
+    assert other_person.renew().status_code == 200, (
+        "another person on the same address was blocked from renewing"
+    )
+    assert other_browser.renew().status_code == 200, (
+        "another browser of the same account on the same address was blocked from renewing"
+    )
+    assert limited.account().status_code == 200, "hitting the renewal limit ended the session"
 
 
 # --------------------------------------------------------------------------- ending sessions
@@ -772,6 +871,139 @@ def test_an_https_browser_session_renews_only_with_the_key_its_browser_registere
     challenge = _challenge(browser, request_id)
     renewed = browser.renew(request_id, proof=_proof(held_key, challenge, register=False))
     assert renewed.status_code == 200, f"the registered key cannot renew: {renewed.text}"
+
+
+def _sso_callback(browser: Browser, *, https: bool) -> httpx.Response:
+    start = browser.http.get("/oauth/oidc/login")
+    assert start.status_code == 302, f"SSO login did not redirect: {start.status_code} {start.text}"
+    approved = browser.http.get(start.headers["location"])
+    assert approved.status_code == 302, f"the provider did not approve: {approved.text}"
+    callback_url = approved.headers["location"]
+    if https:
+        callback_url = callback_url.replace("https://", "http://", 1)
+    callback = browser.http.get(callback_url)
+    assert callback.status_code in (302, 307), f"callback answered {callback.status_code}"
+    return callback
+
+
+@pytest.mark.slow
+def test_oauth_and_mfa_cookies_are_marked_secure_only_over_https(sso, idp, browsers):
+    for https in (False, True):
+        idp.sign_in_as()
+        browser = browsers(
+            sso,
+            headers={"X-Forwarded-Proto": "https"} if https else None,
+            behind_tls=https,
+        )
+        callback = _sso_callback(browser, https=https)
+        assert "oauth=1" in callback.headers["location"], callback.headers["location"]
+        oauth_cookie = set_cookies(callback)[OAUTH_SESSION_COOKIE]
+        assert oauth_cookie["httponly"], "the page's scripts can read oauth_session_id"
+        assert bool(oauth_cookie["secure"]) is https, (
+            f"oauth_session_id Secure is {oauth_cookie['secure']!r} when https={https}"
+        )
+
+    with sso.client() as client:
+        before_role = client.get(ADMIN_CONFIG).json()["DEFAULT_USER_ROLE"]
+    require_mfa(sso, ENABLE_MFA=True, DEFAULT_USER_ROLE="user")
+    try:
+        for https in (False, True):
+            idp.sign_in_as()
+            browser = browsers(
+                sso,
+                headers={"X-Forwarded-Proto": "https"} if https else None,
+                behind_tls=https,
+            )
+            callback = _sso_callback(browser, https=https)
+            assert "mfa=1" in callback.headers["location"], callback.headers["location"]
+            challenge_cookie = set_cookies(callback)[MFA_CHALLENGE_COOKIE]
+            assert challenge_cookie["httponly"], "the page's scripts can read mfa_challenge"
+            assert challenge_cookie["path"] == MFA_PATH, challenge_cookie["path"]
+            assert bool(challenge_cookie["secure"]) is https, (
+                f"mfa_challenge Secure is {challenge_cookie['secure']!r} when https={https}"
+            )
+
+            started = browser.http.post(f"{MFA}/challenge")
+            assert started.status_code == 200, f"reading MFA challenge failed: {started.text}"
+            challenge = {"challenge_token": started.json()["challenge_token"]}
+            setup = browser.http.post(f"{MFA}/enroll/start", json=challenge)
+            assert setup.status_code == 200, setup.text
+            code = Authenticator(setup.json()["manual_key"]).code()
+            confirmed = browser.http.post(f"{MFA}/enroll/confirm", json={**challenge, "code": code})
+            assert confirmed.status_code == 200, f"confirming MFA failed: {confirmed.text}"
+            oauth_cookie = set_cookies(confirmed)[OAUTH_SESSION_COOKIE]
+            assert oauth_cookie["httponly"], "the page's scripts can read oauth_session_id"
+            assert bool(oauth_cookie["secure"]) is https, (
+                f"post-MFA oauth_session_id Secure is {oauth_cookie['secure']!r} when https={https}"
+            )
+    finally:
+        require_mfa(sso, ENABLE_MFA=False, DEFAULT_USER_ROLE=before_role)
+
+
+@pytest.mark.slow
+def test_switching_off_session_binding_skips_new_sessions_and_keeps_existing_ones_bound(
+    tmp_path, browsers
+):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    email, password = "owner@example.com", "owner-password-123"
+    held_key, other_key = (
+        ec.generate_private_key(ec.SECP256R1()),
+        ec.generate_private_key(ec.SECP256R1()),
+    )
+
+    with serving(data_dir) as before:
+        before_origin = before.base_url.replace("http://", "https://", 1)
+        bound = browsers(
+            before,
+            origin=before_origin,
+            headers={"X-Forwarded-Proto": "https"},
+            behind_tls=True,
+        )
+        answer = signed_in(bound, None, SIGN_UP, name="Owner", email=email, password=password)
+        assert answer.headers.get("x-webui-session-binding") == "required", answer.headers
+        request_id = str(uuid.uuid4())
+        registering = _challenge(bound, request_id)
+        registered = bound.renew(request_id, proof=_proof(held_key, registering, register=True))
+        assert registered.status_code == 200, registered.text
+        assert bound.account().status_code == 200
+
+    with serving(data_dir, {"ENABLE_BROWSER_SESSION_BINDING": "false"}) as after:
+        after_origin = after.base_url.replace("http://", "https://", 1)
+        earlier = browsers(
+            after,
+            origin=after_origin,
+            headers={"X-Forwarded-Proto": "https"},
+            behind_tls=True,
+        )
+        for entry in bound.http.cookies.jar:
+            earlier.http.cookies.jar.set_cookie(entry)
+        request_id = str(uuid.uuid4())
+        challenge = _challenge(earlier, request_id)
+        forged = earlier.renew(request_id, proof=_proof(other_key, challenge, register=False))
+        assert forged.status_code == 401, f"another key renewed the bound session: {forged.text}"
+        request_id = str(uuid.uuid4())
+        challenge = _challenge(earlier, request_id)
+        renewed = earlier.renew(request_id, proof=_proof(held_key, challenge, register=False))
+        assert renewed.status_code == 200, (
+            f"the registered key failed after restart: {renewed.text}"
+        )
+
+        fresh = browsers(
+            after,
+            origin=after_origin,
+            headers={"X-Forwarded-Proto": "https"},
+            behind_tls=True,
+        )
+        new_answer = signed_in(fresh, None, email=email, password=password)
+        assert "x-webui-session-binding" not in new_answer.headers, (
+            "a new HTTPS session was bound with binding switched off"
+        )
+        assert_session_cookies(new_answer, secure=True)
+        assert fresh.account().status_code == 200
+        assert fresh.renew().status_code == 200, (
+            "a new HTTPS session needed a key challenge with binding switched off"
+        )
 
 
 # --------------------------------------------------------------------------- idle sessions
@@ -1062,6 +1294,48 @@ def test_bad_confirmation_windows_are_refused(instance, confirmation_policy):
         assert client.get(ADMIN_CONFIG).json()["REAUTHENTICATION_MAX_AGE"] not in ("soon", "0s")
 
 
+def _approve_device_session(instance, browser: Browser) -> str:
+    """Open a PKCE login request, approve it in `browser` and return the app's access token."""
+    verifier = secrets.token_urlsafe(48)
+    state = secrets.token_urlsafe(32)
+    callback = f"http://127.0.0.1:{40000 + secrets.randbelow(20000)}/callback"
+    code_challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(
+        b"="
+    )
+    with httpx.Client(
+        base_url=instance.base_url, headers={"X-Forwarded-For": new_address()}, timeout=60.0
+    ) as app:
+        opened = app.post(
+            f"{APP_SESSIONS}/requests",
+            json={
+                "name": "Desktop",
+                "redirect_uri": callback,
+                "state": state,
+                "code_challenge": code_challenge.decode(),
+            },
+        )
+        assert opened.status_code == 200, f"opening device request failed: {opened.text}"
+        session_id = opened.json()["session_id"]
+        approved = browser.http.post(
+            f"{APP_SESSIONS}/{session_id}/authorize", params={"confirm": "true"}
+        )
+        assert approved.status_code == 200, f"approving device request failed: {approved.text}"
+        query = dict(
+            urllib.parse.parse_qsl(urllib.parse.urlsplit(approved.json()["redirect_uri"]).query)
+        )
+        exchanged = app.post(
+            f"{APP_SESSIONS}/exchange",
+            json={
+                "session_id": session_id,
+                "code": query["code"],
+                "code_verifier": verifier,
+                "redirect_uri": callback,
+            },
+        )
+        assert exchanged.status_code == 200, f"exchanging device code failed: {exchanged.text}"
+        return exchanged.json()["token"]
+
+
 def test_relaxing_the_confirmation_policy_needs_a_fresh_confirmation(
     instance, make_user, browsers, confirmation_policy
 ):
@@ -1070,6 +1344,7 @@ def test_relaxing_the_confirmation_policy_needs_a_fresh_confirmation(
     admin = make_user(role="admin")
     relaxing, signed_in_earlier = browsers(instance), browsers(instance)
     signed_in(signed_in_earlier, admin)
+    original_auth_time = claims_of(signed_in_earlier.cookie(ACCESS_COOKIE))["auth_time"]
     signed_in(relaxing, admin)
     _wait_until_stale(relaxing)
 
@@ -1087,6 +1362,71 @@ def test_relaxing_the_confirmation_policy_needs_a_fresh_confirmation(
 
     unasked = signed_in_earlier.http.post(API_KEY)
     assert unasked.status_code == 200, f"with confirmation off a key was refused: {unasked.text}"
+    assert signed_in_earlier.http.get(CONFIRM).status_code == 200
+
+    # approving a device while confirmation is off must not stamp the old sign-in as fresh
+    device_token = _approve_device_session(instance, signed_in_earlier)
+    assert claims_of(device_token)["auth_time"] == original_auth_time, (
+        "approving a device with confirmation off refreshed the sign-in timestamp"
+    )
+    restored = confirmation_policy(ENABLE_REAUTHENTICATION=True, REAUTHENTICATION_MAX_AGE="3s")
+    assert restored.status_code == 200, restored.text
+    with instance.client(device_token) as device:
+        device_check = device.get(CONFIRM)
+    assert device_check.status_code == 403, (
+        f"a device approved while confirmation was off counted as fresh: {device_check.text}"
+    )
+    assert device_check.json()["detail"] == "reauthentication_required"
+    assert signed_in_earlier.http.get(CONFIRM).status_code == 403
+
+
+@pytest.mark.slow
+def test_managing_mfa_needs_a_recent_confirmation(sso, browsers, mfa_required):
+    with sso.client() as client:
+        before_age = client.get(ADMIN_CONFIG).json()["REAUTHENTICATION_MAX_AGE"]
+    try:
+        saved = _save_admin_settings(sso, sso.admin_token, REAUTHENTICATION_MAX_AGE="3s")
+        assert saved.status_code == 200, saved.text
+        email, password, _ = add_account(sso)
+        browser = browsers(sso)
+        step = signed_in(browser, None, email=email, password=password).json()
+        assert step.get("next_step") == "enroll", step
+        challenge = {"challenge_token": step["challenge_token"]}
+        setup = browser.http.post(f"{MFA}/enroll/start", json=challenge)
+        assert setup.status_code == 200, setup.text
+        authenticator = Authenticator(setup.json()["manual_key"])
+        confirmed = browser.http.post(
+            f"{MFA}/enroll/confirm", json={**challenge, "code": authenticator.code()}
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        _wait_until_stale(browser)
+
+        # draw both codes before reauthenticating so the 3s window cannot expire while waiting
+        code = authenticator.code()
+        fresh_code = authenticator.code()
+        replace_stale = browser.http.post(f"{MFA}/replace", json={"code": code})
+        codes_stale = browser.http.post(f"{MFA}/recovery/codes", json={"code": code})
+        assert replace_stale.status_code == 403, replace_stale.text
+        assert replace_stale.json()["detail"] == "reauthentication_required"
+        assert codes_stale.status_code == 403, codes_stale.text
+        assert codes_stale.json()["detail"] == "reauthentication_required"
+
+        reauth = browser.http.post(
+            CONFIRM, json={"password": password, "authenticator_token": code}
+        )
+        assert reauth.status_code == 200, f"confirming identity with MFA failed: {reauth.text}"
+        replace_fresh = browser.http.post(f"{MFA}/replace", json={"code": fresh_code})
+        assert replace_fresh.status_code == 200, (
+            f"replacing MFA after confirmation failed: {replace_fresh.text}"
+        )
+        assert replace_fresh.json()["next_step"] == "enroll", replace_fresh.json()
+        assert replace_fresh.json()["challenge_token"], replace_fresh.json()
+    finally:
+        sso.admin_token = admin_session(sso, {})
+        restored = _save_admin_settings(sso, sso.admin_token, REAUTHENTICATION_MAX_AGE=before_age)
+        assert restored.status_code == 200, (
+            f"restoring REAUTHENTICATION_MAX_AGE failed: {restored.text}"
+        )
 
 
 @pytest.mark.slow
