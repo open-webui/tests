@@ -43,7 +43,7 @@ from harness import upstream as reply
 from harness.upstream import MOCK_MODEL_ID
 from utils.admin_areas import ANALYTICS, analytics_view
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface
-from utils.chat_ui import conversation, expect_reply, last_reply, send
+from utils.chat_ui import conversation, expect_reply, last_reply, last_reply_thumb, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -68,9 +68,10 @@ def _is_new_feedback(response) -> bool:
 
 
 def _rate(chat: ChatSurface, verdict: str) -> None:
+    thumb = last_reply_thumb(chat, verdict)
     last_reply(chat).hover()
     with chat.page.expect_response(_is_new_feedback):
-        conversation(chat).get_by_role("button", name=verdict).last.click()
+        thumb.click()
 
 
 def _tags_arrive_late(admin, preserve, upstream) -> None:
@@ -164,7 +165,7 @@ def test_a_thumb_pressed_from_the_keyboard_keeps_focus_while_the_rating_saves(ra
     page = chat.page
     held: list = []
     page.route("**/api/v1/evaluations/feedback", lambda route: held.append(route))
-    thumb = conversation(chat).get_by_role("button", name="Good Response").last
+    thumb = last_reply_thumb(chat, "Good Response")
     last_reply(chat).hover()
     thumb.focus()
     expect(thumb).to_be_focused()

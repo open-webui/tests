@@ -86,6 +86,16 @@ def last_reply(chat: Chat) -> Locator:
     return replies(chat).last
 
 
+def last_reply_thumb(chat: Chat, verdict: str) -> Locator:
+    """The last reply's "Good Response" or "Bad Response" thumb, once that reply is done.
+
+    A reply shows its thumbs only when it is done, so until then the last thumb on the page is
+    an earlier reply's, which takes no click unless that reply is hovered."""
+    thumbs = conversation(chat).get_by_role("button", name=verdict)
+    expect(thumbs).to_have_count(replies(chat).count(), timeout=REPLY_TIMEOUT_MS)
+    return thumbs.last
+
+
 def listed_source(chat: Chat, name: str) -> Locator:
     """An entry of an opened source list, which reads out its number before the name."""
     label = re.compile(rf"^View source: \d+ {re.escape(name)}$")

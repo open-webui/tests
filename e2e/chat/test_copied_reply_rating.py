@@ -23,7 +23,7 @@ import pytest
 
 from harness import upstream as reply
 from utils.chat_surface import EVERYWHERE, TEMPORARY_SIDE, ChatSurface
-from utils.chat_ui import conversation, expect_reply, last_reply, send
+from utils.chat_ui import conversation, expect_reply, last_reply, last_reply_thumb, send
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -37,9 +37,10 @@ def is_feedback_write(response) -> bool:
 
 
 def rate(chat: ChatSurface, verdict: str):
+    thumb = last_reply_thumb(chat, verdict)
     last_reply(chat).hover()
     with chat.page.expect_response(is_feedback_write) as written:
-        conversation(chat).get_by_role("button", name=verdict).last.click()
+        thumb.click()
     return written.value
 
 
