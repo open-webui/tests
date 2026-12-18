@@ -12,7 +12,7 @@ nothing. Once confirmed, the key shows and works, and within the window nothing 
 integration/auth/test_browser_sessions.py; approving a native app's sign-in after a stale sign-in
 is in test_native_app_sign_in.py.
 
-The SSO test is red on dev 4cbb797ff9 at its last step (no issue yet): after a try at the
+The SSO test is red on dev 4cbb797ff9 at its last step (#36755, fix #36758): after a try at the
 provider failed, the dialog says "Please try again", but pressing "Continue with SSO" again opens
 a popup that only says "Confirmation expired. Please try again." and never reaches the provider.
 
