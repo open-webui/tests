@@ -12,9 +12,10 @@ the account is deleted, set to pending, has its sessions revoked or is archived,
 even after the account is restored (401; 139cf5cd4, #36242 / PR #36265).
 
 The Ports list and the port preview follow the same machines: a web server a person starts is
-listed with its process for that person and its pages come through `proxy/<port>/` with their
-root links kept inside the preview, while a second person of the same terminal, who has a
-machine of their own, neither sees the port nor reaches the page.
+listed with its process for that person, while the removed `proxy/<port>/` path is refused with
+403 (`eb31f5ced1`, v0.14.2) and HTTP `browser/view/.../frame/...` proxy requests are refused with
+403 (`689fcb79ae`, #36415). A second person of the same terminal, who has a machine of their own,
+neither sees the port nor reaches it.
 
 The terminal is a real Open Terminal container started by the real Terminals service
 (`terminals`, `shared_terminal`).
@@ -26,8 +27,8 @@ all but the per-model case); letting a preview link write fails the read-only te
 answers the write, not Open WebUI), as does refusing its HEAD and letting it open a socket;
 dropping the session check of a token fails the fits-nothing-else test and so does dropping the
 server check; a token whose account is not checked for its role fails the account test.
-For the ports test: sending every person to one machine shows the neighbour the server, and a
-preview that leaves the page as the terminal sent it fails on the page's link.
+For the ports test: sending every person to one machine shows the neighbour the server, and
+re-allowing `proxy` in `BLOCKED_PATHS` fails the 403 refusal on `proxy/<port>/`.
 On dev 812bb3864 (before 139cf5cd4), the revoke and archive-restore token test fails (links minted
 before session revocation keep answering 200 and links minted before archiving revive with 200
 after restore) and passes with 139cf5cd4 applied.
@@ -406,7 +407,7 @@ def test_browser_and_preview_links_expire_on_session_revoke_and_stay_dead_after_
 
 
 def test_a_machines_web_server_is_listed_and_previewed_for_its_own_person_only(
-    make_user, shared_terminal
+    instance, make_user, shared_terminal
 ):
     owner, neighbour = make_user(), make_user()
     terminal_id = shared_terminal(owner, neighbour)
@@ -426,30 +427,32 @@ def test_a_machines_web_server_is_listed_and_previewed_for_its_own_person_only(
         )
     _run(neighbour, terminal_id, "true")
 
-    def seen_by(person) -> tuple[list[dict], httpx.Response, httpx.Response]:
+    def seen_by(person) -> tuple[list[dict], httpx.Response]:
         with person.client() as client:
             listed = client.get(f"/api/v1/machines/{terminal_id}/ports")
             assert listed.status_code == 200, f"listing the ports failed: {listed.text}"
             servers = [entry for entry in listed.json()["ports"] if entry["port"] == port]
-            return servers, client.get(prefix), client.get(f"{prefix}quay.html")
+            return servers, client.get(prefix)
 
-    servers, page, linked = seen_by(owner)
-    hidden, missing, _ = seen_by(neighbour)
+    servers, owner_proxy = seen_by(owner)
+    hidden, neighbour_proxy = seen_by(neighbour)
 
     assert [entry["process"] for entry in servers] == ["python3"], (
         f"the person's own server is listed as {servers}"
     )
-    assert page.status_code == 200 and f"<h1>Harbour {tag}</h1>" in page.text, (
-        f"the port's page came back as {page.status_code}: {page.text[-300:]}"
-    )
-    assert f'href="{prefix}quay.html"' in page.text, (
-        f"the page's root link does not stay inside the preview: {page.text[-300:]}"
-    )
-    assert linked.status_code == 200 and f"<h1>Quay {tag}</h1>" in linked.text, (
-        f"the linked page came back as {linked.status_code}: {linked.text[-300:]}"
-    )
     assert hidden == [], f"the neighbour's machine lists the other person's server: {hidden}"
-    assert _answer(missing) == (404, "Port not found"), (
-        f"the neighbour reached the other person's server: {missing.status_code} "
-        f"{missing.text[-300:]}"
+    # since v0.14.2 (eb31f5ced1) machine ports are no longer served under Open WebUI's proxy path
+    for label, response in (("owner", owner_proxy), ("neighbour", neighbour_proxy)):
+        assert _answer(response) == (403, "Path not allowed"), (
+            f"{label} reached removed {prefix}: {_answer(response)}"
+        )
+
+    origin = f"http://localhost:{port}/"
+    owner_view = _open_tab(owner, terminal_id, origin)
+    with _signed_out(instance) as frame:
+        proxy_frame = frame.get(f"{owner_view}frame/http/localhost:{port}/")
+
+    # since 689fcb79ae (#36415) Browser Proxy mode is removed; ports open only in Chrome
+    assert _answer(proxy_frame) == (403, "Browser access denied"), (
+        f"removed Browser Proxy frame answered {_answer(proxy_frame)}"
     )

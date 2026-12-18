@@ -46,6 +46,9 @@ frontend copies of it, three builds:
   from `get_chat_children` in `routers/chats.py` turns
   `test_background_work_shows_running_commands_in_chat_and_clears_when_done` red (the `2 commands`
   strip never appears).
+- Touch resize: since v0.14.2 (49a364ecf8, #36634) the Sessions dock drag handle uses pointer
+  capture so a finger drag resizes it. Passes on v0.14.3 (c1314f8247); no pre-fix frontend build
+  was available locally to run the negative proof.
 """
 
 from __future__ import annotations
@@ -79,9 +82,11 @@ from utils.cached_chat import (
     open_files_tab,
     pick_terminal,
 )
-from utils.chat_ui import expect_reply, send
+from utils.chat_ui import chat_input, close_menu, expect_reply, send
+from utils.phone import PHONE, swipe
 from utils.shell_tab import READABLE_SHELL, expect_on_screen, screen_of
-from utils.user_terminals import open_terminal_menu
+from utils.tooltips import tooltip_button
+from utils.user_terminals import listed_terminal, open_terminal_menu
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -754,3 +759,61 @@ def test_background_work_shows_running_commands_in_chat_and_clears_when_done(
     finally:
         for gate in release.values():
             gate.set()
+
+
+def test_touch_dragging_the_sessions_dock_handle_resizes_the_terminal(
+    terminal, admin, make_user, page_for
+):
+    """Since v0.14.2 (49a364ecf8, #36634) the dock's resize handle responds to touch dragging."""
+    person = make_user()
+    name = _connect(admin, terminal, person)
+    terminal.script_sessions(lambda session: None, "/execute")
+    terminal.script_sessions(lambda session: None, "/execute/*")
+    page = page_for(person, init_script=READABLE_SHELL, **PHONE)
+    expect(chat_input(page)).to_be_visible()
+
+    tooltip_button(page.get_by_role("main"), "Machine").tap()
+    listed_terminal(page, name).tap()
+    close_menu(page)
+    page.get_by_role("button", name="Tabs", exact=True).tap()
+    drawer = page.get_by_role("dialog", name="Tabs")
+    expect(drawer.get_by_role("region", name="File browser")).to_be_visible()
+
+    listing = _stream(terminal, "/execute")
+    listing.send(json.dumps([_process()]))
+    expect(_collapsed(page)).to_be_visible()
+    _collapsed(page).tap()
+    _expect_states(page, f"{COMMAND} (Running)")
+    _stream(terminal, f"/execute/{PROCESS}/status")
+
+    dock = _dock(page)
+    # the resize handle has no ARIA role or label of its own
+    handle = dock.locator("xpath=preceding-sibling::div[contains(@class, 'cursor-row-resize')]")
+    expect(handle).to_be_visible()
+
+    def dock_height() -> float:
+        box = dock.bounding_box()
+        assert box is not None, "the expanded Sessions dock has no bounding box"
+        return box["height"]
+
+    def drag_handle_by(dy: float) -> None:
+        box = handle.bounding_box()
+        assert box is not None, "the Sessions dock resize handle has no bounding box"
+        start_x = box["x"] + box["width"] / 2
+        start_y = box["y"] + box["height"] / 2
+        swipe(page, (start_x, start_y), (start_x, start_y + dy))
+
+    before = dock_height()
+    drag_handle_by(-120)
+    _wait_until(lambda: dock_height() > before + 40)
+    grown = dock_height()
+    assert grown > before + 40, (
+        f"dragging the Sessions dock handle up changed height from {before}px to {grown}px"
+    )
+
+    drag_handle_by(80)
+    _wait_until(lambda: dock_height() < grown - 20)
+    shrunk = dock_height()
+    assert shrunk < grown - 20, (
+        f"dragging the Sessions dock handle down changed height from {grown}px to {shrunk}px"
+    )

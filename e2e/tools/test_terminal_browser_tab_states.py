@@ -17,6 +17,11 @@ with Retry, a screen stream that ends is opened again after two seconds with "Re
 and one the terminal closes as refused says "Desktop access denied. Reopen this tab." and is
 not opened again.
 
+Since v0.14.2 (eb31f5ced1) the port-proxy route and the "Open in new tab" button beside each
+port were removed: clicking a port opens it inside the Browser tab without touching `/proxy/`,
+and the address bar's "Open in new tab" button stays disabled for local addresses while remaining
+enabled for external web addresses.
+
 Discriminates: passes on the dev 5168c0b61 build (since dev 689fcb79a / #36415 removed Browser
 Proxy mode, and since dev 164992796 renamed the unsaved chat tab to Home). Each of these edits of
 a frontend copy turns its test red: Refresh doing nothing; Retry or Reopen browser doing nothing;
@@ -24,7 +29,9 @@ an older Proxy-mode session not upgraded to Chrome or Proxy kept in Browser opti
 session was not ended left closed, a session the terminal no longer knows counted as a failed
 close, no ending asked for; no sign of life each minute; a refused viewer tried again; the viewer
 given up after two tries or still retrying after three; Retry on the Desktop doing nothing, the
-terminal's reason not shown; a refused screen opened again, an ended one not.
+terminal's reason not shown; a refused screen opened again, an ended one not. The port-list test
+passes on v0.14.3 (c1314f8247); no pre-fix frontend build was available locally to run the
+negative proof.
 """
 
 from __future__ import annotations
@@ -49,6 +56,7 @@ from harness.terminal_server import (
 from utils.browser_tab import (
     NO_SERVERS,
     add_tab,
+    address_bar,
     browser_view,
     open_browser_tab,
     open_options,
@@ -56,6 +64,7 @@ from utils.browser_tab import (
     ports_heading,
     tab,
     tab_names,
+    visit,
 )
 from utils.cached_chat import choose_terminal
 from utils.page_tabs import HOME_CHAT_TAB
@@ -201,6 +210,27 @@ def test_refresh_reads_the_ports_again_on_a_terminal_without_live_updates(script
     assert clicked_reads == 3, (
         f"each Refresh did not read the ports once: {clicked_reads} reads for three clicks"
     )
+
+
+def test_a_port_has_no_open_in_new_tab_button_and_stays_inside_the_browser_tab(scripted):
+    """Since v0.14.2 (eb31f5ced1) ports have no Open in new tab button and never use /proxy/."""
+    page, browser = scripted(ports=[{"port": 5173, "pid": 41, "process": "vite"}])
+    view = open_browser_tab(page)
+    row = port_row(view, 5173)
+    expect(row).to_be_visible()
+    expect(row.locator("xpath=..").get_by_role("button", name="Open in new tab")).to_have_count(0)
+
+    row.click()
+    expect(address_bar(view)).to_have_value("http://localhost:5173/")
+    open_external = view.get_by_role("button", name="Open in new tab", exact=True)
+    expect(open_external).to_be_disabled()
+    expect(view.locator('iframe[title="Browser"]')).to_have_count(0)
+    proxied = [req.path for req in browser.terminal.received if "/proxy/" in req.path]
+    assert proxied == [], f"clicking a port hit removed proxy route: {proxied}"
+
+    visit(view, "https://example.com/")
+    expect(address_bar(view)).to_have_value("https://example.com/")
+    expect(open_external).to_be_enabled()
 
 
 def test_a_session_the_terminal_fails_to_hand_back_offers_retry(scripted):

@@ -91,6 +91,11 @@ dev 5168c0b61 and fail at `Terminal 1` visibility when `chat:tab:open` emission 
 backend copy. Since dev 14376ab2f (and 0594cb5ce, fixing open-webui/open-webui#36449),
 `manage_terminal` with `method="create"` renders the per-method label "Opened terminal", and the
 label check passes on dev ce6ea318f.
+Since v0.14.2 (49a364ecf8, #36634) the touch terminal key bar adds Interrupt (`^C`, sending
+`\x03`) and Paste (reading the clipboard in a secure context and clearing a held Ctrl). The
+touch key bar test passes on v0.14.3 (c1314f8247) and the desktop test verifies those buttons
+stay hidden on a fine-pointer screen; no pre-fix frontend build was available locally to run the
+negative proof.
 """
 
 from __future__ import annotations
@@ -118,8 +123,18 @@ from harness.terminal_server import (
 )
 from harness.upstream import MOCK_MODEL_ID
 from utils.cached_chat import choose_terminal
-from utils.chat_ui import chat_tab_bar, conversation, expect_reply, send, tool_step
+from utils.chat_ui import (
+    chat_input,
+    chat_tab_bar,
+    close_menu,
+    conversation,
+    expect_reply,
+    send,
+    tool_step,
+)
+from utils.clipboard import write_text
 from utils.page_tabs import home_chat_tab
+from utils.phone import PHONE
 from utils.shell_tab import (
     READABLE_SHELL,
     RECONNECTING,
@@ -134,6 +149,8 @@ from utils.shell_tab import (
     shell_tab_of,
     type_into,
 )
+from utils.tooltips import tooltip_button
+from utils.user_terminals import listed_terminal
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -308,6 +325,9 @@ def test_a_shell_signs_in_for_its_chat_reports_its_size_and_draws_what_the_termi
     type_into(shell, "ls -l")
     _wait_until(lambda: _typed(session) == b"ls -l")
     assert _typed(session) == b"ls -l", f"typing ls -l reached the terminal as {session.messages}"
+    # touch-only keys stay hidden on a fine-pointer desktop screen
+    expect(shell.get_by_role("button", name="Interrupt", exact=True)).to_have_count(0)
+    expect(shell.get_by_role("button", name="Paste", exact=True)).to_have_count(0)
 
     page.set_viewport_size({"width": 1100, "height": 600})
     _wait_until(lambda: _said(session, "resize")[-1] != first_size)
@@ -1007,3 +1027,44 @@ def test_a_shell_the_terminal_refuses_to_start_says_why_and_starts_on_the_next_t
     session.send(b"room again $ ")
     expect_on_screen(shell, "room again $ ")
     expect(shell_notice(shell)).to_have_count(0)
+
+
+# the browser exposes navigator.clipboard.readText only in a secure context
+@pytest.mark.secure_context
+def test_a_phone_shell_sends_interrupt_and_pastes_from_the_touch_bar(shells, page_for):
+    """Since v0.14.2 (49a364ecf8, #36634) the touch terminal bar offers Interrupt and Paste."""
+    shells.terminal.route("GET", "/files/list", json_answer({"entries": [], "writable": True}))
+    page = page_for(shells.person, init_script=READABLE_SHELL, **PHONE)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    expect(chat_input(page)).to_be_visible()
+
+    tooltip_button(page.get_by_role("main"), "Machine").tap()
+    listed_terminal(page, shells.name).tap()
+    close_menu(page)
+    page.get_by_role("button", name="Tabs", exact=True).tap()
+    drawer = page.get_by_role("dialog", name="Tabs")
+    expect(drawer).to_be_visible()
+    drawer.get_by_role("button", name="New tab", exact=True).tap()
+    page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^New Terminal\b")).tap()
+
+    shell = shell_panel(drawer)
+    expect(shell).to_be_visible()
+    session = shells.connection(1)
+    session.send(b"phone $ ")
+    expect_on_screen(shell, "phone $ ")
+
+    shell.get_by_role("button", name="Interrupt", exact=True).tap()
+    _wait_until(lambda: _typed(session) == b"\x03")
+    assert _typed(session) == b"\x03", f"tapping Interrupt sent {_typed(session)!r}"
+
+    pasted = "echo moored"
+    write_text(page, pasted)
+    page.bring_to_front()
+    ctrl = shell.get_by_role("button", name="Ctrl", exact=True)
+    ctrl.tap()
+    expect(ctrl).to_have_attribute("aria-pressed", "true")
+    shell.get_by_role("button", name="Paste", exact=True).tap()
+    expect(ctrl).to_have_attribute("aria-pressed", "false")
+    expected = b"\x03" + pasted.encode()
+    _wait_until(lambda: _typed(session) == expected)
+    assert _typed(session) == expected, f"tapping Paste sent {_typed(session)!r}"

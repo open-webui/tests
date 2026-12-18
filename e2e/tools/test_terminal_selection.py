@@ -47,6 +47,10 @@ fix/terminal-saved-chat-leak (8db3a2a9b), green there in five runs and two in pa
 The admin default test passes on dev f80a4f782; a backend copy that leaves the default machine
 out of the models' settings fails it at the connection model (no machine picked), and one where
 the default replaces a model's own machine fails it at that model (Quay picked).
+Since v0.14.2 (13c37e7fc8) a stale `"undefined"` value saved under `selectedMachineId` (or the
+former `selectedTerminalId` key) is dropped on load so a new chat starts without a machine picked.
+`test_a_stale_undefined_machine_choice_is_dropped_on_load` passes on v0.14.3 (c1314f8247); no
+pre-fix frontend build was available locally to run the negative proof.
 """
 
 from __future__ import annotations
@@ -350,6 +354,54 @@ def test_the_terminal_picked_for_a_new_chat_is_still_picked_after_a_reload(
     # the pick is lost in most reloads, not in all of them
     for _ in range(6):
         reload_and_expect_still_picked(page, QUAY)
+
+
+def test_a_stale_undefined_machine_choice_is_dropped_on_load(
+    page_for, make_user, terminals, upstream
+):
+    """Since v0.14.2 (13c37e7fc8) a stale `"undefined"` saved as the last picked machine is
+    cleared on load instead of leaving the chat on an unavailable machine."""
+    person = make_user()
+    page = page_for(person)
+
+    for key in ("selectedMachineId", "selectedTerminalId"):
+        page.evaluate(
+            "storageKey => { localStorage.removeItem('selectedMachineId'); "
+            "localStorage.removeItem('selectedTerminalId'); "
+            "localStorage.setItem(storageKey, 'undefined'); }",
+            key,
+        )
+        page.reload()
+        # a cold load, which `send` allows the same time for
+        expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        open_terminal_menu(page)
+        # the machines appear once the list has loaded, so the selection is settled
+        expect(listed_terminal(page, QUAY)).to_be_visible()
+        expect(listed_terminal(page, QUAY)).to_have_attribute("aria-checked", "false")
+        expect(listed_terminal(page, SLIP)).to_be_visible()
+        expect(listed_terminal(page, SLIP)).to_have_attribute("aria-checked", "false")
+        close_menu(page)
+        expect_terminal(page, None)
+        stored = page.evaluate(
+            "() => ({ current: localStorage.getItem('selectedMachineId'), "
+            "former: localStorage.getItem('selectedTerminalId') })"
+        )
+        assert stored == {"current": None, "former": None}, (
+            f"reloading with {key}='undefined' kept {stored} in localStorage"
+        )
+
+    # stays dropped across a second reload and offers no machine tools
+    page.reload()
+    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect_terminal(page, None)
+    assert page.evaluate("() => localStorage.getItem('selectedMachineId')") is None
+    offered = offered_to_the_model(page, upstream)
+    assert "run_command" not in offered, f"a stale 'undefined' choice offered tools: {offered}"
+    assert stored_chat(person, chat_id_of(page)).get("machine_id") is None
+
+    choose_terminal(page, QUAY)
+    assert where_the_command_ran(page, upstream) == QUAY
+    assert page.evaluate("() => localStorage.getItem('selectedMachineId')") == terminals[QUAY]["id"]
 
 
 def test_a_terminal_granted_while_the_page_is_open_shows_once_the_page_reconnects(
