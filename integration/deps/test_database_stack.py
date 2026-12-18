@@ -142,7 +142,9 @@ def test_notes_written_at_once_all_land(author):
         listed = client.get("/api/v1/notes/")
 
     assert listed.status_code == 200, listed.text
-    assert {note["title"] for note in listed.json()} == set(titles)
+    # the list also holds notes other tests on the shared instance shared with everyone
+    own_titles = {note["title"] for note in listed.json() if note["user"]["id"] == author.id}
+    assert own_titles == set(titles)
     assert len({note["id"] for note in created}) == PARALLEL_WRITES
 
 
