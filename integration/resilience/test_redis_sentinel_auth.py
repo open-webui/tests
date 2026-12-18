@@ -7,17 +7,18 @@ master connection and asked the Sentinels for the master without it, so every lo
 an authentication error and Open WebUI never reached Redis.
 
 The master and the Sentinel here both require the password. The instance boots in the test body,
-so a boot that fails on Redis fails the test. Signing out writes the revoked token to Redis, and
-the next request with that token is refused only when the instance can read it back.
+so a boot that fails on Redis fails the test. `/ready` answers 200 only when the instance can ping
+Redis, and every sign-in attempt is counted on the master.
 
 Issue #31918 (fix 0309c9ad1, PR #32234): Sentinel service names are case-sensitive, but Open WebUI
 lowercased the one in `REDIS_URL`, so a master named `myMaster` was asked for as `mymaster` and
 every Redis call failed with "No master found". The Sentinel here watches `myMaster` for that
 reason; the lowercase name stays covered in test_redis_sentinel_failover.py.
 
-Discriminates: fails on dev 0309c9ad1 (signing out answers 500, Redis is never reached), and
-passes on that dev with the password from `REDIS_URL` also given to the Sentinels. Passes on dev
-5032e834e and fails with 0309c9ad1 reverted (signing out answers 500).
+Discriminates: passes on dev 675336f448, and fails there with the password left out of the
+Sentinel connection or with the service name lowercased (the instance does not boot, its model
+list answers 500 with "No master found"). Before dev eb54f4e69b the test drove Redis by signing
+out, which no longer touches it.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator
 
+import httpx
 import pytest
 import redis
 
@@ -117,7 +119,7 @@ def protected_sentinel() -> Iterator[tuple[int, int]]:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def test_a_signed_out_token_is_refused_through_password_protected_sentinels(
+def test_an_instance_reaches_redis_through_password_protected_sentinels(
     instance_with, protected_sentinel
 ):
     master_port, sentinel_port = protected_sentinel
@@ -129,20 +131,22 @@ def test_a_signed_out_token_is_refused_through_password_protected_sentinels(
         }
     )
     account = create_user(instance)
-    with account.client() as client:
-        signed_out = client.post("/api/v1/auths/signout")
-    assert signed_out.status_code == 200, (
-        f"signing out failed ({signed_out.status_code}): the instance could not reach Redis "
-        "through the password-protected Sentinel"
-    )
 
-    with instance.client(account.token) as client:
-        assert client.get("/api/v1/auths/").status_code == 401, (
-            "the signed-out token was accepted again: the revocation never reached Redis "
-            "through the password-protected Sentinel"
-        )
+    wrong = httpx.post(
+        f"{instance.base_url}/api/v1/auths/signin",
+        json={"email": account.email, "password": "not-the-password"},
+        timeout=60.0,
+    )
+    ready = httpx.get(f"{instance.base_url}/ready", timeout=30)
     master = redis.Redis(port=master_port, password=PASSWORD)
     try:
-        assert master.dbsize() > 0, "Open WebUI wrote nothing to the master"
+        counted = list(master.scan_iter(match=f"*{account.email}*"))
     finally:
         master.close()
+
+    assert wrong.status_code == 400, wrong.text
+    assert ready.status_code == 200, (
+        f"the instance could not reach Redis through the password-protected Sentinel "
+        f"({ready.status_code} {ready.text})"
+    )
+    assert counted, "the sign-in was never counted on the master"
