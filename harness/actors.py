@@ -68,8 +68,13 @@ def create_user(
     name: str | None = None,
     email: str | None = None,
     password: str = "userpassword123",
+    signed_in: bool = True,
 ) -> Actor:
-    """A new account added by the admin, the way the admin panel adds one."""
+    """A new account added by the admin, the way the admin panel adds one.
+
+    Unless `signed_in` is false, the person then signs in once, which counts toward the email's
+    sign-in limit.
+    """
     suffix = uuid.uuid4().hex[:16]
     name = name or f"User {suffix}"
     email = email or f"user-{suffix}@example.com"
@@ -81,14 +86,15 @@ def create_user(
     if added.status_code != 200:
         raise AssertionError(f"adding {email} failed: HTTP {added.status_code} {added.text}")
     body = added.json()
+    # the person signs in, so steps that ask for a recent sign-in (a new API key) accept it
+    token = password_sign_in(instance.base_url, email, password) if signed_in else None
     return Actor(
         id=body["id"],
         name=name,
         email=email,
         password=password,
         role=role,
-        # the person signs in, so steps that ask for a recent sign-in (a new API key) accept it
-        token=password_sign_in(instance.base_url, email, password) or body["token"],
+        token=token or body["token"],
         base_url=instance.base_url,
     )
 
