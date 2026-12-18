@@ -546,6 +546,7 @@ def test_an_absent_cache_key_is_rebuilt_without_an_error(cached_instance, redis_
 @pytest.mark.slow
 @pytest.mark.parametrize("key", [TOOL_CACHE_KEY, TERMINAL_CACHE_KEY], ids=["tools", "terminals"])
 def test_a_corrupt_cache_is_logged_and_rebuilt(cached_instance, redis_url, cache, key):
+    """For the tool server list: open-webui/open-webui#36672."""
     store, terminal_id = cache
     store.set(key, "{not json")
 

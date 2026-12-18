@@ -16,7 +16,8 @@ other connection still reach it where they were. The Azure stand-in here refuses
 request the way Azure does. The top-level marker that OpenRouter and Anthropic document for
 automatic caching is not taken off: only Azure's deployment URL format drops it, with every
 other unknown field, so on the v1 URL format and with the Responses API type Azure still gets
-it and the client gets Azure's 400. Those cases stay red until that is fixed.
+it and the client gets Azure's 400. That was open-webui/open-webui#36673, fixed by
+open-webui/open-webui#36674.
 
 Discriminates: the marker tests fail on dev 2730fe125 (the provider gets one string without
 a marker) and pass on the fix f5e7cf2af; the breakdown test passes on both and fails on
