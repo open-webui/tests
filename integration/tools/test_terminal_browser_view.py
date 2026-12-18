@@ -10,7 +10,9 @@ with 403, and neither reaches the terminal. A file preview link minted by `POST 
 on a template terminal still loads over HTTP through `/browser/view/files/<token>/<path>`
 (read-only: GET, HEAD, OPTIONS; writes answer 405), passing on only the frame's accept,
 origin, preflight, last-event-id and range headers and skipping Open WebUI's own CORS answers
-so the terminal's reach the opaque-origin frame. Open WebUI asks the terminal with the
+so the terminal's reach the opaque-origin frame. Outside those paths Open WebUI answers the
+frame's preflight itself, and with `CORS_ALLOW_ORIGIN=*` never lets it send credentials
+(c2cf70101, #36733). Open WebUI asks the terminal with the
 terminal's token (for tabs), the connection's key and the person's id and chat; a terminal
 that takes the person's session and cookies gets those of the request that opened the tab. The
 token opens that one tab on that one terminal for as long as its person may use the terminal:
@@ -31,7 +33,8 @@ headers fails the file-preview header test and the CORS test; dropping the serve
 token fails the other-tab test, dropping the session check fails that and the socket-name test,
 and an account not checked for its role fails the account test; resolving the terminal without
 the token's chat fails the lost-access test (deleted chat) and the file-preview header test;
-running the app's CORS answers on view paths fails the CORS test; relaying `ws` or any other
+running the app's CORS answers on view paths fails the CORS test, and so does allowing
+credentials with `CORS_ALLOW_ORIGIN=*` (dev 418c6facf, before c2cf70101); relaying `ws` or any other
 socket name fails the socket-name test; closing every refused socket with 1011 fails the 401,
 403 and 404 cases; closing every ended viewer with 1011 fails the close-code test; a re-check
 that never ends the relay fails the open-socket test, and so does opening a tab's socket as
@@ -607,9 +610,16 @@ def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_ope
         elsewhere = frame.options(f"/api/v1/machines/{machine_id}/files/cwd", headers=preflight)
         asked_elsewhere = [entry.path for entry in terminal.received]
 
-    assert elsewhere.headers.get("access-control-allow-credentials") and not asked_elsewhere, (
-        "Open WebUI did not answer a preflight outside the view paths itself: "
-        f"{elsewhere.status_code} {dict(elsewhere.headers)}, terminal asked for {asked_elsewhere}"
+    own_answer = (
+        elsewhere.status_code,
+        elsewhere.headers.get("access-control-allow-origin"),
+        "POST" in elsewhere.headers.get("access-control-allow-methods", ""),
+        elsewhere.headers.get("access-control-allow-credentials"),
+    )
+    assert own_answer == (200, "*", True, None) and not asked_elsewhere, (
+        "Open WebUI did not answer a preflight outside the view paths itself, without "
+        f"credentials: {elsewhere.status_code} {dict(elsewhere.headers)}, "
+        f"terminal asked for {asked_elsewhere}"
     )
     assert file_requests == ["OPTIONS /files/serve/page.html", "GET /files/serve/page.html"], (
         f"the terminal was asked for {file_requests}"
