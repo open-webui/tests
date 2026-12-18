@@ -251,11 +251,17 @@ def integration_row(menu: Locator, name: str, role: str = "menuitemcheckbox") ->
 
 def set_tool_approval_mode(chat: Chat, mode: str) -> None:
     """Pick how this chat's tool calls are approved, under the More menu's Tool Permissions. Since
-    dev f94747246e the pick closes the menu, and the menu names the picked mode once reopened."""
+    dev 7fa4e4837c the pick goes back to the menu's first page, whose Tool Permissions entry names
+    the picked mode (dev f94747246e closed the menu instead), as does the menu once reopened."""
     menu = open_input_menu(chat)
     menu.get_by_role("menuitem", name="Tool Permissions").click()
     menu.get_by_role("menuitemradio", name=mode).click()
-    expect(menu, f"picking {mode} under Tool Permissions left the menu open").to_have_count(0)
+    expect(
+        menu.get_by_role("menuitemradio"), f"picking {mode} left the Tool Permissions list open"
+    ).to_have_count(0)
+    permissions = menu.get_by_role("menuitem", name="Tool Permissions")
+    expect(permissions, f"the menu does not name {mode} as picked").to_contain_text(mode)
+    close_menu(chat)
     permissions = open_input_menu(chat).get_by_role("menuitem", name="Tool Permissions")
     expect(permissions, f"the reopened menu does not name {mode} as picked").to_contain_text(mode)
     close_menu(chat)
