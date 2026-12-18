@@ -150,9 +150,9 @@ def test_a_model_with_an_avatar_shows_it_in_the_call_in_place_of_the_orb(
 
     fetched = call_on(page, model)
 
+    wait_until_fetched(page, fetched, model["meta"]["voice_avatar"]["file_id"])
     expect_avatar_shown(page)
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
-    assert file_fetched(fetched, model["meta"]["voice_avatar"]["file_id"])
 
 
 def test_a_model_without_an_avatar_keeps_the_orb(voice_page_for, make_user, realtime):
