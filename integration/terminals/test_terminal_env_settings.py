@@ -9,9 +9,12 @@ dev eb31f5ced1 Open WebUI sends a sandbox policy of its own with every answer, b
 and `0` mean no limit. Past the limit the message fails with
 "Machine '<name>' timed out. It may still be starting. Please try again."
 
-Every instance here is booted with `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA=1`, so a terminal
-timeout that falls back to it shows after one second. The terminal is the fake one, whose
-skill list, the first thing a chat turn asks it for, a test can hold.
+The instances that test the terminal timeout are booted with
+`AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA=1`, so a terminal timeout that falls back to it shows
+after one second. The boot fetches the tool lists within that same limit, and a busy CI runner
+stalls a booting instance for about a second, so the instance whose boot is checked keeps the
+default limit. The terminal is the fake one, whose skill list, the first thing a chat turn asks
+it for, a test can hold.
 
 `test_a_header_the_admin_names_in_another_case_than_the_terminal_still_wins` was red on dev
 c15f28649 and on v0.13.3 (open-webui/open-webui#34092): a header of `MACHINE_PROXY_HEADERS`
@@ -19,11 +22,12 @@ whose name is written in another case than the terminal's was sent beside the te
 where the docs say the admin's takes precedence. It passes on dev 485103cde (fixed in edecad351).
 
 Discriminates: every other test passes on dev c15f28649, the header test on dev a76bef5a3 (on
-0d6473ef8, before eb31f5ced1, the sandbox policy is missing). In backend copies of them, one edit
-each:
+0d6473ef8, before eb31f5ced1, the sandbox policy is missing), all of them on dev d695b4f281. In
+backend copies of them, one edit each (the start-up call, the raising fetch and the 60-second
+default proven again on d695b4f281):
 * `terminal_server.connections` defaulting to an empty list: the first-boot test and every
   test that uses the named terminal fail;
-* the start-up call of `set_terminal_servers` dropped: the first-boot test and the test with
+* the start-up call of `set_machines` dropped: the first-boot test and the test with
   a terminal that is down fail (no tool list was fetched while booting);
 * `MACHINE_PROXY_HEADERS` no longer merged into the answer: the three cases of the header
   test fail, and the test of the other case on its first check;
@@ -31,8 +35,8 @@ each:
   of the header test fail (the admin's policy replaces it);
 * the fallback around its JSON parsing dropped: the instance with unreadable headers does not
   boot;
-* a failed tool list raising out of the fetch (`return_exceptions=False`): the test with a
-  terminal that is down fails (the working terminal's chat gets no tools);
+* a failed tool list raising out of the fetch (`return_exceptions=False`): the first-boot test
+  and the test with a terminal that is down fail (the working terminal's chat gets no tools);
 * `AIOHTTP_CLIENT_TIMEOUT_MACHINE` defaulting to 60 without the tool server value: the
   one-second test fails (the message is still waiting when the test gives up on it);
 * a non-number falling back to the tool server value in place of 60, and no limit at all for
@@ -160,46 +164,52 @@ class Booted:
     instance: LaunchedInstance
     connections: list[dict]
     # the tool list fetches the terminal got before the instance was asked anything
-    fetched_while_booting: int
+    fetched_while_booting: int | None = None
 
     @property
     def terminal_id(self) -> str:
         return self.connections[-1]["id"]
 
 
-def _boot(instance_with, terminal: HeldTerminal, connections: list[dict], **env) -> Booted:
+def _boot(instance_with, connections: list[dict], **env) -> Booted:
+    launched = instance_with({"MACHINE_CONNECTIONS": json.dumps(connections), **env})
+    return Booted(launched, connections)
+
+
+@pytest.fixture(scope="module")
+def configured(instance_with, terminal) -> Booted:
+    """An instance whose environment names a terminal that is down, the terminal and the
+    admin's headers, with the default time limit for tool lists."""
+    down = terminal.connection("Down terminal", url=DEAD_URL)
+    working = terminal.connection("Harbour terminal")
+    headers = {**ADMIN_HEADERS, **LOWER_CASE_HEADER}
     fetched_before = len(terminal.server.requests_to("/openapi.json"))
-    launched = instance_with(
-        {"MACHINE_CONNECTIONS": json.dumps(connections), **TOOL_SERVER_TIMEOUT, **env}
-    )
+    booted = _boot(instance_with, [down, working], MACHINE_PROXY_HEADERS=json.dumps(headers))
 
     def fetched() -> int:
         return len(terminal.server.requests_to("/openapi.json")) - fetched_before
 
     # the boot fetches the tool lists in the background, so it can land after the instance is up
     wait_until(lambda: fetched() > 0, timeout=30)
-    return Booted(launched, connections, fetched())
+    booted.fetched_while_booting = fetched()
+    return booted
 
 
 @pytest.fixture(scope="module")
-def configured(instance_with, terminal) -> Booted:
-    """An instance whose environment names the terminal and the admin's headers."""
-    connection = terminal.connection("Harbour terminal")
-    headers = {**ADMIN_HEADERS, **LOWER_CASE_HEADER}
-    return _boot(instance_with, terminal, [connection], MACHINE_PROXY_HEADERS=json.dumps(headers))
+def falling_back(instance_with, terminal) -> Booted:
+    """An instance that gives a terminal no time limit of its own."""
+    return _boot(instance_with, [terminal.connection("Harbour terminal")], **TOOL_SERVER_TIMEOUT)
 
 
 @pytest.fixture(scope="module")
 def misconfigured(instance_with, terminal) -> Booted:
-    """An instance with unreadable headers, a timeout that is no number and one terminal down."""
-    down = terminal.connection("Down terminal", url=DEAD_URL)
-    working = terminal.connection("Working terminal")
+    """An instance with unreadable headers and a terminal timeout that is no number."""
     return _boot(
         instance_with,
-        terminal,
-        [down, working],
+        [terminal.connection("Working terminal")],
         MACHINE_PROXY_HEADERS='{"X-Frame-Options": "DENY"',
         AIOHTTP_CLIENT_TIMEOUT_MACHINE="sixty",
+        **TOOL_SERVER_TIMEOUT,
     )
 
 
@@ -209,9 +219,9 @@ def unlimited(instance_with, terminal) -> dict[str, Booted]:
     return {
         value: _boot(
             instance_with,
-            terminal,
             [terminal.connection("Patient terminal")],
             AIOHTTP_CLIENT_TIMEOUT_MACHINE=value,
+            **TOOL_SERVER_TIMEOUT,
         )
         for value in ("", "0")
     }
@@ -252,7 +262,7 @@ def _menu(booted: Booted) -> dict[str, str]:
 
 
 def test_a_terminal_named_in_the_environment_is_connected_from_the_first_boot(configured):
-    [connection] = configured.connections
+    down, connection = configured.connections
     with configured.instance.client() as client:
         saved = client.get("/api/v1/configs/machines")
         features = client.get("/api/config").json()["features"]
@@ -260,10 +270,10 @@ def test_a_terminal_named_in_the_environment_is_connected_from_the_first_boot(co
     asked = _ask_with_terminal(configured)
 
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"MACHINE_CONNECTIONS": [connection]}, (
-        f"Admin Settings do not show the connection of the environment: {saved.text}"
+    assert saved.json() == {"MACHINE_CONNECTIONS": [down, connection]}, (
+        f"Admin Settings do not show the connections of the environment: {saved.text}"
     )
-    assert _menu(configured) == {connection["id"]: "Harbour terminal"}
+    assert _menu(configured) == {down["id"]: "Down terminal", connection["id"]: "Harbour terminal"}
     assert features["enable_machines"] is True, features
     assert folder.status_code == 200, f"the terminal was not reached: {folder.text}"
     assert configured.fetched_while_booting == 1, (
@@ -334,19 +344,19 @@ def test_headers_that_are_no_json_add_nothing(misconfigured):
 
 
 def test_a_terminal_that_is_down_at_boot_leaves_the_instance_and_the_other_terminal_working(
-    misconfigured,
+    configured,
 ):
-    down, working = misconfigured.connections
-    with misconfigured.instance.client() as client:
+    down, working = configured.connections
+    with configured.instance.client() as client:
         unreachable = client.get(f"/api/v1/machines/{down['id']}/files/cwd")
-    asked = _ask_with_terminal(misconfigured)
+    asked = _ask_with_terminal(configured)
 
-    assert _menu(misconfigured) == {
+    assert _menu(configured) == {
         down["id"]: "Down terminal",
-        working["id"]: "Working terminal",
+        working["id"]: "Harbour terminal",
     }
-    assert misconfigured.fetched_while_booting == 1, (
-        f"the working terminal's tool list was fetched {misconfigured.fetched_while_booting} "
+    assert configured.fetched_while_booting == 1, (
+        f"the working terminal's tool list was fetched {configured.fetched_while_booting} "
         "times while the instance booted beside a terminal that is down"
     )
     assert unreachable.status_code == 502, f"{unreachable.status_code} {unreachable.text}"
@@ -355,12 +365,14 @@ def test_a_terminal_that_is_down_at_boot_leaves_the_instance_and_the_other_termi
     )
 
 
-def test_without_a_terminal_timeout_a_chat_waits_as_long_as_for_a_tool_server(configured, terminal):
+def test_without_a_terminal_timeout_a_chat_waits_as_long_as_for_a_tool_server(
+    falling_back, terminal
+):
     terminal.held.set()
-    too_slow = _ask_with_terminal(configured)
+    too_slow = _ask_with_terminal(falling_back)
     terminal.held.clear()
     terminal.release.set()
-    in_time = _ask_with_terminal(configured)
+    in_time = _ask_with_terminal(falling_back)
 
     assert too_slow.error == f"Machine 'Harbour terminal' {STILL_STARTING}", (
         "with AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER_DATA=1 and no terminal timeout, a message "
