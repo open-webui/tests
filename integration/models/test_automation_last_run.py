@@ -47,6 +47,7 @@ from harness import automations
 from harness import upstream as reply
 from harness.backends import wait_until
 from harness.channel_quotes import enable_channels
+from harness.tool_calls import without_hidden_calls
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -321,7 +322,8 @@ def test_a_run_whose_tool_needs_approval_fails_without_running_the_tool(
     assert NEEDED_APPROVAL in (run["error"] or ""), run["error"]
     assert "get_current_timestamp" in run["error"], run["error"]
     assert _tool_results_sent(upstream, call_id) == [], "the tool ran without the approval"
-    calls = [item for item in answer.get("output") or [] if item.get("type") == "function_call"]
+    shown = without_hidden_calls(answer.get("output") or [])
+    calls = [item for item in shown if item.get("type") == "function_call"]
     assert [call.get("status") for call in calls] == ["rejected"], (
         f"the run's chat does not show the call as rejected: {calls}"
     )
