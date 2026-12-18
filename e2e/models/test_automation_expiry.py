@@ -97,6 +97,8 @@ def _when(ns: int | None) -> str:
 
 
 def test_the_owner_sets_and_clears_the_expiry_on_the_page(page_for, scheduler):
+    """Caught open-webui/open-webui#36735: reloading the page while it renewed the sign-in signed
+    the person out."""
     automation = _create(scheduler)
     page = page_for(scheduler, path=f"/automations/{automation['id']}")
     open_automation(page, automation)
