@@ -4,8 +4,8 @@ With `WEBUI_AUTH_TRUSTED_EMAIL_HEADER` set, the auth page signs in by itself and
 headers say who the person is. The browser context here adds those headers to every request it
 makes, which is what such a proxy does. A first visit creates the account under the name header
 and, with the default role, shows the activation screen; a role header of `user` lands in the
-chat under that name. When the proxy starts naming someone else, the next page load is that
-other person, never the first one.
+chat under that name, and a reload and a new tab stay in the chat. When the proxy starts naming
+someone else, the next page load is that other person, never the first one.
 
 Discriminates: on dev ebc6add67, a frontend copy whose auth page waits for the form instead of
 signing in by itself turns all three tests red, and so does a backend copy that ignores the name
@@ -114,6 +114,12 @@ def test_a_user_role_header_lands_in_the_chat_under_the_forwarded_name(behind_pr
     expect(chat_input(page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
     page.get_by_role("navigation", name="Chat history").get_by_label("User menu").click()
     expect(page.get_by_role("menuitem", name="Harbour Pilot")).to_be_visible()
+
+    page.reload()
+    expect(chat_input(page)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
+    new_tab = page.context.new_page()
+    new_tab.goto("/")
+    expect(chat_input(new_tab)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
 
 
 def test_when_the_proxy_names_another_person_the_next_page_load_is_that_person(behind_proxy):

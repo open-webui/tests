@@ -4,7 +4,8 @@ A first sign-in shows "Set up your authenticator" with the QR code and, folded a
 by hand; the code from that key leads to the ten recovery codes, which can only be left once "I have
 saved my recovery codes" is ticked, and then to the chat. A later sign-in shows "Verify your sign-
 in": a wrong code is named as such, a current one signs in, and "Use a recovery code" takes one of
-the saved codes instead. After an operator's reset the sign-in asks for the operator's recovery
+the saved codes instead. A sign-in finished with a code, after a password or LDAP, holds across a
+reload and in a new tab. After an operator's reset the sign-in asks for the operator's recovery
 token and then sets up a new authenticator. An SSO or LDAP sign-in sets up an authenticator the
 same way and asks for its code at the next sign-in. Under Settings > Account the authenticator shows
 as configured with the recovery codes left, and generating new ones shows them once and signs the
@@ -202,6 +203,12 @@ def test_a_later_sign_in_refuses_a_wrong_code_and_takes_a_current_one(secured, o
     enter_code(page, "Authenticator code", account.authenticator.code())
 
     expect(chat_input(page)).to_be_visible()
+
+    page.reload()
+    expect(chat_input(page)).to_be_visible()
+    new_tab = page.context.new_page()
+    new_tab.goto("/")
+    expect(chat_input(new_tab)).to_be_visible()
 
 
 def test_a_recovery_code_signs_in_from_the_second_step(secured, open_page):
@@ -538,6 +545,12 @@ def test_an_ldap_sign_in_sets_up_an_authenticator_and_asks_for_it_next_time(
     expect(chat_input(page)).to_be_hidden()
     enter_code(page, "Authenticator code", authenticator.code())
     expect(chat_input(page)).to_be_visible()
+
+    page.reload()
+    expect(chat_input(page)).to_be_visible()
+    new_tab = page.context.new_page()
+    new_tab.goto("/")
+    expect(chat_input(new_tab)).to_be_visible()
 
 
 # --------------------------------------------------------------------------- the admin's controls

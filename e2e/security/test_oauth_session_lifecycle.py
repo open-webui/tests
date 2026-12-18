@@ -3,7 +3,7 @@
 `71f8b6d5b` (#26988) gave the admin panel a switch for OAuth. While it is off `/api/config`
 lists no providers, so the sign-in page shows no "Continue with SSO" button (and the routes
 behind it answer 404, pinned by the integration twin). With it on, the button walks the whole
-provider round trip and lands the person signed in.
+provider round trip and lands the person signed in, and a reload and a new tab stay signed in.
 
 Twin of unit/security/test_oauth_session_lifecycle.py (its ENABLE_OAUTH part).
 
@@ -86,6 +86,12 @@ def test_continue_with_sso_signs_the_person_in(sign_in_page, sso, idp):
 
     expect(sign_in_page).not_to_have_url(re.compile(r"/auth"))
     assert idp.requests_to("/authorize"), "the button never reached the provider"
+
+    sign_in_page.reload()
+    expect(chat_input(sign_in_page)).to_be_visible()
+    new_tab = sign_in_page.context.new_page()
+    new_tab.goto("/")
+    expect(chat_input(new_tab)).to_be_visible()
 
 
 def _poll(page, done, limit_ms: int) -> bool:

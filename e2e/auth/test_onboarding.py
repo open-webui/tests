@@ -3,7 +3,8 @@
 Before any account exists the auth page opens on a welcome screen instead of the sign-in form.
 Get started leads to the admin sign-up form, which has no switch to sign in or sign up, and
 nothing is created until it is submitted. Once the admin exists the welcome screen is gone: the
-auth page is the plain sign-in page and the owner's credentials get them back in. The single
+auth page is the plain sign-in page and the owner's credentials get them back in, and that sign-in
+holds across a reload and in a new tab (e2e/auth/test_browser_session.py has the rest). The single
 happy path is also pinned in e2e/imports/test_fresh_install.py.
 
 Discriminates: passes on dev 176d31d1d; in a frontend copy, never showing the welcome screen turns
@@ -108,3 +109,9 @@ def test_the_owner_signs_back_in_on_a_plain_sign_in_page(visitor, fresh_install)
     expect(chat_input(visitor)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
     with fresh_install.client() as client:
         assert "onboarding" not in client.get("/api/config").json()
+
+    visitor.reload()
+    expect(chat_input(visitor)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
+    new_tab = visitor.context.new_page()
+    new_tab.goto("/")
+    expect(chat_input(new_tab)).to_be_visible(timeout=PAGE_TIMEOUT_MS)
