@@ -13,8 +13,9 @@ refused pick was not made). A picked terminal that is deleted stays picked and r
 machine, at once for a person it was shared with and on an admin's page after a reload, until
 another is picked (#34651; before, it was unpicked).
 When the input is too narrow for the menu's button to show the terminal's name, the button keeps
-only its icon and the chat input's More menu offers the menu as well (e4b969f60; before, the
-button left the input).
+only its icon (e4b969f60; before, the button left the input). Only when the input has no room for
+the icons either, as on a small phone, does its More menu offer the menu as well (f94747246,
+#36621; before, it did so as soon as the name did not fit).
 While a reply is being written, no other terminal can be picked and the working directory
 button beside the Machine button cannot be used; the Machine menu still opens, for looking only
 (7b37a6224; before, its button could not be clicked). Once the reply is written both can be
@@ -32,10 +33,12 @@ Discriminates: passes on the dev c15f28649 build with Terminals 0.4.1 and Open T
 builds of a frontend copy with one change each: the Settings cog shown to everyone (the cog test);
 no terminal carrying the check, the picked terminal kept when it is picked again (the picked test);
 the pick not stored on a saved chat, a saved chat opened without its terminal, and a refused pick
-that says nothing (the saved chat test); a lost terminal reading Machine (the deleted test); the controls never moved into the More menu (the narrow test). The
-reply-written test is red on dev 485103cde and on 0.13.3: both buttons stay usable while the reply
-is written (#34383); the lock it expects is in the 0.13.3 release notes, and only the MoA merge
-sets the flag the input reads. It passes with the fix on branch
+that says nothing (the saved chat test); a lost terminal reading Machine (the deleted test); the
+controls never moved into the More menu (the narrow test). The narrow test passes on dev
+0ef83a734 and fails on dev f9c64d2df, whose More menu offered the terminal at 400 pixels already.
+The reply-written test is red on dev 485103cde and on 0.13.3: both buttons stay usable while the
+reply is written (#34383); the lock it expects is in the 0.13.3 release notes, and only the MoA
+merge sets the flag the input reads. It passes with the fix on branch
 fix/terminal-folder-unlocked-during-reply (bde3943d3). The deleted test is red on dev: a pick the
 machine list lacks is dropped, live for the person it was shared with and on load (since
 3bfc168d6, 0.13.4) for the admin, the cause of open-webui/open-webui#34643. It passes with the
@@ -397,6 +400,14 @@ def test_a_chat_input_too_narrow_for_the_terminal_offers_it_in_its_more_menu(
     # the button stays as an icon without the name (e4b969f60)
     expect(_terminal_button(page, harbour)).to_be_visible()
     expect(shown_name).to_be_hidden()
+    open_input_menu(page)
+    expect(
+        _in_more_menu(page, harbour), "the More menu offers the terminal while its icon still fits"
+    ).to_have_count(0)
+    close_menu(page)
+
+    # a small phone has no room for the icons either (f94747246)
+    page.set_viewport_size({"width": 320, "height": 800})
     open_input_menu(page)
     _in_more_menu(page, harbour).click()
     listed_terminal(page, quarry).click()

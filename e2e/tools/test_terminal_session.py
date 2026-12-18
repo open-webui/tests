@@ -17,12 +17,12 @@ Show Files on Terminal Select left Settings > Interface in def1d048b (#33855). A
 saved it off finds no such switch there, and can still pick a terminal in the chat.
 On dev f659c0d12, a frontend copy with the switch put back turns that test red.
 
-Settings > Interface has two terminal settings, shown only to a person with a terminal: Terminal
+Settings > Interface has one terminal setting, shown only to a person with a terminal: Machine
 File Display, Sidebar or Inline, decides whether a file the model displays opens beside the chat
-or in the reply, and Terminal Preview Allow Same Origin is saved with the account. On a build of
-dev c15f28649 that shows both rows to everyone and opens a displayed file beside the chat
-whatever the setting, the two tests fail; on a second build that does not save the switch, the
-shown-only test fails.
+or in the reply, and is saved with the account. Machine Preview Allow Same Origin left with the
+machine port previews in eb31f5ced (0.14.2 release notes). On a build of dev c15f28649 that shows
+the terminal rows to everyone and opens a displayed file beside the chat whatever the setting,
+the two tests fail.
 """
 
 from __future__ import annotations
@@ -235,18 +235,7 @@ def test_the_terminal_settings_under_interface_show_only_to_a_person_with_a_term
         configure_terminals(client, connection)
 
     interface = _interface_settings(page_for(with_terminal))
-    expect(interface.get_by_role("button", name="Machine File Display")).to_be_visible()
-    same_origin = interface.get_by_role("switch", name="Machine Preview Allow Same Origin")
-    expect(same_origin).not_to_be_checked()
-    same_origin.click()
-    expect(same_origin).to_be_checked()
-    assert wait_until(
-        lambda: _saved_interface_setting(with_terminal, "machinePreviewAllowSameOrigin") is True,
-        10,
-    ), "the switch was not saved to the account"
+    expect(interface.get_by_role("button", name="Machine File Display")).to_contain_text("Sidebar")
 
     interface = _interface_settings(page_for(without))
     expect(interface.get_by_role("button", name="Machine File Display")).to_have_count(0)
-    expect(interface.get_by_role("switch", name="Machine Preview Allow Same Origin")).to_have_count(
-        0
-    )
