@@ -216,7 +216,7 @@ def test_a_rows_menu_renames_a_note_and_deletes_it_after_confirming(page_for, ma
     doomed = _note(owner, f"Doomed {tag}", folder_id)
     page = page_for(owner, path=f"/folders/{folder_id}")
     show_library(page)
-    expect(note_links(page)).to_have_count(2)
+    expect(note_links(page)).to_have_text([f"Doomed {tag}", f"Kept {tag}"])
 
     row_menu(page, f"Kept {tag}").get_by_role("menuitem", name="Rename", exact=True).click()
     rename = folder_region(page).get_by_role("textbox", name="Rename", exact=True)
@@ -225,6 +225,8 @@ def test_a_rows_menu_renames_a_note_and_deletes_it_after_confirming(page_for, ma
     rename.press("Enter")
     expect(note_link(page, f"Renamed {tag}")).to_be_visible()
     wait_stored_title(owner, kept, f"Renamed {tag}")
+    # the reload after a rename reorders the rows; hovering before that loses the row's menu
+    expect(note_links(page)).to_have_text([f"Renamed {tag}", f"Doomed {tag}"])
 
     row_menu(page, f"Doomed {tag}").get_by_role("menuitem", name="Delete", exact=True).click()
     dialog = page.get_by_role("dialog", name="Delete note?")
