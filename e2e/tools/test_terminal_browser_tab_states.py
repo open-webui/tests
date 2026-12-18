@@ -250,6 +250,8 @@ def test_a_chrome_that_does_not_start_shows_the_terminals_reason_and_offers_retr
     view = browser_view(page)
     expect(view).to_be_visible()
     expect(view.get_by_text(NO_SERVERS)).to_be_visible()
+    # the start page shows before the upgrade; the options show once the Chrome session is back
+    expect(view.get_by_role("button", name="Browser options")).to_be_visible()
     expect(page.get_by_text(f"Chromium crashed {browser.tag}")).to_have_count(0)
     assert browser.mode == "chrome", f"the terminal was left in {browser.mode} mode"
     assert [change for change in browser.changes if "mode" in change] == [
