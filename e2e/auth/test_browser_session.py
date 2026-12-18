@@ -273,31 +273,40 @@ class SlowRenewals:
     def __init__(self, context: BrowserContext) -> None:
         self.held: list[Route] = []
         self.first_held_at = 0.0
+        self.holding = True
         context.route(RENEWAL, self._hold)
 
+    def hold(self) -> None:
+        """Hold the renewals of the page loads that follow."""
+        self.holding = True
+
     def _hold(self, route: Route) -> None:
+        if not self.holding:
+            route.continue_()
+            return
         if not self.held:
             self.first_held_at = time.monotonic()
         self.held.append(route)
 
-    def let_through(self, page: Page, tabs: int) -> None:
-        """Send the held renewals once `tabs` of them wait or the first waited `NETWORK_DELAY_S`;
-        repeat until the tabs stop renewing."""
+    def let_through(self, page: Page, renewals: int) -> None:
+        """Send the held renewals once all `renewals` page loads wait or the first waited
+        `NETWORK_DELAY_S`, until each page load has renewed; later renewals go straight."""
+        sent = 0
         deadline = time.monotonic() + HOLD_LIMIT_S
-        quiet_since = time.monotonic()
-        while time.monotonic() < deadline:
+        while sent < renewals:
+            assert time.monotonic() < deadline, (
+                f"{renewals - sent} of {renewals} tabs never renewed their sign-in while loading"
+            )
             page.wait_for_timeout(50)
-            if not self.held:
-                if time.monotonic() - quiet_since > NETWORK_DELAY_S * 2:
-                    return
-                continue
-            if len(self.held) >= tabs or time.monotonic() - self.first_held_at > NETWORK_DELAY_S:
+            if self.held and (
+                sent + len(self.held) >= renewals
+                or time.monotonic() - self.first_held_at > NETWORK_DELAY_S
+            ):
                 waiting, self.held = self.held, []
                 for route in waiting:
                     route.continue_()
-                tabs = max(tabs - len(waiting), 1)
-                quiet_since = time.monotonic()
-        raise AssertionError("the tabs kept renewing their sign-in")
+                sent += len(waiting)
+        self.holding = False
 
 
 def _open_at_once(opener: Page, paths: list[str]) -> list[Page]:
@@ -359,6 +368,7 @@ def test_tabs_opened_at_the_same_moment_all_stay_signed_in(page_for, make_user, 
     for tab in tabs:
         _expect_chat(tab, _answer_shown_in(tab, answer_of))
 
+    network.hold()
     for tab in [*tabs, opener]:
         tab.evaluate("setTimeout(() => location.reload(), 0)")
     network.let_through(tabs[0], len(tabs) + 1)
