@@ -29,6 +29,12 @@ the chats next time. The team and notification tests pass on the dev 929085ab4 b
 on that build with those closes undone (the drawer stays open over the team, and opens on the
 notifications again). The channel test passes there too, as a channel opens as a page tab, which
 shut the drawer before the fix as well.
+
+With the drawer shut, the sidebar button counts unread notifications (ed241de3d, #36640): it
+reads Open Sidebar with nothing unread, shows 1 and adds "Notifications (1)" to its name as soon
+as a mention arrives, the drawer's Notifications button takes over the count, and the count is
+gone once the notification is opened. Passes on the dev 929085a build, red on a copy of it
+without the count on the button.
 """
 
 from __future__ import annotations
@@ -556,3 +562,53 @@ def test_a_notification_opened_in_the_drawer_shuts_the_drawer_and_the_notificati
     tap_on_screen(open_sidebar_button(page))
     expect(inbox, "the drawer opened on the notifications again, not the chats").to_be_hidden()
     expect_on_screen(sidebar_new_chat(page))
+
+
+def header_sidebar_button(page: Page, name: str) -> Locator:
+    return page.get_by_role("button", name=name, exact=True).last
+
+
+def test_the_sidebar_button_counts_unread_notifications_while_the_drawer_is_shut(
+    page_for, make_user, admin, preserve
+):
+    """ed241de3d (#36640): on a phone with the drawer shut, unread notifications showed nowhere."""
+    preserve("admin_config")
+    enable_channels(admin)
+    with admin.client() as client:
+        current = client.get("/api/v1/auths/admin/config").json()
+        saved = client.post(
+            "/api/v1/auths/admin/config", json={**current, "ENABLE_NOTIFICATIONS": True}
+        )
+    assert saved.status_code == 200, saved.text
+    caller, called = make_user(), make_user()
+    channel_id = group_channel(caller, called)
+    page = page_for(called, **PHONE)
+    expect_on_screen(chat_input(page))
+    quiet = header_sidebar_button(page, "Open Sidebar")
+    expect_on_screen(quiet)
+    expect(quiet, "the sidebar button shows a count with nothing unread").to_have_text("")
+
+    text = f"the pilot boat is out {uuid.uuid4().hex[:6]}"
+    post_message(caller, channel_id, f"{mention(called)} {text}")
+    counted = header_sidebar_button(page, "Open Sidebar · Notifications (1)")
+    expect(counted, "the sidebar button shows no unread count").to_have_text("1")
+    # the mention's toast lies over the header
+    tap_on_screen(page.get_by_role("button", name="Dismiss notification"))
+    expect(page.locator("[data-sonner-toast]")).to_have_count(0)
+    expect_on_screen(counted)
+
+    tap_on_screen(counted)
+    drawer_count = sidebar(page).get_by_role("button", name="Notifications (1)")
+    expect_on_screen(drawer_count)
+    tap_on_screen(drawer_count)
+    inbox = page.get_by_role("region", name="Notifications")
+    tap_on_screen(inbox.get_by_role("button").filter(has_text="mentioned you"))
+    expect(page).to_have_url(re.compile(rf"/channels/{channel_id}"))
+    expect_off_screen(chat_history(page), "the drawer stayed open over the notification's page")
+
+    # the channel fills the Tabs drawer, which is shut to reach the chat's header again
+    tap_on_screen(page.get_by_role("dialog", name="Tabs").get_by_role("button", name="Hide tabs"))
+    expect(counted, "the sidebar button still counts the opened notification").to_have_count(0)
+    read = header_sidebar_button(page, "Open Sidebar")
+    expect_on_screen(read)
+    expect(read, "the sidebar button still counts the opened notification").to_have_text("")

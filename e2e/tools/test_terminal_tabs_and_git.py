@@ -143,6 +143,16 @@ committing and History.
 `test_a_standalone_git_tab_whose_folder_is_no_longer_a_repository_says_so` is red on dev c4588285f:
 GitBar normalizes `is_repo: false` to `status = null`, making `{:else if standalone && status}`
 unreachable so the standalone tab renders completely blank instead of "Not a Git repository".
+
+Since e6e8d16f8 (#36651) a commit with nothing staged takes every changed file; with a remote,
+Commit & Push commits and pushes in one tap, and on a branch with no upstream Commit & Publish
+puts the branch on the remote; a push the remote refuses keeps the commit and shows the error;
+and a draft commit message stays, with the panel open, while the Files tab opens a subfolder of
+the repository, but not when it opens another repository. Discriminates: all pass on the dev
+929085a build; in copies of it with nothing staged before such a commit the nothing staged test
+fails, with the push after the commit dropped the one tap and refused push tests fail, and with
+the draft tied to the folder shown (as before e6e8d16f8) the draft test fails at the subfolder,
+where the panel collapses.
 """
 
 from __future__ import annotations
@@ -946,6 +956,125 @@ def test_the_git_panel_says_what_it_is_doing_while_staging_and_pushing(
     expect(git.get_by_role("button", name="Fetch", exact=True)).to_be_visible()
     expect(activity).not_to_have_text("Pushing…")
     assert _git(remote, "log", "-1", "--format=%s", "main").strip() == "Push it slowly"
+
+
+def _commit_and_push(git: Locator, label: str) -> Locator:
+    return git.get_by_role("button", name=label, exact=True)
+
+
+def test_a_commit_with_nothing_staged_takes_every_changed_file(terminal_page, repository):
+    page, terminal = terminal_page
+    (repository / "moon.txt").write_text("full moon on friday\n")
+    git = _open_git_panel(page, terminal, repository)
+    expect(git.get_by_role("checkbox", name="Stage all")).to_have_attribute("aria-checked", "false")
+
+    git.get_by_label("Commit summary").fill("Log the moon with the tides")
+    commit = git.get_by_role("button", name="Commit 2 files to main")
+    expect(commit, "the commit button does not offer the unstaged files").to_be_enabled()
+    # with no remote there is nothing to push to
+    expect(_commit_and_push(git, "Commit & Push")).to_have_count(0)
+    expect(_commit_and_push(git, "Commit & Publish")).to_have_count(0)
+    commit.click()
+
+    expect(git.get_by_text("No changes", exact=True)).to_be_visible()
+    assert _git(repository, "log", "-1", "--format=%s").strip() == "Log the moon with the tides"
+    committed = set(_git(repository, "show", "--name-only", "--format=", "HEAD").split())
+    assert committed == {"moon.txt", "tides.txt"}, f"the commit took {committed}"
+    assert _git(repository, "status", "--porcelain") == "", "the commit left changes behind"
+
+
+def test_commit_and_push_and_commit_and_publish_take_one_tap(terminal_page, repository, remote):
+    page, terminal = terminal_page
+    git = _open_git_panel(page, terminal, repository)
+    activity = git.get_by_role("status")
+    summary = git.get_by_label("Commit summary")
+
+    summary.fill("Seven o'clock in one tap")
+    held = _hold(page, "push")
+    _commit_and_push(git, "Commit & Push").click()
+    expect(activity).to_have_text("Pushing…")
+    _let_go(held)
+    # Publish goes through the same request, which is let through from here on
+    page.unroute(re.compile(r"/git/push(\?|$)"))
+    expect(git.get_by_role("button", name="Fetch", exact=True)).to_be_visible()
+    expect(git.get_by_text("No changes", exact=True)).to_be_visible()
+    expect(summary, "the pushed commit's summary stayed in the box").to_have_value("")
+    assert _git(remote, "log", "-1", "--format=%s", "main").strip() == "Seven o'clock in one tap", (
+        "Commit & Push did not reach the remote"
+    )
+
+    menu = _branch_menu(git)
+    menu.get_by_role("menuitem", name="New branch").click()
+    menu.get_by_role("textbox", name="New branch").fill("neap-tides")
+    menu.get_by_role("menuitem", name="Create branch").click()
+    expect(git.get_by_role("button", name="Switch branch")).to_have_text("neap-tides")
+    (repository / "neap.txt").write_text("small range this week\n")
+    expect(git.get_by_role("checkbox", name="Stage neap.txt")).to_be_visible()
+    expect(_commit_and_push(git, "Commit & Push")).to_have_count(0)
+    summary.fill("Note the neap tides")
+    _commit_and_push(git, "Commit & Publish").click()
+    expect(git.get_by_role("button", name="Fetch", exact=True)).to_be_visible()
+    expect(git.get_by_text("No changes", exact=True)).to_be_visible()
+    assert _git(remote, "log", "-1", "--format=%s", "neap-tides").strip() == (
+        "Note the neap tides"
+    ), "Commit & Publish did not put the branch on the remote"
+
+
+def test_a_push_the_remote_refuses_still_keeps_the_commit(terminal_page, repository, remote):
+    refusal = remote / "hooks" / "pre-receive"
+    refusal.write_text("#!/bin/sh\necho 'the harbour master says no' >&2\nexit 1\n")
+    refusal.chmod(0o755)
+    page, terminal = terminal_page
+    git = _open_git_panel(page, terminal, repository)
+
+    git.get_by_label("Commit summary").fill("Push against the tide")
+    _commit_and_push(git, "Commit & Push").click()
+
+    expect(git.get_by_role("alert"), "the refused push shows no error").to_be_visible()
+    expect(git.get_by_text("No changes", exact=True)).to_be_visible()
+    assert _git(repository, "log", "-1", "--format=%s").strip() == "Push against the tide", (
+        "the refused push took the commit with it"
+    )
+    assert _git(remote, "log", "-1", "--format=%s", "main").strip() == "Start the tide log"
+    git.get_by_role("button", name="History").click()
+    expect(git.get_by_text("Push against the tide")).to_be_visible()
+
+
+def test_a_draft_commit_message_is_kept_in_subfolders_and_dropped_for_another_repository(
+    terminal_page, repository, open_terminal
+):
+    (repository / "charts").mkdir()
+    (repository / "charts" / "harbour.txt").write_text("depth at the quay\n")
+    other = open_terminal.home / f"almanac-{uuid.uuid4().hex[:6]}"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    (other / "stars.txt").write_text("the pole star\n")
+    try:
+        page, terminal = terminal_page
+        git = _open_git_panel(page, terminal, repository)
+        summary = git.get_by_label("Commit summary")
+        description = git.get_by_label("Description", exact=True)
+        summary.fill("Chart the quay")
+        description.fill("Depths taken at low water.")
+
+        files = page.get_by_role("region", name="File browser")
+        files.get_by_text("charts", exact=True).click()
+        expect(files.get_by_text("harbour.txt", exact=True)).to_be_visible()
+        expect(git.get_by_role("button", name="Collapse Git panel")).to_be_visible()
+        expect(summary, "the summary was lost in a subfolder").to_have_value("Chart the quay")
+        expect(description, "the description was lost in a subfolder").to_have_value(
+            "Depths taken at low water."
+        )
+
+        files.get_by_role("button", name=HOME_TAB, exact=True).click()
+        files.get_by_text(other.name, exact=True).click()
+        expect(git.get_by_role("button", name="Worktrees")).to_have_text(other.name)
+        git.get_by_role("button", name="Expand Git panel").click()
+        expect(git.get_by_role("checkbox", name="Stage stars.txt")).to_be_visible()
+        expect(summary, "another repository took over the draft").to_have_value("")
+        expect(description).to_have_value("")
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
 
 
 def test_the_list_beside_a_diff_is_resized_from_the_keyboard(terminal_page, repository):
