@@ -47,6 +47,7 @@ import httpx
 import pytest
 
 from harness.access import make_group
+from harness.actors import admin_of, create_user
 from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
@@ -420,11 +421,15 @@ def test_archiving_revokes_credentials_and_holds_the_email(instance, admin, make
         assert client.get("/api/v1/auths/").status_code == 200
 
 
-def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_data(admin, make_user):
+@pytest.mark.slow
+def test_archived_accounts_leave_active_lists_and_seat_counts_but_keep_their_data(instance_with):
+    # /api/usage counts accounts active in the last 3 minutes; earlier tests' can age out mid-test
+    own = instance_with({})
+    admin = admin_of(own)
     tag = uuid.uuid4().hex[:8]
-    active = make_user(name=f"Active {tag}")
-    leaving = make_user(name=f"Leaving {tag}")
-    collaborator = make_user(name=f"Collab {tag}")
+    active = create_user(own, name=f"Active {tag}")
+    leaving = create_user(own, name=f"Leaving {tag}")
+    collaborator = create_user(own, name=f"Collab {tag}")
     group_id = make_group(admin, [active, leaving])
 
     with leaving.client() as client:
