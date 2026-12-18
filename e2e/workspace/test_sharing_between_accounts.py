@@ -255,7 +255,8 @@ def test_a_base_revoked_while_attached_sends_none_of_its_text(owner, make_user, 
     send(reader_page, question)
     expect_reply(reader_page, "I cannot tell.")
     sent = json.dumps(_asked(upstream, question))
-    assert "4242" not in sent, "a chat still carried a base whose grant was taken away"
+    # the phrase, not the bare number, which a random id in the request can contain
+    assert "gate code is 4242" not in sent, "a chat still carried a base whose grant was taken away"
     expect(_knowledge_offered(reader_page, base)).to_have_count(0)
 
 

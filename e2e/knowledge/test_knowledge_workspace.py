@@ -338,7 +338,8 @@ def test_a_removed_file_is_no_longer_sent_to_a_chat(page_for, curator, upstream)
         ask(client, question, files=[{"type": "collection", "id": knowledge_id}])
     sent = json.dumps(next(filter(reply.answering(question), upstream.chat_requests())))
     assert "fuel dock takes cards" in sent
-    assert "4242" not in sent
+    # the phrase, not the bare number, which a random id in the request can contain
+    assert "gate code is 4242" not in sent
 
 
 def _sent_to_the_model(owner: Actor, upstream, knowledge_id: str, question: str) -> str:
@@ -395,7 +396,7 @@ def test_a_new_directory_holds_its_text_and_deleting_it_removes_that_text(
     question = "what is the gate code?"
     sent = _sent_to_the_model(curator, upstream, knowledge_id, question)
     assert "fuel dock takes cards" in sent
-    assert "4242" not in sent, "the chat is still sent the text of a deleted directory"
+    assert "gate code is 4242" not in sent, "the chat is still sent the text of a deleted directory"
 
 
 def _create_directory(owner: Actor, knowledge_id: str, name: str) -> str:
@@ -532,7 +533,9 @@ def test_deleting_a_directory_but_keeping_its_contents_moves_the_files_up(
     expect(_entry(base, "moorings")).to_have_count(0)
     assert _level(curator, knowledge_id) == ([], ["fuel.txt", "gate.txt"])
     sent = _sent_to_the_model(curator, upstream, knowledge_id, "what is the gate code?")
-    assert "4242" in sent, "the files kept from a deleted directory are no longer sent to a chat"
+    assert "gate code is 4242" in sent, (
+        "the files kept from a deleted directory are no longer sent to a chat"
+    )
 
 
 @pytest.fixture(scope="module")
@@ -760,7 +763,7 @@ def test_syncing_a_directory_mirrors_its_changes_into_the_base(
     expect(_file_row(base, "fuel.txt")).to_have_count(0)
     assert _stored_file_names(curator, knowledge_id) == ["berths.txt", "gate.txt", "tides.txt"]
     sent = _sent_to_the_model(curator, upstream, knowledge_id, "when is high tide?")
-    assert "07:15" in sent and "4242" in sent, sent
+    assert "07:15" in sent and "gate code is 4242" in sent, sent
     assert "06:40" not in sent, "the base still holds the text the sync replaced"
     assert "fuel dock" not in sent, "the base still holds a file deleted from the directory"
 
