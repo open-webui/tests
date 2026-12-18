@@ -120,6 +120,9 @@ def install() -> None:
         server = urlsplit(url)
         if server.hostname == LAN_HOST:
             kwargs["url"] = urlunsplit(server._replace(netloc=f"{LOOPBACK_HOST}:{server.port}"))
+            # keep the browser's Host, or Open WebUI refuses a change as coming from another site
+            headers = kwargs.get("headers") or self.request.headers
+            kwargs["headers"] = {**headers, "host": server.netloc}
         return send_from_playwright(self, **kwargs)
 
     BrowserType.launch = launch_resolving_lan_host
