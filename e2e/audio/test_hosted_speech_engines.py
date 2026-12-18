@@ -110,6 +110,8 @@ def test_elevenlabs_from_the_audio_tab_reads_a_reply_in_the_users_own_voice(
     admin_page = page_for(create_user(hosted, role="admin"))
     settings = audio_settings(admin_page)
     settings.get_by_role("combobox", name="Text-to-Speech Engine").select_option(label="ElevenLabs")
+    # switching the engine saves at once; edits made before that save answers count as saved
+    expect(admin_page.get_by_text("Settings saved successfully!").first).to_be_visible()
     settings.get_by_role("textbox", name="API Key").fill(ELEVENLABS_KEY)
     settings.get_by_role("combobox", name="TTS Voice").fill(ADMIN_VOICE)
     settings.get_by_role("combobox", name="TTS Model").fill(MODEL)
