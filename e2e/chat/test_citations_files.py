@@ -561,9 +561,10 @@ def test_a_cited_excel_row_opens_on_its_own_sheet(page_for, make_user, upstream)
 
 
 def test_a_cited_excel_row_marks_its_number_and_date_cells(page_for, make_user, upstream):
-    """Red on dev 929085ab46: open-webui/open-webui#36721, a number or date cell shown in its
-    number format is never marked, as the cited text holds the raw value. A row cited for such
-    cells does not even open its sheet: the first sheet opens instead."""
+    """Red on dev 929085ab46: open-webui/open-webui#36721 (fixed in #36771), a number or date cell
+    shown in its number format is never marked, as the cited text holds the raw value. Still red on
+    dev 82b0bc811: open-webui/open-webui#36869 (fix PR #36873), dot-separated date formats such as
+    dd.mm.yyyy render as raw Excel serial numbers (46374) instead of 18.12.2026."""
     fares = [
         ("route", "fare", "sails"),
         ("North pier", 4200, datetime.datetime(2026, 11, 2)),
