@@ -15,13 +15,15 @@ usual and is then spoken, its spoken transcript saved on that reply; an answer t
 gives itself is saved as a reply of its own. Both survive a reload. Stopping a spoken answer (the
 orb, while it reads Tap to interrupt) tells the provider where playback stopped and saves the
 answer as interrupted. The overlay has no Stop of its own any more: the chat's Stop cancels the
-chat model's request and the provider is told so. Mute stops the microphone reaching the
-provider, switching to the chat's tab (on a wide screen the call's tab covers the chat since
-617618c9e) keeps the call on and the voice button, reading Return to call
-while it runs, brings it back (since fa4c7fe5e there is no Review in chat button for this) and
-End call closes the overlay and the provider's session. A provider that refuses or drops the
-call ends it: the overlay stays open with its message and Retry, which calls again, and End call
-closes it. Realtime calls open on the browser's speech-to-text engine too, which the standard
+chat model's request and the provider is told so. Mute stops the microphone reaching the provider.
+Since 8a14b03a2a the call lives in a floating Voice call window above the chat rather than a side
+tab: the chat stays visible beside it, minimizing collapses it to a compact row with status, Mute,
+End call and Expand while keeping the call running, expanding brings back the full window and Move
+handle, clicking Return to call while the call runs focuses the call window, switching chats or
+starting a new chat ends the call, and End call closes the window and the provider's session. A
+provider that refuses or drops the call ends it: a minimized window expands on its own so the
+message and Retry show, Retry calls again and End call closes it. Realtime calls open on the
+browser's speech-to-text engine too, which the standard
 call refuses, and without the call permission there is no Voice mode at all. Since a9227421d
 (open-webui/open-webui#32251) a realtime call keeps the screen on with a wake lock and lets it go
 when the call ends; a fake `navigator.wakeLock` counts both. A call with a router model gets the
@@ -52,9 +54,12 @@ for during the call).
 `test_a_question_typed_after_the_call_tells_the_chat_model_what_the_voice_said` are red on dev
 c4c10aa25 (open-webui/open-webui#33557): a call started in a new chat loses its Voice tab and End
 call button when the first message saves the chat, and a standard call's reply stays blank.
-`test_hiding_the_call_keeps_it_running_and_return_to_call_brings_it_back` is red on dev f659c0d12
-(open-webui/open-webui#33884): since 617618c9e the call's tab shares the chat's tab group on a wide
-screen, and Return to call no longer brings it to the front.
+`test_hiding_the_call_keeps_it_running_and_return_to_call_brings_it_back` (replaced for 8a14b03a2a
+by `test_minimizing_the_call_keeps_it_running_and_switching_chats_ends_it`) was red on dev
+f659c0d12 (open-webui/open-webui#33884): since 617618c9e the call's tab shares the chat's tab
+group on a wide screen, and Return to call no longer brings it to the front. Retargeted for
+8a14b03a2a on dev 324f48b25, where the call runs in a floating Voice call window with minimize,
+expand, focus-on-Return-to-call, auto-expand on error and end-on-chat-switch.
 The two router model tests without a task model are red on dev bd150cdf6
 (open-webui/open-webui#34887): the call titles and tags the new chat by asking the router model,
 which matches the `def ` pattern (saved without its trailing space) against the word "default" in
@@ -90,12 +95,13 @@ from utils.chat_ui import chat_input, chat_tab_bar, conversation, expect_reply, 
 from utils.model_selector import select_model
 from utils.voice_call import (
     TURN_TIMEOUT_MS,
+    call_panel,
     call_status,
     end_call_button,
+    expand_call,
     expect_screen_kept_on,
+    minimize_call,
     record_wake_locks,
-    show_call,
-    show_chat,
     start_call,
 )
 
@@ -154,10 +160,6 @@ def snapshot_messages(item: dict) -> list[dict]:
     return json.loads(text[text.index("\n") + 1 :])
 
 
-def call_overlay(page: Page):
-    return page.get_by_role("region", name="Voice call")
-
-
 def spoken_of(message: dict) -> list[str]:
     voice = (message.get("meta") or {}).get("voice") or {}
     return [entry["transcript"] for entry in voice.get("speech", [])]
@@ -173,7 +175,6 @@ def test_a_spoken_question_is_answered_by_the_chat_model_and_spoken(
     page = voice_page_for(caller)
 
     start_call(page)
-    show_chat(page)
 
     expect(conversation(page).get_by_text(question)).to_be_visible(timeout=TURN_TIMEOUT_MS)
     expect_reply(page, answer)
@@ -204,7 +205,6 @@ def test_an_answer_the_voice_model_gives_itself_is_saved_as_a_reply(
     page = voice_page_for(caller)
 
     start_call(page)
-    show_chat(page)
 
     expect(conversation(page).get_by_text(greeting)).to_be_visible(timeout=TURN_TIMEOUT_MS)
     expect_reply(page, answer)
@@ -274,7 +274,7 @@ def test_ending_the_call_closes_the_panel_and_the_provider_session(
 
     end_call_button(page).click()
 
-    expect(call_overlay(page)).to_have_count(0)
+    expect(call_panel(page)).to_have_count(0)
     realtime.wait_for(call.ended.is_set, "the call end")
     expect_screen_kept_on(page, False)
 
@@ -287,7 +287,7 @@ def test_a_provider_refusing_the_session_shows_why_until_the_call_is_ended(
 
     page.get_by_role("button", name="Voice mode").click()
 
-    overlay = call_overlay(page)
+    overlay = call_panel(page)
     expect(overlay.get_by_role("alert")).to_contain_text("Provider rejected voice configuration")
     expect(call_status(page, "Call disconnected")).to_be_visible()
     expect(overlay.get_by_role("button", name="Mute")).to_be_disabled()
@@ -301,15 +301,18 @@ def test_a_dropped_call_shows_why_and_retry_calls_again(voice_page_for, make_use
     start_call(page)
     call = realtime.wait_for_call()
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    minimize_call(page)
 
     call.drop()
 
-    overlay = call_overlay(page)
-    expect(overlay.get_by_role("alert")).to_contain_text("Voice provider connection closed")
+    panel = call_panel(page)
+    expect(panel.get_by_role("button", name="Minimize")).to_be_visible()
+    expect(panel.get_by_role("button", name="Expand")).to_have_count(0)
+    expect(panel.get_by_role("alert")).to_contain_text("Voice provider connection closed")
     expect(call_status(page, "Call disconnected")).to_be_visible()
-    overlay.get_by_role("button", name="Retry").click()
+    panel.get_by_role("button", name="Retry").click()
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
-    expect(overlay.get_by_role("alert")).to_have_count(0)
+    expect(panel.get_by_role("alert")).to_have_count(0)
     realtime.wait_for(lambda: len(realtime.calls) == 2, "a second call after Retry")
 
 
@@ -348,7 +351,6 @@ def test_a_message_typed_during_the_call_replaces_the_providers_snapshot_of_the_
     start_call(page)
     call = realtime.wait_for_call()
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
-    show_chat(page)
 
     send(page, question)
 
@@ -370,23 +372,56 @@ def test_a_message_typed_during_the_call_replaces_the_providers_snapshot_of_the_
     assert snapshot_messages(snapshots[-1])[0] == {"role": "user", "content": question}
 
 
-def test_hiding_the_call_keeps_it_running_and_return_to_call_brings_it_back(
+def test_minimizing_the_call_keeps_it_running_and_switching_chats_ends_it(
     voice_page_for, make_user, realtime
 ):
-    page = voice_page_for(make_user())
+    question, answer = f"where is the beacon {words()}", f"On the east rock {words()}."
+    caller = make_user()
+    with caller.client() as client:
+        chat_id, _ = seed_chat(
+            client,
+            [{"role": "user", "content": question}, {"role": "assistant", "content": answer}],
+        )
+    page = voice_page_for(caller, path=f"/c/{chat_id}")
+    expect_reply(page, answer)
     start_call(page)
-    call = realtime.wait_for_call()
+    first_call = realtime.wait_for_call()
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    panel = call_panel(page)
+    expect(panel.get_by_role("button", name="Move")).to_be_visible()
 
-    show_chat(page)
+    minimize_call(page)
 
-    expect(end_call_button(page)).to_have_count(0)
-    assert not call.ended.wait(1), "hiding the call panel ended the call"
-    expect(page.get_by_role("button", name="Voice mode")).to_have_count(0)
-    page.get_by_role("button", name="Return to call").click()
+    expect(panel.get_by_role("button", name="Move")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Mute")).to_be_visible()
     expect(end_call_button(page)).to_be_visible()
     expect(call_status(page, "Listening")).to_be_visible()
+    assert not first_call.ended.wait(1), "minimizing the call panel ended the call"
+    expect(page.get_by_role("button", name="Voice mode")).to_have_count(0)
+    page.get_by_role("button", name="Return to call").click()
+    expect(panel).to_be_focused()
     assert len(realtime.calls) == 1, "returning to the call opened a new one"
+
+    expand_call(page)
+    expect(panel.get_by_role("button", name="Move")).to_be_visible()
+    expect(call_status(page, "Listening")).to_be_visible()
+    assert len(realtime.calls) == 1, "expanding the call opened a new one"
+
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(panel).to_have_count(0)
+    realtime.wait_for(first_call.ended.is_set, "starting a new chat to end the call")
+    expect(page.get_by_role("button", name="Voice mode")).to_be_visible()
+
+    start_call(page)
+    realtime.wait_for(lambda: len(realtime.calls) == 2, "a call in the new chat")
+    second_call = realtime.calls[-1]
+    expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+
+    page.get_by_role("link", name="Seeded chat").first.click()
+    expect_reply(page, answer)
+    expect(panel).to_have_count(0)
+    realtime.wait_for(second_call.ended.is_set, "switching chats to end the call")
+    expect(page.get_by_role("button", name="Voice mode")).to_be_visible()
 
 
 def test_stopping_the_chat_model_tells_the_provider_it_was_cancelled(
@@ -398,7 +433,6 @@ def test_stopping_the_chat_model_tells_the_provider_it_was_cancelled(
     realtime.hears(question)
     page = voice_page_for(make_user())
     start_call(page)
-    show_chat(page)
     expect_reply(page, pages[0].strip())
 
     # the chat's own Stop; the call overlay has none since 4f1f38541
@@ -412,7 +446,6 @@ def test_stopping_the_chat_model_tells_the_provider_it_was_cancelled(
         if event["item"]["type"] == "function_call_output"
     ]
     assert [output["status"] for output in outputs] == ["cancelled"]
-    show_call(page)
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
 
 
@@ -611,7 +644,6 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_model_that_answered(
     select_model(page, smart_router.name)
 
     start_call(page)
-    show_chat(page)
 
     expect_reply(page, answer)
     chat_id = chat_id_of(page)
@@ -663,7 +695,6 @@ def test_a_router_model_call_is_titled_and_tagged_by_the_task_model(
         select_model(page, smart_router.name)
 
         start_call(page)
-        show_chat(page)
 
         expect_reply(page, answer)
         chat_id = chat_id_of(page)
@@ -702,7 +733,6 @@ def test_a_router_model_call_only_the_voice_answered_is_titled_and_tagged_by_the
     select_model(page, smart_router.name)
 
     start_call(page)
-    show_chat(page)
 
     expect_reply(page, answer)
     chat_id = chat_id_of(page)

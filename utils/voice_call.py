@@ -1,22 +1,26 @@
-"""Starting a voice call on the chat page and reading what the call overlay shows."""
+"""Starting a voice call on the chat page and reading what the floating call window shows."""
 
 from __future__ import annotations
 
 import time
 
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from conftest import AppConfig
 from e2e.conftest import APP_LOADED
 from harness.audio_engine import AudioEngine
-from utils.chat_ui import chat_input, chat_tab_bar
+from utils.chat_ui import chat_input
 
 TURN_TIMEOUT_MS = 20_000
 
 
-def end_call_button(page: Page):
-    """The call panel's End call button; the call's tab offers another to close it."""
-    return page.get_by_role("tabpanel").get_by_role("button", name="End call")
+def call_panel(page: Page) -> Locator:
+    """The floating Voice call window."""
+    return page.get_by_role("region", name="Voice call")
+
+
+def end_call_button(page: Page) -> Locator:
+    return call_panel(page).get_by_role("button", name="End call")
 
 
 def start_call(page: Page) -> None:
@@ -27,21 +31,18 @@ def start_call(page: Page) -> None:
     expect(end_call_button(page)).to_be_visible()
 
 
-def show_chat(page: Page) -> None:
-    """Switch from the call's tab to the chat's own; on a wide screen the call covers the chat."""
-    # the chat's tab leads the tab bar and is named by the chat's changing title
-    chat_tab_bar(page).get_by_role("tab").first.click()
-    expect(chat_input(page)).to_be_visible()
+def minimize_call(page: Page) -> None:
+    call_panel(page).get_by_role("button", name="Minimize").click()
+    expect(call_panel(page).get_by_role("button", name="Expand")).to_be_visible()
 
 
-def show_call(page: Page) -> None:
-    """Switch back from the chat's tab to the running call's."""
-    chat_tab_bar(page).get_by_role("tab", name="Voice").click()
-    expect(end_call_button(page)).to_be_visible()
+def expand_call(page: Page) -> None:
+    call_panel(page).get_by_role("button", name="Expand").click()
+    expect(call_panel(page).get_by_role("button", name="Minimize")).to_be_visible()
 
 
-def call_status(page: Page, status: str):
-    return page.get_by_text(status, exact=True)
+def call_status(page: Page, status: str) -> Locator:
+    return call_panel(page).get_by_text(status, exact=True)
 
 
 def wait_for_transcriptions(engine: AudioEngine, count: int, timeout: float = 20.0) -> None:
