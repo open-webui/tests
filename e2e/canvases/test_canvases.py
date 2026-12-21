@@ -2,18 +2,20 @@
 
 With Canvas on, New canvas opens an empty canvas in a tab; a sticky note placed on it is saved and
 is still there when the canvas is opened again. A reader opening a canvas shared with them sees
-what is on it, with no drawing tools. With Comments on, placing a positioned comment drops a pin on
+what is on it, with navigation tools (Select, Hand, Zoom) but no drawing or editing tools, and
+cannot edit, move or delete nodes. With Comments on, placing a positioned comment drops a pin on
 the board whose thread a shared reader can open, reply to and see again after a reload. Uploading an
-image node onto a canvas renders the image for both the owner and a shared read-only viewer instead
-of a broken image. The chat view's New tab menu offers New Canvas only while Canvas is on, and
-clicking it creates and opens an Untitled canvas tab. The list at Library > Canvases sorts by title
-both ways, narrows to "Shared with you" with a chip that clears the filter, offers Delete in the
-row menu only on rows the account owns while Pin to Sidebar stays available on shared rows, and
-opens a clicked canvas in a tab beside the list. The canvas page's "Read
-only" label is only shown when a canvas opens outside a tab, which the desktop never does, so the
-reader is checked by the missing tools instead. Twin of integration/canvases/test_canvases.py.
+image onto a canvas via the File tool renders the image for both the owner and a shared read-only
+viewer instead of a broken image. The chat view's New tab menu offers New Canvas only while Canvas
+is on, and clicking it creates and opens an Untitled canvas tab. The list at Library > Canvases
+sorts by title both ways, narrows to "Shared with you" with a chip that clears the filter, offers
+Delete in the row menu only on rows the account owns while Pin to Sidebar stays available on shared
+rows, and opens a clicked canvas in a tab beside the list. The canvas page's "Read only" label is
+only shown when a canvas opens outside a tab, which the desktop never does, so the reader is
+checked by the missing editing tools and read-only behaviour instead. Twin of
+integration/canvases/test_canvases.py.
 
-Discriminates: passes on dev 5168c0b61. In backend copies of dev 5168c0b61: dropping `position` in
+Discriminates: passes on dev 324f48b25. In backend copies of dev 5168c0b61: dropping `position` in
 `create_comment` turns the positioned-comment test red (no pin appears on the canvas); removing the
 `canvas_id` file-access check in `has_access_to_file` turns the shared-image test red (the reader
 sees "Not available" instead of the image); reporting `enable_canvas: False` in `/api/config` turns
@@ -38,6 +40,7 @@ from harness.canvases import (
     LiveCanvas,
     create_canvas,
     node_texts,
+    stored_elements,
     switch_canvas,
     wait_until_stored,
 )
@@ -125,10 +128,60 @@ def test_a_reader_sees_what_is_on_a_shared_canvas_without_the_drawing_tools(
 
     page = page_for(reader, path=f"/canvases/{canvas['id']}")
 
-    expect(page.get_by_role("button", name="Zoom in")).to_be_visible()
-    expect(page.get_by_text(text, exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Select")).to_have_count(0)
-    expect(page.get_by_role("button", name="Sticky note")).to_have_count(0)
+    expect(page.get_by_role("button", name="Zoom in", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Select", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Hand", exact=True)).to_be_visible()
+    note = page.get_by_text(text, exact=True)
+    expect(note).to_be_visible()
+    for tool in (
+        "Text",
+        "Sticky note",
+        "Shapes",
+        "Pens",
+        "File",
+        "Artifact",
+        "Color",
+        "Pen width",
+        "Dashed",
+        "Undo",
+        "Redo",
+    ):
+        expect(
+            page.get_by_role("button", name=tool, exact=True),
+            f"shared read-only canvas offered {tool}",
+        ).to_have_count(0)
+
+    note.dblclick()
+    expect(
+        page.locator(".svelte-flow__node textarea"),
+        "shared read-only viewer could open a sticky note for editing",
+    ).to_have_count(0)
+
+    note.click()
+    page.keyboard.press("Delete")
+    page.keyboard.press("Backspace")
+    expect(note, "shared read-only viewer deleted the sticky note").to_be_visible()
+
+    before_box = note.bounding_box()
+    assert before_box is not None, "the shared sticky note has no bounding box"
+    center_x = before_box["x"] + before_box["width"] / 2
+    center_y = before_box["y"] + before_box["height"] / 2
+    page.mouse.move(center_x, center_y)
+    page.mouse.down()
+    page.mouse.move(center_x + 120, center_y + 80, steps=5)
+    page.mouse.up()
+    after_box = note.bounding_box()
+    assert after_box is not None and (
+        abs(after_box["x"] - before_box["x"]) < 2 and abs(after_box["y"] - before_box["y"]) < 2
+    ), f"shared read-only viewer moved the sticky note from {before_box} to {after_box}"
+
+    stored = stored_elements(owner, canvas["id"])
+    assert text in node_texts(stored), (
+        f"shared read-only actions changed the stored canvas: {stored}"
+    )
+    assert (stored["nodes"]["note"]["x"], stored["nodes"]["note"]["y"]) == (0, 0), (
+        f"shared read-only drag moved the stored note: {stored['nodes']['note']}"
+    )
 
 
 def _rows(page: Page):
@@ -335,10 +388,10 @@ def test_an_uploaded_canvas_image_renders_for_a_shared_reader(page_for, make_use
     _share_for_reading(owner, canvas["id"], reader)
 
     owner_page = page_for(owner, path=f"/canvases/{canvas['id']}")
-    image_button = owner_page.get_by_role("button", name="Image", exact=True)
-    expect(image_button).to_be_visible()
+    file_button = owner_page.get_by_role("button", name="File", exact=True)
+    expect(file_button).to_be_visible()
     with owner_page.expect_file_chooser() as chooser:
-        image_button.click()
+        file_button.click()
     chooser.value.set_files(
         {"name": filename, "mimeType": "image/png", "buffer": _sample_png(160, 120)}
     )
@@ -363,7 +416,7 @@ def test_an_uploaded_canvas_image_renders_for_a_shared_reader(page_for, make_use
 
     reader_page = page_for(reader, path=f"/canvases/{canvas['id']}")
     expect(reader_page.get_by_role("button", name="Zoom in")).to_be_visible()
-    expect(reader_page.get_by_role("button", name="Image", exact=True)).to_have_count(0)
+    expect(reader_page.get_by_role("button", name="File", exact=True)).to_have_count(0)
     _expect_rendered_image(reader_page, filename, 160, 120)
 
 
