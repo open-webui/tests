@@ -27,6 +27,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from harness.actors import Actor
+from utils.add_user_dialog import import_users_csv
 from utils.admin_areas import GROUPS, USERS, open_group, users
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -35,15 +36,7 @@ HEADER = "Name,Email,Password,Role"
 
 
 def _import_csv(page: Page, csv: str) -> None:
-    users(page).get_by_role("button", name="Add User", exact=True).click()
-    form = page.get_by_role("dialog", name="Add User")
-    form.get_by_role("button", name="CSV Import").click()
-    with page.expect_file_chooser() as chooser:
-        form.get_by_role("button", name="Click here to select a csv file.").click()
-    chooser.value.set_files(
-        files=[{"name": "users.csv", "mimeType": "text/csv", "buffer": csv.encode()}]
-    )
-    form.get_by_role("button", name="Save").click()
+    import_users_csv(users(page), csv)
 
 
 def _emails(suffix: str, count: int) -> list[str]:

@@ -10,7 +10,9 @@ stay active, ends every session of that account: its open chat page says "Sessio
 sign in again." and shows the sign-in page without a reload, and signing in there returns to that
 chat. Add User with the role Admin creates an account that signs in through the auth page and
 opens Users, while an email already registered is refused in the dialog, which stays open, and no
-second account appears. Each test works as a fresh admin
+second account appears. With "Create more" turned on, creating two accounts in a row keeps the
+dialog open, clears Name, Email and Password, returns focus to Name, keeps the chosen role and
+creates both accounts (retargeted for 324f48b25b). Each test works as a fresh admin
 on accounts of its own. The edited and the added account use an email address with letters beyond
 ASCII (the edited one in its domain too), which both dialogs and the sign-in page accept
 (open-webui/open-webui#33681).
@@ -92,6 +94,14 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness.actors import Actor, create_user, lock_out, sign_in
+from utils.add_user_dialog import (
+    choose_role,
+    create_more_switch,
+    fill_user_form,
+    open_add_user,
+    role_button,
+    submit_add_user,
+)
 from utils.admin_areas import USERS, choose_user_action, open_users, user_row
 from utils.admin_areas import users as users_tab
 from utils.chat_ui import chat_input
@@ -305,17 +315,8 @@ def test_sign_out_all_devices_ends_the_accounts_sessions(admin_page, make_user, 
     expect(chat_input(accounts_page)).to_be_visible()
 
 
-def _add_user(
-    page: Page, users: Locator, name: str, email: str, password: str, role: str
-) -> Locator:
-    users.get_by_role("button", name="Add User").click()
-    form = page.get_by_role("dialog").filter(has_text="Add User")
-    form.get_by_role("combobox", name="Role").select_option(value=role)
-    form.get_by_role("textbox", name="Name").fill(name)
-    form.get_by_role("textbox", name="Email").fill(email)
-    form.get_by_role("textbox", name="Enter Your Password").fill(password)
-    form.get_by_role("button", name="Save").click()
-    return form
+def _add_user(users: Locator, name: str, email: str, password: str, role: str) -> Locator:
+    return submit_add_user(users, name, email, password, role=role)
 
 
 def test_an_account_added_as_admin_signs_in_and_opens_the_admin_panel(admin_page, page, instance):
@@ -324,7 +325,7 @@ def test_an_account_added_as_admin_signs_in_and_opens_the_admin_panel(admin_page
     email, password = f"ådded-admin-{suffix}@example.com", "added-admin-pw-1"
     users = users_tab(admin_page)
 
-    form = _add_user(admin_page, users, f"Added Admin {suffix}", email, password, "admin")
+    form = _add_user(users, f"Added Admin {suffix}", email, password, "admin")
     expect(form).to_be_hidden()
     _search(users, email)
     expect_role(user_row(users, email), "admin")
@@ -338,15 +339,51 @@ def test_an_account_added_as_admin_signs_in_and_opens_the_admin_panel(admin_page
     expect(user_row(added_users, email)).to_be_visible()
 
 
+def test_create_more_keeps_the_dialog_open_clears_fields_and_keeps_the_role(admin_page, instance):
+    suffix = uuid.uuid4().hex[:8]
+    first = (f"Batch One {suffix}", f"batch-1-{suffix}@example.com", "batch-pw-one-1")
+    second = (f"Batch Two {suffix}", f"batch-2-{suffix}@example.com", "batch-pw-two-2")
+    users = users_tab(admin_page)
+
+    dialog = open_add_user(users)
+    choose_role(dialog, "admin")
+    toggle = create_more_switch(dialog)
+    toggle.click()
+    expect(toggle).to_be_checked()
+
+    name_field = dialog.get_by_role("textbox", name="Name", exact=True)
+    email_field = dialog.get_by_role("textbox", name="Email", exact=True)
+    password_field = dialog.get_by_label("Password", exact=True)
+    create_button = dialog.get_by_role("button", name="Create", exact=True)
+
+    for name, email, password in (first, second):
+        fill_user_form(dialog, name, email, password)
+        create_button.click()
+        expect(name_field).to_have_value("")
+        expect(email_field).to_have_value("")
+        expect(password_field).to_have_value("")
+        expect(name_field).to_be_focused()
+        expect(dialog).to_be_visible()
+        expect(role_button(dialog)).to_have_text("Admin")
+
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()
+
+    _search(users, suffix)
+    for name, email, password in (first, second):
+        row = user_row(users, email)
+        expect(row).to_contain_text(name)
+        expect_role(row, "admin")
+        assert sign_in(instance, email, password)
+
+
 def test_adding_an_email_already_registered_says_so_and_keeps_the_dialog_open(
     admin_page, make_user, admin
 ):
     existing = make_user()
     users = users_tab(admin_page)
 
-    form = _add_user(
-        admin_page, users, "Second Comer", existing.email.upper(), "second-pw-123", "user"
-    )
+    form = _add_user(users, "Second Comer", existing.email.upper(), "second-pw-123", "user")
 
     expect(admin_page.get_by_text("This email is already registered")).to_be_visible()
     expect(form).to_be_visible()
@@ -379,8 +416,7 @@ def test_every_email_field_keeps_a_phone_keyboard_from_changing_the_address(
 
     account = make_user()
     users = users_tab(admin_page)
-    users.get_by_role("button", name="Add User").click()
-    adding = admin_page.get_by_role("dialog").filter(has_text="Add User")
+    adding = open_add_user(users)
     _expect_no_phone_keyboard_edits(adding.get_by_role("textbox", name="Email"), "Add User")
     adding.get_by_role("button", name="Close").click()
     expect(adding).to_be_hidden()
@@ -570,7 +606,7 @@ def test_the_seat_limit_banner_follows_the_active_accounts_in_every_view(
 
     suffix = uuid.uuid4().hex[:8]
     email = f"seat-{suffix}@example.com"
-    form = _add_user(admin_page, users, f"Seat {suffix}", email, "seat-pw-123", "user")
+    form = _add_user(users, f"Seat {suffix}", email, "seat-pw-123", "user")
     expect(form).to_be_hidden()
     expect(users_banner, "one account over the seats shows no banner").to_be_visible()
 

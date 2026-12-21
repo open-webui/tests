@@ -26,6 +26,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, expect
 from e2e.conftest import sign_in_browser
 from harness.actors import Actor, create_user
 from harness.instance import LaunchedInstance
+from utils.add_user_dialog import submit_add_user
 from utils.admin_areas import USERS, choose_user_action, user_row, users
 from utils.chat_ui import chat_input
 from utils.setting_rows import setting_button
@@ -176,12 +177,7 @@ def test_adding_a_user_with_a_password_that_breaks_the_rule_shows_the_hint_and_k
     page = page_for(create_user(ruled, role="admin"), path=USERS)
     name, email = _new_visitor()
 
-    users(page).get_by_role("button", name="Add User", exact=True).click()
-    adding = page.get_by_role("dialog", name="Add User")
-    adding.get_by_role("textbox", name="Name").fill(name)
-    adding.get_by_role("textbox", name="Email").fill(email)
-    adding.get_by_placeholder("Enter Your Password").fill(BROKEN)
-    adding.get_by_role("button", name="Save").click()
+    adding = submit_add_user(users(page), name, email, BROKEN)
 
     expect(page.get_by_text(HINT)).to_be_visible()
     expect(adding).to_be_visible()

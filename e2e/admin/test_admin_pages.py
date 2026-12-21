@@ -27,6 +27,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness.actors import sign_in
 from harness.listener import json_answer
 from utils import admin_areas
+from utils.add_user_dialog import submit_add_user
 from utils.admin_connections import add_connection, admin_connections, connection_address
 from utils.user_roles import expect_role, role_button
 
@@ -70,12 +71,8 @@ def test_an_added_account_signs_in_and_keeps_a_changed_role(make_user, page_for,
     email, password = f"added-{suffix}@example.com", "addedpassword123"
     admin_page = _admin_page(make_user, page_for, admin_areas.USERS)
     users = admin_areas.users(admin_page)
-    users.get_by_role("button", name="Add User").click()
-    form = admin_page.get_by_role("dialog").filter(has_text="Add User")
-    form.get_by_role("textbox", name="Name").fill(f"Added {suffix}")
-    form.get_by_role("textbox", name="Email").fill(email)
-    form.get_by_role("textbox", name="Enter Your Password").fill(password)
-    form.get_by_role("button", name="Save").click()
+    form = submit_add_user(users, f"Added {suffix}", email, password)
+    expect(form).to_be_hidden()
 
     users.get_by_role("textbox", name="Search").fill(email)
     row = admin_areas.user_row(users, email)
