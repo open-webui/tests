@@ -11,12 +11,20 @@ to authorized viewers in the canvas room with server-enforced user ids and rejec
 the owner and people with write access change the live canvas, a reader whose grant is taken away
 stops getting it, and sharing a folder opens the canvases in it and in its subfolders, while
 creating a canvas in a folder needs write access to that folder. A canvas's refs show the title of a
-note, task, chat or person only to people who may read it. The model's `manage_canvas` tool turns a
+note, task, chat, artifact or person only to people who may read it, and artifact refs also
+require artifact access and the `features.artifacts` capability with Artifacts enabled. The model's
+`manage_canvas` tool turns a
 Mermaid flowchart into boxes and arrows laid out top to bottom without overlap, places a second
 diagram to the right of the first, turns a Mermaid sequence diagram into lifelines and messages in
 their order and relabels those messages on an open and on a closed canvas (#36413), opens the canvas
-it creates beside the chat, applies a batch of edits whole or not at all, renders PNG screenshots of
-a whole canvas or a selective `ids` subset while refusing empty canvases and unknown ids, and acts
+it creates beside the chat, applies a batch of edits whole or not at all, creates and updates live
+HTML nodes while validating self-contained HTML (rejecting empty, >256 KiB, external scripts,
+module scripts and direct `file` fields), hiding `html` until requested by `ids` and stripping
+internal `file`, places non-image files by file id or connected machine path with file-access
+checks, format-specific sizing, stripped client-forged `source` fields and owner-only `linked_to`
+visibility, renders PNG screenshots of
+a whole canvas or a selective `ids` subset (including placeholder boxes for HTML, artifact and
+non-image file nodes) while refusing empty canvases and unknown ids, and acts
 with the rights of the person chatting. Attaching a canvas to a chat sends its content in retrieval
 context only to accounts with read access. The list filters by what the account owns or was shared,
 by read or write access and by owner, sorts by title and dates with totals that match, and names
@@ -48,12 +56,20 @@ check) the open and the closed relabel of
 "Edge order has the wrong type". With b377d7296f undone (#36759), adding more than 5,000 elements
 in one edit, drawing a path over 100,000 characters or over 20,000 points and nesting Mermaid
 subgraphs more than 20 deep are all accepted instead of refused; the two-second edit budget is not
-timed here because wall-clock bounds flake on slow runners.
+timed here because wall-clock bounds flake on slow runners. On dev 324f48b25 (66d580f213,
+8d4e299b98), in a backend copy, each of these turned its test red: disabling `check_html`
+(whitespace-only HTML accepted); allowing `file` directly on an HTML node; returning HTML in
+`view_canvas` without `ids`; leaving internal `file` in `view_canvas`; skipping `html` nodes in
+`draw_canvas` (blank white screenshot); dropping `can_use_artifacts` or `has_artifact_access` in
+`resolve_refs`; dropping `has_access_to_file` in `read_file`; flattening `file_size` to one size;
+keeping client-forged `source` fields in `place_files`; and exposing `linked_to` in `view_canvas`
+to viewers other than `source.user`.
 """
 
 from __future__ import annotations
 
 import base64
+import io
 import json
 import struct
 import threading
@@ -62,10 +78,12 @@ import uuid
 
 import httpx
 import pytest
+from PIL import Image
 
 from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.actors import Actor, admin_of, create_user
+from harness.artifacts import ARTIFACTS, create_artifact, switch_artifacts, tiny_png
 from harness.canvases import (
     CANVASES,
     LiveCanvas,
@@ -76,14 +94,20 @@ from harness.canvases import (
     wait_until_stored,
 )
 from harness.chat import ask, send_message, wait_for_reply
+from harness.listener import json_answer
 from harness.model_presets import preset_with_capabilities
 from harness.socket_client import SocketSession, connected
+from harness.terminal_files import serving_files
+from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from harness.tool_calls import offered_tools, run_tool
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
 CANVAS_TOOLS = {"search_canvases", "manage_canvas"}
+ARTIFACT_SHARING = {"sharing": {"artifacts": True}}
 FOLDER_SHARING = {"sharing": {"folders": True}}
+DEFAULT_PERMISSIONS = "/api/v1/users/default/permissions"
+MAX_HTML_BYTES = 256 * 1024
 REFUSED = (403, 404)
 # the server saves the live document half a second after the last edit
 QUIET_PERIOD = 2.0
@@ -1515,4 +1539,799 @@ def test_the_models_canvas_edits_enforce_size_path_and_nesting_limits(
     after = stored_elements(owner, canvas["id"])
     assert {"keep", "extra"} <= set(after["nodes"]), (
         f"valid edit did not preserve existing node and add new node: {sorted(after['nodes'])}"
+    )
+
+
+def _tool_with(actor: Actor, upstream, name: str, arguments: dict, **options) -> dict | list:
+    """What a builtin canvas tool returned when called with extra chat options like `machine_id`."""
+    with actor.client() as client:
+        return json.loads(run_tool(client, upstream, name, arguments, **options))
+
+
+def _node_by_id(viewed: dict, node_id: str) -> dict:
+    matches = [node for node in viewed.get("nodes") or [] if node.get("id") == node_id]
+    assert len(matches) == 1, f"expected one node {node_id!r} in view: {viewed}"
+    return matches[0]
+
+
+MACHINE_SPEC = {
+    "openapi": "3.0.0",
+    "info": {"title": "Open Terminal", "version": "1"},
+    "paths": {
+        "/files/list": {
+            "get": {"operationId": "list_files", "responses": {"200": {"description": "ok"}}}
+        }
+    },
+}
+
+
+def _set_default_permissions(admin: Actor, **sections: dict) -> None:
+    with admin.client() as client:
+        current = _ok(client.get(DEFAULT_PERMISSIONS))
+        updated = {
+            **current,
+            **{
+                section: {**current.get(section, {}), **values}
+                for section, values in sections.items()
+            },
+        }
+        _ok(client.post(DEFAULT_PERMISSIONS, json=updated))
+
+
+def _upload_file(actor: Actor, filename: str, content: bytes, content_type: str) -> dict:
+    with actor.client() as client:
+        return _ok(
+            client.post(
+                "/api/v1/files/?process=false",
+                files={"file": (filename, content, content_type)},
+            )
+        )
+
+
+def test_live_html_nodes_validate_source_hide_html_until_requested_and_screenshot(
+    make_user, upstream, canvas_on
+):
+    owner, reader, stranger = make_user(), make_user(), make_user()
+    tag = _tag()
+    initial_html = (
+        f"<style>#app{{color:var(--owui-text)}}</style>"
+        f"<div id='app'>Calculator {tag}</div>"
+        "<script>document.getElementById('app').dataset.ready='1';</script>"
+    )
+    updated_html = (
+        f"<div id='app'>Updated {tag}</div>"
+        "<div class='chart-container'><canvas id='c'></canvas></div>"
+        "<script>window.updated=true;</script>"
+    )
+
+    created = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Live HTML {tag}",
+        operations=[
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "calc",
+                    "type": "html",
+                    "label": f"Tip calculator {tag}",
+                    "html": initial_html,
+                    "width": 360,
+                },
+            },
+            {"action": "add_node", "node": {"id": "note", **_box(f"Convert me {tag}", x=600)}},
+        ],
+    )
+    assert created.get("status") == "success", f"valid HTML node was refused: {created}"
+    canvas_id = created["id"]
+    _share(owner, canvas_id, *_readers_and_writers(readers=[reader]))
+
+    stored = stored_elements(owner, canvas_id)
+    stored_calc = stored["nodes"]["calc"]
+    assert stored_calc["type"] == "html" and stored_calc["label"] == f"Tip calculator {tag}"
+    assert (stored_calc["width"], stored_calc["height"]) == (360, 320), (
+        f"HTML node without height did not get default height 320: {stored_calc}"
+    )
+    assert stored_calc.get("fit") is True, f"HTML node without height missed fit: {stored_calc}"
+    assert "html" not in stored_calc, f"HTML source was stored inline on the node: {stored_calc}"
+    stored_file_id = stored_calc.get("file")
+    assert isinstance(stored_file_id, str) and stored_file_id, (
+        f"HTML node was stored without a file id: {stored_calc}"
+    )
+
+    with owner.client() as client:
+        owner_file = client.get(f"/api/v1/files/{stored_file_id}/content")
+    assert owner_file.status_code == 200 and owner_file.text == initial_html
+    with reader.client() as client:
+        reader_file = client.get(f"/api/v1/files/{stored_file_id}/content")
+    assert reader_file.status_code == 200 and reader_file.text == initial_html, (
+        f"a canvas reader could not fetch the HTML node's stored page: {reader_file.status_code}"
+    )
+    with stranger.client() as client:
+        assert client.get(f"/api/v1/files/{stored_file_id}/content").status_code in REFUSED, (
+            "a stranger fetched the HTML node's stored page"
+        )
+
+    for actor, role in ((owner, "owner"), (reader, "reader")):
+        summary_view = _tool(actor, upstream, "manage_canvas", method="view", id=canvas_id)
+        summary_calc = _node_by_id(summary_view, "calc")
+        assert "html" not in summary_calc and initial_html not in json.dumps(summary_view), (
+            f"view without ids included html for {role}: {summary_calc}"
+        )
+        assert "file" not in summary_calc and "fit" not in summary_calc, (
+            f"view exposed internal file or fit fields for {role}: {summary_calc}"
+        )
+
+        detailed_view = _tool(
+            actor, upstream, "manage_canvas", method="view", id=canvas_id, ids=["calc"]
+        )
+        detailed_calc = _node_by_id(detailed_view, "calc")
+        assert detailed_calc.get("html") == initial_html, (
+            f"view with ids=['calc'] did not return the html for {role}: {detailed_calc}"
+        )
+        assert "file" not in detailed_calc and "fit" not in detailed_calc, (
+            f"view with ids exposed internal file or fit fields for {role}: {detailed_calc}"
+        )
+
+    other_ids_view = _tool(
+        owner, upstream, "manage_canvas", method="view", id=canvas_id, ids=["note"]
+    )
+    assert "html" not in _node_by_id(other_ids_view, "calc"), (
+        f"view with unrelated ids still returned html: {other_ids_view}"
+    )
+
+    updated = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[
+            {"action": "update", "id": "calc", "changes": {"html": updated_html, "height": 500}},
+            {
+                "action": "update",
+                "id": "note",
+                "changes": {"type": "html", "html": f"<p>Converted {tag}</p>"},
+            },
+        ],
+    )
+    assert updated.get("status") == "success", f"updating HTML nodes failed: {updated}"
+    stored_after = stored_elements(owner, canvas_id)
+    assert stored_after["nodes"]["calc"]["height"] == 500
+    assert not stored_after["nodes"]["calc"].get("fit"), (
+        f"setting an explicit height left fit on the HTML node: {stored_after['nodes']['calc']}"
+    )
+    assert (stored_after["nodes"]["note"]["width"], stored_after["nodes"]["note"]["height"]) == (
+        480,
+        320,
+    ), f"converting a text box to HTML kept its old size: {stored_after['nodes']['note']}"
+
+    for actor in (owner, reader):
+        viewed = _tool(actor, upstream, "manage_canvas", method="view", id=canvas_id, ids=["calc"])
+        assert _node_by_id(viewed, "calc").get("html") == updated_html, (
+            f"view with ids did not return the updated html: {viewed}"
+        )
+
+    before_invalid = stored_elements(owner, canvas_id)
+    oversized_html = "<p>" + "a" * MAX_HTML_BYTES + "</p>"
+    rejected_cases = [
+        ("empty html", [{"action": "add_node", "node": {"id": "b1", "type": "html", "html": ""}}]),
+        (
+            "whitespace-only html",
+            [{"action": "add_node", "node": {"id": "b2", "type": "html", "html": "  \n\t "}}],
+        ),
+        (
+            "html over 256 KiB",
+            [{"action": "add_node", "node": {"id": "b3", "type": "html", "html": oversized_html}}],
+        ),
+        (
+            "external script src",
+            [
+                {
+                    "action": "add_node",
+                    "node": {
+                        "id": "b4",
+                        "type": "html",
+                        "html": '<script src="https://example.com/lib.js"></script>',
+                    },
+                }
+            ],
+        ),
+        (
+            "uppercase external script src",
+            [
+                {
+                    "action": "add_node",
+                    "node": {
+                        "id": "b5",
+                        "type": "html",
+                        "html": '<SCRIPT SRC="https://example.com/lib.js"></SCRIPT>',
+                    },
+                }
+            ],
+        ),
+        (
+            "ES module script",
+            [
+                {
+                    "action": "add_node",
+                    "node": {
+                        "id": "b6",
+                        "type": "html",
+                        "html": '<script type="module">export const n = 1;</script>',
+                    },
+                }
+            ],
+        ),
+        (
+            "unquoted ES module script",
+            [
+                {
+                    "action": "add_node",
+                    "node": {
+                        "id": "b7",
+                        "type": "html",
+                        "html": "<script type=module>import x from './x.js';</script>",
+                    },
+                }
+            ],
+        ),
+        (
+            "file field instead of html on add_node",
+            [{"action": "add_node", "node": {"id": "b8", "type": "html", "file": stored_file_id}}],
+        ),
+        (
+            "file field instead of html on update",
+            [
+                {
+                    "action": "update",
+                    "id": "calc",
+                    "changes": {"type": "html", "file": stored_file_id},
+                }
+            ],
+        ),
+        (
+            "html node missing html",
+            [{"action": "add_node", "node": {"id": "b9", "type": "html", "label": "Missing"}}],
+        ),
+    ]
+    for label, operations in rejected_cases:
+        refused = _tool(
+            owner, upstream, "manage_canvas", method="update", id=canvas_id, operations=operations
+        )
+        assert "error" in refused, f"HTML node accepted {label}: {refused}"
+        assert stored_elements(owner, canvas_id) == before_invalid, (
+            f"refused HTML operation ({label}) still modified the canvas"
+        )
+
+    bad_create = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Bad HTML {tag}",
+        operations=[
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "bad",
+                    "type": "html",
+                    "html": '<script src="https://example.com/x.js"></script>',
+                },
+            }
+        ],
+    )
+    assert "error" in bad_create, f"create accepted external script HTML: {bad_create}"
+    assert _found(owner, f"bad html {tag}") == [], "refused HTML create left a canvas behind"
+
+    exact_limit_html = "<div>" + "a" * (MAX_HTML_BYTES - 11) + "</div>"
+    assert len(exact_limit_html.encode("utf-8")) == MAX_HTML_BYTES
+    at_limit = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[
+            {
+                "action": "add_node",
+                "node": {"id": "maxpage", "type": "html", "html": exact_limit_html, "height": 200},
+            }
+        ],
+    )
+    assert at_limit.get("status") == "success", f"HTML at exact 256 KiB was refused: {at_limit}"
+
+    shot_text, shot_images = _screenshot(owner, upstream, canvas_id, ids=["calc"])
+    assert len(shot_images) == 1, f"screenshot of HTML node returned no image: {shot_text}"
+    shot_bytes, width, height = _png_dimensions(shot_images[0])
+    assert width > 0 and height > 0, f"HTML screenshot had empty dimensions: {width}x{height}"
+    with Image.open(io.BytesIO(shot_bytes)) as rendered:
+        colors = rendered.convert("RGB").getcolors(maxcolors=256)
+    assert colors is None or len(colors) > 1, (
+        "server-side screenshot of HTML node rendered a blank white image instead of a placeholder"
+    )
+    assert "plain boxes" in shot_text.lower(), (
+        f"server-side HTML screenshot note did not mention plain boxes: {shot_text}"
+    )
+
+
+def test_artifact_refs_resolve_only_for_viewers_with_artifact_access_and_capability(
+    admin, make_user, upstream, preserve
+):
+    preserve("admin_config", "permissions")
+    switch_canvas(admin, True, ENABLE_FOLDERS=True)
+    switch_artifacts(admin, True, ENABLE_FOLDERS=True)
+
+    owner, reader, no_cap_reader, stranger = make_user(), make_user(), make_user(), make_user()
+    make_group(admin, [owner], ARTIFACT_SHARING)
+    tag = _tag()
+
+    private_art = create_artifact(owner, f"Private dashboard {tag}")
+    shared_art = create_artifact(owner, f"Shared calculator {tag}")
+    with owner.client() as client:
+        _ok(
+            client.post(
+                f"{ARTIFACTS}/{shared_art['id']}/access/update",
+                json={
+                    "access_grants": [
+                        grant("user", reader.id, "read"),
+                        grant("user", no_cap_reader.id, "read"),
+                    ]
+                },
+            )
+        )
+
+    created = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Artifact refs {tag}",
+        operations=[
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "priv-art",
+                    "type": "ref",
+                    "ref": {"type": "artifact", "id": private_art["id"]},
+                },
+            },
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "pub-art",
+                    "type": "ref",
+                    "ref": {"type": "artifact", "id": shared_art["id"]},
+                },
+            },
+        ],
+    )
+    assert created.get("status") == "success", f"placing artifact refs failed: {created}"
+    canvas_id = created["id"]
+    _share(owner, canvas_id, *_readers_and_writers(readers=[reader, no_cap_reader, stranger]))
+
+    stored = stored_elements(owner, canvas_id)
+    for node_id in ("priv-art", "pub-art"):
+        node = stored["nodes"][node_id]
+        assert (node.get("width"), node.get("height")) == (640, 480), (
+            f"artifact ref {node_id} did not get default 640x480 size: {node}"
+        )
+
+    def refs_for(actor: Actor) -> dict:
+        with actor.client() as client:
+            return _ok(client.get(f"{CANVASES}/{canvas_id}/refs"))
+
+    expected_private = {"title": private_art["title"], "href": f"/artifacts/{private_art['id']}"}
+    expected_shared = {"title": shared_art["title"], "href": f"/artifacts/{shared_art['id']}"}
+
+    for actor, label in ((owner, "owner"), (admin, "admin")):
+        seen_refs = refs_for(actor)
+        assert seen_refs == {"priv-art": expected_private, "pub-art": expected_shared}, (
+            f"{label} did not see resolved artifact refs: {seen_refs}"
+        )
+        viewed = _tool(actor, upstream, "manage_canvas", method="view", id=canvas_id)
+        assert _node_by_id(viewed, "priv-art").get("state") == expected_private
+        assert _node_by_id(viewed, "pub-art").get("state") == expected_shared
+
+    unavailable = {"unavailable": True}
+
+    reader_refs = refs_for(reader)
+    assert reader_refs == {"priv-art": unavailable, "pub-art": expected_shared}, (
+        f"reader saw wrong artifact refs: {reader_refs}"
+    )
+    assert private_art["title"] not in json.dumps(reader_refs)
+    reader_view = _tool(reader, upstream, "manage_canvas", method="view", id=canvas_id)
+    assert _node_by_id(reader_view, "pub-art").get("state") == expected_shared
+    assert _node_by_id(reader_view, "priv-art").get("state") == unavailable
+    assert private_art["title"] not in json.dumps(reader_view)
+
+    stranger_refs = refs_for(stranger)
+    assert stranger_refs == {"priv-art": unavailable, "pub-art": unavailable}, (
+        f"a viewer without artifact access saw resolved refs: {stranger_refs}"
+    )
+    stranger_view = _tool(stranger, upstream, "manage_canvas", method="view", id=canvas_id)
+    for secret in (
+        private_art["title"],
+        shared_art["title"],
+        expected_private["href"],
+        expected_shared["href"],
+    ):
+        assert secret not in json.dumps(stranger_refs)
+        assert secret not in json.dumps(stranger_view)
+    assert _node_by_id(stranger_view, "priv-art").get("state") == unavailable
+    assert _node_by_id(stranger_view, "pub-art").get("state") == unavailable
+
+    # Disable default features.artifacts and grant it only to owner and reader, not no_cap_reader.
+    _set_default_permissions(admin, features={"artifacts": False})
+    make_group(admin, [owner, reader], {"features": {"artifacts": True}})
+
+    no_cap_refs = refs_for(no_cap_reader)
+    assert no_cap_refs == {"priv-art": unavailable, "pub-art": unavailable}, (
+        f"a user without features.artifacts resolved an artifact ref: {no_cap_refs}"
+    )
+    assert shared_art["title"] not in json.dumps(no_cap_refs)
+    no_cap_view = _tool(no_cap_reader, upstream, "manage_canvas", method="view", id=canvas_id)
+    assert _node_by_id(no_cap_view, "pub-art").get("state") == unavailable
+    assert shared_art["title"] not in json.dumps(no_cap_view)
+
+    assert refs_for(reader) == {"priv-art": unavailable, "pub-art": expected_shared}, (
+        "a reader with features.artifacts lost access to their shared artifact ref"
+    )
+    assert refs_for(admin) == {"priv-art": expected_private, "pub-art": expected_shared}, (
+        "admin lost access to artifact refs when default features.artifacts was turned off"
+    )
+
+    # Turning Artifacts off globally hides artifact refs even for owner and admin.
+    switch_artifacts(admin, False)
+    for actor, label in ((owner, "owner"), (reader, "reader"), (admin, "admin")):
+        disabled_refs = refs_for(actor)
+        assert disabled_refs == {"priv-art": unavailable, "pub-art": unavailable}, (
+            f"{label} still resolved artifact refs with Artifacts off: {disabled_refs}"
+        )
+
+    switch_artifacts(admin, True)
+    shot_text, shot_images = _screenshot(owner, upstream, canvas_id)
+    assert len(shot_images) == 1 and _png_dimensions(shot_images[0])[1] > 0
+    assert "plain boxes" in shot_text.lower(), (
+        f"screenshot of artifact refs did not note plain boxes: {shot_text}"
+    )
+
+
+def test_non_image_file_nodes_and_machine_linked_files_enforce_access_sizing_and_privacy(
+    admin, make_user, upstream, preserve
+):
+    preserve("admin_config", TERMINAL_SERVERS_CONFIG)
+    switch_canvas(admin, True, ENABLE_FOLDERS=True)
+
+    owner, reader, writer, other_owner = make_user(), make_user(), make_user(), make_user()
+    tag = _tag()
+
+    pdf_bytes = b"%PDF-1.4\n%canvas-test\n"
+    mp3_bytes = b"ID3\x03\x00canvas-audio"
+    csv_bytes = b"col1,col2\n1,2\n"
+    pdf_file = _upload_file(owner, f"spec-{tag}.pdf", pdf_bytes, "application/pdf")
+    mp3_file = _upload_file(owner, f"clip-{tag}.mp3", mp3_bytes, "audio/mpeg")
+    csv_file = _upload_file(owner, f"table-{tag}.csv", csv_bytes, "text/csv")
+    private_file = _upload_file(
+        other_owner, f"secret-{tag}.txt", f"top-secret-{tag}".encode(), "text/plain"
+    )
+
+    created = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Files board {tag}",
+        operations=[
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "pdf",
+                    "type": "file",
+                    "file": f"/api/v1/files/{pdf_file['id']}/content",
+                },
+            },
+            {"action": "add_node", "node": {"id": "audio", "type": "file", "file": mp3_file["id"]}},
+            {"action": "add_node", "node": {"id": "sheet", "type": "file", "file": csv_file["id"]}},
+        ],
+    )
+    assert created.get("status") == "success", f"placing non-image files failed: {created}"
+    canvas_id = created["id"]
+    _share(owner, canvas_id, *_readers_and_writers(readers=[reader], writers=[writer]))
+
+    stored = stored_elements(owner, canvas_id)
+    expected_sizes = {
+        "pdf": (f"spec-{tag}.pdf", 480, 620),
+        "audio": (f"clip-{tag}.mp3", 360, 96),
+        "sheet": (f"table-{tag}.csv", 480, 360),
+    }
+    for node_id, (filename, width, height) in expected_sizes.items():
+        node = stored["nodes"][node_id]
+        assert node["type"] == "file" and node.get("name") == filename, (
+            f"non-image file node {node_id} lost its name: {node}"
+        )
+        assert (node.get("width"), node.get("height")) == (width, height), (
+            f"non-image file node {node_id} got size {(node.get('width'), node.get('height'))}, "
+            f"expected {(width, height)}"
+        )
+        assert node.get("source") is None, f"uploaded file got a machine source: {node}"
+
+    copied_pdf_id = stored["nodes"]["pdf"]["file"]
+    assert copied_pdf_id != pdf_file["id"], "file was not copied to the canvas"
+    with reader.client() as client:
+        reader_pdf = client.get(f"/api/v1/files/{copied_pdf_id}/content")
+    assert reader_pdf.status_code == 200 and reader_pdf.content == pdf_bytes, (
+        f"canvas reader could not fetch placed PDF: {reader_pdf.status_code}"
+    )
+    with other_owner.client() as client:
+        assert client.get(f"/api/v1/files/{copied_pdf_id}/content").status_code in REFUSED, (
+            "a stranger fetched a file placed on a private canvas"
+        )
+
+    # Non-image file access enforcement: owner cannot place another user's private file.
+    before_unauth = stored_elements(owner, canvas_id)
+    for ref_value in (private_file["id"], f"/api/v1/files/{private_file['id']}/content"):
+        denied = _tool(
+            owner,
+            upstream,
+            "manage_canvas",
+            method="update",
+            id=canvas_id,
+            operations=[
+                {"action": "add_node", "node": {"id": "stolen", "type": "file", "file": ref_value}}
+            ],
+        )
+        assert "error" in denied, f"unauthorized file {ref_value!r} was placed on canvas: {denied}"
+        assert stored_elements(owner, canvas_id) == before_unauth
+
+    # Resizing a non-image file's width keeps its height instead of locking image aspect ratio.
+    resized = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[{"action": "update", "id": "sheet", "changes": {"width": 600}}],
+    )
+    assert resized.get("status") == "success", resized
+    sheet_after = stored_elements(owner, canvas_id)["nodes"]["sheet"]
+    assert (sheet_after["width"], sheet_after["height"]) == (600, 360), (
+        f"resizing width of non-image file distorted height: {sheet_after}"
+    )
+
+    # Client-forged `source` fields are stripped on add_node and update.
+    forged = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "forged-file",
+                    "type": "file",
+                    "file": csv_file["id"],
+                    "source": {"machine": "spoofed", "path": "/etc/passwd", "user": owner.id},
+                },
+            },
+            {
+                "action": "add_node",
+                "node": {
+                    "id": "forged-text",
+                    **_box("Plain box", x=900),
+                    "source": {"machine": "spoofed", "path": "/etc/shadow", "user": owner.id},
+                },
+            },
+            {
+                "action": "update",
+                "id": "pdf",
+                "changes": {
+                    "label": f"Spec v2 {tag}",
+                    "source": {"machine": "spoofed", "path": "/root/secret", "user": owner.id},
+                },
+            },
+        ],
+    )
+    assert forged.get("status") == "success", forged
+    stored_forged = stored_elements(owner, canvas_id)
+    for node_id in ("forged-file", "forged-text", "pdf"):
+        assert stored_forged["nodes"][node_id].get("source") is None, (
+            f"client-forged source survived on {node_id}: {stored_forged['nodes'][node_id]}"
+        )
+    owner_view_forged = _tool(owner, upstream, "manage_canvas", method="view", id=canvas_id)
+    for node_id in ("forged-file", "forged-text", "pdf"):
+        viewed_node = _node_by_id(owner_view_forged, node_id)
+        assert "linked_to" not in viewed_node and "source" not in viewed_node, (
+            f"forged source leaked into view for {node_id}: {viewed_node}"
+        )
+
+    # Machine-linked files via fake terminal: placement, sizing, update and linked_to privacy.
+    glb_v1 = b"glTF-v1-model-bytes"
+    glb_v2 = b"glTF-v2-model-bytes"
+    docx_bytes = b"PK\x03\x04docx-payload"
+    png_bytes = tiny_png()
+    with serving_files() as server:
+        server.route("GET", "/openapi.json", json_answer(MACHINE_SPEC))
+        server.files["bracket.glb"] = glb_v1
+        server.files["report.docx"] = docx_bytes
+        server.files["render.png"] = png_bytes
+        connection = server.connection(
+            config={"access_grants": [read_grant(owner.id), read_grant(reader.id)]}
+        )
+        with admin.client() as client:
+            configure_terminals(client, connection)
+        machine_id = connection["id"]
+
+        placed_machine = _tool_with(
+            owner,
+            upstream,
+            "manage_canvas",
+            {
+                "method": "update",
+                "id": canvas_id,
+                "operations": [
+                    {
+                        "action": "add_node",
+                        "node": {"id": "bracket", "type": "file", "file": "/home/user/bracket.glb"},
+                    },
+                    {
+                        "action": "add_node",
+                        "node": {"id": "report", "type": "file", "file": "/home/user/report.docx"},
+                    },
+                    {
+                        "action": "add_node",
+                        "node": {"id": "render", "type": "file", "file": "/home/user/render.png"},
+                    },
+                ],
+            },
+            machine_id=machine_id,
+        )
+        assert placed_machine.get("status") == "success", (
+            f"placing files from connected machine failed: {placed_machine}"
+        )
+
+        # Missing machine path and unauthorized user (writer without terminal grant) are refused.
+        before_machine_err = stored_elements(owner, canvas_id)
+        missing_path = _tool_with(
+            owner,
+            upstream,
+            "manage_canvas",
+            {
+                "method": "update",
+                "id": canvas_id,
+                "operations": [
+                    {
+                        "action": "add_node",
+                        "node": {"id": "nope", "type": "file", "file": "/home/user/missing.glb"},
+                    }
+                ],
+            },
+            machine_id=machine_id,
+        )
+        assert "error" in missing_path, f"missing machine path was accepted: {missing_path}"
+        assert stored_elements(owner, canvas_id) == before_machine_err
+
+        no_machine_selected = _tool(
+            writer,
+            upstream,
+            "manage_canvas",
+            method="update",
+            id=canvas_id,
+            operations=[
+                {
+                    "action": "add_node",
+                    "node": {"id": "stolen-m", "type": "file", "file": "/home/user/bracket.glb"},
+                }
+            ],
+        )
+        assert "error" in no_machine_selected, (
+            f"writer without a machine placed a machine file: {no_machine_selected}"
+        )
+        assert stored_elements(owner, canvas_id) == before_machine_err
+
+        refused_prompt = f"use machine ({tag})"
+        with writer.client() as client:
+            upstream.queue(reply.text("should not run", match=reply.answering(refused_prompt)))
+            _, refused_chat = ask(client, refused_prompt, machine_id=machine_id)
+        error_text = (refused_chat.get("error") or {}).get("content", "")
+        assert "Access denied" in error_text or "Machine unavailable" in error_text, (
+            f"writer without terminal access was not refused the machine: {refused_chat}"
+        )
+        assert not [
+            req for req in upstream.chat_requests() if reply.answering(refused_prompt)(req)
+        ], "unauthorized machine chat still reached the model provider"
+
+        stored_machine = stored_elements(owner, canvas_id)
+        bracket = stored_machine["nodes"]["bracket"]
+        report = stored_machine["nodes"]["report"]
+        render = stored_machine["nodes"]["render"]
+        assert (bracket["name"], bracket["width"], bracket["height"]) == ("bracket.glb", 480, 360)
+        assert (report["name"], report["width"], report["height"]) == ("report.docx", 480, 620)
+        assert render.get("name") is None and (render["width"], render["height"]) == (4, 4), (
+            f"machine PNG image was not stored with image dimensions: {render}"
+        )
+        assert bracket.get("source") == {
+            "machine": machine_id,
+            "path": "/home/user/bracket.glb",
+            "user": owner.id,
+        }
+        assert report.get("source") == {
+            "machine": machine_id,
+            "path": "/home/user/report.docx",
+            "user": owner.id,
+        }
+        assert render.get("source") == {
+            "machine": machine_id,
+            "path": "/home/user/render.png",
+            "user": owner.id,
+        }
+
+        with owner.client() as client:
+            stored_glb = client.get(f"/api/v1/files/{bracket['file']}/content")
+        assert stored_glb.status_code == 200 and stored_glb.content == glb_v1
+
+        # Owner sees `linked_to` (and never raw `source`); other viewers and admin see neither.
+        owner_view = _tool(owner, upstream, "manage_canvas", method="view", id=canvas_id)
+        for node_id, expected_path in (
+            ("bracket", "/home/user/bracket.glb"),
+            ("report", "/home/user/report.docx"),
+            ("render", "/home/user/render.png"),
+        ):
+            shown = _node_by_id(owner_view, node_id)
+            assert shown.get("linked_to") == expected_path and "source" not in shown, (
+                f"source owner did not see linked_to={expected_path!r} on {node_id}: {shown}"
+            )
+
+        for other_viewer, role in ((reader, "reader"), (writer, "writer"), (admin, "admin")):
+            other_view = _tool(other_viewer, upstream, "manage_canvas", method="view", id=canvas_id)
+            dumped = json.dumps(other_view)
+            for node_id, secret_path in (
+                ("bracket", "/home/user/bracket.glb"),
+                ("report", "/home/user/report.docx"),
+                ("render", "/home/user/render.png"),
+            ):
+                shown = _node_by_id(other_view, node_id)
+                assert "linked_to" not in shown and "source" not in shown, (
+                    f"{role} saw machine link fields on {node_id}: {shown}"
+                )
+                assert secret_path not in dumped, (
+                    f"{role} view leaked another user's machine path {secret_path!r}"
+                )
+
+        # Updating a machine-linked file copies the new bytes and preserves linked_to.
+        server.files["bracket.glb"] = glb_v2
+        refreshed = _tool_with(
+            owner,
+            upstream,
+            "manage_canvas",
+            {
+                "method": "update",
+                "id": canvas_id,
+                "operations": [
+                    {
+                        "action": "update",
+                        "id": "bracket",
+                        "changes": {"file": "/home/user/bracket.glb"},
+                    }
+                ],
+            },
+            machine_id=machine_id,
+        )
+        assert refreshed.get("status") == "success", refreshed
+        updated_bracket = stored_elements(owner, canvas_id)["nodes"]["bracket"]
+        with owner.client() as client:
+            stored_glb_v2 = client.get(f"/api/v1/files/{updated_bracket['file']}/content")
+        assert stored_glb_v2.status_code == 200 and stored_glb_v2.content == glb_v2
+        refreshed_view = _tool(owner, upstream, "manage_canvas", method="view", id=canvas_id)
+        assert _node_by_id(refreshed_view, "bracket").get("linked_to") == "/home/user/bracket.glb"
+
+    # Server-side screenshot handles non-image file nodes without crashing on image decode.
+    shot_text, shot_images = _screenshot(owner, upstream, canvas_id)
+    assert len(shot_images) == 1 and _png_dimensions(shot_images[0])[1] > 0
+    assert "plain boxes" in shot_text.lower(), (
+        f"screenshot with non-image files did not mention plain boxes: {shot_text}"
     )
