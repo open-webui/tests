@@ -2,7 +2,9 @@
 
 `/query/collection` searches several collections and merges the hits into one list of at most
 `k`; with hybrid search and enriched texts, BM25 also reads each chunk's file name, so a file
-named for a word outranks a file that only mentions it once. The admin removes one file's
+named for a word outranks a file that only mentions it once, while the returned passage, the
+model prompt and Sources still hold only the chunk's own text without the enriched file details
+(open-webui/open-webui#36719, fix 3384f77e04, PR #36766). The admin removes one file's
 entries from a collection, inspects the vector collections and their paginated chunks, rebuilds
 every memory, knowledge and file vector in the background
 after changing the embedding provider (watching status and stopping or rejecting overlapping runs),
@@ -10,7 +12,9 @@ empties the upload folder and resets the vector store, which also drops every kn
 Each maintenance route is refused to users. The resets run on an instance of this module's own.
 
 Discriminates: in a backend copy, `merge_and_sort_query_results` ignoring `k` turned the merge
-test red; `get_enriched_texts` returning the bare chunk text turned the file name test red; the
+test red; `get_enriched_texts` returning the bare chunk text turned the file name test red;
+reverting 3384f77e04 (returning `bm25_texts` from `_bm25_search`) turned the enriched text test
+red (the collection query, model prompt and Sources carry the enriched filename text); the
 delete route filtering on another hash turned the delete test red; skipping `knowledge_files` in
 `reindex_all_vectors` turned the background reindex rebuild test red; removing the 409 guard in
 `start_reindex` or switching `stop_reindex` to `get_verified_user` turned the running-reindex
@@ -27,7 +31,10 @@ import uuid
 
 import pytest
 
+from harness import upstream as reply
 from harness.actors import admin_of, create_user
+from harness.chat import ask
+from harness.file_context import file_context_ticked
 from harness.keyword_embeddings import embedded_texts, serve_keyword_embeddings
 from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.listener import Answer, ReceivedRequest, json_answer
@@ -97,15 +104,25 @@ def test_a_query_over_several_collections_merges_them(own):
 
 def test_enriched_texts_let_a_file_be_found_by_its_name(own, admin_client, preserve):
     preserve(RETRIEVAL_CONFIG, on=own)
-    switched = admin_client.post(RETRIEVAL_CONFIG[1], json={"ENABLE_RAG_HYBRID_SEARCH": True})
+    switched = admin_client.post(
+        RETRIEVAL_CONFIG[1],
+        json={
+            "ENABLE_RAG_HYBRID_SEARCH": True,
+            "ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS": True,
+            "HYBRID_BM25_WEIGHT": 1.0,
+            "TOP_K": 1,
+            "TOP_K_RERANKER": 1,
+        },
+    )
     assert switched.status_code == 200, switched.text
+    passage = "Paid 40."
     with knowledge_base(admin_client, "Mixed") as knowledge_id:
         add_text_file(admin_client, knowledge_id, "birds.txt", "A ledger of herons by the reeds.")
         for index, bird in enumerate(("Grebes dive.", "Coots squabble.", "Otters slide.")):
             add_text_file(
                 admin_client, knowledge_id, f"filler-{index}.txt", bird
             )  # BM25 needs a corpus
-        ledger = add_text_file(admin_client, knowledge_id, "ledger-accounts.txt", "Paid 40.")
+        ledger = add_text_file(admin_client, knowledge_id, "ledger-accounts.txt", passage)
 
         found = query_collections(
             admin_client,
@@ -118,7 +135,31 @@ def test_enriched_texts_let_a_file_be_found_by_its_name(own, admin_client, prese
             enable_enriched_texts=True,
         )
 
-    assert file_ids_of(found) == {ledger}, f"the file name did not outweigh the text: {found}"
+        assert file_ids_of(found) == {ledger}, f"the file name did not outweigh the text: {found}"
+        assert found["documents"] == [[passage]], (
+            f"enriched file metadata leaked into the retrieved document text: {found['documents']}"
+        )
+
+        with file_context_ticked(admin_of(own)):
+            own.upstream.queue(reply.text("It says Paid 40.", match=reply.mentioning("ledger")))
+            _, message = ask(
+                admin_client,
+                "ledger",
+                files=[{"type": "collection", "id": knowledge_id, "name": "Mixed"}],
+            )
+
+    sent_prompt = str(own.upstream.chat_requests()[-1]["messages"])
+    assert passage in sent_prompt, f"the matched passage never reached the model: {sent_prompt}"
+    assert "Filename:" not in sent_prompt and "ledger accounts txt" not in sent_prompt, (
+        f"enriched file metadata leaked into the model prompt: {sent_prompt}"
+    )
+
+    source_docs = [
+        doc for source in message.get("sources") or [] for doc in source.get("document") or []
+    ]
+    assert source_docs == [passage], (
+        f"Sources did not show only the passage's own text: {source_docs}"
+    )
 
 
 def test_an_admin_deletes_one_files_entries_from_a_collection(own, admin_client):

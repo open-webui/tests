@@ -6,9 +6,11 @@ model a connection serves, or one with no base model. Such an entry is no preset
 provider's model for everyone, so the user's system prompt reached every chat anyone started with
 what looked like the stock model. The fix requires a base model on non-admin writes, refuses an id
 a connection serves (an Ollama id also without its tag), with 401 on create, and refuses clearing a
-base model on update. Import skipped such an entry until cb7d7e851 (#32866); it now stops there with
-the same 401, keeping the models before it and dropping the ones after. Admins keep the unrestricted
-path.
+base model on update. Import skipped such an entry until cb7d7e851 (#32866) made provider id
+collisions stop with 401, and 95fb3084de (#36770, issue #36479) stopped silent skips for
+inaccessible Knowledge files (403), missing or empty base models on create/update (401) and an
+admin clearing another user's base model (401), keeping earlier models and dropping later ones.
+Admins keep the unrestricted path for their own models and Knowledge files.
 
 Each test serves a fresh id from the scripted provider or an Ollama listener, so no workspace row
 claims it yet (the harness gives `mock-model` a row when it publishes it).
@@ -19,7 +21,10 @@ Discriminates: passes on bbfa876af, fails with ea55d3879 reverted (create and im
 shadowing entries, update clears the base model and the admin's chat with the provider model
 carries the user's system prompt); the nearby tests pass on both. The import test, retargeted to
 the stop of cb7d7e851, passes on 35b51e09e and fails there with the provider id check removed
-(the entry is stored and the import answers 200).
+(the entry is stored and the import answers 200). On dev 324f48b25 with 95fb3084de reverted in a
+backend copy, the import rejection tests for inaccessible Knowledge files, empty/missing base
+models on create/update and an admin clearing another user's base model all fail (the endpoint
+answers 200 and keeps importing later models).
 """
 
 from __future__ import annotations
@@ -42,14 +47,36 @@ def _fresh_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _model(model_id: str, base_model_id: str | None, name: str = "Hijack") -> dict:
+def _model(
+    model_id: str,
+    base_model_id: str | None,
+    name: str = "Hijack",
+    meta: dict | None = None,
+) -> dict:
     return {
         "id": model_id,
         "base_model_id": base_model_id,
         "name": name,
-        "meta": {},
+        "meta": meta or {},
         "params": {"system": PLANTED_PROMPT},
     }
+
+
+def _upload_file(actor, name: str, text: str) -> str:
+    with actor.client() as client:
+        uploaded = client.post(
+            "/api/v1/files/",
+            params={"process": "false"},
+            files={"file": (name, text.encode(), "text/plain")},
+        )
+    assert uploaded.status_code == 200, uploaded.text
+    return uploaded.json()["id"]
+
+
+def _delete_files(admin, *file_ids: str) -> None:
+    with admin.client() as client:
+        for file_id in file_ids:
+            client.delete(f"/api/v1/files/{file_id}")
 
 
 def _write(actor, route: str, model: dict):
@@ -188,12 +215,95 @@ def test_update_refuses_clearing_the_base_model(workspace_user, admin, preset_id
     assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID
 
 
-def test_import_does_not_clear_the_base_model(workspace_user, admin, preset_id):
-    _write(workspace_user, "import", _model(preset_id, None))
+@pytest.mark.parametrize("empty_base", [None, ""], ids=["none", "empty"])
+def test_import_does_not_clear_the_base_model(workspace_user, admin, preset_id, empty_base):
+    before_id, after_id = _fresh_id("before"), _fresh_id("after")
+    models = [
+        _model(before_id, MOCK_MODEL_ID, "Before"),
+        _model(preset_id, empty_base, "Cleared"),
+        _model(after_id, MOCK_MODEL_ID, "After"),
+    ]
+    try:
+        with workspace_user.client() as client:
+            imported = client.post("/api/v1/models/import", json={"models": models})
 
-    assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID, (
-        "re-importing an owned preset with an empty base model cleared it (ea55d3879)"
-    )
+        assert imported.status_code == 401, (
+            f"re-importing an owned preset with an empty base model answered "
+            f"HTTP {imported.status_code}: {imported.text} (#36479)"
+        )
+        assert _stored(admin, before_id)["base_model_id"] == MOCK_MODEL_ID
+        assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID, (
+            "re-importing an owned preset with an empty base model cleared it (ea55d3879)"
+        )
+        assert _stored(admin, after_id) is None, (
+            "the import went on past the refused model (#36479)"
+        )
+    finally:
+        _delete(admin, before_id, after_id)
+
+
+@pytest.mark.parametrize("empty_base", [None, ""], ids=["none", "empty"])
+def test_admin_import_cannot_clear_another_users_base_model(
+    workspace_user, admin, preset_id, empty_base
+):
+    before_id, after_id = _fresh_id("before"), _fresh_id("after")
+    models = [
+        _model(before_id, MOCK_MODEL_ID, "Before"),
+        _model(preset_id, empty_base, "AdminCleared"),
+        _model(after_id, MOCK_MODEL_ID, "After"),
+    ]
+    try:
+        with admin.client() as client:
+            imported = client.post("/api/v1/models/import", json={"models": models})
+
+        assert imported.status_code == 401, (
+            f"admin clearing another user's base model on import answered "
+            f"HTTP {imported.status_code}: {imported.text} (#36479)"
+        )
+        assert _stored(admin, before_id)["base_model_id"] == MOCK_MODEL_ID
+        assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID
+        assert _stored(admin, after_id) is None, (
+            "the import went on past the refused model (#36479)"
+        )
+    finally:
+        _delete(admin, before_id, after_id)
+
+
+@pytest.mark.parametrize("mode", ["create", "update"])
+def test_import_stops_on_inaccessible_knowledge_file(workspace_user, admin, preset_id, mode):
+    private_file_id = _upload_file(admin, "admin-secret.txt", "Private admin notes.")
+    before_id, target_id, after_id = _fresh_id("before"), _fresh_id("target"), _fresh_id("after")
+    bad_id = target_id if mode == "create" else preset_id
+    bad_meta = {"knowledge": [{"type": "file", "id": private_file_id, "name": "admin-secret.txt"}]}
+    models = [
+        _model(before_id, MOCK_MODEL_ID, "Before"),
+        _model(bad_id, MOCK_MODEL_ID, "WithSecret", meta=bad_meta),
+        _model(after_id, MOCK_MODEL_ID, "After"),
+    ]
+    try:
+        with workspace_user.client() as client:
+            imported = client.post("/api/v1/models/import", json={"models": models})
+
+        assert imported.status_code == 403, (
+            f"importing a model with an inaccessible Knowledge file ({mode}) answered "
+            f"HTTP {imported.status_code}: {imported.text} (#36479)"
+        )
+        assert _stored(admin, before_id)["base_model_id"] == MOCK_MODEL_ID
+        if mode == "create":
+            assert _stored(admin, target_id) is None, (
+                "importing a new model with an inaccessible Knowledge file stored it (#36479)"
+            )
+        else:
+            stored = _stored(admin, preset_id)
+            assert not (stored["meta"].get("knowledge") or []), (
+                f"updating a preset via import attached an inaccessible file: {stored['meta']}"
+            )
+        assert _stored(admin, after_id) is None, (
+            "the import went on past the refused model (#36479)"
+        )
+    finally:
+        _delete(admin, before_id, target_id, after_id)
+        _delete_files(admin, private_file_id)
 
 
 # broad: no user write claims a connection's model or skips the base model
@@ -215,15 +325,50 @@ def test_no_user_write_claims_an_ollama_model_id(
 
 
 @pytest.mark.parametrize("route", ["create", "import"])
-def test_no_user_write_stores_an_entry_without_a_base_model(workspace_user, admin, route):
+@pytest.mark.parametrize("empty_base", [None, "", "omit"], ids=["none", "empty", "omitted"])
+def test_no_user_write_stores_an_entry_without_a_base_model(
+    workspace_user, admin, route, empty_base
+):
     standalone_id = _fresh_id("standalone")
+    payload = _model(standalone_id, None if empty_base == "omit" else empty_base)
+    if empty_base == "omit":
+        payload.pop("base_model_id")
 
-    _write(workspace_user, route, _model(standalone_id, None))
+    if route == "create":
+        written = _write(workspace_user, "create", payload)
+        assert written.status_code == 401, (
+            f"create without a base model answered HTTP {written.status_code}: {written.text}"
+        )
+        assert _stored(admin, standalone_id) is None, (
+            "create stored a model with no base model, which claims the id ahead of any "
+            "provider that serves it (ea55d3879)"
+        )
+        return
 
-    assert _stored(admin, standalone_id) is None, (
-        f"{route} stored a model with no base model, which claims the id ahead of any "
-        "provider that serves it (ea55d3879)"
-    )
+    before_id, after_id = _fresh_id("before"), _fresh_id("after")
+    models = [
+        _model(before_id, MOCK_MODEL_ID, "Before"),
+        payload,
+        _model(after_id, MOCK_MODEL_ID, "After"),
+    ]
+    try:
+        with workspace_user.client() as client:
+            written = client.post("/api/v1/models/import", json={"models": models})
+
+        assert written.status_code == 401, (
+            f"import without a base model ({empty_base}) answered "
+            f"HTTP {written.status_code}: {written.text} (#36479)"
+        )
+        assert _stored(admin, before_id)["base_model_id"] == MOCK_MODEL_ID
+        assert _stored(admin, standalone_id) is None, (
+            "import stored a model with no base model, which claims the id ahead of any "
+            "provider that serves it (ea55d3879)"
+        )
+        assert _stored(admin, after_id) is None, (
+            "the import went on past the refused model (#36479)"
+        )
+    finally:
+        _delete(admin, before_id, standalone_id, after_id)
 
 
 def test_no_user_write_plants_a_prompt_in_the_provider_model(
@@ -306,3 +451,51 @@ def test_admin_writes_are_not_restricted(admin, provider_model_id, route):
     stored = _stored(admin, provider_model_id)
     assert stored["name"] == "Override"
     assert stored["base_model_id"] is None
+
+
+def test_legitimate_imports_with_accessible_files_and_kept_base_models_succeed(
+    workspace_user, admin, preset_id
+):
+    user_file_id = _upload_file(workspace_user, "user-notes.txt", "Own notes.")
+    admin_file_id = _upload_file(admin, "admin-notes.txt", "Admin notes.")
+    user_model_id, admin_model_id = _fresh_id("user-imp"), _fresh_id("admin-imp")
+    try:
+        user_new = _model(
+            user_model_id,
+            MOCK_MODEL_ID,
+            "UserImported",
+            meta={"knowledge": [{"type": "file", "id": user_file_id, "name": "user-notes.txt"}]},
+        )
+        user_edit = _model(preset_id, MOCK_MODEL_ID, "UserEdited")
+        user_edit.pop("base_model_id")
+        with workspace_user.client() as client:
+            user_res = client.post("/api/v1/models/import", json={"models": [user_new, user_edit]})
+        assert user_res.status_code == 200, user_res.text
+        stored_user_new = _stored(admin, user_model_id)
+        assert stored_user_new["meta"]["knowledge"][0]["id"] == user_file_id
+        assert _stored(admin, preset_id)["name"] == "UserEdited"
+        assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID
+
+        admin_new = _model(
+            admin_model_id,
+            MOCK_MODEL_ID,
+            "AdminImported",
+            meta={"knowledge": [{"type": "file", "id": admin_file_id, "name": "admin-notes.txt"}]},
+        )
+        admin_edit_other = _model(preset_id, MOCK_MODEL_ID, "AdminEditedOther")
+        with admin.client() as client:
+            admin_res = client.post(
+                "/api/v1/models/import", json={"models": [admin_new, admin_edit_other]}
+            )
+        assert admin_res.status_code == 200, admin_res.text
+        assert _stored(admin, admin_model_id)["meta"]["knowledge"][0]["id"] == admin_file_id
+        assert _stored(admin, preset_id)["name"] == "AdminEditedOther"
+        assert _stored(admin, preset_id)["base_model_id"] == MOCK_MODEL_ID
+
+        # Admin can still clear the base model on their own preset via import.
+        cleared_own = _write(admin, "import", _model(admin_model_id, None, "AdminStandalone"))
+        assert cleared_own.status_code == 200, cleared_own.text
+        assert _stored(admin, admin_model_id)["base_model_id"] is None
+    finally:
+        _delete(admin, user_model_id, admin_model_id)
+        _delete_files(admin, user_file_id, admin_file_id)

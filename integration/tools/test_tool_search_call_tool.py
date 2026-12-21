@@ -141,6 +141,13 @@ the environment test.
 The stored output a test reads leaves out the context rounds Open WebUI preloads before a reply
 (003c9e085): a skill another test shared with everyone added a hidden skills round to the mixed
 round test's stored output on CI (dev 97ca2144b) and failed it there.
+
+Since dev 6d7d8de749 (#36767, issue #36720), `search_tools` definitions and combined `call_tool`
+batch results keep non-English characters and emoji unescaped instead of turning them into
+`\\uXXXX` escapes, both right after the tool runs and in later turns of the chat. Discriminates
+(dev 324f48b25 backend copies): reverting 6d7d8de749 in `tools/builtin.py` fails the non-ASCII
+test on the `search_tools` result, and reverting it in `utils/misc.py` fails the non-ASCII test on
+the batch `call_tool` result.
 """
 
 from __future__ import annotations
@@ -614,6 +621,101 @@ def test_one_call_tool_batch_runs_each_tool_and_is_sent_back_as_one_call(
         assert results[0][2] == "lit at Pula" and results[1][2] == UNAVAILABLE_ROCKETS
         assert "current_timestamp" in results[2][2]
     assert tool_messages(next_turn) == tool_messages(after_batch)
+
+
+POLYGLOT_NOTE = "Привет мир 東京 café ⚓"
+POLYGLOT_TOOLS = f'''
+class Tools:
+    async def harbour_phrase(self, place: str) -> str:
+        """Report a harbour greeting in several scripts ({POLYGLOT_NOTE}).
+
+        :param place: Port name ({POLYGLOT_NOTE})
+        """
+        return f"note: {{place}} / {POLYGLOT_NOTE}"
+'''
+
+
+def test_search_tools_and_call_tool_send_non_ascii_text_unescaped(
+    tool_search, admin, make_user, upstream
+):
+    single_place = "Одесса 大阪 café ⚓"
+    batch_place = "Прага 京都 naïve ⛵"
+    single_args = json.dumps(
+        {
+            "tool_name": "harbour_phrase",
+            "params": json.dumps({"place": single_place}, ensure_ascii=False),
+        },
+        ensure_ascii=False,
+    )
+    batch_args = json.dumps(
+        {
+            "calls": [
+                {
+                    "tool_name": "harbour_phrase",
+                    "params": json.dumps({"place": batch_place}, ensure_ascii=False),
+                }
+            ]
+        },
+        ensure_ascii=False,
+    )
+    prompt = f"check multilingual harbour notes ({uuid.uuid4().hex[:8]})"
+    in_chat = reply.mentioning(prompt)
+    upstream.queue(
+        reply.tool_call("search_tools", {"query": "harbour_phrase"}, match=in_chat),
+        Reply(
+            tool_calls=[
+                dispatch_call("call_2", single_args),
+                dispatch_call("call_3", batch_args),
+            ],
+            match=in_chat,
+        ),
+        reply.text("Logged.", match=in_chat),
+        reply.text("Still logged.", match=in_chat),
+    )
+    with python_tool(admin, POLYGLOT_TOOLS) as tool_id, make_user().client() as client:
+        turn, message = ask(client, prompt, tool_ids=[tool_id])
+        ask(
+            client,
+            "confirm?",
+            tool_ids=[tool_id],
+            chat_id=turn.chat_id,
+            parent_id=turn.assistant_message_id,
+        )
+
+    assert message["content"] == "Logged."
+    _, after_search, after_calls, next_turn = requests_for(upstream, in_chat)
+
+    expected_single = f"note: {single_place} / {POLYGLOT_NOTE}"
+    expected_batch = f"note: {batch_place} / {POLYGLOT_NOTE}"
+
+    search_raw = tool_messages(after_search)["call_1"]
+    assert POLYGLOT_NOTE in search_raw, f"search_tools result lost non-ASCII text: {search_raw}"
+    assert "\\u" not in search_raw, f"search_tools escaped non-ASCII characters: {search_raw}"
+    [found] = json.loads(search_raw)["tools"]
+    assert found["name"] == "harbour_phrase" and POLYGLOT_NOTE in found["description"]
+
+    for stage, request in (("after-calls", after_calls), ("next-turn", next_turn)):
+        messages = tool_messages(request)
+        assert POLYGLOT_NOTE in messages["call_1"] and "\\u" not in messages["call_1"], (
+            f"replayed search_tools result escaped non-ASCII characters ({stage}): "
+            f"{messages['call_1']}"
+        )
+        assert messages["call_2"] == expected_single and "\\u" not in messages["call_2"], (
+            f"single call_tool result did not send plain non-ASCII text ({stage}): "
+            f"{messages['call_2']}"
+        )
+        batch_raw = messages["call_3"]
+        assert batch_place in batch_raw and POLYGLOT_NOTE in batch_raw, (
+            f"batch call_tool result lost non-ASCII text ({stage}): {batch_raw}"
+        )
+        assert "\\u" not in batch_raw, (
+            f"batch call_tool result escaped non-ASCII characters ({stage}): {batch_raw}"
+        )
+        assert combined_results(batch_raw) == [("harbour_phrase", "completed", expected_batch)], (
+            batch_raw
+        )
+
+    assert tool_messages(next_turn) == tool_messages(after_calls)
 
 
 LIGHTS_LABELS = {"running": "Checking the Pula lights", "completed": "Checked the Pula lights"}
