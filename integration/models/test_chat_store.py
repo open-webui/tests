@@ -77,6 +77,7 @@ whole), while the analytics kept the usage and the error. The cleared-error save
 
 from __future__ import annotations
 
+import statistics
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -883,7 +884,7 @@ def test_a_130_mb_chat_with_no_machine_opens_as_fast_as_one_with_a_machine(owner
         "a machine": (with_machine.chat_id, MACHINE_ID),
     }
 
-    fastest = dict.fromkeys(chats, float("inf"))
+    timings: dict[str, list[float]] = {name: [] for name in chats}
     for _ in range(OPENS_TIMED):
         for name, (chat_id, machine_id) in chats.items():
             seconds, chat = timed_open(client, chat_id)
@@ -891,11 +892,12 @@ def test_a_130_mb_chat_with_no_machine_opens_as_fast_as_one_with_a_machine(owner
                 f"the chat with {name} opened with machine {chat.get('machine_id')!r} and models "
                 f"{chat['models']}"
             )
-            fastest[name] = min(fastest[name], seconds)
+            timings[name].append(seconds)
 
-    baseline = fastest["a machine"]
+    medians = {name: statistics.median(samples) for name, samples in timings.items()}
+    baseline = medians["a machine"]
     for name in ("no machine, saved before the rename", "no machine"):
-        assert fastest[name] / baseline < NO_MACHINE_TO_MACHINE_BOUND, (
-            f"the 130 MB chat with {name} opened in {fastest[name]:.3f} s and the same chat with "
-            f"a machine in {baseline:.3f} s; with no machine there is nothing to look up"
+        assert medians[name] / baseline < NO_MACHINE_TO_MACHINE_BOUND, (
+            f"the 130 MB chat with {name} opened in {medians[name]:.3f} s median and the same "
+            f"chat with a machine in {baseline:.3f} s. With no machine there is nothing to look up"
         )

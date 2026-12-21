@@ -61,6 +61,7 @@ SERIAL_MODULES = frozenset(
     {
         "integration/footprint/test_chat_export_memory.py",
         "integration/models/test_bulk_chat_operations.py",
+        "integration/models/test_chat_store.py",
         "integration/security/test_nonblocking_search.py",
         "integration/resilience/test_slow_redis_does_not_stall_requests.py",
     }
