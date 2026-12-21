@@ -25,6 +25,8 @@ apt_mirror() {
   local failed=${1:-} mirror
   if [ ! -f "$RUNNER_TEMP/ubuntu.sources" ]; then
     sudo cp "$apt_sources" "$RUNNER_TEMP/ubuntu.sources"
+    # Third-party repos preinstalled on the runner (e.g. packages.microsoft.com) can 403 and break apt-get update.
+    sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete
     printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "60";\n' | sudo tee /etc/apt/apt.conf.d/99-timeouts > /dev/null
   fi
   for mirror in $(awk '{print $1}' /etc/apt/apt-mirrors.txt) http://archive.ubuntu.com/ubuntu/; do
