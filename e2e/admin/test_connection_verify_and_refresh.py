@@ -73,7 +73,21 @@ def test_the_refresh_button_brings_a_new_provider_model_into_a_cached_list(
     expect(advanced).to_have_attribute("aria-expanded", "true")
     cache_switch = settings.get_by_role("switch", name="Cache Base Model List")
     expect(cache_switch).not_to_be_checked()
-    with admin_page.expect_response(lambda response: "/configs/connections" in response.url):
+    # toggling the switch triggers a refresh, so wait for it before adding the late model
+    with (
+        admin_page.expect_response(
+            lambda response: (
+                "/configs/connections" in response.url
+                and response.request.method == "POST"
+                and response.ok
+            )
+        ),
+        admin_page.expect_response(
+            lambda response: (
+                "/api/models" in response.url and "refresh=true" in response.url and response.ok
+            )
+        ),
+    ):
         cache_switch.click()
     expect(cache_switch).to_be_checked()
 
