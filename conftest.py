@@ -21,12 +21,17 @@ import pytest
 from dotenv import load_dotenv
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
-# Give each xdist worker its own temp dir so tests inspecting it never see sibling files.
+# Give each xdist worker its own temp and data dirs so workers never race on SQLite migrations.
 _xdist_worker = os.getenv("PYTEST_XDIST_WORKER")
 if _xdist_worker:
     _worker_tmp = tempfile.mkdtemp(prefix=f"owui-worker-{_xdist_worker}-")
     os.environ["TMPDIR"] = _worker_tmp
     tempfile.tempdir = _worker_tmp
+    for _dir_var in ("DATA_DIR", "STATIC_DIR"):
+        if os.environ.get(_dir_var):
+            _worker_dir = os.path.join(os.environ[_dir_var], _xdist_worker)
+            os.makedirs(_worker_dir, exist_ok=True)
+            os.environ[_dir_var] = _worker_dir
     atexit.register(shutil.rmtree, _worker_tmp, ignore_errors=True)
 
 # Load environment variables
