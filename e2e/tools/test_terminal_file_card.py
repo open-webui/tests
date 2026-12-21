@@ -407,6 +407,8 @@ def test_a_file_shown_without_inline_opens_in_a_file_tab_unless_the_setting_is_i
 def test_a_file_the_model_rewrites_is_read_again_and_unsaved_edits_are_kept(
     page_for, person, terminal, upstream, log_text
 ):
+    """Regressed in 324f48b25 when split screen started auto-attaching the beside file
+    (open-webui#36870, fix PR #36877)."""
     page = page_for(person)
     pick_terminal(page, terminal.name)
     split_screen(page)
