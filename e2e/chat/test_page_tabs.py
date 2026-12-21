@@ -32,11 +32,26 @@ Since 8a0ea3d55 the sidebar's Notes entry is Library, which opens the notes list
 in a tab named Notes, and a reply's link to /notes leads there too. Since 9638439e2 an open chat
 keeps its own /c/<id> address while a page tab is in front, whereas Home and a folder still show
 the page tab's address. The first six tests pass on dev 5168c0b61.
+
+Since 324f48b25b an attachable page open in split screen beside a new chat (such as a note) shows
+as an attachment pill in the chat input, flushes unsaved edits before sending and is attached to
+the first message, unless dismissed from the composer until another new chat starts. Clicking New
+Chat keeps an attachable beside tab open next to the new chat, and opening a new chat tab while
+an attachable page is active opens it in the pane beside that page, leaving the page uncovered.
+
+Discriminates: the three split attachment and keep-beside tests pass on dev 324f48b25b (five
+sequential runs on default slow mode and two runs in parallel). The first pins the beside note
+pill, flushing unsaved note edits before sending and attaching the note to the first message only.
+The second pins dismissing the beside pill so the note stays omitted until a new chat starts. The
+third pins keeping an attachable note on New Chat while dropping a non-attachable list, and
+opening a new chat tab beside an active note with that note attached. No mutated frontend build
+was run for these three tests.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import uuid
 from contextlib import contextmanager
@@ -49,9 +64,17 @@ from harness import upstream as reply
 from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_calendar_id, to_ns
 from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
-from utils.chat_surface import main_chat
-from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, chat_tab_bar, expect_reply, send
-from utils.page_tabs import page_tab
+from utils.cached_chat import this_turns_tool_results
+from utils.chat_surface import ChatSurface, enter_chat_text, main_chat, open_sidebar
+from utils.chat_ui import (
+    REPLY_TIMEOUT_MS,
+    chat_input,
+    chat_tab_bar,
+    expect_reply,
+    send,
+    split_screen,
+)
+from utils.page_tabs import home_chat_tab, page_tab
 from utils.sidebar_chats import chat_row
 from utils.sidebar_folders import folder_link
 from utils.user_menu import user_menu_trigger
@@ -477,3 +500,264 @@ def test_a_new_chat_opens_home_with_its_own_tabs_and_the_chat_keeps_its_own(page
     expect(_bar(page).get_by_role("tab")).to_have_count(2)
     _tab(page, folder_name).click()
     _expect_selected(page, folder_name, f"/folders/{folder_id}")
+
+
+def _beside_pill(chat: ChatSurface, name: str) -> Locator:
+    """The attachment pill for `name` inside `chat`'s composer."""
+    return chat.panel.locator("form").get_by_role("button").filter(has_text=name)
+
+
+def _note_editor(page: Page, title: str) -> Locator:
+    return page_tab(page, title).get_by_label("Write something...")
+
+
+def _requests_answering(upstream, prompt: str) -> list[dict]:
+    return [body for body in upstream.chat_requests() if reply.answering(prompt)(body)]
+
+
+def test_a_note_beside_a_new_chat_attaches_its_flushed_edits_to_the_first_message(
+    page_for, make_user, upstream
+):
+    account = make_user()
+    note_title = f"Field notes {uuid.uuid4().hex[:8]}"
+    original_text = "Check tide tables before boarding."
+    with account.client() as client:
+        note_id = create_note(client, note_title, original_text)
+
+    page = page_for(account, path=f"/notes/{note_id}")
+    editor = _note_editor(page, note_title)
+    expect(editor).to_contain_text(original_text)
+
+    # hidden behind Home in one pane, the note is not offered as a beside attachment
+    home_chat_tab(page).click()
+    main = main_chat(page)
+    expect(main.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(main.button(re.compile("^Selected model"))).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(
+        _beside_pill(main, note_title),
+        "a note hidden behind Home in the same pane appeared as a beside attachment",
+    ).to_have_count(0)
+
+    # in split screen beside the new chat, the note shows as an attachment pill in the composer
+    split_screen(page)
+    expect(chat_tab_bar(page)).to_have_count(2)
+    expect(editor).to_be_visible()
+    pill = _beside_pill(main, note_title)
+    expect(
+        pill, "the note open in split screen beside a new chat did not appear as an attachment pill"
+    ).to_be_visible()
+    expect(pill).to_contain_text("Note")
+
+    question = f"What is in my field notes? ({uuid.uuid4().hex[:8]})"
+    unsaved_edit = f"Pack dry socks {uuid.uuid4().hex[:6]}."
+    main.input.click()
+    enter_chat_text(page, question)
+    send_button = main.button("Send message")
+    expect(send_button).to_be_enabled()
+
+    upstream.queue(
+        reply.tool_call(
+            "manage_note", {"method": "view", "note_id": note_id}, match=reply.answering(question)
+        ),
+        reply.text("Checked the field notes.", match=reply.answering(question)),
+    )
+
+    # type an unsaved edit in the note and send right away without waiting for autosave
+    editor.click()
+    page.keyboard.press("End")
+    page.keyboard.insert_text(f" {unsaved_edit}")
+    expect(editor).to_contain_text(unsaved_edit)
+    send_button.click()
+    main.expect_reply("Checked the field notes.")
+    expect(main.stop_button).to_be_hidden(timeout=REPLY_TIMEOUT_MS)
+
+    requests = _requests_answering(upstream, question)
+    assert len(requests) >= 2, (
+        f"expected the model to read the attached note and answer, got {len(requests)} requests"
+    )
+    first_user_message = str(reply.conversation(requests[0])[-1]["content"])
+    assert f'<file type="note" id="{note_id}"' in first_user_message, (
+        f"the first message did not attach the beside note {note_id}: {first_user_message!r}"
+    )
+    assert note_title in first_user_message, (
+        f"the attached note tag did not carry the note title {note_title!r}: {first_user_message!r}"
+    )
+    read_note = json.dumps(this_turns_tool_results(requests[-1]))
+    assert original_text in read_note, (
+        f"the model's note view missed the original note text: {read_note!r}"
+    )
+    assert unsaved_edit in read_note, (
+        f"unsaved note edits were not flushed before sending the chat message: {read_note!r}"
+    )
+
+    # once the chat has its first message, the beside pill disappears and later turns skip it
+    expect(
+        _beside_pill(main, note_title),
+        "the beside note pill stayed in the composer after the first message was sent",
+    ).to_have_count(0)
+    follow_up = f"Anything else to pack? ({uuid.uuid4().hex[:8]})"
+    upstream.queue(reply.text("All set.", match=reply.answering(follow_up)))
+    send(main, follow_up)
+    main.expect_reply("All set.")
+    [follow_up_request] = _requests_answering(upstream, follow_up)
+    follow_up_message = str(reply.conversation(follow_up_request)[-1]["content"])
+    assert '<file type="note"' not in follow_up_message, (
+        f"a follow-up message re-attached the beside note: {follow_up_message!r}"
+    )
+
+
+def test_dismissing_the_beside_note_omits_it_until_another_new_chat_starts(
+    page_for, make_user, upstream
+):
+    account = make_user()
+    note_title = f"Foghorn log {uuid.uuid4().hex[:8]}"
+    note_text = "Harbour foghorn sounds every thirty seconds."
+    with account.client() as client:
+        note_id = create_note(client, note_title, note_text)
+
+    page = page_for(account, path=f"/notes/{note_id}")
+    editor = _note_editor(page, note_title)
+    expect(editor).to_contain_text(note_text)
+    split_screen(page)
+
+    main = main_chat(page)
+    pill = _beside_pill(main, note_title)
+    expect(pill).to_be_visible()
+    pill.hover()
+    pill.locator("xpath=..").get_by_role("button", name="Remove File", exact=True).click()
+    expect(pill, "dismissing the beside note pill left it in the composer").to_have_count(0)
+
+    # interacting with the note again does not bring the dismissed pill back in this chat
+    editor.click()
+    main.input.click()
+    expect(pill).to_have_count(0)
+
+    omitted_question = f"Any weather alerts? ({uuid.uuid4().hex[:8]})"
+    upstream.queue(reply.text("Clear skies.", match=reply.answering(omitted_question)))
+    send(main, omitted_question)
+    main.expect_reply("Clear skies.")
+    expect(main.stop_button).to_be_hidden(timeout=REPLY_TIMEOUT_MS)
+    expect(page).to_have_url(re.compile(r"/c/"), timeout=REPLY_TIMEOUT_MS)
+    [omitted_request] = _requests_answering(upstream, omitted_question)
+    omitted_message = str(reply.conversation(omitted_request)[-1]["content"])
+    assert '<file type="note"' not in omitted_message and note_id not in omitted_message, (
+        f"the dismissed beside note was still sent with the message: {omitted_message!r}"
+    )
+
+    # starting another new chat keeps the note beside it and restores the attachment pill
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(page).to_have_url(re.compile(r"/$"))
+    expect(chat_tab_bar(page)).to_have_count(2)
+    expect(editor).to_be_visible()
+    expect(
+        _beside_pill(main, note_title),
+        "starting a new chat did not restore the beside note pill after an earlier dismissal",
+    ).to_be_visible()
+
+    attached_question = f"Check the foghorn log ({uuid.uuid4().hex[:8]})"
+    upstream.queue(reply.text("Checked.", match=reply.answering(attached_question)))
+    send(main, attached_question)
+    main.expect_reply("Checked.")
+    [attached_request] = _requests_answering(upstream, attached_question)
+    attached_message = str(reply.conversation(attached_request)[-1]["content"])
+    assert f'<file type="note" id="{note_id}"' in attached_message, (
+        f"the new chat after dismissal did not re-attach the beside note: {attached_message!r}"
+    )
+
+
+def test_new_chat_keeps_an_attachable_beside_tab_and_new_chat_tabs_open_beside_it(
+    page_for, make_user, upstream
+):
+    account = make_user()
+    note_title = f"Mooring guide {uuid.uuid4().hex[:8]}"
+    note_text = "West quay berths four to six are reserved for ferries."
+    with account.client() as client:
+        note_id = create_note(client, note_title, note_text)
+
+    page, chat_id, title = _open_chat(page_for, account)
+
+    # a non-attachable page beside a saved chat (the Notes list) is not kept on New Chat
+    _library_link(page).click()
+    _expect_selected(page, "Notes", f"/c/{chat_id}")
+    split_screen(page)
+    expect(chat_tab_bar(page)).to_have_count(2)
+
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(page).to_have_url(re.compile(r"/$"))
+    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(
+        chat_tab_bar(page),
+        "clicking New Chat kept a non-attachable Notes list open beside Home",
+    ).to_have_count(1)
+    expect(_tab(page, "Notes")).to_have_count(0)
+
+    # reopen the saved chat and open the note in the split pane beside it
+    sidebar = open_sidebar(page)
+    chat_row(sidebar, title).click()
+    expect(chat_tab_bar(page)).to_have_count(2)
+    notes_list = page_tab(page, "Notes")
+    note_link = notes_list.get_by_role("link", name=note_title, exact=True)
+    expect(note_link).to_be_visible()
+    note_link.click()
+    editor = _note_editor(page, note_title)
+    expect(editor).to_contain_text(note_text)
+    note_bar = chat_tab_bar(page).filter(has=page.get_by_role("tab", name=note_title, exact=True))
+    expect(note_bar).to_have_count(1)
+    expect(main_chat(page).tab_bar.get_by_role("tab", name=note_title, exact=True)).to_have_count(0)
+
+    # clicking New Chat keeps the attachable note open beside Home and offers it in the composer
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(page).to_have_url(re.compile(r"/$"))
+    expect(
+        chat_tab_bar(page),
+        "clicking New Chat did not keep the attachable note open in split screen beside Home",
+    ).to_have_count(2)
+    expect(home_chat_tab(page)).to_have_attribute("aria-selected", "true")
+    expect(note_bar).to_have_count(1)
+    expect(note_bar.get_by_role("tab", name=note_title, exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    expect(main_chat(page).tab_bar.get_by_role("tab", name=note_title, exact=True)).to_have_count(0)
+    expect(editor).to_be_visible()
+    expect(_beside_pill(main_chat(page), note_title)).to_be_visible()
+
+    # with the attachable note active, opening a new chat tab puts it beside the note, not over it
+    editor.click()
+    note_bar.get_by_role("button", name="New tab", exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^New Chat\b")).click()
+
+    expect(chat_tab_bar(page)).to_have_count(2)
+    expect(
+        main_chat(page).tab_bar.get_by_role("tab", name="New Chat 1", exact=True),
+        "opening a new chat tab while a note was active did not open it in the pane beside "
+        "the note",
+    ).to_have_attribute("aria-selected", "true")
+    expect(
+        note_bar.get_by_role("tab", name="New Chat 1", exact=True),
+        "opening a new chat tab while a note was active covered the note in its own pane",
+    ).to_have_count(0)
+    expect(
+        note_bar.get_by_role("tab", name=note_title, exact=True),
+        "the active note was covered when opening a new chat tab",
+    ).to_have_attribute("aria-selected", "true")
+    expect(editor).to_be_visible()
+
+    new_panel = page.get_by_role("tabpanel", name="New Chat 1", exact=True)
+    expect(new_panel).to_have_count(1, timeout=REPLY_TIMEOUT_MS)
+    panel_id = new_panel.get_attribute("id")
+    assert panel_id, "the new chat tab panel has no id"
+    new_chat = ChatSurface(page, page.locator(f"[id='{panel_id}']"), "side chat")
+    expect(new_chat.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(
+        _beside_pill(new_chat, note_title),
+        "the new chat tab opened beside the note does not show the note as an attachment",
+    ).to_be_visible()
+
+    question = f"Which berths are reserved? ({uuid.uuid4().hex[:8]})"
+    upstream.queue(reply.text("Berths four to six.", match=reply.answering(question)))
+    send(new_chat, question)
+    new_chat.expect_reply("Berths four to six.")
+    [asked] = _requests_answering(upstream, question)
+    assert f'<file type="note" id="{note_id}"' in str(reply.conversation(asked)[-1]["content"]), (
+        "the new chat tab beside the note did not attach the note to its first message"
+    )
