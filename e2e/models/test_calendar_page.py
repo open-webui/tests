@@ -117,6 +117,7 @@ from utils.calendar_menu import (
     make_calendar,
     open_calendar_editor,
     open_calendars_menu,
+    pick_calendar_color,
     toggle_calendar,
 )
 from utils.calendar_month import day_button, days_showing
@@ -668,7 +669,14 @@ def test_a_calendar_renamed_and_recoloured_from_the_menu_keeps_its_events(page_f
 
     dialog = open_calendar_editor(page, name)
     dialog.get_by_placeholder("Calendar name").fill(new_name)
-    dialog.get_by_role("button", name="#22c55e", exact=True).click()
+    colors = dialog.get_by_role("radiogroup", name="Color")
+    expect(colors.get_by_role("radio", name="#3b82f6", exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
+    pick_calendar_color(dialog, "#22c55e")
+    expect(colors.get_by_role("radio", name="#3b82f6", exact=True)).to_have_attribute(
+        "aria-checked", "false"
+    )
     dialog.get_by_role("button", name="Save", exact=True).click()
     expect(dialog).to_be_hidden()
 

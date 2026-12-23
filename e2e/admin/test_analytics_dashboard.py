@@ -43,6 +43,7 @@ from utils.analytics import (
     group_picker,
     leaderboard_tab,
     open_model_details,
+    open_model_tab,
     period_picker,
     summary_figure,
 )
@@ -252,7 +253,7 @@ def test_a_model_row_opens_the_models_chats_with_who_had_them(activity, dashboar
     _, birch = presets
     details = open_model_details(settings, birch)
     expect(details.get_by_text(birch)).to_be_visible()
-    details.get_by_role("button", name="Chats", exact=True).click()
+    open_model_tab(details, "Chats")
     chats = details.get_by_role("link")
     expect(chats).to_have_count(2)
     expect(chats.filter(has_text="birch first")).to_have_attribute(
@@ -286,7 +287,7 @@ def test_a_models_chats_keep_to_the_user_group_picked(
     expect(_row(settings, birch).get_by_role("cell").nth(3)).to_have_text("1")
 
     details = open_model_details(settings, birch)
-    details.get_by_role("button", name="Chats", exact=True).click()
+    open_model_tab(details, "Chats")
     chats = details.get_by_role("link")
     expect(chats.filter(has_text="birch first")).to_have_count(1)
     expect(chats).to_have_count(1)

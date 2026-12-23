@@ -55,6 +55,7 @@ from utils.analytics import (
     legend_entry,
     model_row,
     open_model_details,
+    open_model_tab,
     period_picker,
     pick_interval,
     point_details,
@@ -319,7 +320,7 @@ def test_a_models_chat_list_keeps_to_the_period_picked(history, admin_page, pres
     aster, _ = presets
     settings = dashboard(admin_page, history.group_name, "Last 7 days")
     details = open_model_details(settings, aster)
-    details.get_by_role("button", name="Chats", exact=True).click()
+    open_model_tab(details, "Chats")
 
     chats = details.get_by_role("link")
     expect(chats).to_have_count(3)
@@ -330,6 +331,6 @@ def test_a_models_chat_list_keeps_to_the_period_picked(history, admin_page, pres
     close_model_details(details)
     period_picker(settings).select_option(label="All time")
     details = open_model_details(settings, aster)
-    details.get_by_role("button", name="Chats", exact=True).click()
+    open_model_tab(details, "Chats")
     expect(details.get_by_role("link")).to_have_count(4)
     expect(details.get_by_role("link").filter(has_text="aster long ago")).to_have_count(1)

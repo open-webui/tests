@@ -26,13 +26,22 @@ def close_menu(page: Page, menu: Locator) -> None:
     expect(menu).to_be_hidden()
 
 
+def pick_calendar_color(dialog: Locator, color: str) -> None:
+    """Pick one of the preset colours in the calendar dialog's Color radio group."""
+    choice = dialog.get_by_role("radiogroup", name="Color").get_by_role(
+        "radio", name=color, exact=True
+    )
+    choice.click()
+    expect(choice).to_have_attribute("aria-checked", "true")
+
+
 def make_calendar(page: Page, name: str, color: str | None = None) -> None:
     """Make a calendar from the menu and check that the menu lists it, shown."""
     open_calendars_menu(page).get_by_role("menuitem", name="New calendar").click()
     dialog = page.get_by_role("dialog")
     dialog.get_by_placeholder("Calendar name").fill(name)
     if color:
-        dialog.get_by_role("button", name=color, exact=True).click()
+        pick_calendar_color(dialog, color)
     dialog.get_by_role("button", name="Create", exact=True).click()
     expect(dialog).to_be_hidden()
     menu = open_calendars_menu(page)

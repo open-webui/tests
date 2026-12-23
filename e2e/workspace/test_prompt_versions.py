@@ -303,7 +303,12 @@ def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for,
     expect(layout).to_have_text("Split")
     expect(comparison.locator(".split-row")).not_to_have_count(0)
     layout.click()
-    page.get_by_role("menuitem", name="Unified", exact=True).click()
+    expect(page.get_by_role("menuitemradio", name="Split", exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
+    unified = page.get_by_role("menuitemradio", name="Unified", exact=True)
+    expect(unified).to_have_attribute("aria-checked", "false")
+    unified.click()
     expect(layout).to_have_text("Unified")
     expect(comparison.locator(".split-row")).to_have_count(0)
     expect(comparison.locator(".unified-row.deletion .line-content")).to_have_text([THREE_LINES])
@@ -311,8 +316,13 @@ def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for,
 
     _open(page, first["id"], ONE_LINE)
     comparison = _compare(page, "First draft")
-    expect(comparison.get_by_label("Diff layout", exact=True)).to_have_text("Unified")
+    layout = comparison.get_by_label("Diff layout", exact=True)
+    expect(layout).to_have_text("Unified")
     expect(comparison.locator(".split-row")).to_have_count(0)
+    layout.click()
+    expect(page.get_by_role("menuitemradio", name="Unified", exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
 
 
 def test_a_version_that_differs_only_in_line_endings_says_so(page_for, writer):
