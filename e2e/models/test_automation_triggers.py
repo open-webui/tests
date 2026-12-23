@@ -136,7 +136,7 @@ def _kind_menu(page: Page, index: int) -> Locator:
 
 
 def _kind_entry(menu: Locator, kind: str) -> Locator:
-    return menu.get_by_role("menuitem", name=kind, exact=True)
+    return menu.get_by_role("menuitemradio", name=kind, exact=True)
 
 
 def _close_menu(page: Page) -> None:
@@ -266,7 +266,9 @@ def test_with_webhooks_off_an_automation_without_one_offers_none(page_for, owner
     page = _open(page_for, owner, without)
     expect(trigger_kinds(page)).to_have_text(["Schedule"])
     menu = _kind_menu(page, 0)
+    expect(_kind_entry(menu, "Schedule")).to_be_checked()
     expect(_kind_entry(menu, "Custom")).to_be_visible()
+    expect(_kind_entry(menu, "Custom")).not_to_be_checked()
     expect(_kind_entry(menu, "Webhook")).to_have_count(0)
     _close_menu(page)
 

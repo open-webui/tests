@@ -100,7 +100,7 @@ def dialog_trigger_kind(dialog: Locator) -> Locator:
 
 def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
     dialog_trigger_kind(dialog).click()
-    page.get_by_role("menu").get_by_role("menuitem", name=kind, exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitemradio", name=kind, exact=True).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(dialog_trigger_kind(dialog)).to_have_text(kind)
 
@@ -153,6 +153,11 @@ def open_automation(page: Page, automation: dict) -> None:
 def property_row(page: Page, label: str) -> Locator:
     """The row of `label` among the page's Properties, holding its value."""
     return automation_page(page).get_by_text(label, exact=True).locator("xpath=..")
+
+
+def status_switch(page: Page) -> Locator:
+    """The page's Status switch, named Status since dev ac966d4f5 (#36908)."""
+    return automation_page(page).get_by_role("switch", name="Status", exact=True)
 
 
 def save_changes(page: Page) -> None:
@@ -288,7 +293,7 @@ def open_terminal_menu(page: Page, scope: Locator, shown: str = "Machine") -> Lo
 def toggle_terminal(page: Page, menu: Locator, name: str) -> None:
     """Click the terminal in the open dropdown, which closes it: picks the terminal, or takes
     it off when it was the picked one."""
-    menu.get_by_role("menuitem", name=name).click()
+    menu.get_by_role("menuitemradio", name=name).click()
     expect(page.get_by_role("menu")).to_have_count(0)
 
 

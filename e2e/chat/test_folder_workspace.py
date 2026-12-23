@@ -1201,20 +1201,23 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     ).to_have_text(folder_name)
 
     destination.click()
-    page.get_by_role("menu").get_by_role("menuitem", name="New chat", exact=True).click()
+    destinations = page.get_by_role("menu")
+    expect(destinations.get_by_role("menuitemradio", name=folder_name, exact=True)).to_be_checked()
+    destinations.get_by_role("menuitemradio", name="New chat", exact=True).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(destination).to_have_text("New chat")
 
     destination.click()
     destinations = page.get_by_role("menu")
-    destinations.get_by_role("menuitem", name="Folder", exact=True).click()
+    expect(destinations.get_by_role("menuitemradio", name="New chat", exact=True)).to_be_checked()
+    destinations.get_by_role("menuitemradio", name="Folder", exact=True).click()
     destinations.get_by_placeholder("Search folders").fill(readonly_folder_name)
     expect(
-        late_menu_entry(destinations, readonly_folder_name, exact=True),
+        destinations.get_by_role("menuitemradio", name=readonly_folder_name, exact=True),
         "destination picker listed a read-only shared folder",
     ).to_have_count(0)
     destinations.get_by_placeholder("Search folders").fill(folder_name)
-    shared_option = late_menu_entry(destinations, folder_name, exact=True)
+    shared_option = destinations.get_by_role("menuitemradio", name=folder_name, exact=True)
     expect(
         shared_option,
         f"destination picker did not list writable shared folder {folder_name!r} "
@@ -1227,7 +1230,7 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     creating.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
-    picker.get_by_role("menuitem", name=MOCK_MODEL_ID).click()
+    picker.get_by_role("menuitemradio", name=MOCK_MODEL_ID).click()
     dialog_name_box(creating).fill(name)
     creating.get_by_role("textbox", name="Instructions").fill(prompt)
     with page.expect_response(

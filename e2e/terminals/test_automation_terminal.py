@@ -121,7 +121,7 @@ def _model_menu(page: Page, dialog: Locator, shown: str, search: str) -> Locator
 
 
 def _pick_model(page: Page, dialog: Locator, name: str, shown: str = "Select model") -> None:
-    _model_menu(page, dialog, shown, name).get_by_role("menuitem", name=name).click()
+    _model_menu(page, dialog, shown, name).get_by_role("menuitemradio", name=name).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(dialog.get_by_role("button", name=name).first).to_be_visible()
 
@@ -148,7 +148,9 @@ def test_the_automation_dialog_offers_a_terminal_only_once_the_person_has_one(
     connection = _connect(admin, terminal, scheduler)
     with_one = _open_create_dialog(page)
     menu = open_terminal_menu(page, with_one)
-    expect(menu.get_by_role("menuitem", name=connection["name"])).to_be_visible()
+    option = menu.get_by_role("menuitemradio", name=connection["name"])
+    expect(option).to_be_visible()
+    expect(option).not_to_be_checked()
     expect(working_directory(menu)).to_have_count(0)
 
 
@@ -212,11 +214,13 @@ def test_picking_the_picked_terminal_again_takes_it_and_its_working_directory_of
 
     editing = automation_page(page)
     menu = open_terminal_menu(page, editing, name)
+    expect(menu.get_by_role("menuitemradio", name=name)).to_be_checked()
     expect(working_directory(menu)).to_have_value(DIRECTORY)
     toggle_terminal(page, menu, name)
     expect(terminal_button(editing)).to_be_visible()
 
     menu = open_terminal_menu(page, editing)
+    expect(menu.get_by_role("menuitemradio", name=name)).not_to_be_checked()
     expect(working_directory(menu)).to_have_count(0)
     toggle_terminal(page, menu, name)
     menu = open_terminal_menu(page, editing, name)
@@ -242,9 +246,9 @@ def test_the_agents_of_a_picked_terminal_join_the_models_of_an_automation(
 
     dialog = _open_create_dialog(page)
     models = _model_menu(page, dialog, "Select model", MOCK_MODEL_ID)
-    expect(models.get_by_role("menuitem", name=MOCK_MODEL_ID)).to_be_visible()
+    expect(models.get_by_role("menuitemradio", name=MOCK_MODEL_ID)).to_be_visible()
     models.get_by_role("textbox", name="Search a model").fill(AGENT_NAME)
-    expect(models.get_by_role("menuitem")).to_have_count(0)
+    expect(models.get_by_role("menuitemradio")).to_have_count(0)
     dialog.get_by_role("button", name="Select model").first.click()
     expect(page.get_by_role("menu")).to_have_count(0)
 

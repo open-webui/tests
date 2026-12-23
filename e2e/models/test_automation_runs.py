@@ -74,7 +74,7 @@ def test_run_now_lists_a_run_whose_chat_holds_the_answer(page_for, scheduler, up
     creating.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill("mock-model")
-    picker.get_by_role("menuitem", name="mock-model").click()
+    picker.get_by_role("menuitemradio", name="mock-model").click()
     creating.get_by_role("textbox", name="Instructions").fill(prompt)
     creating.get_by_role("button", name="Create", exact=True).click()
 
@@ -112,8 +112,11 @@ def test_the_run_history_lists_every_run_with_its_chat(
     created = automation_page(page).get_by_text("Automation created")
     assert run_entries(page).first.bounding_box()["y"] < created.bounding_box()["y"]
     automation_page(page).get_by_role("button", name="Sort", exact=True).click()
+    expect(page.get_by_role("menuitemradio", name="Newest first", exact=True)).to_be_checked()
+    oldest = page.get_by_role("menuitemradio", name="Oldest first", exact=True)
+    expect(oldest).not_to_be_checked()
     with page.expect_response(lambda response: "direction=asc" in response.url) as listed:
-        page.get_by_role("menuitem", name="Oldest first", exact=True).click()
+        oldest.click()
     assert listed.value.ok, listed.value.text()
     expect(page.get_by_role("menu")).to_have_count(0)
     assert created.bounding_box()["y"] < run_entries(page).first.bounding_box()["y"], (

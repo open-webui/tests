@@ -111,6 +111,6 @@ def test_opening_a_dropdown_in_the_automation_dialog_on_a_phone_focuses_no_text_
     dialog_trigger_kind(creating).click()
 
     expect(
-        page.get_by_role("menu").get_by_role("menuitem", name="Once", exact=True)
+        page.get_by_role("menu").get_by_role("menuitemradio", name="Once", exact=True)
     ).to_be_visible()
     assert focused_text_field(page) is None, "opening the dropdown focused a text field (#31657)"

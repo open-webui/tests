@@ -65,6 +65,7 @@ from utils.automations_page import (
     open_page_menu_entry,
     property_row,
     save_changes,
+    status_switch,
     trigger_card,
     wait_until_loaded,
 )
@@ -152,10 +153,12 @@ def test_pausing_and_resuming_sticks_on_both_pages(page_for, scheduler, make_aut
     page = page_for(scheduler, path=f"/automations/{automation['id']}")
     expect_instructions(page, automations.action_of(automation)["prompt"])
 
-    automation_page(page).get_by_role("switch", name="Active").click()
+    expect(status_switch(page)).to_be_checked()
+    status_switch(page).click()
+    expect(status_switch(page)).not_to_be_checked()
     expect(property_row(page, "Status")).to_contain_text("Paused")
     page.reload()
-    expect(automation_page(page).get_by_role("switch", name="Paused")).not_to_be_checked()
+    expect(status_switch(page)).not_to_be_checked()
     expect(property_row(page, "Status")).to_contain_text("Paused")
 
     row = _list_row(page, automation["name"])
@@ -164,7 +167,7 @@ def test_pausing_and_resuming_sticks_on_both_pages(page_for, scheduler, make_aut
     expect(row.get_by_role("switch")).to_be_checked()
 
     open_automation(page, automation)
-    expect(automation_page(page).get_by_role("switch", name="Active")).to_be_checked()
+    expect(status_switch(page)).to_be_checked()
     expect(property_row(page, "Status")).to_contain_text("Active")
 
 

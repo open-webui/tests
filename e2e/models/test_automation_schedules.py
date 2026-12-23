@@ -81,7 +81,6 @@ from harness import upstream as reply
 from harness.calendar_api import set_timezone
 from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import (
-    automation_page,
     automation_row,
     create_manually,
     dialog_name_box,
@@ -94,12 +93,12 @@ from utils.automations_page import (
     run_entries,
     run_now,
     save_changes,
+    status_switch,
     wait_until_loaded,
 )
 from utils.chat_ui import chat_input, chat_tab_bar, conversation, expect_reply
 from utils.date_field import date_field, full_date, pick_date
 from utils.folder_page import folder_chat, show_folder_section
-from utils.menus import late_menu_entry
 from utils.page_tabs import page_tab
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -134,7 +133,7 @@ def pick_model(page: Page, dialog: Locator, name: str) -> None:
     dialog.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(name)
-    picker.get_by_role("menuitem", name=name).click()
+    picker.get_by_role("menuitemradio", name=name).click()
 
 
 def choose_schedule(page: Page, dialog: Locator, kind: str) -> None:
@@ -186,7 +185,12 @@ def set_weekly(page: Page, dialog: Locator) -> None:
     days = dialog.get_by_role("button", name="Days", exact=True)
     expect(days).to_have_text("Mo")
     days.click()
-    late_menu_entry(page.get_by_role("menu"), "Thursday", exact=True).click()
+    days_menu = page.get_by_role("menu")
+    expect(days_menu.get_by_role("menuitemcheckbox", name="Monday", exact=True)).to_be_checked()
+    thursday = days_menu.get_by_role("menuitemcheckbox", name="Thursday", exact=True)
+    expect(thursday).not_to_be_checked()
+    thursday.click()
+    expect(thursday).to_be_checked()
     expect(days).to_have_text("Mo, Th")
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
@@ -371,9 +375,9 @@ def test_an_automation_filed_in_a_folder_runs_into_it_under_its_prompt(
 
     dialog.get_by_role("button", name="New chat", exact=True).last.click()
     destinations = page.get_by_role("menu")
-    destinations.get_by_role("menuitem", name="Folder", exact=True).click()
+    destinations.get_by_role("menuitemradio", name="Folder", exact=True).click()
     destinations.get_by_placeholder("Search folders").fill(folder)
-    late_menu_entry(destinations, folder).click()
+    destinations.get_by_role("menuitemradio", name=folder).click()
     expect(dialog.get_by_role("button", name=folder).last).to_be_visible()
     automation_id = finish(page, dialog, prompt, title)
 
@@ -430,7 +434,8 @@ def test_the_calendar_shows_an_active_automations_runs_and_opens_them(
     upcoming.first.click()
     expect(page).to_have_url(re.compile(f"/automations/{automation_id}$"))
 
-    automation_page(page).get_by_role("switch", name="Active").click()
+    status_switch(page).click()
+    expect(status_switch(page)).not_to_be_checked()
     expect(property_row(page, "Status")).to_contain_text("Paused")
     run_now(page, scheduler, automation_id)
 

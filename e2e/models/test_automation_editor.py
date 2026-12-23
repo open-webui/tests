@@ -83,6 +83,7 @@ from utils.automations_page import (
     property_row,
     run_now,
     save_changes,
+    status_switch,
     trigger_card,
     trigger_kinds,
     wait_until_loaded,
@@ -121,7 +122,7 @@ def pick_model(page: Page, dialog: Locator, name: str = MOCK_MODEL_ID) -> None:
     dialog.get_by_role("button", name="Select model").first.click()
     picker = page.get_by_role("menu")
     picker.get_by_role("textbox", name="Search a model").fill(name)
-    picker.get_by_role("menuitem", name=name).click()
+    picker.get_by_role("menuitemradio", name=name).click()
     expect(page.get_by_role("menu")).to_have_count(0)
 
 
@@ -283,7 +284,7 @@ def test_cancel_and_escape_close_the_dialog_without_saving(page_for, scheduler):
         pick_model(page, dialog)
         # Escape in an open menu closes only the menu
         dialog_trigger_kind(dialog).click()
-        expect(page.get_by_role("menu").get_by_role("menuitem", name="Once")).to_be_visible()
+        expect(page.get_by_role("menu").get_by_role("menuitemradio", name="Once")).to_be_visible()
         page.keyboard.press("Escape")
         expect(page.get_by_role("menu")).to_have_count(0)
         expect(dialog).to_be_visible()
@@ -364,7 +365,7 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
     expect(search).to_be_focused()
     page.keyboard.type(MOCK_MODEL_ID)
     page.keyboard.press("Tab")
-    expect(page.get_by_role("menuitem", name=MOCK_MODEL_ID)).to_be_focused()
+    expect(page.get_by_role("menuitemradio", name=MOCK_MODEL_ID)).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(dialog.get_by_role("button", name=MOCK_MODEL_ID).first).to_be_visible()
@@ -391,7 +392,7 @@ def destination_menu(page: Page, scope: Locator) -> Locator:
     """Open the Destination menu from its value in `scope` and return it."""
     scope.click()
     menu = page.get_by_role("menu")
-    expect(menu.get_by_role("menuitem", name="New chat")).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="New chat")).to_be_visible()
     return menu
 
 
@@ -429,10 +430,12 @@ def test_a_channel_and_its_thread_options_are_saved_from_the_dialog_and_the_page
     pick_model(page, dialog)
 
     menu = destination_menu(page, dialog.get_by_role("button", name="New chat", exact=True))
-    menu.get_by_role("menuitem", name="Channel", exact=True).click()
-    menu.get_by_role("menuitem", name=channel).click()
+    expect(menu.get_by_role("menuitemradio", name="New chat", exact=True)).to_be_checked()
+    menu.get_by_role("menuitemradio", name="Channel", exact=True).click()
+    menu.get_by_role("menuitemradio", name=channel).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     menu = destination_menu(page, dialog.get_by_role("button", name=f"#{channel}"))
+    expect(menu.get_by_role("menuitemradio", name=channel)).to_be_checked()
     reply_in_thread = menu.get_by_role("switch", name="Reply in thread")
     new_thread = menu.get_by_role("switch", name="Start each run in new thread")
     expect(reply_in_thread).to_be_checked()
@@ -503,7 +506,9 @@ def test_runs_continue_one_chat_until_new_chats_are_switched_back_on(
     destination_value(page).focus()
     page.keyboard.press("Enter")
     menu = page.get_by_role("menu")
-    expect(menu.get_by_role("menuitem", name="New chat")).to_be_focused()
+    new_chat_item = menu.get_by_role("menuitemradio", name="New chat")
+    expect(new_chat_item).to_be_focused()
+    expect(new_chat_item).to_be_checked()
     new_chat = menu.get_by_role("switch", name="Start each run in new chat")
     expect(new_chat).to_be_checked()
     tab_to(page, menu, new_chat)
@@ -578,11 +583,11 @@ def test_model_destination_and_action_edits_on_the_page_survive_a_reload(
         property_row(page, "Model").get_by_role("button").click()
         picker = page.get_by_role("menu")
         picker.get_by_role("textbox", name="Search a model").fill(other_model)
-        picker.get_by_role("menuitem", name=other_model).click()
+        picker.get_by_role("menuitemradio", name=other_model).click()
         expect(property_row(page, "Model")).to_contain_text(other_model)
         menu = destination_menu(page, destination_value(page))
-        menu.get_by_role("menuitem", name="Folder", exact=True).click()
-        menu.get_by_role("menuitem", name=folder).click()
+        menu.get_by_role("menuitemradio", name="Folder", exact=True).click()
+        menu.get_by_role("menuitemradio", name=folder).click()
         expect(destination_value(page)).to_have_text(folder)
         save_changes(page)
 
@@ -676,7 +681,8 @@ def test_a_reader_sees_the_editor_read_only(page_for, scheduler, make_automation
     expect(panel.get_by_text(re.compile(r"Shared by\s.*\s·\s*Read", re.S))).to_be_visible()
     expect(name_box(page)).not_to_be_editable()
     expect(instructions(page)).not_to_be_editable()
-    expect(panel.get_by_role("switch", name="Active")).to_be_disabled()
+    expect(status_switch(page)).to_be_disabled()
+    expect(status_switch(page)).to_be_checked()
     expect(panel.get_by_role("button", name="Run now", exact=True)).to_have_count(0)
     expect_schedule(page, "day", at="09:00")
     schedule = trigger_card(page)
@@ -721,7 +727,9 @@ def test_a_writer_renames_reschedules_pauses_and_runs_but_cannot_change_what_it_
     expect_schedule(page, "day", at="09:00")
     trigger_card(page).get_by_role("combobox", name="Repeat").select_option(label="hour")
     save_changes(page)
-    panel.get_by_role("switch", name="Active").click()
+    expect(status_switch(page)).to_be_checked()
+    status_switch(page).click()
+    expect(status_switch(page)).not_to_be_checked()
     expect(property_row(page, "Status")).to_contain_text("Paused")
 
     page.reload()
