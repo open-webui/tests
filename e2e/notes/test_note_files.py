@@ -268,7 +268,9 @@ def test_a_reader_previews_a_spreadsheet_the_owner_put_on_the_note(page_for, mak
     page = open_note(page_for, reader, note_id)
     file_chip(page, SHEET_NAME).click()
     dialog = page.get_by_role("dialog").filter(has_text=SHEET_NAME)
-    dialog.get_by_role("button", name="Preview", exact=True).click()
+    preview_tab = dialog.get_by_role("tab", name="Preview", exact=True)
+    preview_tab.click()
+    expect(preview_tab).to_have_attribute("aria-selected", "true")
 
     # the preview is a grid of cells since d4e8493cc
     expect(dialog.get_by_role("gridcell", name="06:40")).to_be_visible()

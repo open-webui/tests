@@ -111,7 +111,9 @@ def attach_and_open(chat: ChatSurface, name: str, content: str | bytes, mime_typ
 def show_preview(shown: Locator) -> None:
     """A dialog shows the read text first and the file on its Preview tab, a tab the file."""
     if is_dialog(shown):
-        shown.get_by_role("button", name="Preview", exact=True).click()
+        preview_tab = shown.get_by_role("tab", name="Preview", exact=True)
+        preview_tab.click()
+        expect(preview_tab).to_have_attribute("aria-selected", "true")
 
 
 def ask_with_attachments(chat: ChatSurface, upstream, question: str) -> None:

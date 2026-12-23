@@ -245,32 +245,46 @@ def test_unprocessed_markdown_and_code_files_preview_their_contents(page_for, ma
 
     files.get_by_text("notes.md", exact=True).click()
     viewer = page.get_by_role("dialog", name="notes.md")
+    content_tab = viewer.get_by_role("tab", name="Content", exact=True)
+    preview_tab = viewer.get_by_role("tab", name="Preview", exact=True)
+    expect(content_tab).to_have_attribute("aria-selected", "true")
+    expect(preview_tab).to_have_attribute("aria-selected", "false")
     expect(viewer.get_by_text("No content", exact=True)).to_be_visible()
     expect(viewer.get_by_text("Harbour log")).to_have_count(0)
-    viewer.get_by_role("button", name="Preview", exact=True).click()
+    preview_tab.click()
+    expect(preview_tab).to_have_attribute("aria-selected", "true")
+    expect(content_tab).to_have_attribute("aria-selected", "false")
     expect(
         viewer.get_by_role("heading", name="Harbour log"),
         "Preview did not render the Markdown heading for an unprocessed file",
     ).to_be_visible()
     expect(viewer.locator("strong", has_text="pilot")).to_be_visible()
     expect(viewer.get_by_text("No content", exact=True)).to_have_count(0)
-    viewer.get_by_role("button", name="Content", exact=True).click()
+    content_tab.click()
+    expect(content_tab).to_have_attribute("aria-selected", "true")
     expect(viewer.get_by_text("No content", exact=True)).to_be_visible()
     viewer.get_by_role("button", name="Close", exact=True).click()
     expect(viewer).to_have_count(0)
 
     files.get_by_text("beacon.py", exact=True).click()
     code_viewer = page.get_by_role("dialog", name="beacon.py")
+    code_content_tab = code_viewer.get_by_role("tab", name="Content", exact=True)
+    code_preview_tab = code_viewer.get_by_role("tab", name="Preview", exact=True)
+    expect(code_content_tab).to_have_attribute("aria-selected", "true")
+    expect(code_preview_tab).to_have_attribute("aria-selected", "false")
     expect(code_viewer.get_by_text("No content", exact=True)).to_be_visible()
     expect(code_viewer.get_by_text("signal_harbour")).to_have_count(0)
-    code_viewer.get_by_role("button", name="Preview", exact=True).click()
+    code_preview_tab.click()
+    expect(code_preview_tab).to_have_attribute("aria-selected", "true")
+    expect(code_content_tab).to_have_attribute("aria-selected", "false")
     expect(
         code_viewer.locator("code"),
         "Preview did not show the code for an unprocessed file",
     ).to_contain_text("signal_harbour")
     expect(code_viewer.locator("code")).to_contain_text("beacon-")
     expect(code_viewer.get_by_text("No content", exact=True)).to_have_count(0)
-    code_viewer.get_by_role("button", name="Content", exact=True).click()
+    code_content_tab.click()
+    expect(code_content_tab).to_have_attribute("aria-selected", "true")
     expect(code_viewer.get_by_text("No content", exact=True)).to_be_visible()
 
 

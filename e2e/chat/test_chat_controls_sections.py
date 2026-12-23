@@ -145,11 +145,13 @@ def test_a_file_opened_under_files_stays_open_when_clicked_inside(chat_for, make
     expect_reply(chat, "Read it.")
     panel = open_chat_controls(chat)
     listed_file(panel, "harbour.md").get_by_text("harbour.md").click()
-    preview = page.get_by_role("dialog").filter(has=page.get_by_role("button", name="Preview"))
+    preview = page.get_by_role("dialog").filter(has=page.get_by_role("tab", name="Preview"))
     expect(preview).to_be_visible()
 
-    preview.get_by_role("button", name="Preview").click()
+    preview_tab = preview.get_by_role("tab", name="Preview")
+    preview_tab.click()
 
+    expect(preview_tab).to_have_attribute("aria-selected", "true")
     expect(preview.locator("strong", has_text="cormorants")).to_be_visible()
     expect(listed_file(panel, "harbour.md")).to_be_visible()
 
