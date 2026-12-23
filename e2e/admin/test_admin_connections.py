@@ -127,8 +127,8 @@ def test_an_added_connection_lists_only_its_allowed_models_under_the_prefix(
     form = add_connection(settings, CHAT_COMPLETIONS)
     form.get_by_label("URL", exact=True).fill(url)
     form.get_by_role("textbox", name="API Key").fill("sk-admin-added")
-    form.get_by_role("button", name="External", exact=True).click()
-    expect(form.get_by_role("button", name="Local", exact=True)).to_be_visible()
+    form.get_by_role("button", name="Connection Type External", exact=True).click()
+    expect(form.get_by_role("button", name="Connection Type Local", exact=True)).to_be_visible()
     form.get_by_role("button", name="Verify Connection").click()
     expect(page.get_by_text("Server connection verified")).to_be_visible()
     verified = listener.requests_to("/v1/models")[-1]

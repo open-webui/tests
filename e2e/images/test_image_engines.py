@@ -544,7 +544,11 @@ def test_the_default_image_models_are_chosen_in_the_tab_and_in_the_model_editor(
         row = image_model_row(editor)
         expect(row).to_contain_text("Default")
         row.click()
-        admin_page.get_by_role("menuitem", name="b-paint (Studio B)", exact=True).click()
+        menu = admin_page.get_by_role("menu")
+        expect(menu.get_by_role("menuitemradio", name="Default", exact=True)).to_be_checked()
+        choice = menu.get_by_role("menuitemradio", name="b-paint (Studio B)", exact=True)
+        expect(choice).not_to_be_checked()
+        choice.click()
         expect(row).to_contain_text("b-paint (Studio B)")
         save_model(editor)
 

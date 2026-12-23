@@ -633,9 +633,15 @@ def test_a_default_terminal_that_is_gone_reads_unavailable_and_none_takes_it_off
     expect_model_default_terminal(editor, "Unavailable")
 
     model_default_terminal(editor).click()
+    menu = page.get_by_role("menu")
     for offered in ("None", "Unavailable", QUAY, SLIP):
-        expect(page.get_by_role("menuitem", name=offered, exact=True)).to_be_visible()
-    page.get_by_role("menuitem", name="None", exact=True).click()
+        option = menu.get_by_role("menuitemradio", name=offered, exact=True)
+        expect(option).to_be_visible()
+        if offered == "Unavailable":
+            expect(option).to_be_checked()
+        else:
+            expect(option).not_to_be_checked()
+    menu.get_by_role("menuitemradio", name="None", exact=True).click()
     expect_model_default_terminal(editor, "None")
 
     def updates_the_model(response) -> bool:

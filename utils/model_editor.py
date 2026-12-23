@@ -80,7 +80,7 @@ def expect_model_default_terminal(editor: Locator, name: str) -> None:
 
 def choose_model_default_terminal(editor: Locator, name: str) -> None:
     model_default_terminal(editor).click()
-    editor.page.get_by_role("menuitem", name=name, exact=True).click()
+    editor.page.get_by_role("menu").get_by_role("menuitemradio", name=name, exact=True).click()
     expect_model_default_terminal(editor, name)
 
 
