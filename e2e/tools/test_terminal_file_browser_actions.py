@@ -51,7 +51,7 @@ from harness.backends import wait_until
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import home_files_tab, open_files_tab, pick_terminal
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, chat_tab_bar, expect_reply, send
-from utils.file_browser import rest_pointer
+from utils.file_browser import choose_view, rest_pointer
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -306,14 +306,15 @@ def test_the_grid_view_shows_folders_with_their_item_count_and_is_kept_after_a_r
     # in the list a row's name is its whole line, so no row is named by the file alone
     expect(browser.get_by_role("button", name="draft-letter.txt", exact=True)).to_have_count(0)
 
-    _choose_action(browser, "Grid view")
+    choose_view(browser, "Grid view")
 
     folder = browser.get_by_role("button", name=charts.name, exact=True)
     expect(folder).to_contain_text("2 items")
     expect(browser.get_by_role("button", name="draft-letter.txt", exact=True)).to_be_visible()
     browser.get_by_label("Actions", exact=True).click()
     menu = _page(browser).get_by_role("menu")
-    expect(menu.get_by_role("menuitem", name="Grid view")).to_have_attribute("aria-pressed", "true")
+    expect(menu.get_by_role("menuitemradio", name="Grid view", exact=True)).to_be_checked()
+    expect(menu.get_by_role("menuitemradio", name="List view", exact=True)).not_to_be_checked()
     _page(browser).keyboard.press("Escape")
     expect(menu).to_have_count(0)
 
@@ -328,7 +329,7 @@ def test_the_grid_view_shows_folders_with_their_item_count_and_is_kept_after_a_r
     region = open_files_tab(page)
     expect(region.get_by_role("button", name="draft-letter.txt", exact=True)).to_be_visible()
 
-    _choose_action(region, "List view")
+    choose_view(region, "List view")
     expect(region.get_by_role("button", name="draft-letter.txt", exact=True)).to_have_count(0)
     expect(region.get_by_text("draft-letter.txt", exact=True)).to_be_visible()
 

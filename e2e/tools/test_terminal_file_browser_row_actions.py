@@ -341,14 +341,18 @@ def test_a_read_only_folder_offers_nothing_that_would_write_to_it(browser, quay,
     # beside the path now, and beside the file in it
     expect(browser.get_by_text("Read-only", exact=True).first).to_be_visible()
 
-    offered = _disabled(open_actions(browser), "menuitem")
+    menu = open_actions(browser)
+    offered = _disabled(menu, "menuitem")
     assert offered == {
         **WRITING_ACTIONS,
         "Download": False,
         "Show Hidden Files": False,
+    }, f"the Actions menu of a read-only folder: {offered}"
+    views = _disabled(menu, "menuitemradio")
+    assert views == {
         "Grid view": False,
         "List view": False,
-    }, f"the Actions menu of a read-only folder: {offered}"
+    }, f"the view choices of a read-only folder: {views}"
     close_menu(browser.page)
 
     offered = _disabled(folder_menu(browser), "button")

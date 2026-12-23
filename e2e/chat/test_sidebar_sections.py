@@ -670,14 +670,16 @@ def test_folder_menu_move_files_a_folder_under_another_and_back_to_the_top_level
     expect(folder_row(sidebar, beacon)).to_be_visible()
 
     targets = _open_submenu(_open_folder_menu(sidebar, atlas), "Move")
-    expect(targets.get_by_role("menuitem", name=beacon, exact=True)).to_be_visible()
+    beacon_choice = targets.get_by_role("menuitemradio", name=beacon, exact=True)
+    expect(beacon_choice).to_be_visible()
+    expect(beacon_choice).not_to_be_checked()
     for name in (atlas, atlas_notes):
         expect(
-            targets.get_by_role("menuitem", name=name, exact=True),
+            targets.get_by_role("menuitemradio", name=name, exact=True),
             f"Move offers {name!r}, the folder itself or its own subfolder",
         ).to_have_count(0)
     with page.expect_response(FOLDER_PARENT_URL) as moved:
-        targets.get_by_role("menuitem", name=beacon, exact=True).click()
+        beacon_choice.click()
     assert moved.value.ok, moved.value.text()
     expect(page.get_by_role("menu")).to_have_count(0)
     assert _stored_parent_id(owner, atlas_id) == beacon_id
@@ -698,6 +700,9 @@ def test_folder_menu_move_files_a_folder_under_another_and_back_to_the_top_level
     expect(folder_row(sidebar, atlas)).to_have_count(1)
 
     targets = _open_submenu(_open_folder_menu(sidebar, atlas), "Move")
+    current = targets.get_by_role("menuitemradio", name=beacon, exact=True)
+    expect(current).to_be_checked()
+    expect(current).to_be_disabled()
     with page.expect_response(FOLDER_PARENT_URL) as moved_back:
         targets.get_by_role("menuitem", name="No folder", exact=True).click()
     assert moved_back.value.ok, moved_back.value.text()

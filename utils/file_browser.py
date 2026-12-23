@@ -3,10 +3,10 @@
 `connected_browser` connects an Open Terminal for a person and opens Files in their chat.
 `listed` is what the list shows from top to bottom, `row` one entry, `select` adds an entry to
 the selection and `rest_pointer` takes the pointer off the list so that no preview covers it.
-`choose_action` and `sort_by` pick from the toolbar's Actions and Sort menus, `row_menu` opens an
-entry's More menu and `folder_menu` the menu a right click on the empty part of the list opens.
-`crumb` is a folder in the path above the list and `enter` opens a folder made on disk after the
-list loaded.
+`choose_action`, `choose_view` and `sort_by` pick from the toolbar's Actions and Sort menus,
+`row_menu` opens an entry's More menu and `folder_menu` the menu a right click on the empty part of
+the list opens. `crumb` is a folder in the path above the list and `enter` opens a folder made on
+disk after the list loaded.
 """
 
 from __future__ import annotations
@@ -97,6 +97,12 @@ def open_actions(browser: Locator) -> Locator:
 
 def choose_action(browser: Locator, action: str) -> None:
     open_actions(browser).get_by_role("menuitem", name=action, exact=True).click()
+
+
+def choose_view(browser: Locator, view: str) -> None:
+    menu = open_actions(browser)
+    menu.get_by_role("menuitemradio", name=view, exact=True).click()
+    expect(menu).to_have_count(0)
 
 
 def sort_by(browser: Locator, order: str) -> None:

@@ -44,6 +44,7 @@ from harness.backends import wait_until
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import pick_terminal
 from utils.chat_ui import chat_tab_bar
+from utils.file_browser import choose_view
 from utils.user_menu import user_menu_trigger
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -139,8 +140,7 @@ def test_selecting_keeps_the_rows_in_place_and_a_click_beside_them_clears_it(
     expect(browser.get_by_role("button", name="Select All")).to_be_visible()
     assert _top(first) == before, f"the rows moved from {before} to {_top(first)} on selecting"
 
-    browser.get_by_label("Actions", exact=True).click()
-    browser.page.get_by_role("menu").get_by_role("menuitem", name="Grid view").click()
+    choose_view(browser, "Grid view")
     # the grid has no name or role of its own
     tiles = browser.locator("ul").filter(has=browser.page.get_by_text("pick-b.txt", exact=True))
     browser.get_by_text("pick-b.txt", exact=True).click(modifiers=["Control"])

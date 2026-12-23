@@ -245,9 +245,10 @@ def test_a_rows_menu_renames_a_note_and_deletes_it_after_confirming(page_for, ma
     expect(note_row(page, f"Doomed {tag}")).to_have_count(0)
 
 
-def _pick_move(page: Page, menu: Locator, target: str) -> None:
+def _open_move(page: Page, menu: Locator) -> Locator:
     menu.get_by_role("menuitem", name="Move", exact=True).hover()
-    page.get_by_role("menuitem", name=target, exact=True).click()
+    expect(page.get_by_role("menu")).to_have_count(2)
+    return page.get_by_role("menu").last
 
 
 def test_move_files_a_note_in_a_folder_and_takes_it_out_again(page_for, make_user):
@@ -261,14 +262,21 @@ def test_move_files_a_note_in_a_folder_and_takes_it_out_again(page_for, make_use
     expect(row).to_be_visible()
     expect(row.get_by_text(folder_name)).to_have_count(0)
 
-    _pick_move(page, row_menu(page, f"Drifter {tag}", page.get_by_role("main")), folder_name)
+    targets = _open_move(page, row_menu(page, f"Drifter {tag}", page.get_by_role("main")))
+    choice = targets.get_by_role("menuitemradio", name=folder_name, exact=True)
+    expect(choice).not_to_be_checked()
+    choice.click()
     expect(row.get_by_text(folder_name, exact=True)).to_be_visible()
     assert _folder_titles(owner, folder_id) == [f"Drifter {tag}"]
 
     page.goto(f"/notes/{note_id}")
     page.get_by_role("button", name="Note Menu", exact=True).click()
     menu = page.get_by_role("menu").first
-    _pick_move(page, menu, "No folder")
+    targets = _open_move(page, menu)
+    current = targets.get_by_role("menuitemradio", name=folder_name, exact=True)
+    expect(current).to_be_checked()
+    expect(current).to_be_disabled()
+    targets.get_by_role("menuitem", name="No folder", exact=True).click()
     expect(page.get_by_role("menuitem", name="No folder", exact=True)).to_have_count(0)
     open_folder(page, folder_id, folder_name)
     show_library(page)
