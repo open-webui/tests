@@ -15,5 +15,7 @@ def expand_git_panel(page: Page, folder: str) -> Locator:
     files.get_by_text(folder, exact=True).click()
     git = page.get_by_role("region", name="Git")
     git.get_by_role("button", name="Expand Git panel").click()
-    expect(git.get_by_role("button", name="Collapse Git panel")).to_be_visible()
+    collapse = git.get_by_role("button", name="Collapse Git panel")
+    expect(collapse).to_be_visible()
+    expect(collapse).to_have_attribute("aria-expanded", "true")
     return git

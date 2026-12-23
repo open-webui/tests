@@ -405,7 +405,9 @@ def _pull_requests(page_for, forge: Forge) -> tuple[Page, Locator]:
     """A chat page of the person with the logbook's Pull requests view open."""
     page = page_for(forge.person)
     git = _git_panel_in(page, "logbook")
-    git.get_by_role("button", name="Pull requests", exact=True).click()
+    pr_tab = git.get_by_role("tab", name="Pull requests", exact=True)
+    pr_tab.click()
+    expect(pr_tab).to_have_attribute("aria-selected", "true")
     expect(_listed(git, 12)).to_be_visible()
     return page, git
 
@@ -440,7 +442,7 @@ def _expect_listed(git: Locator, numbers: list[int]) -> None:
 
 def _show(page: Page, git: Locator, state: str) -> None:
     git.get_by_role("button", name="Filter pull requests").click()
-    page.get_by_role("menu").get_by_role("menuitem", name=state, exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitemradio", name=state, exact=True).click()
 
 
 def _confirm(page: Page, action: str, pull_request: str) -> None:
@@ -463,13 +465,13 @@ def test_pull_requests_show_only_for_a_repository_that_has_them_and_list_by_stat
     page = page_for(forge.person)
     git = _git_panel_in(page, "sketches")
     # a repository whose pull requests the terminal cannot reach has Changes and History alone
-    expect(git.get_by_role("button", name="History", exact=True)).to_be_visible()
-    expect(git.get_by_role("button", name="Pull requests", exact=True)).to_have_count(0)
+    expect(git.get_by_role("tab", name="History", exact=True)).to_be_visible()
+    expect(git.get_by_role("tab", name="Pull requests", exact=True)).to_have_count(0)
 
     files = page.get_by_role("region", name="File browser")
     files.get_by_role("button", name="Back", exact=True).click()
     git = expand_git_panel(page, "logbook")
-    git.get_by_role("button", name="Pull requests", exact=True).click()
+    git.get_by_role("tab", name="Pull requests", exact=True).click()
 
     # the open ones first, newest on top, a draft named as one
     _expect_listed(git, [16, 14, 12])
@@ -560,25 +562,32 @@ def test_an_opened_pull_request_shows_its_summary_its_code_its_checks_and_its_ac
     expect(git.get_by_text("charts", exact=True)).to_be_visible()
     expect(git.get_by_text("No conflicts", exact=True)).to_be_visible()
 
-    git.get_by_role("button", name="Code", exact=True).click()
+    code_tab = git.get_by_role("tab", name="Code", exact=True)
+    code_tab.click()
+    expect(code_tab).to_have_attribute("aria-selected", "true")
     expect(git.get_by_text("east channel: six metres")).to_be_visible()
     expect(git.get_by_text("east channel: four metres")).to_be_visible()
     expect(git.get_by_text("Six metres at low water.")).to_have_count(0)
 
-    git.get_by_role("button", name="Checks", exact=True).click()
+    checks_tab = git.get_by_role("tab", name="Checks", exact=True)
+    checks_tab.click()
+    expect(checks_tab).to_have_attribute("aria-selected", "true")
     expect(git.get_by_text("build", exact=True)).to_be_visible()
     expect(git.get_by_text("success", exact=True)).to_be_visible()
     expect(git.get_by_text("soundings/lint", exact=True)).to_be_visible()
     expect(git.get_by_text("failure", exact=True)).to_be_visible()
 
-    git.get_by_role("button", name="Activity", exact=True).click()
+    activity_tab = git.get_by_role("tab", name="Activity", exact=True)
+    activity_tab.click()
+    expect(activity_tab).to_have_attribute("aria-selected", "true")
     expect(git.get_by_text("Checked against the lead line.")).to_be_visible()
 
     # one without a description, checks or reviewers says so
     _listed(git, 14).click()
+    expect(_listed(git, 14)).to_have_attribute("aria-current", "true")
     expect(git.get_by_text("No description")).to_be_visible()
     expect(git.get_by_text("Six metres at low water.")).to_have_count(0)
-    git.get_by_role("button", name="Checks", exact=True).click()
+    git.get_by_role("tab", name="Checks", exact=True).click()
     expect(git.get_by_text("No checks")).to_be_visible()
     expect(git.get_by_text("soundings/lint", exact=True)).to_have_count(0)
 
@@ -623,7 +632,7 @@ def test_a_pull_request_is_edited_and_checked_out_from_its_actions(page_for, for
 def test_a_pull_request_is_commented_on_approved_and_sent_back_for_changes(page_for, forge):
     page, git = _pull_requests(page_for, forge)
     _listed(git, 12).click()
-    git.get_by_role("button", name="Activity", exact=True).click()
+    git.get_by_role("tab", name="Activity", exact=True).click()
     expect(git.get_by_text("Checked against the lead line.")).to_be_visible()
     comment = git.get_by_role("textbox", name="Comment")
     send_comment = git.get_by_role("button", name="Comment", exact=True)
@@ -650,16 +659,16 @@ def test_a_pull_request_is_commented_on_approved_and_sent_back_for_changes(page_
     assert [body["event"] for body in forge.asked_to("review")] == ["approve"], (
         f"the terminal got the reviews {forge.asked_to('review')}"
     )
-    git.get_by_role("button", name="Summary", exact=True).click()
+    git.get_by_role("tab", name="Summary", exact=True).click()
     expect(git.get_by_text("Open · Approved")).to_be_visible()
 
-    git.get_by_role("button", name="Activity", exact=True).click()
+    git.get_by_role("tab", name="Activity", exact=True).click()
     comment.fill("Sound it again at springs.")
     ask_for_changes.click()
     _confirm(page, "Request changes", "#12 · Chart the east channel")
     expect(git.get_by_text("cleo · Changes requested")).to_be_visible()
     expect(git.get_by_text("Sound it again at springs.")).to_be_visible()
-    git.get_by_role("button", name="Summary", exact=True).click()
+    git.get_by_role("tab", name="Summary", exact=True).click()
     expect(git.get_by_text("Open · Changes requested")).to_be_visible()
     sent = forge.asked_to("review")[-1]
     assert (sent["event"], sent["body"]) == ("request_changes", "Sound it again at springs."), sent
@@ -689,7 +698,7 @@ def test_a_pull_request_is_merged_the_way_picked_and_a_draft_or_a_conflict_canno
     _listed(git, 12).click()
     expect(git.get_by_text("Six metres at low water.")).to_be_visible()
     git.get_by_role("button", name="Merge method").click()
-    page.get_by_role("menu").get_by_role("menuitem", name="Rebase and merge").click()
+    page.get_by_role("menu").get_by_role("menuitemradio", name="Rebase and merge").click()
     expect(squash).to_have_count(0)
     rebase.click()
     _confirm(page, "Rebase and merge", "#12 · Chart the east channel")
@@ -761,7 +770,7 @@ def test_a_pull_request_changed_from_its_code_or_checks_shows_its_new_state(page
     page, git = _pull_requests(page_for, forge)
     _listed(git, 12).click()
     expect(git.get_by_text("Six metres at low water.")).to_be_visible()
-    git.get_by_role("button", name="Code", exact=True).click()
+    git.get_by_role("tab", name="Code", exact=True).click()
     expect(git.get_by_text("east channel: six metres")).to_be_visible()
 
     _actions(page, git).get_by_role("menuitem", name="Close pull request").click()
@@ -780,7 +789,7 @@ def test_a_pull_request_changed_from_its_code_or_checks_shows_its_new_state(page
     # a draft marked ready and renamed from its Checks tab
     _listed(git, 14).click()
     expect(git.get_by_text("No description")).to_be_visible()
-    git.get_by_role("button", name="Checks", exact=True).click()
+    git.get_by_role("tab", name="Checks", exact=True).click()
     expect(git.get_by_text("No checks")).to_be_visible()
     _actions(page, git).get_by_role("menuitem", name="Mark ready").click()
     _expect_offered(
@@ -834,7 +843,9 @@ def _issues(page_for, forge: Forge) -> tuple[Page, Locator]:
     """A chat page of the person with the logbook's Issues view open."""
     page = page_for(forge.person)
     git = _git_panel_in(page, "logbook")
-    git.get_by_role("button", name=re.compile(r"^Issues")).click()
+    issues_tab = git.get_by_role("tab", name=re.compile(r"^Issues"))
+    issues_tab.click()
+    expect(issues_tab).to_have_attribute("aria-selected", "true")
     expect(_listed(git, 3)).to_be_visible()
     return page, git
 
@@ -848,7 +859,7 @@ def _issue_actions(page: Page, git: Locator) -> Locator:
 
 def _show_issues(page: Page, git: Locator, state: str) -> None:
     git.get_by_role("button", name="Filter issues").click()
-    page.get_by_role("menu").get_by_role("menuitem", name=state, exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitemradio", name=state, exact=True).click()
 
 
 def test_issues_show_when_the_terminal_offers_them_and_list_by_state_and_search_the_repository(
@@ -857,13 +868,13 @@ def test_issues_show_when_the_terminal_offers_them_and_list_by_state_and_search_
     page = page_for(forge.person)
     git = _git_panel_in(page, "charts")
     # pull requests reached, issues switched off: no Issues view
-    expect(git.get_by_role("button", name="Pull requests", exact=True)).to_be_visible()
-    expect(git.get_by_role("button", name=re.compile(r"^Issues"))).to_have_count(0)
+    expect(git.get_by_role("tab", name="Pull requests", exact=True)).to_be_visible()
+    expect(git.get_by_role("tab", name=re.compile(r"^Issues"))).to_have_count(0)
 
     files = page.get_by_role("region", name="File browser")
     files.get_by_role("button", name="Back", exact=True).click()
     git = expand_git_panel(page, "logbook")
-    issues_view = git.get_by_role("button", name=re.compile(r"^Issues"))
+    issues_view = git.get_by_role("tab", name=re.compile(r"^Issues"))
     # the view names how many issues are open
     expect(issues_view).to_have_text(re.compile(r"^Issues\s*2$"))
     issues_view.click()
@@ -952,8 +963,9 @@ def test_an_opened_issue_shows_its_details_and_is_created_edited_and_commented_o
 
 def test_an_issue_is_closed_the_way_picked_and_opened_again(page_for, forge):
     page, git = _issues(page_for, forge)
-    issues_view = git.get_by_role("button", name=re.compile(r"^Issues"))
+    issues_view = git.get_by_role("tab", name=re.compile(r"^Issues"))
     _listed(git, 5).click()
+    expect(_listed(git, 5)).to_have_attribute("aria-current", "true")
     expect(git.get_by_text("No description")).to_be_visible()
 
     _issue_actions(page, git).get_by_role("menuitem", name="Close as not planned").click()
@@ -1008,7 +1020,7 @@ def test_the_chat_buttons_write_a_ready_request_into_the_message_input(page_for,
         expect(box).to_contain_text(line)
 
     _back_to_the_files(page)
-    git.get_by_role("button", name="Pull requests", exact=True).click()
+    git.get_by_role("tab", name="Pull requests", exact=True).click()
     _listed(git, 16).click()
     git.get_by_role("button", name="Resolve conflicts in chat").click()
     expect(box).to_contain_text(
@@ -1019,7 +1031,7 @@ def test_the_chat_buttons_write_a_ready_request_into_the_message_input(page_for,
 
     _back_to_the_files(page)
     _listed(git, 12).click()
-    git.get_by_role("button", name="Checks", exact=True).click()
+    git.get_by_role("tab", name="Checks", exact=True).click()
     expect(git.get_by_text("soundings/lint", exact=True)).to_be_visible()
     git.get_by_role("button", name="Fix", exact=True).click()
     expect(box).to_contain_text(

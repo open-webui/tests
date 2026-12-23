@@ -771,7 +771,9 @@ def test_the_git_panel_shows_a_changed_files_diff_commits_it_and_undoes_the_comm
     assert _git(repository, "log", "-1", "--format=%s").strip() == "Move high water to seven"
     assert _git(repository, "status", "--porcelain") == "", "the commit left changes behind"
 
-    git.get_by_role("button", name="History").click()
+    history = git.get_by_role("tab", name="History")
+    history.click()
+    expect(history).to_have_attribute("aria-selected", "true")
     expect(git.get_by_text("Move high water to seven")).to_be_visible()
     expect(git.get_by_text("Start the tide log")).to_be_visible()
 
@@ -844,16 +846,17 @@ def test_a_branch_made_in_the_branch_menu_takes_the_commit_and_main_stays_as_it_
     expect(git.get_by_text("No changes")).to_be_visible()
 
     menu = _branch_menu(git)
-    main = menu.get_by_role("menuitem", name="main", exact=True)
+    main = menu.get_by_role("menuitemradio", name="main", exact=True)
     # the menu lists the branches it had until its reload marks main as no longer current
     expect(main).to_be_enabled()
+    expect(main).to_have_attribute("aria-checked", "false")
     main.click()
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("main")
     assert _git(repository, "branch", "--show-current").strip() == "main"
     assert (repository / "tides.txt").read_text().startswith("high water at six"), (
         "switching back to main left the branch's version of the file on disk"
     )
-    git.get_by_role("button", name="History").click()
+    git.get_by_role("tab", name="History").click()
     expect(git.get_by_text("Start the tide log")).to_be_visible()
     expect(git.get_by_text("Tides in the evening")).to_have_count(0)
 
@@ -1042,7 +1045,7 @@ def test_a_push_the_remote_refuses_still_keeps_the_commit(terminal_page, reposit
         "the refused push took the commit with it"
     )
     assert _git(remote, "log", "-1", "--format=%s", "main").strip() == "Start the tide log"
-    git.get_by_role("button", name="History").click()
+    git.get_by_role("tab", name="History").click()
     expect(git.get_by_text("Push against the tide")).to_be_visible()
 
 
@@ -1253,10 +1256,10 @@ def test_a_per_chat_terminal_picked_before_the_first_message_shows_its_files_onc
     expect(_tab_strip(page).get_by_role("tab", name=folder, exact=True)).to_have_count(0)
 
 
-def _diff_setting(git: Locator, name: str) -> Locator:
+def _diff_setting(git: Locator, name: str, role: str = "menuitemradio") -> Locator:
     """Open the Git panel's Diff settings and return the entry `name` of its menu."""
     git.get_by_role("button", name="Diff settings").click()
-    entry = git.page.get_by_role("menu").get_by_role("menuitem", name=name)
+    entry = git.page.get_by_role("menu").get_by_role(role, name=name)
     expect(entry).to_be_visible()
     return entry
 
@@ -1283,7 +1286,10 @@ def test_a_diff_is_shown_side_by_side_and_hides_lines_that_differ_only_in_spacin
         f"the unified diff has the old line at {(old_x, old_y)} and the new one at {(new_x, new_y)}"
     )
 
-    _diff_setting(git, "Split").click()
+    split = _diff_setting(git, "Split")
+    expect(split).to_have_attribute("aria-checked", "false")
+    split.click()
+    expect(split).to_have_attribute("aria-checked", "true")
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
     (old_x, old_y), (new_x, new_y) = _place(before), _place(after)
@@ -1291,13 +1297,14 @@ def test_a_diff_is_shown_side_by_side_and_hides_lines_that_differ_only_in_spacin
         f"the split diff has the old line at {(old_x, old_y)} and the new one at {(new_x, new_y)}"
     )
 
-    hide = _diff_setting(git, "Hide whitespace")
-    expect(hide).to_have_attribute("aria-pressed", "false")
+    hide = _diff_setting(git, "Hide whitespace", role="menuitemcheckbox")
+    expect(hide).to_have_attribute("aria-checked", "false")
     hide.click()
-    expect(hide).to_have_attribute("aria-pressed", "true")
+    expect(hide).to_have_attribute("aria-checked", "true")
     expect(respaced).to_have_count(0)
     expect(after).to_be_visible()
     hide.click()
+    expect(hide).to_have_attribute("aria-checked", "false")
     expect(respaced).to_have_count(2)
 
 
@@ -1327,11 +1334,14 @@ def test_branches_are_searched_renamed_copied_and_deleted_from_the_branch_menu(
     git = _open_git_panel(page, terminal, repository)
 
     menu = _branch_menu(git)
-    expect(menu.get_by_role("menuitem", name="spring-tides", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="spring-tides", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="main", exact=True)).to_have_attribute(
+        "aria-checked", "true"
+    )
     menu.get_by_role("textbox", name="Search branches").fill("NEAP")
-    expect(menu.get_by_role("menuitem", name="spring-tides", exact=True)).to_have_count(0)
-    expect(menu.get_by_role("menuitem", name="main", exact=True)).to_have_count(0)
-    expect(menu.get_by_role("menuitem", name="neap-tides", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="spring-tides", exact=True)).to_have_count(0)
+    expect(menu.get_by_role("menuitemradio", name="main", exact=True)).to_have_count(0)
+    expect(menu.get_by_role("menuitemradio", name="neap-tides", exact=True)).to_be_visible()
     menu.get_by_role("textbox", name="Search branches").fill("")
 
     _branch_actions(menu, "spring-tides").get_by_role("menuitem", name="Copy branch name").click()
@@ -1350,7 +1360,7 @@ def test_branches_are_searched_renamed_copied_and_deleted_from_the_branch_menu(
     )
 
     menu = _branch_menu(git)
-    expect(menu.get_by_role("menuitem", name="autumn-tides", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="autumn-tides", exact=True)).to_be_visible()
     # the branch that is checked out cannot be deleted
     expect(_branch_actions(menu, "main").get_by_role("menuitem", name="Delete")).to_have_count(0)
     page.keyboard.press("Escape")
@@ -1366,8 +1376,8 @@ def test_branches_are_searched_renamed_copied_and_deleted_from_the_branch_menu(
         f"after the delete the repository has the branches {_branches(repository)}"
     )
     menu = _branch_menu(git)
-    expect(menu.get_by_role("menuitem", name="autumn-tides", exact=True)).to_be_visible()
-    expect(menu.get_by_role("menuitem", name="neap-tides", exact=True)).to_have_count(0)
+    expect(menu.get_by_role("menuitemradio", name="autumn-tides", exact=True)).to_be_visible()
+    expect(menu.get_by_role("menuitemradio", name="neap-tides", exact=True)).to_have_count(0)
 
 
 def test_a_branch_with_commits_of_its_own_is_kept_when_deleted_and_the_panel_says_why(
@@ -1405,7 +1415,9 @@ def test_a_worktree_made_in_the_worktrees_menu_opens_in_the_files_tab(terminal_p
     try:
         menu = _worktrees_menu(git)
         # the worktree the file browser stands in is listed and cannot be picked
-        expect(menu.get_by_role("menuitem", name=re.compile(r"^main\b"))).to_be_disabled()
+        main_tree = menu.get_by_role("menuitemradio", name=re.compile(r"^main\b"))
+        expect(main_tree).to_be_disabled()
+        expect(main_tree).to_have_attribute("aria-checked", "true")
         menu.get_by_role("menuitem", name="New worktree").click()
         create = menu.get_by_role("menuitem", name="Create worktree")
         expect(create).to_be_disabled()
@@ -1423,11 +1435,13 @@ def test_a_worktree_made_in_the_worktrees_menu_opens_in_the_files_tab(terminal_p
         assert _git(night, "branch", "--show-current").strip() == "night-tides"
 
         menu = _worktrees_menu(git)
-        expect(menu.get_by_role("menuitem", name=re.compile(r"^night-tides\b"))).to_be_disabled()
+        night_tree = menu.get_by_role("menuitemradio", name=re.compile(r"^night-tides\b"))
+        expect(night_tree).to_be_disabled()
+        expect(night_tree).to_have_attribute("aria-checked", "true")
         menu.get_by_role("textbox", name="Search worktrees").fill(night.name)
-        expect(menu.get_by_role("menuitem", name=re.compile(r"^main\b"))).to_have_count(0)
+        expect(menu.get_by_role("menuitemradio", name=re.compile(r"^main\b"))).to_have_count(0)
         menu.get_by_role("textbox", name="Search worktrees").fill("")
-        menu.get_by_role("menuitem", name=re.compile(r"^main\b")).click()
+        menu.get_by_role("menuitemradio", name=re.compile(r"^main\b")).click()
         expect(
             _tab_strip(page).get_by_role("tab", name=repository.name, exact=True)
         ).to_be_visible()
@@ -1477,7 +1491,7 @@ def test_history_shows_a_commits_changes_marks_what_is_not_pushed_and_copies_its
     page = page_for(person)
     clipboard = loopback_clipboard(page, person)
     git = _open_git_panel(page, terminal, repository)
-    git.get_by_role("button", name="History").click()
+    git.get_by_role("tab", name="History").click()
     unpushed = git.get_by_title("Unpushed")
     expect(git.get_by_text("Start the tide log")).to_be_visible()
     expect(unpushed).to_have_count(1)
@@ -2223,7 +2237,7 @@ def test_the_standalone_git_tab_opens_from_the_panel_menu_and_shortcut_and_commi
         f"unexpected commit messages: {commit_messages}"
     )
 
-    git.get_by_role("button", name="History").click()
+    git.get_by_role("tab", name="History").click()
     expect(git.get_by_text("Log the seven o'clock tide")).to_be_visible()
     git.get_by_text("Log the seven o'clock tide").click()
     expect(git.get_by_text("2222222 · Log the seven o'clock tide")).to_be_visible()
