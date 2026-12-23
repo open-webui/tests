@@ -31,9 +31,7 @@ A reasoning effort Open WebUI sets before the turn (Claude Code's `apply_flag_se
 
 import json
 import os
-import queue
 import sys
-import threading
 import time
 import uuid
 
@@ -50,6 +48,7 @@ try:
         STEER_WAIT,
         UNSTEERED,
         WORK_DONE,
+        StdinReader,
         escalation_answer,
         released,
         reviews_itself,
@@ -69,6 +68,7 @@ except ImportError:  # run as a script by Open Terminal, from inside harness/
         STEER_WAIT,
         UNSTEERED,
         WORK_DONE,
+        StdinReader,
         escalation_answer,
         released,
         reviews_itself,
@@ -138,22 +138,20 @@ def log(entry: dict) -> None:
 
 
 def send(message: dict) -> None:
-    sys.stdout.write(json.dumps(message) + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(json.dumps(message) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
 
 
-incoming: queue.Queue = queue.Queue()
-
-
-def read_stdin() -> None:
-    for line in sys.stdin:
-        incoming.put(line)
-    incoming.put(None)
+stdin_reader: StdinReader | None = None
 
 
 def receive(timeout: float | None = None) -> dict:
-    """The next message; raises `queue.Empty` when none comes within `timeout`."""
-    line = incoming.get(timeout=timeout)
+    """The next message; raises `TimeoutError` when none comes within `timeout`."""
+    assert stdin_reader is not None
+    line = stdin_reader.readline(timeout=timeout)
     if line is None:
         sys.exit(0)
     message = json.loads(line)
@@ -334,7 +332,7 @@ def codex() -> None:
         while not released(name) and time.monotonic() < deadline:
             try:
                 message = receive(timeout=0.05)
-            except queue.Empty:
+            except TimeoutError:
                 continue
             if message.get("method") != "turn/steer":
                 continue
@@ -519,6 +517,7 @@ def pi() -> None:
 
 
 if __name__ == "__main__":
+    # Open WebUI closes the session right after interrupt or abort, so drain stdin on SIGTERM.
+    stdin_reader = StdinReader()
     log({"started": arguments, "cwd": os.getcwd()})
-    threading.Thread(target=read_stdin, daemon=True).start()
     {"codex": codex, "pi": pi, "claude-code": claude}[AGENT]()

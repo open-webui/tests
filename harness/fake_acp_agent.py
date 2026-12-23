@@ -30,6 +30,8 @@ session's model; picking another model announces that model's efforts with `conf
 import json
 import os
 import re
+import select
+import signal
 import sys
 import time
 import uuid
@@ -99,7 +101,53 @@ def reviews_itself(arguments: list[str]) -> bool:
     return flag in arguments and arguments[arguments.index(flag) + 1 :][:1] == ["auto"]
 
 
-state = {"model": "fake-fast", "session": None, "next_id": 1000}
+class StdinReader:
+    """Line reader on stdin that drains already-buffered lines before exiting on SIGTERM."""
+
+    def __init__(self) -> None:
+        self.fd = sys.stdin.fileno()
+        self.buffer = b""
+        self.eof = False
+        self.terminated = False
+        self.stop_read, self.stop_write = os.pipe()
+        os.set_blocking(self.stop_read, False)
+        os.set_blocking(self.stop_write, False)
+        signal.signal(signal.SIGTERM, self._on_sigterm)
+
+    def _on_sigterm(self, *_args) -> None:
+        self.terminated = True
+        try:
+            os.write(self.stop_write, b"\x00")
+        except OSError:
+            pass
+
+    def _read_available(self) -> None:
+        while not self.eof and select.select([self.fd], [], [], 0)[0]:
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                self.eof = True
+                break
+            self.buffer += chunk
+
+    def readline(self, timeout: float | None = None) -> str | None:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            self._read_available()
+            if b"\n" in self.buffer:
+                line, self.buffer = self.buffer.split(b"\n", 1)
+                return line.decode("utf-8") + "\n"
+            if self.eof or self.terminated:
+                if self.buffer:
+                    line, self.buffer = self.buffer, b""
+                    return line.decode("utf-8")
+                return None
+            wait = None if deadline is None else max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([self.fd, self.stop_read], [], [], wait)
+            if not ready:
+                raise TimeoutError
+
+
+state = {"model": "fake-fast", "session": None, "next_id": 1000, "stdin": None}
 
 
 def log(entry: dict) -> None:
@@ -110,12 +158,16 @@ def log(entry: dict) -> None:
 
 
 def send(message: dict) -> None:
-    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
 
 
 def receive() -> dict | None:
-    line = sys.stdin.readline()
+    reader = state["stdin"]
+    line = reader.readline() if reader is not None else sys.stdin.readline()
     if not line:
         return None
     message = json.loads(line)
@@ -326,6 +378,8 @@ def run_turn(request_id, params: dict) -> None:
 
 
 def main() -> None:
+    # Open WebUI closes the session right after cancel, so drain buffered stdin on SIGTERM.
+    state["stdin"] = StdinReader()
     log({"pid": os.getpid(), "started": sys.argv[1:], "cwd": os.getcwd()})
     while (message := receive()) is not None:
         method, params, request_id = (
