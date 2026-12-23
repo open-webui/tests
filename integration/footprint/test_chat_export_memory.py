@@ -11,27 +11,29 @@ One account holds copies of the stored 10 MB fat chat and one small chat, anothe
 on an instance of its own. The process size keeps memory the server already let go of, so the
 memory check reads the peak of the server's Python heap (`harness.process_probe.heap_probing`)
 during each export and compares the many-chat export with the one-chat export. The stall check
-asks the server for its health over and over while each export runs and compares the slowest
-answers the same way, with the single chat exported as many times as the large export holds
-chats: the slowest of many answers runs longer than the slowest of a few on a busy runner, even
-when no answer waits on more than one chat. A full garbage collection pauses the server for a
-few hundred ms whenever it falls, during either export or none, so the server reports its
-collections and the time they took is not counted as a held-up answer.
+asks the server for its health over and over while each export runs and compares the median of
+three interleaved rounds of slowest answers, with the single chat exported as many times as the
+large export holds chats in each round. Comparing the median across rounds keeps a single busy
+runner spike from failing the fixed export, while a real batch stall shows up in every round. A
+full garbage collection pauses the server for a few hundred ms whenever it falls, during either
+export or none, so the server reports its collections and the time they took is not counted as a
+held-up answer.
 
-Discriminates: passes on the fix as merged into dev (209ffacbf2) and on dev 20e289351, fails on
-880f9aaab3 just before it (the export of 32 large chats peaks at thirteen times the heap of
-exporting one chat, and a health check waits 340 to 720 ms besides garbage collection, against
-20 to 70 ms while one chat exports).
+Discriminates: passes on the fix as merged into dev (209ffacbf2) and on dev 6bfbbfa225, fails on
+880f9aaab3 just before it and on dev 6bfbbfa225 with the export fix undone (the export of 32
+large chats peaks at thirteen times the heap of exporting one chat, and a health check waits well
+over three times as long besides garbage collection in every round).
 """
 
 from __future__ import annotations
 
 import json
+import statistics
 import threading
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 import pytest
 
@@ -57,6 +59,8 @@ MAX_STALL_IN_LARGE_CHATS = 3
 STALL_FLOOR = 0.15
 # one-chat exports as many as the large export's chats, so both slowest answers draw on as many
 ONE_CHAT_EXPORTS = LARGE_CHATS
+# median across interleaved rounds absorbs a single busy-runner spike without loosening the floor
+STALL_ROUNDS = 3
 
 COLLECTION_PROBE = """
 import gc
@@ -112,15 +116,18 @@ class ExportingAccount:
         assert created.status_code == 200, created.text
         self.small_chat_id = created.json()["id"]
 
-    def export(self, into: Path) -> Path:
-        """Download Export Chats to a file, so reading it holds no lock in this process."""
+    def export(self, into: Path | None = None) -> None:
+        """Download Export Chats, writing it to `into` when given or discarding the stream."""
         with self.actor.client() as client:
             with client.stream("GET", "/api/v1/chats/all", timeout=120) as exported:
                 assert exported.status_code == 200, exported.read().decode()
-                with into.open("wb") as file:
-                    for chunk in exported.iter_raw():
-                        file.write(chunk)
-        return into
+                if into is None:
+                    for _ in exported.iter_raw():
+                        pass
+                else:
+                    with into.open("wb") as file:
+                        for chunk in exported.iter_raw():
+                            file.write(chunk)
 
 
 class HealthChecks:
@@ -179,10 +186,10 @@ def export_instance(instance_with) -> LaunchedInstance:
 
 
 @pytest.fixture(scope="module")
-def one_large_chat(export_instance, tmp_path_factory) -> ExportingAccount:
+def one_large_chat(export_instance) -> ExportingAccount:
     account = ExportingAccount(export_instance, 1)
     # the first export loads what any export needs, which is no part of an export's own cost
-    account.export(tmp_path_factory.mktemp("export") / "warm-up.ndjson")
+    account.export()
     return account
 
 
@@ -214,10 +221,11 @@ def _exported_chats(path: Path) -> list[dict]:
 def test_an_export_of_many_large_chats_holds_every_chat_and_about_one_at_a_time(
     one_large_chat, many_large_chats, heap, tmp_path
 ):
+    exported_file = tmp_path / "many.ndjson"
     with heap.peak() as one_chat_peak:
-        one_large_chat.export(tmp_path / "one.ndjson")
+        one_large_chat.export()
     with heap.peak() as many_chats_peak:
-        exported_file = many_large_chats.export(tmp_path / "many.ndjson")
+        many_large_chats.export(exported_file)
 
     exported = _exported_chats(exported_file)
     exported_ids = [chat["id"] for chat in exported]
@@ -240,25 +248,42 @@ def test_an_export_of_many_large_chats_holds_every_chat_and_about_one_at_a_time(
     )
 
 
-def test_other_requests_keep_being_answered_while_large_chats_export(
-    export_instance, one_large_chat, many_large_chats, garbage_collections, tmp_path
-):
-    with garbage_collections.collections() as during_one_collections:
-        with HealthChecks(export_instance) as during_one:
-            for _ in range(ONE_CHAT_EXPORTS):
-                one_large_chat.export(tmp_path / "one.ndjson")
-    with garbage_collections.collections() as during_many_collections:
-        with HealthChecks(export_instance) as during_many:
-            many_large_chats.export(tmp_path / "many.ndjson")
+def _slowest_health_during(
+    export_instance: LaunchedInstance,
+    garbage_collections: CollectionProbe,
+    work: Callable[[], object],
+) -> float:
+    with garbage_collections.collections() as collections:
+        with HealthChecks(export_instance) as checks:
+            work()
+    assert checks.answered, "no health check was answered during the export"
+    assert not checks.failures, f"health checks failed during the export: {checks.failures}"
+    return checks.slowest_besides(collections)
 
-    for checks in (during_one, during_many):
-        assert checks.answered, "no health check was answered during the export"
-        assert not checks.failures, f"health checks failed during the export: {checks.failures}"
-    one_slowest = during_one.slowest_besides(during_one_collections)
-    many_slowest = during_many.slowest_besides(during_many_collections)
+
+def test_other_requests_keep_being_answered_while_large_chats_export(
+    export_instance, one_large_chat, many_large_chats, garbage_collections
+):
+    def export_one_chat_many_times() -> None:
+        for _ in range(ONE_CHAT_EXPORTS):
+            one_large_chat.export()
+
+    one_runs = []
+    many_runs = []
+    for _ in range(STALL_ROUNDS):
+        one_runs.append(
+            _slowest_health_during(export_instance, garbage_collections, export_one_chat_many_times)
+        )
+        many_runs.append(
+            _slowest_health_during(export_instance, garbage_collections, many_large_chats.export)
+        )
+
+    one_slowest = statistics.median(one_runs)
+    many_slowest = statistics.median(many_runs)
     allowed = max(MAX_STALL_IN_LARGE_CHATS * one_slowest, STALL_FLOOR)
     assert many_slowest <= allowed, (
         f"while {LARGE_CHATS} large chats exported, a health check waited "
-        f"{many_slowest * 1000:.0f} ms besides garbage collection, against "
-        f"{one_slowest * 1000:.0f} ms while one exported"
+        f"{many_slowest * 1000:.0f} ms median ({[round(s * 1000) for s in many_runs]} ms) besides "
+        f"garbage collection, against {one_slowest * 1000:.0f} ms median "
+        f"({[round(s * 1000) for s in one_runs]} ms) while one exported"
     )
