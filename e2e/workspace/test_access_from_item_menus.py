@@ -185,30 +185,42 @@ def _note_row(page: Page, title: str) -> Locator:
     return row
 
 
+def _is_access_save(response) -> bool:
+    return response.request.method == "POST" and response.url.endswith("/access/update")
+
+
+def _save_access(page: Page, dialog: Locator, action: Callable[[], None]) -> None:
+    # an earlier "Saved" toast stays visible for seconds, so wait for this save response too
+    with page.expect_response(_is_access_save) as saved:
+        action()
+    assert saved.value.status == 200, f"access save failed with {saved.value.status}"
+    expect(dialog.locator("[aria-busy='true']")).to_have_count(0)
+    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
+
+
 def _add_access(page: Page, dialog: Locator, name: str) -> None:
     dialog.get_by_role("button", name="Add Access").click()
     picker = page.get_by_role("dialog").filter(has_text="Add Access").last
     picker.get_by_placeholder("Search").fill(name)
     pick_member(picker, name)
-    picker.get_by_role("button", name="Add", exact=True).click()
-    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
+    _save_access(page, dialog, lambda: picker.get_by_role("button", name="Add", exact=True).click())
     expect(dialog.get_by_text(name)).to_be_visible()
 
 
 def _set_level(page: Page, dialog: Locator, name: str, level: str) -> None:
-    access_row(dialog, name).get_by_role("combobox").select_option(level)
-    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
+    _save_access(
+        page, dialog, lambda: access_row(dialog, name).get_by_role("combobox").select_option(level)
+    )
 
 
 def _remove_row(page: Page, dialog: Locator, name: str) -> None:
-    remove_access(dialog, name)
-    expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
+    _save_access(page, dialog, lambda: remove_access(dialog, name))
     expect(dialog.get_by_text("No access grants. Private to you.")).to_be_visible()
 
 
 def _choose_visibility(page: Page, dialog: Locator, option: str) -> None:
     dialog.get_by_role("button", name="Visibility").click()
-    page.get_by_role("menuitemradio", name=option).click()
+    _save_access(page, dialog, lambda: page.get_by_role("menuitemradio", name=option).click())
 
 
 def test_a_skill_shared_from_its_menu_is_readable_then_writable_then_withdrawn(
@@ -467,11 +479,9 @@ def test_with_the_public_sharing_permission_a_skill_made_public_reaches_anyone(
     try:
         dialog = _open_access(page, _list_row(page, "skills", skill["name"]), "More")
         _choose_visibility(page, dialog, "Public")
-        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         assert _read_skill(stranger, skill) == 200
 
         _choose_visibility(page, dialog, "Private")
-        expect(page.get_by_role("status").get_by_text("Saved", exact=True).last).to_be_visible()
         assert _read_skill(stranger, skill) != 200
     finally:
         with sharer.client() as client:
