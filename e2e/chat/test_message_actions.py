@@ -62,6 +62,7 @@ def one_turn(chat_for, make_user, upstream) -> ChatSurface:
     )
     send(chat, "How many people live in Portugal?")
     expect_reply(chat, "About ten million people.")
+    expect(stop_button(chat)).to_be_hidden()
     expect(chat.page).to_have_url(re.compile(r"/c/"))
     return chat
 
@@ -76,8 +77,10 @@ def two_turns(chat_for, make_user, upstream) -> ChatSurface:
     )
     send(chat, "What is the capital of Portugal?")
     expect_reply(chat, "Lisbon is the capital.")
+    expect(stop_button(chat)).to_be_hidden()
     send(chat, "And how many people live there?")
     expect_reply(chat, "About ten million people.")
+    expect(stop_button(chat)).to_be_hidden()
     expect(chat.page).to_have_url(re.compile(r"/c/"))
     return chat
 

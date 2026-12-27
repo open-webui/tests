@@ -359,10 +359,10 @@ def drag_beside_the_chat(page: Page, row: Locator) -> Locator:
     chat_panel = main_chat(page).panel
     expect(chat_panel).to_be_visible()
     expect(row).to_be_visible()
+    # hovering waits for the sidebar open transition to finish before raw mouse coordinates press
+    row.hover()
     target = chat_panel.bounding_box()
-    start = row.bounding_box()
-    assert target and start, "the chat or the sidebar row is not on screen"
-    page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+    assert target, "the chat is not on screen"
     page.mouse.down()
     page.mouse.move(
         target["x"] + target["width"] * 0.9, target["y"] + target["height"] / 2, steps=20
