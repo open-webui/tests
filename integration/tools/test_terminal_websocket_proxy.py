@@ -55,6 +55,16 @@ in both places that check it fails the switched-off test; reporting no opened sh
 shell, or every stream fails the report test; ending the relay only when both directions have
 ended (what Terminals 0.3.1 did) fails all five ways of leaving and the stream cases, and the
 same in the Browser tab relay fails the four ways of leaving after the greeting.
+
+Commits 689d2d99ee and 7720a62370: browser-authenticated terminal WebSockets (using the same-origin
+session cookie instead of a bearer token in the auth message) now survive past the short-lived
+access JWT `exp` because the 10-second access recheck follows the server-side session instead of
+the access JWT's `exp`. Native bearer-token WebSockets still close with 4001 once their JWT
+expires, new cookie handshakes with an already-expired JWT are still refused with 4001, and
+revoking the browser session (sign-out) closes the open cookie WebSocket with 4001 on the next
+recheck.
+Discriminates: passes on dev 329d62a727; with 7720a62370 and 689d2d99ee reverted, the open
+browser-cookie WebSocket closes with 4001 on the first recheck after the short access JWT expires.
 """
 
 from __future__ import annotations
@@ -66,6 +76,7 @@ from contextlib import ExitStack
 from typing import Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+import httpx
 import pytest
 from websockets.sync.client import ClientConnection
 from websockets.sync.client import connect as connect_socket
@@ -703,3 +714,102 @@ def test_the_terminal_holds_only_the_streams_of_the_pages_still_connected(
     assert answers == {name: f"still there, {name}?" for name in staying}, (
         f"the pages that stayed got {answers} from their streams"
     )
+
+
+@pytest.mark.slow
+def test_browser_cookie_terminal_socket_survives_short_jwt_expiry_until_session_revoked(
+    instance_with, preserve, terminal
+):
+    """Commits 689d2d99ee & 7720a62370: an open browser-cookie terminal WebSocket outlives its
+    short access JWT `exp`, while bearer sockets expire, expired cookie handshakes are rejected,
+    and signing out ends the open cookie socket on the next recheck."""
+    short_jwt = instance_with({"ACCESS_TOKEN_MAX_AGE": "4s"})
+    preserve(TERMINAL_SERVERS_CONFIG, on=short_jwt)
+    member = create_user(short_jwt, signed_in=False)
+    terminal_id = f"terminal-{uuid.uuid4().hex[:8]}"
+    connection = terminal.connection(
+        id=terminal_id, config={"access_grants": [read_grant(member.id)]}
+    )
+    with short_jwt.client() as admin_client:
+        configure_terminals(admin_client, connection)
+    terminal.clear()
+
+    with httpx.Client(base_url=short_jwt.base_url, timeout=30.0) as browser_http:
+        browser_login = browser_http.post(
+            "/api/v1/auths/signin",
+            json={"email": member.email, "password": member.password},
+            headers={"Origin": short_jwt.base_url, "X-WebUI-Client": "browser"},
+        )
+        assert browser_login.status_code == 200, browser_login.text
+        cookie_jwt = browser_http.cookies.get("token")
+        assert cookie_jwt, f"browser sign-in did not set token cookie: {browser_http.cookies}"
+
+        bearer_login = httpx.post(
+            f"{short_jwt.base_url}/api/v1/auths/signin",
+            json={"email": member.email, "password": member.password},
+            timeout=30.0,
+        )
+        assert bearer_login.status_code == 200, bearer_login.text
+        bearer_jwt = bearer_login.json()["token"]
+
+        ws_url = stream_url(
+            short_jwt.base_url, terminal_id, f"api/terminals/cookie-{uuid.uuid4().hex}"
+        )
+        bearer_url = stream_url(
+            short_jwt.base_url, terminal_id, f"api/terminals/bearer-{uuid.uuid4().hex}"
+        )
+        cookie_headers = {"Cookie": f"token={cookie_jwt}", "Origin": short_jwt.base_url}
+
+        with (
+            connect_socket(
+                ws_url,
+                proxy=None,
+                open_timeout=10,
+                close_timeout=2,
+                additional_headers=cookie_headers,
+            ) as cookie_ws,
+            connect_socket(bearer_url, proxy=None, open_timeout=10, close_timeout=2) as bearer_ws,
+        ):
+            cookie_ws.send(json.dumps({"type": "auth", "chat_id": ""}))
+            bearer_ws.send(json.dumps({"type": "auth", "token": bearer_jwt, "chat_id": ""}))
+            assert _is_live(cookie_ws), "browser-cookie shell did not open"
+            assert _is_live(bearer_ws), "bearer-token shell did not open"
+
+            # Wait for the 10-second recheck to expire the 4-second bearer token.
+            bearer_closed = close_of(bearer_ws, timeout=RECHECK_BOUND_SECONDS)
+            assert bearer_closed == (4001, "Invalid token"), (
+                f"bearer socket did not close with 4001 after JWT expiry: {bearer_closed}"
+            )
+            # Cookie socket opened first, so its 10s recheck has also run past the 4s JWT exp.
+            time.sleep(1.5)
+            assert _is_live(cookie_ws), (
+                "browser-cookie terminal socket died after its short access JWT expired"
+            )
+
+            # Nearby: a new cookie handshake with the already-expired JWT is still rejected.
+            expired_url = stream_url(
+                short_jwt.base_url, terminal_id, f"api/terminals/expired-{uuid.uuid4().hex}"
+            )
+            with connect_socket(
+                expired_url,
+                proxy=None,
+                open_timeout=10,
+                close_timeout=2,
+                additional_headers=cookie_headers,
+            ) as expired_ws:
+                expired_ws.send(json.dumps({"type": "auth", "chat_id": ""}))
+                expired_closed = close_of(expired_ws, timeout=10)
+            assert expired_closed == (4001, "Invalid token"), (
+                f"new handshake with expired cookie JWT was not rejected: {expired_closed}"
+            )
+
+            # Broad: signing out revokes the browser session and closes the open cookie socket.
+            signed_out = browser_http.post(
+                "/api/v1/auths/signout", headers={"Origin": short_jwt.base_url}
+            )
+            assert signed_out.status_code == 200, signed_out.text
+            revoked_closed = close_of(cookie_ws, timeout=RECHECK_BOUND_SECONDS)
+            assert revoked_closed == (4001, "Invalid token"), (
+                f"revoking the browser session did not close the open cookie socket: "
+                f"{revoked_closed}"
+            )

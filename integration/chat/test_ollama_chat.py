@@ -17,6 +17,15 @@ into an Ollama request, so every later message failed. Such a call now goes to O
 arguments. It passes on dev e8c0ad85e and fails on a backend copy with b6d861645 reverted (the
 request is refused with the JSON parse error). A saved chat no longer reaches that state, since
 its replay already repairs a broken call, so the history comes from an API client.
+
+Fix d69601cb81 (PR open-webui/open-webui#37041, issue #37026): Ollama's `prompt_eval_cached_count`
+now reaches stored chat usage, Analytics, OpenAI-compatible responses and Anthropic
+`/api/v1/messages` responses, where cached prompt tokens are excluded from `input_tokens`.
+Multi-round tool calls keep cumulative cached tokens in `input_tokens_details` while dropping
+stale per-call cached fields when a later round reports none.
+Discriminates: passes on dev 329d62a727; with d69601cb81 reverted, cached tokens are missing from
+stored chat usage, Analytics, OpenAI responses and Anthropic responses, and Anthropic double-counts
+cached tokens inside `input_tokens`.
 """
 
 from __future__ import annotations
@@ -337,3 +346,161 @@ def test_an_ollama_error_is_stored_on_the_reply(ollama, status, body, shown):
     assert error, f"the failed Ollama call left no error on the reply: {message}"
     assert (shown or "") in str(error)
     assert message["content"] == ""
+
+
+CACHED_COUNTERS = {
+    "prompt_eval_count": 100,
+    "prompt_eval_cached_count": 60,
+    "eval_count": 5,
+    "eval_duration": 1_000_000_000,
+}
+
+
+def _sse_events(body: str) -> list[dict]:
+    events = []
+    for line in body.splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line.removeprefix("data:").strip()
+        if payload and payload != "[DONE]":
+            events.append(json.loads(payload))
+    return events
+
+
+def test_cached_prompt_tokens_reach_chat_analytics_openai_and_anthropic_usage(ollama):
+    """open-webui/open-webui#37026 (fix d69601cb81): Ollama cached prompt tokens across APIs."""
+    server, client = ollama
+
+    # 1. Streamed chat reply and Analytics record cached prompt tokens.
+    server.queue_chat(chat_stream(OLLAMA_MODEL, {"content": "Cached reply"}, **CACHED_COUNTERS))
+    turn, message = ask(client, "use the cache", model=OLLAMA_MODEL)
+    usage = message["usage"]
+    assert (usage["input_tokens"], usage["output_tokens"], usage["total_tokens"]) == (100, 5, 105)
+    assert usage.get("input_tokens_details") == {"cached_tokens": 60}, (
+        f"stored chat usage dropped Ollama cached tokens: {usage}"
+    )
+    assert usage.get("prompt_tokens_details") == {"cached_tokens": 60}, usage
+    assert usage.get("prompt_eval_cached_count") == 60, usage
+
+    analytics = client.get("/api/v1/analytics/messages", params={"chat_id": turn.chat_id})
+    assert analytics.status_code == 200, analytics.text
+    [recorded] = [entry for entry in analytics.json() if entry["role"] == "assistant"]
+    recorded_usage = recorded.get("usage") or {}
+    assert recorded_usage.get("input_tokens") == 100, recorded_usage
+    assert recorded_usage.get("input_tokens_details") == {"cached_tokens": 60}, (
+        f"Analytics dropped Ollama cached tokens: {recorded_usage}"
+    )
+
+    # 2. Multi-round tool call: round 1 cached, round 2 uncached drops stale per-call cached alias.
+    call = {"function": {"name": "get_current_timestamp", "arguments": {}}}
+    server.queue_chat(
+        chat_stream(OLLAMA_MODEL, {"tool_calls": [call]}, **CACHED_COUNTERS),
+        chat_stream(OLLAMA_MODEL, {"content": "Done."}, **COUNTERS),
+    )
+    _, tool_message = ask(client, "check time with cache", model=OLLAMA_MODEL)
+    tool_usage = tool_message["usage"]
+    assert tool_usage["input_tokens"] == 112, tool_usage
+    assert tool_usage.get("input_tokens_details") == {"cached_tokens": 60}, tool_usage
+    assert "prompt_eval_cached_count" not in tool_usage, (
+        f"stale per-call prompt_eval_cached_count leaked past an uncached round: {tool_usage}"
+    )
+    assert "prompt_tokens_details" not in tool_usage, tool_usage
+
+    # 3. OpenAI-compatible API (batched and streamed).
+    server.queue_chat(
+        json_answer(
+            chat_line(OLLAMA_MODEL, {"content": "ok"}, done_reason="stop", **CACHED_COUNTERS)
+        )
+    )
+    batched_openai = client.post(
+        "/api/chat/completions",
+        json={
+            "model": OLLAMA_MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": False,
+        },
+    )
+    assert batched_openai.status_code == 200, batched_openai.text
+    openai_usage = batched_openai.json()["usage"]
+    assert openai_usage["prompt_tokens"] == 100 and openai_usage["completion_tokens"] == 5
+    assert openai_usage.get("prompt_tokens_details") == {"cached_tokens": 60}, openai_usage
+    assert openai_usage.get("input_tokens_details") == {"cached_tokens": 60}, openai_usage
+
+    server.queue_chat(chat_stream(OLLAMA_MODEL, {"content": "ok"}, **CACHED_COUNTERS))
+    streamed_openai = client.post(
+        "/api/chat/completions",
+        json={
+            "model": OLLAMA_MODEL,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        },
+    )
+    assert streamed_openai.status_code == 200, streamed_openai.text
+    usage_chunks = [
+        chunk["usage"] for chunk in _sse_events(streamed_openai.text) if chunk.get("usage")
+    ]
+    assert usage_chunks, f"streamed OpenAI response carried no usage chunk: {streamed_openai.text}"
+    assert usage_chunks[-1].get("prompt_tokens_details") == {"cached_tokens": 60}, usage_chunks[-1]
+    assert usage_chunks[-1].get("input_tokens_details") == {"cached_tokens": 60}, usage_chunks[-1]
+
+    # 4. Anthropic Messages API (batched and streamed): input_tokens excludes cached tokens.
+    server.queue_chat(
+        json_answer(
+            chat_line(OLLAMA_MODEL, {"content": "ok"}, done_reason="stop", **CACHED_COUNTERS)
+        )
+    )
+    batched_anthropic = client.post(
+        "/api/v1/messages",
+        json={
+            "model": OLLAMA_MODEL,
+            "max_tokens": 32,
+            "stream": False,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert batched_anthropic.status_code == 200, batched_anthropic.text
+    batched_anthropic_usage = batched_anthropic.json()["usage"]
+    assert batched_anthropic_usage == {
+        "input_tokens": 40,
+        "output_tokens": 5,
+        "cache_read_input_tokens": 60,
+    }, f"batched Anthropic usage mishandled Ollama cached tokens: {batched_anthropic_usage}"
+
+    server.queue_chat(chat_stream(OLLAMA_MODEL, {"content": "ok"}, **CACHED_COUNTERS))
+    streamed_anthropic = client.post(
+        "/api/v1/messages",
+        json={
+            "model": OLLAMA_MODEL,
+            "max_tokens": 32,
+            "stream": True,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert streamed_anthropic.status_code == 200, streamed_anthropic.text
+    deltas = [
+        event["usage"]
+        for event in _sse_events(streamed_anthropic.text)
+        if event.get("type") == "message_delta"
+    ]
+    assert deltas == [{"input_tokens": 40, "output_tokens": 5, "cache_read_input_tokens": 60}], (
+        f"streamed Anthropic usage mishandled Ollama cached tokens: {deltas}"
+    )
+
+    # 5. Nearby: an uncached Ollama reply keeps input_tokens whole with no cache_read_input_tokens.
+    server.queue_chat(
+        json_answer(chat_line(OLLAMA_MODEL, {"content": "ok"}, done_reason="stop", **COUNTERS))
+    )
+    uncached_anthropic = client.post(
+        "/api/v1/messages",
+        json={
+            "model": OLLAMA_MODEL,
+            "max_tokens": 32,
+            "stream": False,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert uncached_anthropic.status_code == 200, uncached_anthropic.text
+    assert uncached_anthropic.json()["usage"] == {"input_tokens": 12, "output_tokens": 5}, (
+        uncached_anthropic.json()["usage"]
+    )

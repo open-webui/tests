@@ -64,6 +64,11 @@ timed here because wall-clock bounds flake on slow runners. On dev 324f48b25 (66
 `resolve_refs`; dropping `has_access_to_file` in `read_file`; flattening `file_size` to one size;
 keeping client-forged `source` fields in `place_files`; and exposing `linked_to` in `view_canvas`
 to viewers other than `source.user`.
+With 7bfd935080 undone (#36921), Mermaid flowcharts containing semicolons, brackets or pipes in
+labels fail or split into extra boxes, `A --- B --> C` drops box B, `A --- some text --> B` is
+accepted and character codes such as `&gt;` or `#42;` stay raw. With d12586cf5b undone (#36987),
+Mermaid sources over 200,000 characters and flowchart statements over 1,000 characters are accepted
+instead of refused.
 """
 
 from __future__ import annotations
@@ -1493,6 +1498,14 @@ def test_the_models_canvas_edits_enforce_size_path_and_nesting_limits(
             "Mermaid subgraphs nested 21 deep",
             [{"action": "mermaid", "source": _nested_mermaid_flowchart(21)}],
         ),
+        (
+            "Mermaid source over 200,000 characters",
+            [{"action": "mermaid", "source": "flowchart TD\n%% " + "a" * 200_000 + "\nA-->B"}],
+        ),
+        (
+            "Mermaid flowchart statement over 1,000 characters",
+            [{"action": "mermaid", "source": "flowchart TD\nA[" + "x" * 1_000 + "]"}],
+        ),
     ]
     for label, operations in rejected_cases:
         with owner.client() as client:
@@ -1533,6 +1546,7 @@ def test_the_models_canvas_edits_enforce_size_path_and_nesting_limits(
             {"action": "add_node", "node": {"id": "extra", **_box("Extra", x=240, y=0)}},
             {"action": "draw", "path": "M0 0 L40 0 L40 40"},
             {"action": "mermaid", "source": _nested_mermaid_flowchart(20)},
+            {"action": "mermaid", "source": "flowchart TD\nM[" + "x" * 997 + "]"},
         ],
     )
     assert valid_edit.get("status") == "success", f"valid canvas edit was refused: {valid_edit}"
@@ -1540,6 +1554,80 @@ def test_the_models_canvas_edits_enforce_size_path_and_nesting_limits(
     assert {"keep", "extra"} <= set(after["nodes"]), (
         f"valid edit did not preserve existing node and add new node: {sorted(after['nodes'])}"
     )
+
+
+SPECIAL_LABELS_MERMAID = """flowchart TD
+    A[one; two] --> B["arr[0]"]
+    B -->|"a|b"| C["x &gt; y #42; z #gt; &#62; #62; #0;"]
+    C -- yes; no --> D[End]
+    E --- F --> G"""
+
+ENTITY_SEQUENCE_MERMAID = """sequenceDiagram
+    participant B as Browser
+    participant S as Server
+    B->>S: a &gt; b #42; c #gt; d &#62; e #62;"""
+
+
+def test_mermaid_flowcharts_handle_special_labels_chained_links_and_character_codes(
+    make_user, upstream, canvas_on
+):
+    """open-webui/open-webui#36892 (fix 7bfd935080): semicolons, brackets, pipes, chained links
+    and HTML/numeric character codes in Mermaid flowcharts and sequence diagrams."""
+    owner = make_user()
+    tag = _tag()
+
+    created = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Mermaid labels {tag}",
+        operations=[{"action": "mermaid", "source": SPECIAL_LABELS_MERMAID}],
+    )
+    assert created.get("status") == "success", (
+        f"flowchart with semicolons/brackets/pipes/entities was rejected: {created}"
+    )
+    canvas_id = created["id"]
+    stored = stored_elements(owner, canvas_id)
+    shapes, edges = _diagram(stored)
+    expected_c = "x > y * z > > > #0;"
+    assert set(shapes) == {"one; two", "arr[0]", expected_c, "End", "E", "F", "G"}, (
+        f"flowchart labels or chained nodes came out wrong: {shapes}"
+    )
+    assert edges == {
+        ("one; two", "arr[0]", None),
+        ("arr[0]", expected_c, "a|b"),
+        (expected_c, "End", "yes; no"),
+        ("E", "F", None),
+        ("F", "G", None),
+    }, f"flowchart arrows or labels came out wrong: {edges}"
+
+    before_invalid = stored_elements(owner, canvas_id)
+    rejected = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="update",
+        id=canvas_id,
+        operations=[{"action": "mermaid", "source": "flowchart TD\nA --- some text --> B"}],
+    )
+    assert "error" in rejected, (
+        f"invalid `A --- some text --> B` Mermaid syntax was accepted: {rejected}"
+    )
+    assert stored_elements(owner, canvas_id) == before_invalid
+
+    seq = _tool(
+        owner,
+        upstream,
+        "manage_canvas",
+        method="create",
+        title=f"Sequence entities {tag}",
+        operations=[{"action": "mermaid", "source": ENTITY_SEQUENCE_MERMAID}],
+    )
+    assert seq.get("status") == "success", f"sequence diagram with entities failed: {seq}"
+    assert _messages(stored_elements(owner, seq["id"])) == [
+        ("Browser", "Server", "a > b * c > d > e >", False)
+    ]
 
 
 def _tool_with(actor: Actor, upstream, name: str, arguments: dict, **options) -> dict | list:

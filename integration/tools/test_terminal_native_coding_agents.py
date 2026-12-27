@@ -69,6 +69,15 @@ stream message whose shape the stand-in cannot vouch for, so only Codex is cover
 Discriminates: passes on dev 0540fd80d. In a backend copy that never steers the agent the
 mid-turn test fails (the message waits for the turn to end); in one that steers a message with
 attachments too the attachment test fails (the message is taken mid-turn without its file).
+
+Fix 00f0866619 (PR open-webui/open-webui#37023, issue #37013): long Codex chats whose history
+exceeds Open Terminal's 16 MiB limit failed on resume, regenerate, edit and forked-chat
+continuation because `thread/resume` and `thread/fork` returned the full turns list. Open WebUI now
+sends `excludeTurns: true` and checks the forked turn via `thread/turns/list` (`limit: 1`,
+`sortDirection: desc`, `itemsView: notLoaded`), while still refusing older Codex versions that
+ignore `lastTurnId` with the update error.
+Discriminates: passes on dev 329d62a727; with 00f0866619 reverted, resuming, regenerating, editing
+and continuing a forked `[huge-history]` Codex chat fail with a 16 MiB transport `ValueError`.
 """
 
 from __future__ import annotations
@@ -1120,3 +1129,131 @@ def test_the_reasoning_effort_reaches_the_agent_and_one_its_model_lacks_stops_th
     assert not (lacking.get("content") or "").strip(), (
         f"the agent answered with an effort its model lacks: {lacking['content']!r}"
     )
+
+
+def test_long_codex_chats_resume_regenerate_edit_and_fork_without_loading_turns(
+    make_user, connect, native_agent_terminal
+):
+    """open-webui/open-webui#37013 (fix 00f0866619): Codex resume, regenerate, edit and forked chat
+    pass `excludeTurns: true` so chats over 16 MiB do not fail, verify the forked turn with
+    `thread/turns/list`, and still report the update error for older Codex."""
+    person = make_user()
+    terminal_id = connect(person)
+    tag = uuid.uuid4().hex[:8]
+    before = len(native_agent_terminal.messages("codex"))
+
+    with person.client() as client:
+        # 1. Start a Codex chat marked huge, then send a second turn (thread/resume).
+        first = _send(client, terminal_id, CODEX, f"[huge-history] turn one {tag}")
+        first_reply = wait_for_reply(client, first, REPLY_TIMEOUT)
+        assert "error" not in first_reply, f"first Codex turn failed: {first_reply}"
+        after_the_second_of(first_reply)
+
+        second = _send(
+            client,
+            terminal_id,
+            CODEX,
+            f"turn two {tag}",
+            chat_id=first.chat_id,
+            parent_id=first.assistant_message_id,
+        )
+        second_reply = wait_for_reply(client, second, REPLY_TIMEOUT)
+        assert "error" not in second_reply, f"resuming huge Codex chat failed: {second_reply}"
+        assert second_reply["content"].startswith(f"codex heard: turn two {tag} [")
+        after_the_second_of(second_reply)
+
+        # 2. Regenerate turn two (thread/fork at turn one + thread/turns/list).
+        regen = _send(
+            client,
+            terminal_id,
+            CODEX,
+            f"turn two {tag}",
+            chat_id=first.chat_id,
+            parent_id=first.assistant_message_id,
+            regeneration_message_id=second.assistant_message_id,
+        )
+        regen_reply = wait_for_reply(client, regen, REPLY_TIMEOUT)
+        assert "error" not in regen_reply, f"regenerating in huge Codex chat failed: {regen_reply}"
+        assert regen_reply["content"].startswith(f"codex heard: turn two {tag} [")
+        after_the_second_of(regen_reply)
+
+        # 3. Edit turn two (new question branched off turn one's reply -> thread/fork).
+        edited = _send(
+            client,
+            terminal_id,
+            CODEX,
+            f"turn two edited {tag}",
+            chat_id=first.chat_id,
+            parent_id=first.assistant_message_id,
+        )
+        edited_reply = wait_for_reply(client, edited, REPLY_TIMEOUT)
+        assert "error" not in edited_reply, f"editing in huge Codex chat failed: {edited_reply}"
+        assert edited_reply["content"].startswith(f"codex heard: turn two edited {tag} [")
+        after_the_second_of(edited_reply)
+
+        # 4. Fork the chat and continue it (thread/fork on copied history).
+        forked = client.post(
+            f"/api/v1/chats/{first.chat_id}/fork",
+            json={"message_id": second.assistant_message_id},
+        )
+        assert forked.status_code == 200, f"forking chat failed: {forked.text}"
+        forked_chat_id = forked.json()["id"]
+        forked_history = client.get(f"/api/v1/chats/{forked_chat_id}").json()["chat"]["history"]
+        forked_reply = _ask(
+            client,
+            terminal_id,
+            CODEX,
+            f"continued fork {tag}",
+            chat_id=forked_chat_id,
+            parent_id=forked_history["currentId"],
+        )
+        assert "error" not in forked_reply, (
+            f"continuing a forked huge Codex chat failed: {forked_reply}"
+        )
+        assert forked_reply["content"].startswith(f"codex heard: continued fork {tag} [")
+
+    received = native_agent_terminal.messages("codex")[before:]
+    resumes = [m["params"] for m in received if m.get("method") == "thread/resume"]
+    forks = [m["params"] for m in received if m.get("method") == "thread/fork"]
+    turn_lists = [m["params"] for m in received if m.get("method") == "thread/turns/list"]
+    assert resumes and all(p.get("excludeTurns") is True for p in resumes), (
+        f"thread/resume did not send excludeTurns=True: {resumes}"
+    )
+    assert len(forks) == 3 and all(p.get("excludeTurns") is True for p in forks), (
+        f"thread/fork did not send excludeTurns=True for regen/edit/fork: {forks}"
+    )
+    assert len(turn_lists) == 3 and all(
+        (p.get("limit"), p.get("sortDirection"), p.get("itemsView")) == (1, "desc", "notLoaded")
+        for p in turn_lists
+    ), f"thread/turns/list did not check only the latest turn id: {turn_lists}"
+
+    # 5. Nearby: older Codex that ignores lastTurnId still reports the update error.
+    with person.client() as client:
+        old_first = _send(client, terminal_id, CODEX, f"[old-codex] turn one {tag}")
+        old_first_reply = wait_for_reply(client, old_first, REPLY_TIMEOUT)
+        assert "error" not in old_first_reply, old_first_reply
+        after_the_second_of(old_first_reply)
+        old_second = _send(
+            client,
+            terminal_id,
+            CODEX,
+            f"turn two {tag}",
+            chat_id=old_first.chat_id,
+            parent_id=old_first.assistant_message_id,
+        )
+        old_second_reply = wait_for_reply(client, old_second, REPLY_TIMEOUT)
+        assert "error" not in old_second_reply, old_second_reply
+        after_the_second_of(old_second_reply)
+        old_regen = _ask_failing(
+            client,
+            terminal_id,
+            CODEX,
+            f"turn two {tag}",
+            chat_id=old_first.chat_id,
+            parent_id=old_first.assistant_message_id,
+            regeneration_message_id=old_second.assistant_message_id,
+        )
+
+    assert "Update Codex to regenerate or edit earlier messages in this chat" in str(
+        (old_regen.get("error") or {}).get("content")
+    ), f"older Codex did not show the update error: {old_regen}"

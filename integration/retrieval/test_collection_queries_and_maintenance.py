@@ -21,6 +21,13 @@ delete route filtering on another hash turned the delete test red; skipping `kno
 test red; `list_collections` returning None or skipping `_is_safe_collection_name` turned the
 vector collections inspector test red; and the vector store reset leaving knowledge bases in place
 turned the reset test red.
+
+Commit 04a8d4d61b switches BM25 tokenization from whitespace splitting to `regex.findall(r'\\w+',
+text.casefold())`, so BM25 matches across case, punctuation, Unicode casefolding (such as `Straße`
+vs `strasse`) and combining marks (keeping Devanagari vowel signs attached, such as `किताब` vs
+`कताब`, which stdlib `re` splits into identical consonants).
+Discriminates: passes on dev 329d62a727; with 04a8d4d61b reverted to whitespace splitting, BM25
+misses capitalized/punctuated words and casefolded words.
 """
 
 from __future__ import annotations
@@ -160,6 +167,69 @@ def test_enriched_texts_let_a_file_be_found_by_its_name(own, admin_client, prese
     assert source_docs == [passage], (
         f"Sources did not show only the passage's own text: {source_docs}"
     )
+
+
+def test_bm25_matches_across_case_punctuation_casefold_and_combining_marks(
+    own, admin_client, preserve
+):
+    """Commit 04a8d4d61b: BM25 tokenizes with `regex` word boundaries and `casefold()`."""
+    preserve(RETRIEVAL_CONFIG, on=own)
+    switched = admin_client.post(
+        RETRIEVAL_CONFIG[1],
+        json={
+            "ENABLE_RAG_HYBRID_SEARCH": True,
+            "ENABLE_RAG_HYBRID_SEARCH_ENRICHED_TEXTS": False,
+            "HYBRID_BM25_WEIGHT": 1.0,
+            "TOP_K": 1,
+            "TOP_K_RERANKER": 1,
+        },
+    )
+    assert switched.status_code == 200, switched.text
+
+    with knowledge_base(admin_client, f"BM25 tokens {uuid.uuid4().hex[:6]}") as knowledge_id:
+        for index, filler in enumerate(
+            ("Grebes dive.", "Coots squabble.", "Otters slide.", "Gulls wheel.")
+        ):
+            add_text_file(admin_client, knowledge_id, f"filler-{index}.txt", filler)
+        punct_doc = add_text_file(
+            admin_client, knowledge_id, "punct.txt", "Pelican, Cormorant! (Albatross)."
+        )
+        strasse_doc = add_text_file(
+            admin_client, knowledge_id, "strasse.txt", "Die Straße führt zum Hafen."
+        )
+        plain_dev_doc = add_text_file(
+            admin_client, knowledge_id, "plain-dev.txt", "यह कताब, मेज पर है।"
+        )
+        marked_dev_doc = add_text_file(
+            admin_client, knowledge_id, "marked-dev.txt", "यह किताब, मेज पर है।"
+        )
+
+        def bm25_top(query: str) -> set[str]:
+            found = query_collections(
+                admin_client,
+                [knowledge_id],
+                query,
+                k=1,
+                k_reranker=1,
+                hybrid=True,
+                hybrid_bm25_weight=1,
+                enable_enriched_texts=False,
+            )
+            return file_ids_of(found)
+
+        assert bm25_top("pelican") == {punct_doc}, (
+            "BM25 did not match a capitalized word followed by punctuation"
+        )
+        assert bm25_top("albatross") == {punct_doc}, (
+            "BM25 did not match a word wrapped in parentheses and a period"
+        )
+        assert bm25_top("strasse") == {strasse_doc}, (
+            "BM25 did not casefold sharp-s (`Straße` -> `strasse`)"
+        )
+        assert bm25_top("किताब") == {marked_dev_doc}, (
+            "BM25 did not keep combining vowel marks attached for `किताब`"
+        )
+        assert bm25_top("कताब") == {plain_dev_doc}, "BM25 conflated `कताब` with `किताब`"
 
 
 def test_an_admin_deletes_one_files_entries_from_a_collection(own, admin_client):

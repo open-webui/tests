@@ -23,6 +23,10 @@ What a turn does is chosen by a marker in the prompt, as in `harness/fake_acp_ag
 - `[steer:<name>]` (Codex) reads a file and takes a `turn/steer` while it works on. Once a file
   `<name>` shows up in its folder it answers `steered_answer(...)` with the message it took, or
   `UNSTEERED` without one.
+- `[huge-history]` (Codex) marks the thread so `thread/resume` and `thread/fork` return a >16 MiB
+  `turns` payload unless `excludeTurns: True` is sent, matching Open Terminal's 16 MiB frame limit.
+- `[old-codex]` (Codex) marks the thread so `thread/fork` ignores `lastTurnId`, simulating an older
+  Codex version that cannot branch at an earlier turn.
 - anything else thinks once and streams back what it heard, with its model and folder.
 
 A reasoning effort Open WebUI sets before the turn (Claude Code's `apply_flag_settings`, Pi's
@@ -422,6 +426,38 @@ def codex() -> None:
         notify("thread/tokenUsage/updated", tokenUsage={"last": last})
         notify("turn/completed", turn={"id": state["turn"], "status": "completed"})
 
+    def _state_path() -> str | None:
+        log_path = os.environ.get("FAKE_AGENT_LOG")
+        return f"{log_path}.codex_threads.json" if log_path else None
+
+    def _load_threads() -> dict:
+        path = _state_path()
+        if not path or not os.path.exists(path):
+            return {}
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except Exception:
+            return {}
+
+    def _save_threads(threads: dict) -> None:
+        path = _state_path()
+        if not path:
+            return
+        tmp_path = f"{path}.{os.getpid()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(threads, handle)
+        os.replace(tmp_path, path)
+
+    def _turns_payload(entry: dict, exclude_turns: bool) -> list[dict]:
+        if exclude_turns:
+            return []
+        turns = entry.get("turns") or []
+        if entry.get("huge") and turns:
+            # Exceeds Open Terminal's 16 MiB JSON-RPC line limit when turns are not excluded.
+            return [{"id": turns[0], "items": [{"type": "text", "text": "x" * (17 * 1024 * 1024)}]}]
+        return [{"id": turn_id} for turn_id in turns]
+
     while True:
         message = receive()
         method, params, request_id = (
@@ -433,18 +469,78 @@ def codex() -> None:
             continue
         if method == "model/list":
             send({"id": request_id, "result": {"data": CODEX_MODELS, "nextCursor": None}})
-        elif method in ("thread/start", "thread/resume"):
+        elif method == "thread/start":
+            state["model"] = params.get("model")
+            state["thread"] = f"thread-{uuid.uuid4().hex[:12]}"
+            state["reviews_itself"] = (
+                params.get("approvalPolicy") == "on-request"
+                and params.get("approvalsReviewer") == "auto_review"
+            )
+            threads = _load_threads()
+            threads[state["thread"]] = {"turns": [], "huge": False, "old_codex": False}
+            _save_threads(threads)
+            send({"id": request_id, "result": {"thread": {"id": state["thread"], "turns": []}}})
+        elif method == "thread/resume":
             state["model"] = params.get("model")
             state["thread"] = params.get("threadId") or f"thread-{uuid.uuid4().hex[:12]}"
             state["reviews_itself"] = (
                 params.get("approvalPolicy") == "on-request"
                 and params.get("approvalsReviewer") == "auto_review"
             )
-            send({"id": request_id, "result": {"thread": {"id": state["thread"]}}})
+            threads = _load_threads()
+            entry = threads.get(state["thread"]) or {"turns": [], "huge": False, "old_codex": False}
+            turns = _turns_payload(entry, bool(params.get("excludeTurns")))
+            send({"id": request_id, "result": {"thread": {"id": state["thread"], "turns": turns}}})
+        elif method == "thread/fork":
+            state["model"] = params.get("model")
+            source_id = params.get("threadId")
+            state["thread"] = f"thread-{uuid.uuid4().hex[:12]}"
+            state["reviews_itself"] = (
+                params.get("approvalPolicy") == "on-request"
+                and params.get("approvalsReviewer") == "auto_review"
+            )
+            threads = _load_threads()
+            source = threads.get(source_id) or {"turns": [], "huge": False, "old_codex": False}
+            source_turns = list(source.get("turns") or [])
+            last_turn_id = params.get("lastTurnId")
+            if last_turn_id and not source.get("old_codex") and last_turn_id in source_turns:
+                forked_turns = source_turns[: source_turns.index(last_turn_id) + 1]
+            else:
+                forked_turns = source_turns
+            forked_entry = {
+                "turns": forked_turns,
+                "huge": bool(source.get("huge")),
+                "old_codex": bool(source.get("old_codex")),
+            }
+            threads[state["thread"]] = forked_entry
+            _save_threads(threads)
+            turns = _turns_payload(forked_entry, bool(params.get("excludeTurns")))
+            send({"id": request_id, "result": {"thread": {"id": state["thread"], "turns": turns}}})
+        elif method == "thread/turns/list":
+            threads = _load_threads()
+            entry = threads.get(params.get("threadId")) or {"turns": []}
+            turns = [{"id": turn_id} for turn_id in entry.get("turns") or []]
+            if params.get("sortDirection") == "desc":
+                turns = list(reversed(turns))
+            limit = params.get("limit")
+            if isinstance(limit, int) and limit > 0:
+                turns = turns[:limit]
+            send({"id": request_id, "result": {"data": turns}})
         elif method == "turn/start":
-            send({"id": request_id, "result": {"turn": {"id": state["turn"]}}})
             texts = [part.get("text", "") for part in params["input"] if part.get("type") == "text"]
-            turn("\n".join(texts))
+            joined = "\n".join(texts)
+            threads = _load_threads()
+            entry = threads.setdefault(
+                state["thread"], {"turns": [], "huge": False, "old_codex": False}
+            )
+            entry["turns"].append(state["turn"])
+            if "[huge-history]" in joined:
+                entry["huge"] = True
+            if "[old-codex]" in joined:
+                entry["old_codex"] = True
+            _save_threads(threads)
+            send({"id": request_id, "result": {"turn": {"id": state["turn"]}}})
+            turn(joined)
         else:
             send({"id": request_id, "result": {}})
 

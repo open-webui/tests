@@ -63,6 +63,16 @@ context gauge counted the cut rounds and the next message was compacted again al
 after the summary was small (open-webui/open-webui#35644).
 Discriminates: on dev f1bcf9369 both failing cases fail (the gauge reads the count from before the
 compaction) and pass with the fix; the two answered cases pass on both.
+
+Fix 729994a0c3 (PR open-webui/open-webui#37056, issue #37042): after compaction between tool calls
+in a multi-turn chat where the cut keeps an earlier turn's tool-call assistant message alongside the
+current user turn, the request sent to the provider started with an assistant message after the
+system prompt, which providers such as Gemini and Anthropic reject with 400. Open WebUI now inserts
+a short user bridge message (`Earlier messages were summarized above.`) before that assistant
+message in the outgoing request only, keeping it out of the stored chat.
+Discriminates: passes on dev 329d62a727; with 729994a0c3 reverted, the first non-system message
+after compaction in the multi-turn tool-compaction test is an assistant message instead of the
+bridge user message.
 """
 
 from __future__ import annotations
@@ -715,3 +725,66 @@ def test_a_call_failing_right_after_a_compaction_does_not_compact_the_next_messa
     sent = last_chat_request(upstream)
     assert sent["messages"][0]["content"] == f"[CONVERSATION SUMMARY]\n{SUMMARIES[0]}"
     assert called_pages(sent["messages"]) == [page_name(5), page_name(6)]
+
+
+BRIDGE_MESSAGE = "Earlier messages were summarized above."
+
+
+@pytest.mark.parametrize("with_system_prompt", [False, True], ids=["no-system", "with-system"])
+def test_compaction_between_tool_calls_in_a_multi_turn_chat_starts_with_a_user_bridge_message(
+    make_user, upstream, compaction, log_tool, with_system_prompt
+):
+    """open-webui/open-webui#37042 (fix 729994a0c3): when mid-reply compaction cuts onto an earlier
+    assistant tool-call message while keeping the current user prompt, Open WebUI inserts a bridge
+    user message in the provider request without saving it to the chat."""
+    compaction(threshold=COUNTED_THRESHOLD, retention=40)
+    upstream.queue(reply.text(RUN_SUMMARY, match=is_summary_request))
+    system_history = [{"role": "system", "content": "Be brief."}] if with_system_prompt else None
+
+    with make_user().client() as client:
+        turn = None
+        for number in (1, 2, 3):
+            turn = counted_turn(client, upstream, log_tool, number, (UNDER, UNDER), turn)
+        prompt = f"question 4 [{uuid.uuid4().hex[:6]}]"
+        first_call = reply.tool_call(
+            "read_log", {"page": page_name(401)}, call_id=f"call_{next(CALL_IDS)}"
+        )
+        final_answer = reply.text("answer 4")
+        for scripted, prompt_tokens in ((first_call, OVER), (final_answer, UNDER)):
+            scripted.match = answering(prompt)
+            upstream.queue(counted(scripted, prompt_tokens, "usage"))
+        turn4, reply4 = ask(
+            client,
+            prompt,
+            chat_id=turn.chat_id,
+            parent_id=turn.assistant_message_id,
+            tool_ids=[log_tool],
+            history=system_history,
+            timeout=60,
+        )
+        stored_chat = client.get(f"/api/v1/chats/{turn4.chat_id}")
+        stored_chat.raise_for_status()
+        chat_dump = json.dumps(stored_chat.json()["chat"])
+
+    assert reply4["content"] == "answer 4", f"the compacted multi-turn reply failed: {reply4}"
+    rounds = provider_rounds(upstream)
+    compacted_rounds = [body for body, summarized in rounds if summarized]
+    assert len(compacted_rounds) == 1, "control: turn 4 did not compact between tool rounds"
+
+    sent_messages = conversation(compacted_rounds[0])
+    leading_system = list(itertools.takewhile(lambda m: m["role"] == "system", sent_messages))
+    after_system = sent_messages[len(leading_system) :]
+    assert any(f"[CONVERSATION SUMMARY]\n{RUN_SUMMARY}" in m["content"] for m in leading_system), (
+        f"the compaction summary is missing from system messages: {leading_system}"
+    )
+    if with_system_prompt:
+        assert leading_system[0]["content"].startswith("Be brief."), leading_system
+    assert after_system[0] == {"role": "user", "content": BRIDGE_MESSAGE}, (
+        "the first non-system message after multi-turn tool compaction was not the user bridge "
+        f"message: {[m['role'] for m in after_system[:3]]}, first={after_system[0]}"
+    )
+    assert after_system[1]["role"] == "assistant" and after_system[1].get("tool_calls"), (
+        f"expected the kept earlier assistant tool call right after the bridge: {after_system[:3]}"
+    )
+    assert unpaired(sent_messages) == []
+    assert BRIDGE_MESSAGE not in chat_dump, "the bridge user message leaked into the saved chat"

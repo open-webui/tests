@@ -19,6 +19,14 @@ The Postgres data sets run only where Postgres is available; they were not run l
 The every-field test passes on dev f80a4f782 for all eight data sets, SQLite and Postgres; in a
 copy of it whose migration drops a reply's rating, follow-ups, feedback id and usage, it fails on
 every set while the order-and-time test still passes.
+
+Fix c9a7bac302 (PR open-webui/open-webui#36924, issue #36889): older chats containing a message
+without `role` failed with a `'role'` error on new messages, Continue, guided Regenerate, context
+compaction and chat-as-source retrieval. Open WebUI now keeps missing-role messages visible in the
+chat while skipping them in model history, compaction, outlet filters and retrieval, treats them as
+assistant replies on Continue and guided Regenerate, and persists `role: "assistant"` on Continue.
+Discriminates: passes on dev 329d62a727; with c9a7bac302 reverted, sending a new message,
+continuing, compacting or attaching the chat fails with a `'role'` error or drops the saved role.
 """
 
 from __future__ import annotations
@@ -34,6 +42,8 @@ import sqlalchemy
 
 from harness import upstream as reply
 from harness.chat import NO_BACKGROUND_TASKS, ChatTurn, ask, send_message, wait_for_reply
+from harness.model_presets import preset_with_capabilities
+from harness.plugins import installed_function
 from harness.prepared_data import ReleaseData
 from harness.python_tools import EVERYONE_READS, python_tool
 from harness.upgraded_release import Upgraded, data_set_params, upgraded_release
@@ -507,6 +517,256 @@ def test_a_long_chat_keeps_answering_and_keeps_every_message(make_user, upstream
     ]
     assert sent == expected[:-1], (
         f"the model was not sent the whole long chat, it starts with {sent[:2]}"
+    )
+
+
+OUTLET_PASSTHROUGH_FILTER = """
+class Filter:
+    async def outlet(self, body: dict) -> dict:
+        return body
+"""
+
+
+def _import_chat_with_missing_role(
+    client: httpx.Client,
+    tag: str,
+    *,
+    extra_prior_turn: bool = False,
+) -> tuple[str, dict[str, str]]:
+    """Import an older chat whose tip reply is missing its `role` field."""
+    ids = {name: str(uuid.uuid4()) for name in ("u0", "a0", "u1", "no_role")}
+    messages: dict[str, dict] = {}
+    u1_parent = None
+    if extra_prior_turn:
+        messages[ids["u0"]] = {
+            "id": ids["u0"],
+            "parentId": None,
+            "childrenIds": [ids["a0"]],
+            "role": "user",
+            "content": f"Earlier question {tag}",
+            "models": [MOCK_MODEL_ID],
+            "timestamp": 1_700_000_000,
+        }
+        messages[ids["a0"]] = {
+            "id": ids["a0"],
+            "parentId": ids["u0"],
+            "childrenIds": [ids["u1"]],
+            "role": "assistant",
+            "content": f"Earlier answer {tag}",
+            "model": MOCK_MODEL_ID,
+            "done": True,
+            "timestamp": 1_700_000_001,
+        }
+        u1_parent = ids["a0"]
+    messages[ids["u1"]] = {
+        "id": ids["u1"],
+        "parentId": u1_parent,
+        "childrenIds": [ids["no_role"]],
+        "role": "user",
+        "content": f"Original question {tag}",
+        "models": [MOCK_MODEL_ID],
+        "timestamp": 1_700_000_002,
+    }
+    messages[ids["no_role"]] = {
+        "id": ids["no_role"],
+        "parentId": ids["u1"],
+        "childrenIds": [],
+        "content": f"Reply without sender {tag}",
+        "model": MOCK_MODEL_ID,
+        "done": True,
+        "timestamp": 1_700_000_003,
+    }
+    entry = {
+        "chat": {
+            "title": f"Missing role {tag}",
+            "models": [MOCK_MODEL_ID],
+            "history": {"messages": messages, "currentId": ids["no_role"]},
+        },
+        "meta": {},
+    }
+    imported = client.post("/api/v1/chats/import", json={"chats": [entry]})
+    assert imported.status_code == 200, f"importing older chat failed: {imported.text}"
+    return imported.json()[0]["id"], ids
+
+
+def test_older_chat_missing_role_supports_new_messages_continue_regenerate_and_retrieval(
+    admin, make_user, upstream, preserve
+):
+    """open-webui/open-webui#36889 (fix c9a7bac302): messages missing `role` stay visible in the
+    chat, are skipped in model history/compaction/outlet/retrieval, and act as assistant replies on
+    Continue and guided Regenerate."""
+    account = make_user()
+    tag = _tag()
+
+    # 1. Opening, context usage, sending a new message (with an outlet filter active).
+    with installed_function(admin, OUTLET_PASSTHROUGH_FILTER, is_global=True):
+        with account.client() as client:
+            chat_id, ids = _import_chat_with_missing_role(client, tag)
+            opened = _stored(client, chat_id)
+            assert "role" not in opened["chat"]["history"]["messages"][ids["no_role"]]
+            assert "context_usage" in opened
+
+            follow_up = f"New question {tag}"
+            upstream.queue(reply.text(f"New answer {tag}", match=reply.answering(follow_up)))
+            _, answered = _continue(client, chat_id, ids["no_role"], follow_up)
+            after_send = _history(client, chat_id)
+
+    assert not answered.get("error"), f"sending after a missing-role message failed: {answered}"
+    assert answered["content"] == f"New answer {tag}"
+    assert ids["no_role"] in after_send["messages"], "missing-role message vanished from the chat"
+    assert after_send["messages"][ids["no_role"]]["content"] == f"Reply without sender {tag}"
+    sent_for_new = reply.conversation(
+        [req for req in upstream.chat_requests() if reply.answering(follow_up)(req)][-1]
+    )
+    assert f"Original question {tag}" in json.dumps(sent_for_new)
+    assert f"Reply without sender {tag}" not in json.dumps(sent_for_new), (
+        f"missing-role message was sent to the model: {sent_for_new}"
+    )
+
+    # 2. Guided Regenerate on a missing-role message treats it as an assistant reply.
+    with account.client() as client:
+        regen_chat_id, regen_ids = _import_chat_with_missing_role(client, f"regen-{tag}")
+        u1 = _history(client, regen_chat_id)["messages"][regen_ids["u1"]]
+        regen_reply_id = str(uuid.uuid4())
+        guidance = f"Make it concise {tag}"
+        upstream.queue(reply.text(f"Revised answer {tag}", match=reply.mentioning(guidance)))
+        regen_resp = client.post(
+            "/api/chat/completions",
+            json={
+                "model": MOCK_MODEL_ID,
+                "messages": [{"role": "user", "content": u1["content"]}],
+                "stream": True,
+                "chat_id": regen_chat_id,
+                "parent_id": u1["parentId"],
+                "id": regen_reply_id,
+                "user_message": {**u1, "childrenIds": [*u1["childrenIds"], regen_reply_id]},
+                "regeneration_message_id": regen_ids["no_role"],
+                "regeneration_prompt": guidance,
+                "session_id": f"harness-{_tag()}",
+                "background_tasks": NO_BACKGROUND_TASKS,
+            },
+        )
+        assert regen_resp.status_code == 200, f"guided regenerate failed: {regen_resp.text}"
+        regen_msg = wait_for_reply(client, ChatTurn(regen_chat_id, u1["id"], regen_reply_id))
+
+    assert not regen_msg.get("error") and regen_msg["content"] == f"Revised answer {tag}"
+    regen_req = [req for req in upstream.chat_requests() if reply.mentioning(guidance)(req)][-1]
+    assert {
+        "role": "assistant",
+        "content": f"Reply without sender regen-{tag}",
+    } in reply.conversation(regen_req), (
+        f"guided regenerate did not treat the missing-role message as assistant: {regen_req}"
+    )
+
+    # 3. Continue on a missing-role message treats it as assistant and saves role="assistant".
+    with account.client() as client:
+        cont_chat_id, cont_ids = _import_chat_with_missing_role(client, f"cont-{tag}")
+        u1 = _history(client, cont_chat_id)["messages"][cont_ids["u1"]]
+        cont_marker = f"continued-{tag}"
+        upstream.queue(
+            reply.text(
+                f" {cont_marker}",
+                match=reply.answering(f"Original question cont-{tag}"),
+            )
+        )
+        cont_resp = client.post(
+            "/api/chat/completions",
+            json={
+                "model": MOCK_MODEL_ID,
+                "messages": [{"role": "user", "content": u1["content"]}],
+                "stream": True,
+                "chat_id": cont_chat_id,
+                "parent_id": u1["parentId"],
+                "id": cont_ids["no_role"],
+                "assistant_message_id": cont_ids["no_role"],
+                "user_message": u1,
+                "session_id": f"harness-{_tag()}",
+                "background_tasks": NO_BACKGROUND_TASKS,
+            },
+        )
+        assert cont_resp.status_code == 200, f"Continue failed: {cont_resp.text}"
+        # Wait until the continued message carries the appended text and is marked done.
+        import time
+
+        deadline = time.monotonic() + 60
+        continued_msg: dict = {}
+        while time.monotonic() < deadline:
+            continued_msg = _history(client, cont_chat_id)["messages"][cont_ids["no_role"]]
+            if continued_msg.get("done") and cont_marker in str(continued_msg.get("content")):
+                break
+            time.sleep(0.05)
+        assert cont_marker in str(continued_msg.get("content")), (
+            f"Continue never appended to the missing-role message: {continued_msg}"
+        )
+        assert continued_msg.get("role") == "assistant", (
+            f"Continue did not save role='assistant' on the message: {continued_msg}"
+        )
+        cont_req = [
+            req
+            for req in upstream.chat_requests()
+            if reply.answering(f"Original question cont-{tag}")(req)
+        ][-1]
+        assert {
+            "role": "assistant",
+            "content": f"Reply without sender cont-{tag}",
+        } in reply.conversation(cont_req), (
+            f"Continue did not send the missing-role message as assistant: {cont_req}"
+        )
+
+        # A later message after Continue now includes the continued reply in model history.
+        after_cont_q = f"What did you just say? {tag}"
+        upstream.queue(reply.text(f"I said {tag}", match=reply.answering(after_cont_q)))
+        _, after_cont_msg = _continue(client, cont_chat_id, cont_ids["no_role"], after_cont_q)
+
+    assert not after_cont_msg.get("error") and after_cont_msg["content"] == f"I said {tag}"
+    after_cont_req = [
+        req for req in upstream.chat_requests() if reply.answering(after_cont_q)(req)
+    ][-1]
+    assert any(
+        m.get("role") == "assistant" and cont_marker in str(m.get("content"))
+        for m in reply.conversation(after_cont_req)
+    ), f"the continued reply was not sent on the follow-up message: {after_cont_req}"
+
+    # 4. Compaction and attaching the chat as a retrieval source skip missing-role messages.
+    preserve(("/api/v1/chats/config", "/api/v1/chats/config"))
+    with admin.client() as admin_client:
+        cfg = admin_client.get("/api/v1/chats/config").json()
+        saved_cfg = admin_client.post(
+            "/api/v1/chats/config", json={**cfg, "ENABLE_CONTEXT_COMPACTION": True}
+        )
+        assert saved_cfg.status_code == 200, saved_cfg.text
+
+    with account.client() as client:
+        compact_chat_id, _ = _import_chat_with_missing_role(
+            client, f"compact-{tag}", extra_prior_turn=True
+        )
+        upstream.queue(
+            reply.text(f"Compacted summary {tag}", match=lambda body: not body.get("stream"))
+        )
+        compacted = client.post(
+            f"/api/v1/chats/{compact_chat_id}/compact", json={"model": MOCK_MODEL_ID}
+        )
+        assert compacted.status_code == 200, f"compacting older chat failed: {compacted.text}"
+        assert compacted.json().get("compacted") is True, compacted.json()
+
+        with preset_with_capabilities(admin, {"file_context": True}) as ctx_model:
+            ask_attached = f"Summarize the attached chat {tag}"
+            upstream.queue(reply.text("Got it", match=reply.answering(ask_attached)))
+            _, attached_reply = ask(
+                client,
+                ask_attached,
+                model=ctx_model,
+                chat_files=[{"type": "chat", "id": compact_chat_id, "name": "Old chat"}],
+            )
+
+    assert not attached_reply.get("error"), f"chat-as-source failed: {attached_reply}"
+    attached_req = [req for req in upstream.chat_requests() if reply.answering(ask_attached)(req)][
+        -1
+    ]
+    attached_dump = json.dumps(attached_req["messages"])
+    assert f"Original question compact-{tag}" in attached_dump
+    assert f"Reply without sender compact-{tag}" not in attached_dump, (
+        "chat-as-source retrieval included a missing-role message"
     )
 
 
