@@ -17,6 +17,7 @@ Audio recording the microphone instead of the screen and Escape confirming the r
 
 from __future__ import annotations
 
+import contextlib
 import io
 import math
 import re
@@ -27,11 +28,18 @@ from pathlib import Path
 from typing import Callable, Generator
 
 import pytest
-from playwright.sync_api import Browser, Locator, Page, Playwright, expect
+from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, expect
 
 from conftest import AppConfig
 from e2e.audio.conftest import SPOKEN_TURN
-from e2e.conftest import _close_context, _dismiss_first_run_modals, _new_context, _signed_in_page
+from e2e.conftest import (
+    _close_context,
+    _ContextPool,
+    _dismiss_first_run_modals,
+    _new_context,
+    _PooledContext,
+    _signed_in_page,
+)
 from harness.actors import Actor
 from harness.audio_engine import TRANSCRIPT
 from utils.note_chat import open_capture_menu
@@ -100,9 +108,10 @@ def _note_editor(page: Page) -> Locator:
     return page.get_by_role("main").get_by_label("Write something...")
 
 
-def _open_note(page: Page, note_id: str) -> None:
-    page.goto(f"/notes/{note_id}")
+def _open_note(open_page: Callable[..., Page], actor: Actor, note_id: str) -> Page:
+    page = open_page(actor, path=f"/notes/{note_id}")
     expect(_note_editor(page)).to_contain_text(NOTE_TEXT)
+    return page
 
 
 def _upload_memo(page: Page, tmp_path: Path) -> None:
@@ -131,9 +140,12 @@ def _assert_stored_with_transcript(owner: Actor, files: list[dict], content_type
     assert stored["data"]["content"] == TRANSCRIPT, stored["data"]
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def capturing_browser(
-    playwright_instance: Playwright, config: AppConfig, tmp_path_factory
+    playwright_instance: Playwright,
+    _context_pool: _ContextPool,
+    config: AppConfig,
+    tmp_path_factory,
 ) -> Generator[Browser, None, None]:
     """A browser that lets a page capture the screen's audio without asking anyone."""
     capture = tmp_path_factory.mktemp("microphone") / "spoken-turn.wav"
@@ -148,29 +160,51 @@ def capturing_browser(
         ],
     )
     yield browser
+    _context_pool.close_browser(browser)
     browser.close()
 
 
 @pytest.fixture
 def capturing_page_for(
-    capturing_browser: Browser, config: AppConfig, request: pytest.FixtureRequest
-) -> Generator[Callable[[Actor], Page], None, None]:
+    capturing_browser: Browser,
+    _context_pool: _ContextPool,
+    config: AppConfig,
+    request: pytest.FixtureRequest,
+) -> Generator[Callable[..., Page], None, None]:
     """`capturing_page_for(actor)`: a signed-in page that counts its screen capture requests.
 
     Its context closes after the test is reported, so a failing test keeps its trace.
     """
-    opened = []
+    opened: list[BrowserContext | _PooledContext] = []
 
-    def open_page(actor: Actor) -> Page:
+    def open_page(actor: Actor, path: str = "/") -> Page:
         _dismiss_first_run_modals(actor)
-        browser_context = _new_context(capturing_browser, config, actor.base_url)
-        browser_context.add_init_script(DISPLAY_MEDIA_SPY)
-        opened.append(browser_context)
-        return _signed_in_page(browser_context, actor, config.navigation_timeout)
+        entry = _context_pool.acquire(capturing_browser, actor.base_url, start_trace=False)
+        if entry is not None:
+            opened.append(entry)
+            browser_context = entry.context
+            start_trace = entry.start_trace
+        else:
+            browser_context = _new_context(capturing_browser, config, actor.base_url)
+            opened.append(browser_context)
+            start_trace = None
+        return _signed_in_page(
+            browser_context,
+            actor,
+            config.navigation_timeout,
+            path=path,
+            init_script=DISPLAY_MEDIA_SPY,
+            start_trace=start_trace,
+        )
 
     yield open_page
-    for browser_context in opened:
-        _close_context(browser_context, request.node, "capture")
+    with contextlib.ExitStack() as closing:
+        for index, handle in enumerate(opened):
+            label = f"capture-{index}" if index else "capture"
+            if isinstance(handle, _PooledContext):
+                closing.callback(_context_pool.release, handle, request.node, label)
+            else:
+                closing.callback(_close_context, handle, request.node, label)
 
 
 # ---------------------------------------------------------------- upload
@@ -181,8 +215,7 @@ def test_uploading_audio_attaches_it_to_the_note_with_its_transcript(
 ):
     author = make_user()
     note_id = _create_note(author)
-    page = voice_page_for(author)
-    _open_note(page, note_id)
+    page = _open_note(voice_page_for, author, note_id)
     _upload_memo(page, tmp_path)
 
     expect(_file_chip(page, "memo.wav")).to_be_visible()
@@ -196,8 +229,7 @@ def test_an_attached_audio_file_opens_with_its_transcript_after_a_reload(
 ):
     author = make_user()
     note_id = _create_note(author)
-    page = voice_page_for(author)
-    _open_note(page, note_id)
+    page = _open_note(voice_page_for, author, note_id)
     _upload_memo(page, tmp_path)
     _wait_for_stored_files(author, note_id)
 
@@ -217,8 +249,7 @@ def test_recording_with_the_microphone_attaches_the_recording_with_its_transcrip
 ):
     author = make_user()
     note_id = _create_note(author)
-    page = voice_page_for(author)
-    _open_note(page, note_id)
+    page = _open_note(voice_page_for, author, note_id)
 
     open_capture_menu(page).get_by_role("menuitem", name="Record", exact=True).click()
     expect(page.get_by_text("0:02", exact=True)).to_be_visible()
@@ -234,8 +265,7 @@ def test_recording_with_the_microphone_attaches_the_recording_with_its_transcrip
 def test_escape_while_recording_attaches_nothing(voice_page_for, make_user, speech_engine):
     author = make_user()
     note_id = _create_note(author)
-    page = voice_page_for(author)
-    _open_note(page, note_id)
+    page = _open_note(voice_page_for, author, note_id)
     open_capture_menu(page).get_by_role("menuitem", name="Record", exact=True).click()
     expect(page.get_by_text("0:02", exact=True)).to_be_visible()
 
@@ -256,8 +286,7 @@ def test_capturing_audio_attaches_the_capture_with_its_transcript(
 ):
     author = make_user()
     note_id = _create_note(author)
-    page = capturing_page_for(author)
-    _open_note(page, note_id)
+    page = _open_note(capturing_page_for, author, note_id)
 
     open_capture_menu(page).get_by_role("menuitem", name="Capture Audio").click()
     # The timer only counts once the browser has started the capture.
