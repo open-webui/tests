@@ -11,6 +11,9 @@ open-webui 0.11.4, PR #29665 (issue #29208), two commits in `utils/middleware.py
 * `d372bec70`: a tool image in a saved chat is written to a file and referred to by URL instead
   of sitting inline in the chat JSON, falling back to the inline data URL whenever storing is not
   applicable or fails.
+* `ab288bf02a` (PR #37193, issue #37132): base64 tool images whose MIME subtype contains `+`, `-`
+  or `.` or carries parameters (SVG, ICO, DNG) are now stored as files too, and formats with no
+  known extension no longer get a `.png` suffix that rewrites their MIME type.
 
 An admin's Python tool, readable by every account, returns the images; the scripted model calls
 it (native function calling, the default) and a fresh user checks what the provider is sent
@@ -23,11 +26,13 @@ written with the official MCP SDK, also sends its text as structured data, and t
 ...}` copy reaches the model with the image's base64 still in it (open-webui/open-webui#32126, fixed
 by ab15284a4).
 
-Discriminates: passes on ef67cc3fa. With `afda09454` reverted every test fails except the bare
-screenshot row and the deliberate-limits test (base64 in the tool message, nothing attached);
-with `d372bec70` reverted the saved chat test and the three broad rows fail (the image stays
-inline, no file is stored). Dropping the fallback on a storage error, the fallback on an empty
-stored URL or the saved-chat check each turns exactly its own nearby test red.
+Discriminates: passes on cecfffe15c. With `afda09454` reverted every test fails except the bare
+screenshot row, the non-base64 inline fallback and the deliberate-limits test (base64 in the tool
+message, nothing attached); with `d372bec70` reverted the saved chat test, the SVG/ICO/DNG test
+and the three broad rows fail (the image stays inline, no file is stored). With `ab288bf02a`
+reverted (or only its `.png` fallback restored) the SVG/ICO/DNG test fails (SVG/ICO/DNG stay inline
+or DNG is rewritten to `image/png`). Dropping the fallback on a storage error, the fallback on an
+empty stored URL or the saved-chat check each turns exactly its own nearby test red.
 """
 
 from __future__ import annotations
@@ -60,6 +65,9 @@ pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_sour
 PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
+SVG_BYTES = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+ICO_BYTES = b"\x00\x00\x01\x00ico-bytes"
+DNG_BYTES = b"II*\x00dng-bytes"
 
 
 def data_url(mime_type: str, payload: bytes) -> str:
@@ -69,7 +77,11 @@ def data_url(mime_type: str, payload: bytes) -> str:
 PNG = data_url("image/png", PNG_BYTES)
 JPEG = data_url("image/jpeg", b"jpeg-bytes-of-a-screenshot")
 PDF = data_url("application/pdf", b"%PDF-1.4 a report")
-SVG = data_url("image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+SVG = data_url("image/svg+xml", SVG_BYTES)
+SVG_CHARSET = data_url("image/svg+xml;charset=utf-8", SVG_BYTES)
+ICO = data_url("image/x-icon", ICO_BYTES)
+DNG = data_url("image/x-adobe-dng", DNG_BYTES)
+INLINE_SVG = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"
 STORED_FILE_URL = re.compile(r"^/api/v1/files/[^/]+/content$")
 
 TOOL_SOURCE = f'''
@@ -103,7 +115,11 @@ class Tools:
 
     async def draw_diagram(self) -> dict:
         """Draw the diagram."""
-        return {{"diagram": {SVG!r}}}
+        return {{"svg": {SVG_CHARSET!r}, "ico": {ICO!r}, "dng": {DNG!r}}}
+
+    async def draw_inline_svg(self) -> str:
+        """Draw a plain non-base64 SVG data URI."""
+        return {INLINE_SVG!r}
 
     async def capture_screen(self) -> dict:
         """Capture the whole screen."""
@@ -298,13 +314,46 @@ def test_a_temporary_chat_attaches_the_image_without_storing_a_file(
     assert files == [], "a temporary chat wrote the tool image to a file"
 
 
+def test_svg_ico_and_dng_images_are_stored_as_files_in_their_real_format(
+    make_user, upstream, image_tool
+):
+    with make_user().client() as client:
+        turn, message, prompt = run_tool(client, upstream, image_tool, "draw_diagram")
+        saved = client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert saved.status_code == 200, saved.text
+        image_urls = kept_image_urls(message)
+        served = [client.get(url) for url in image_urls]
+        files = stored_files(client)
+    sent = request_after_the_tool(upstream, prompt)
+
+    assert len(image_urls) == 3, f"expected all three stored image URLs, got {image_urls}"
+    assert all(STORED_FILE_URL.match(url) for url in image_urls), (
+        f"a tool image stayed inline in the chat: {image_urls}"
+    )
+    for image in (SVG_CHARSET, ICO, DNG):
+        assert payload_of(image) not in saved.text
+        assert payload_of(image) not in tool_message(sent)
+    assert len(files) == 3
+    assert [response.status_code for response in served] == [200, 200, 200]
+    assert [response.content for response in served] == [SVG_BYTES, ICO_BYTES, DNG_BYTES]
+    # DNG has no known extension and must keep its own MIME type instead of becoming PNG.
+    assert served[2].headers["content-type"].startswith("image/x-adobe-dng"), (
+        f"the stored DNG lost its format on download: {served[2].headers['content-type']}"
+    )
+    attached = attached_images(sent)
+    assert len(attached) == 3, f"expected all three images attached for the model, got {attached}"
+    assert attached[0] == SVG
+    assert attached[1] in (ICO, data_url("image/vnd.microsoft.icon", ICO_BYTES))
+    assert attached[2] == DNG
+
+
 def test_an_image_the_store_cannot_handle_stays_inline(make_user, upstream, image_tool):
     with make_user().client() as client:
-        _, message, prompt = run_tool(client, upstream, image_tool, "draw_diagram")
+        _, message, prompt = run_tool(client, upstream, image_tool, "draw_inline_svg")
         files = stored_files(client)
 
-    assert kept_image_urls(message) == [SVG]
-    assert attached_images(request_after_the_tool(upstream, prompt)) == [SVG]
+    assert kept_image_urls(message) == [INLINE_SVG]
+    assert attached_images(request_after_the_tool(upstream, prompt)) == [INLINE_SVG]
     assert files == []
 
 
