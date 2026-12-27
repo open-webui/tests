@@ -11,7 +11,9 @@ ebc6add67: the failed response is released before its body is read, so only the 
 
 Discriminates: in a backend copy, `get_available_voices` answering the built-in OpenAI voices
 without asking a custom endpoint, `_tts_openai` leaving out the configured model and
-`_transcribe_openai` posting to `/transcriptions` each turn one test red.
+`_transcribe_openai` posting to `/transcriptions` each turn one test red. Dropping the
+`audio.stt.allowed_extensions` check in `/api/v1/audio/transcriptions` turns the allowed
+extensions test red (wired into admin audio settings in 6ac7c6cd78, PR #36942).
 """
 
 from __future__ import annotations
@@ -119,3 +121,69 @@ def test_putting_the_settings_back_keeps_local_whisper(admin, listener):
         after = client.get(AUDIO_CONFIG[0]).json()
 
     assert after == before
+
+
+def _set_allowed_extensions(admin, extensions: list[str]) -> None:
+    with admin.client() as client:
+        current = client.get(AUDIO_CONFIG[0]).json()
+        updated = client.post(
+            AUDIO_CONFIG[1],
+            json={
+                "tts": current["tts"],
+                "stt": {**current["stt"], "ALLOWED_EXTENSIONS": extensions},
+            },
+        )
+        assert updated.status_code == 200, updated.text
+        stored = client.get(AUDIO_CONFIG[0]).json()
+        assert stored["stt"]["ALLOWED_EXTENSIONS"] == extensions, stored
+
+
+@pytest.mark.regression
+def test_allowed_extensions_controls_which_recordings_can_be_transcribed(engine, admin, make_user):
+    recording = _recording()
+    person = make_user()
+    _set_allowed_extensions(admin, ["wav"])
+
+    with person.client() as client:
+        allowed = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("recording.wav", recording, "audio/wav")},
+        )
+        upper = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("recording.WAV", recording, "audio/wav")},
+        )
+        count_before_rejects = len(engine.transcription_requests())
+        disallowed = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("recording.mp3", recording, "audio/mpeg")},
+        )
+        no_ext = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("recording", recording, "audio/wav")},
+        )
+
+    assert allowed.status_code == 200 and allowed.json()["text"] == TRANSCRIPT, allowed.text
+    assert upper.status_code == 200 and upper.json()["text"] == TRANSCRIPT, upper.text
+    assert disallowed.status_code == 400, (
+        f"disallowed extension was not rejected: {disallowed.status_code} {disallowed.text}"
+    )
+    assert "Invalid audio file extension" in disallowed.text, disallowed.text
+    assert no_ext.status_code == 400, (
+        f"recording without an extension was not rejected: {no_ext.status_code} {no_ext.text}"
+    )
+    assert len(engine.transcription_requests()) == count_before_rejects, (
+        "a rejected recording still reached the transcription engine"
+    )
+
+    _set_allowed_extensions(admin, [])
+    with person.client() as client:
+        any_allowed = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("recording.mp3", recording, "audio/mpeg")},
+        )
+
+    assert any_allowed.status_code == 200 and any_allowed.json()["text"] == TRANSCRIPT, (
+        f"empty ALLOWED_EXTENSIONS did not accept all extensions: "
+        f"{any_allowed.status_code} {any_allowed.text}"
+    )

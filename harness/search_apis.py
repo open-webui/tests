@@ -29,7 +29,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Iterator
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit
 
 from harness.listener import Answer, Listener, ReceivedRequest, json_answer, listening
 from harness.tls_authority import issue_certificate
@@ -102,6 +102,7 @@ class SearchApis:
     proxy_url: str
     ca_bundle: Path
     refused_hosts: list[str] = field(default_factory=list)
+    proxied_schemes: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def base_url(self) -> str:
@@ -426,6 +427,22 @@ ENGINES = [
         settings={"OPENSERP_BASE_URL": "{base}/openserp"},
         form={"Enter OpenSERP Base URL": "OPENSERP_BASE_URL"},
     ),
+    Engine(
+        "azure",
+        "POST",
+        "/azure/indexes('harbour')/docs/search.post.search",
+        lambda hits: json_answer({"value": _fields(hits, "url", "title", "content")}),
+        settings={
+            "AZURE_AI_SEARCH_API_KEY": API_KEY,
+            "AZURE_AI_SEARCH_ENDPOINT": "{base}/azure",
+            "AZURE_AI_SEARCH_INDEX_NAME": "harbour",
+        },
+        form={
+            "Enter Azure AI Search API Key": "AZURE_AI_SEARCH_API_KEY",
+            "Enter Azure AI Search Endpoint": "AZURE_AI_SEARCH_ENDPOINT",
+            "Enter Azure AI Search Index Name": "AZURE_AI_SEARCH_INDEX_NAME",
+        },
+    ),
 ]
 ENGINES_BY_NAME = {engine.name: engine for engine in ENGINES}
 PUBLIC_HOSTS = sorted({engine.host for engine in ENGINES if engine.host})
@@ -446,7 +463,9 @@ def _api_handler(apis: SearchApis):
                 headers=dict(self.headers.items()),
                 body=self.rfile.read(length) if length else b"",
             )
+            host = self.headers.get("Host", "").split(":")[0]
             with apis.listener.lock:
+                apis.proxied_schemes.append((host, "https"))
                 apis.listener.received.append(request)
             handler = apis.listener.handler_for(self.command, self.path.split("?")[0])
             status, headers, body = (
@@ -470,19 +489,50 @@ def _proxy_handler(apis: SearchApis, tls: ssl.SSLContext):
     class Proxy(socketserver.StreamRequestHandler):
         def handle(self) -> None:
             request_line = self.rfile.readline().decode("latin-1")
-            while self.rfile.readline() not in (b"\r\n", b"\n", b""):
-                pass  # the proxy's own headers
+            raw_headers: dict[str, str] = {}
+            while (line := self.rfile.readline()) not in (b"\r\n", b"\n", b""):
+                name, _, value = line.decode("latin-1").partition(":")
+                raw_headers[name.strip()] = value.strip()
             method, target, _ = (request_line.split(" ") + ["", "", ""])[:3]
-            host = target.split(":")[0]
-            if method != "CONNECT" or host not in PUBLIC_HOSTS:
+            if method == "CONNECT":
+                host = target.split(":")[0]
+                if host not in PUBLIC_HOSTS:
+                    apis.refused_hosts.append(host)
+                    self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    return
+                self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                self.wfile.flush()
+                with contextlib.suppress(OSError, ssl.SSLError):
+                    wrapped = tls.wrap_socket(self.connection, server_side=True)
+                    api_request(wrapped, self.client_address, self.server)
+                return
+
+            parsed = urlsplit(target)
+            host = parsed.hostname or ""
+            if parsed.scheme != "http" or host not in PUBLIC_HOSTS:
                 apis.refused_hosts.append(host)
                 self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 return
-            self.wfile.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            length = int(raw_headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length else b""
+            path_with_query = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+            request = ReceivedRequest(
+                method=method, path=path_with_query, headers=raw_headers, body=body
+            )
+            with apis.listener.lock:
+                apis.proxied_schemes.append((host, "http"))
+                apis.listener.received.append(request)
+            handler = apis.listener.handler_for(method, parsed.path)
+            status, headers, response_body = (
+                handler(request) if handler else (404, {"Content-Type": "text/plain"}, b"")
+            )
+            header_lines = "".join(f"{name}: {value}\r\n" for name, value in headers.items())
+            self.wfile.write(
+                f"HTTP/1.1 {status} OK\r\n{header_lines}Content-Length: {len(response_body)}\r\n"
+                f"Connection: close\r\n\r\n".encode("latin-1")
+                + response_body
+            )
             self.wfile.flush()
-            with contextlib.suppress(OSError, ssl.SSLError):
-                wrapped = tls.wrap_socket(self.connection, server_side=True)
-                api_request(wrapped, self.client_address, self.server)
 
     return Proxy
 
@@ -511,6 +561,7 @@ def serving_search_apis() -> Iterator[SearchApis]:
 
 def search_apis_env(apis: SearchApis) -> dict[str, str]:
     return {
+        "HTTP_PROXY": apis.proxy_url,
         "HTTPS_PROXY": apis.proxy_url,
         "REQUESTS_CA_BUNDLE": str(apis.ca_bundle),
         "SSL_CERT_FILE": str(apis.ca_bundle),

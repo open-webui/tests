@@ -62,6 +62,11 @@ question itself was never searched, so no source was found (open-webui/open-webu
 7c49c39b2b, PR #36552). Blank queries are now left out, and with none left the question is
 searched. In a backend copy of dev 929085ab46 with 7c49c39b2b undone both cases of the blank
 query test fail: the blank queries are searched, and with all blank the question is not.
+
+Fix 808002741a (PR #36941) exposed `TIKTOKEN_ENCODING_NAME` (rejecting unknown names with HTTP
+400 "Unknown Tiktoken encoding.") and `RAG_EXTERNAL_RERANKER_TIMEOUT` in admin retrieval settings.
+With 808002741a reverted, `TIKTOKEN_ENCODING_NAME` is absent from `/api/v1/retrieval/config` and
+unknown encodings are ignored instead of rejected with 400.
 """
 
 from __future__ import annotations
@@ -1001,3 +1006,80 @@ def test_small_markdown_sections_are_merged_up_to_the_minimum(ranked, settings, 
     assert len(unmerged) == 6, unmerged
     assert 1 < len(merged) < 6, f"the small sections were not merged: {merged}"
     assert all(chunk.startswith("## Bird") for chunk in merged)
+
+
+@pytest.mark.regression
+def test_tiktoken_encoding_and_external_reranker_timeout_settings_round_trip(
+    ranked, settings, reader
+):
+    """Regression test for #36941 (808002741a)."""
+    with admin_of(ranked).client() as client:
+        initial = client.get(RETRIEVAL_CONFIG[0]).json()
+        assert initial["TIKTOKEN_ENCODING_NAME"] == "cl100k_base", initial
+        assert "RAG_EXTERNAL_RERANKER_TIMEOUT" in initial, initial
+
+        saved = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={"TIKTOKEN_ENCODING_NAME": " o200k_base ", "RAG_EXTERNAL_RERANKER_TIMEOUT": "12"},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["TIKTOKEN_ENCODING_NAME"] == "o200k_base", saved.json()
+        assert saved.json()["RAG_EXTERNAL_RERANKER_TIMEOUT"] == "12", saved.json()
+
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+        assert stored["TIKTOKEN_ENCODING_NAME"] == "o200k_base", stored
+        assert stored["RAG_EXTERNAL_RERANKER_TIMEOUT"] == "12", stored
+
+        rejected = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={"TIKTOKEN_ENCODING_NAME": "not_a_real_encoding"},
+        )
+        assert rejected.status_code == 400, (
+            f"unknown Tiktoken encoding was not rejected with 400: "
+            f"{rejected.status_code} {rejected.text}"
+        )
+        assert "Unknown Tiktoken encoding." in rejected.text, rejected.text
+        assert client.get(RETRIEVAL_CONFIG[0]).json()["TIKTOKEN_ENCODING_NAME"] == "o200k_base"
+
+        # whitespace-only keeps the existing encoding; empty timeout clears the limit
+        cleared = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={"TIKTOKEN_ENCODING_NAME": "   ", "RAG_EXTERNAL_RERANKER_TIMEOUT": ""},
+        )
+        assert cleared.status_code == 200, cleared.text
+        after = client.get(RETRIEVAL_CONFIG[0]).json()
+        assert after["TIKTOKEN_ENCODING_NAME"] == "o200k_base", after
+        assert after["RAG_EXTERNAL_RERANKER_TIMEOUT"] == "", after
+
+    release_stalled = threading.Event()
+    with listening() as slow_reranker:
+
+        def stall(_request: ReceivedRequest) -> Answer:
+            release_stalled.wait(timeout=10)
+            return json_answer({"results": []})
+
+        slow_reranker.route("POST", "/rerank", stall)
+        settings(
+            TOP_K=6,
+            TOP_K_RERANKER=2,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            HYBRID_BM25_WEIGHT=0.5,
+            RELEVANCE_THRESHOLD=0.0,
+            RAG_FULL_CONTEXT=False,
+            RAG_RERANKING_ENGINE="external",
+            RAG_RERANKING_MODEL="test-reranker",
+            RAG_EXTERNAL_RERANKER_URL=f"{slow_reranker.base_url}/rerank",
+            RAG_EXTERNAL_RERANKER_API_KEY="rerank-key",
+            RAG_EXTERNAL_RERANKER_TIMEOUT="1",
+        )
+        notes = attached_file(reader)
+        log_offset = ranked.log_size()
+        try:
+            sent, _ = ask_about(ranked, reader, "Where does the heron hunt?", [notes])
+        finally:
+            release_stalled.set()
+        logged = ranked.log_since(log_offset)
+
+    assert slow_reranker.requests_to("/rerank"), "the external reranker was never asked"
+    assert paragraphs_in(sent), f"chat lost retrieval context after reranker timeout: {sent}"
+    assert "Error in external reranking" in logged, "the external reranker timeout was not logged"

@@ -16,18 +16,22 @@ behind that later chats were given.
 Issue #36273 (open, fix PR #36274, 184276d14): a background review already running when an admin
 archived the user still saved its changes to that user's memories.
 
-The review only runs with `ENABLE_MEMORY_BACKGROUND_REVIEW`, an environment-only setting, so
-this module runs on an instance of its own that reviews after every turn.
+Fix `6574f5ee2d` (PR #36940) wired `ENABLE_MEMORY_BACKGROUND_REVIEW` and
+`MEMORIES_REVIEW_INTERVAL_TURNS` into `/api/v1/auths/admin/config`, so admins can toggle
+background review and change its interval live without restarting. The switch-gating tests still
+share a dedicated instance booted with review enabled every turn, and the live-toggle test runs on
+the default instance where background review starts off.
 
 Twin of unit/memory/test_memory_switch_gating.py.
 
-Discriminates: passes on dev bbfa876af; dropping the switch from the prompt-context check or
+Discriminates: passes on dev 329d62a727; dropping the switch from the prompt-context check or
 from the memory-tool gate fails the switched-off test, and reverting `e8c26f839` (the review reads
 neither switch nor permission) fails the switched-off and barred tests. The temporary-chat test
 passes on 5679110c9 and fails on dev 0411edb27 (the temporary chat's fact is stored as a memory).
 The archived-user test passes on 184276d14 (#36274) and fails on dev 812bb3864 (the review
 running when the admin archived the user still saves its fact); its turn that ends after the
-archive already gets no review on dev.
+archive already gets no review on dev. Reverting `6574f5ee2d` fails the live admin-config test
+(both fields are missing from admin config and toggling review on has no effect).
 """
 
 from __future__ import annotations
@@ -326,4 +330,84 @@ def test_archiving_a_user_keeps_the_memory_review_from_changing_their_memories(r
     assert sorted(memories) == sorted([STORED_MEMORY, "reads crime novels"]), (
         f"a memory review changed the memories of a user while they were archived (#36273): "
         f"{memories}"
+    )
+
+
+def test_background_memory_review_and_interval_take_effect_live_from_admin_config(
+    instance, admin, make_user, preserve
+):
+    """Regression test for #36940 (6574f5ee2d): toggle review and turn interval live."""
+    preserve("admin_config")
+    account = make_user()
+
+    with admin.client() as client:
+        current = client.get(ADMIN_CONFIG).json()
+        assert current["ENABLE_MEMORY_BACKGROUND_REVIEW"] is False, current
+        saved = client.post(
+            ADMIN_CONFIG,
+            json={
+                **current,
+                "ENABLE_MEMORIES": True,
+                "ENABLE_MEMORY_BACKGROUND_REVIEW": True,
+                "MEMORIES_REVIEW_INTERVAL_TURNS": 2,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        stored = client.get(ADMIN_CONFIG).json()
+        assert stored["ENABLE_MEMORY_BACKGROUND_REVIEW"] is True, stored
+        assert stored["MEMORIES_REVIEW_INTERVAL_TURNS"] == 2, stored
+
+        # omitting both fields leaves them untouched
+        kept = client.post(
+            ADMIN_CONFIG,
+            json={
+                k: v
+                for k, v in stored.items()
+                if k not in ("ENABLE_MEMORY_BACKGROUND_REVIEW", "MEMORIES_REVIEW_INTERVAL_TURNS")
+            },
+        )
+        assert kept.status_code == 200, kept.text
+        after_omit = client.get(ADMIN_CONFIG).json()
+        assert after_omit["ENABLE_MEMORY_BACKGROUND_REVIEW"] is True, after_omit
+        assert after_omit["MEMORIES_REVIEW_INTERVAL_TURNS"] == 2, after_omit
+
+    first_prompt = "remember that I collect old maps"
+    second_prompt = "remember that I brew espresso at dawn"
+    off_prompt = "remember that I sail on Saturdays"
+    instance.upstream.reset()
+    instance.upstream.queue(
+        reply.text("noted first", match=_chat_reply_to(first_prompt)),
+        reply.text("noted second", match=_chat_reply_to(second_prompt)),
+        reply.text("noted off", match=_chat_reply_to(off_prompt)),
+    )
+
+    with account.client() as client:
+        first_turn, _ = ask(client, first_prompt, features={"memory": True})
+        assert not _wait_for_request(instance, _reviews(first_prompt), REVIEW_SETTLE), (
+            "background review ran on turn 1 with MEMORIES_REVIEW_INTERVAL_TURNS=2"
+        )
+        ask(
+            client,
+            second_prompt,
+            chat_id=first_turn.chat_id,
+            parent_id=first_turn.assistant_message_id,
+            history=[
+                {"role": "user", "content": first_prompt},
+                {"role": "assistant", "content": "noted first"},
+            ],
+            features={"memory": True},
+        )
+        assert _wait_for_request(instance, _reviews(second_prompt), REVIEW_WAIT), (
+            "background review did not run on turn 2 after enabling it live via admin config"
+        )
+
+    _set_admin_config(
+        instance,
+        ENABLE_MEMORY_BACKGROUND_REVIEW=False,
+        MEMORIES_REVIEW_INTERVAL_TURNS=1,
+    )
+    with account.client() as client:
+        ask(client, off_prompt, features={"memory": True})
+    assert not _wait_for_request(instance, _reviews(off_prompt), REVIEW_SETTLE), (
+        "background review still ran after disabling ENABLE_MEMORY_BACKGROUND_REVIEW live"
     )

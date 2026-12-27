@@ -16,6 +16,10 @@ change: both come back with an ETag and `Cache-Control: private, no-cache`, and 
 ETag gets 304 with no body. A reload after a change, after a reset to the default picture or after
 the banner is removed gets the new state, never 304.
 
+Fix fb2276baeb (PR #36943) wired `ENABLE_PASSWORD_CHANGE_FORM` into `/api/v1/auths/admin/config`,
+so toggling it updates `features.enable_password_change_form` in `/api/config` live without
+restarting.
+
 Discriminates: in a backend copy, merging the saved info into an empty dict instead of the stored
 one turns the info test red, rendering user variables from an empty dict turns the system-prompt
 test red, counting the usage of every account instead of the caller's turns the usage test red,
@@ -24,7 +28,8 @@ profile banner tests red, and returning lifetime `total_chats` for `period_chats
 `first_message_at` turns the usage period test red. The picture test and the banner tests pass
 on dev 0ef83a734 and fail there with 376b1c4176 reverted (neither comes `private, no-cache` and
 no reload gets 304). In a backend copy, never answering 304 or keeping one ETag per person turns
-the picture test and the banner replace test red.
+the picture test and the banner replace test red. With fb2276baeb reverted, toggling
+`ENABLE_PASSWORD_CHANGE_FORM` in admin config fails its test.
 """
 
 from __future__ import annotations
@@ -877,3 +882,55 @@ def test_chat_statistics_list_only_the_callers_chats(make_user, upstream):
     assert (stats["message_count"], stats["history_user_message_count"]) == (2, 1)
     assert stats["models"] == {MOCK_MODEL_ID: 1}
     assert others_turn.chat_id not in json.dumps(listed.json())
+
+
+@pytest.mark.regression
+def test_password_change_form_switch_round_trips_to_app_config(admin, make_user, preserve):
+    """Regression test for #36943 (fb2276baeb)."""
+    preserve("admin_config")
+    person = make_user()
+
+    with person.client() as user_client:
+        refused = user_client.post(ADMIN_CONFIG, json={"ENABLE_PASSWORD_CHANGE_FORM": False})
+    assert refused.status_code in (401, 403), (
+        f"a non-admin could update admin config: {refused.status_code} {refused.text}"
+    )
+
+    with admin.client() as admin_client, person.client() as user_client:
+        current = admin_client.get(ADMIN_CONFIG).json()
+        assert current["ENABLE_PASSWORD_CHANGE_FORM"] is True, current
+        assert (
+            user_client.get("/api/config").json()["features"]["enable_password_change_form"] is True
+        )
+
+        disabled = admin_client.post(
+            ADMIN_CONFIG, json={**current, "ENABLE_PASSWORD_CHANGE_FORM": False}
+        )
+        assert disabled.status_code == 200, disabled.text
+        assert admin_client.get(ADMIN_CONFIG).json()["ENABLE_PASSWORD_CHANGE_FORM"] is False
+        assert (
+            user_client.get("/api/config").json()["features"]["enable_password_change_form"]
+            is False
+        )
+
+        # omitting the switch preserves the stored value instead of resetting it to True
+        stored = admin_client.get(ADMIN_CONFIG).json()
+        kept = admin_client.post(
+            ADMIN_CONFIG,
+            json={k: v for k, v in stored.items() if k != "ENABLE_PASSWORD_CHANGE_FORM"},
+        )
+        assert kept.status_code == 200, kept.text
+        assert admin_client.get(ADMIN_CONFIG).json()["ENABLE_PASSWORD_CHANGE_FORM"] is False
+        assert (
+            user_client.get("/api/config").json()["features"]["enable_password_change_form"]
+            is False
+        )
+
+        reenabled = admin_client.post(
+            ADMIN_CONFIG, json={**stored, "ENABLE_PASSWORD_CHANGE_FORM": True}
+        )
+        assert reenabled.status_code == 200, reenabled.text
+        assert admin_client.get(ADMIN_CONFIG).json()["ENABLE_PASSWORD_CHANGE_FORM"] is True
+        assert (
+            user_client.get("/api/config").json()["features"]["enable_password_change_form"] is True
+        )

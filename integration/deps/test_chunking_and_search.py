@@ -225,7 +225,7 @@ def test_small_sections_are_merged_up_to_a_size_counted_in_tokens(retrieval_sett
 
 @pytest.mark.slow
 def test_an_unknown_token_encoding_fails_the_upload_by_name(instance_with):
-    # the encoding name is only read from the environment
+    # the admin API rejects unknown encodings, so only the environment can supply one
     unknown = instance_with({"TIKTOKEN_ENCODING_NAME": "harbour_base"})
     with admin_of(unknown).client() as client:
         saved = client.post(

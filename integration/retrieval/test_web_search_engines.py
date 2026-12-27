@@ -8,10 +8,14 @@ played by `harness/search_apis.py`, the fixed public hosts through its proxy, on
 its own. The browser twin, e2e/retrieval/test_web_search_engines.py, sets each engine up in the
 admin panel. DuckDuckGo, SearXNG and the external engine have modules of their own.
 
-Not here: Azure AI Search, which the engine list of the admin panel does not offer, and Sougou,
-whose Tencent Cloud SDK is not among the backend's requirements. Exa is sent the filter list and
-filters on its side, and the docs say the list is not applied to Jina, so neither has a filter
-case.
+Not here: Sougou, whose Tencent Cloud SDK is not among the backend's requirements. Exa is sent
+the filter list and filters on its side, and the docs say the list is not applied to Jina, so
+neither has a filter case.
+
+Azure AI Search and `SERPSTACK_HTTPS` were wired into admin web search settings in 8fa07ae2d3
+(PR #36939). Saving Azure AI Search credentials through the retrieval config API drives searches
+and domain filtering, and toggling `SERPSTACK_HTTPS` switches Serpstack requests between HTTPS
+and HTTP without restarting.
 
 Red on dev ebc6add67, each naming the engine: Kagi applies the filter to its parsed results, which
 have no `get`, so a filtered search fails (open-webui/open-webui#32004, fixed by e0b0edfeb);
@@ -40,6 +44,7 @@ from harness.actors import admin_of, create_user
 from harness.search_apis import (
     API_KEY,
     ENGINES,
+    ENGINES_BY_NAME,
     Hit,
     carries,
     engine_settings,
@@ -47,7 +52,12 @@ from harness.search_apis import (
     serving_search_apis,
 )
 from harness.tool_calls import run_tool
-from harness.web_retrieval import save_web_settings, serve_search_results, web_settings_restored
+from harness.web_retrieval import (
+    RETRIEVAL_CONFIG,
+    save_web_settings,
+    serve_search_results,
+    web_settings_restored,
+)
 
 pytestmark = [
     pytest.mark.journey,
@@ -150,3 +160,27 @@ def test_a_blocked_domain_is_kept_from_the_model(engine, searching, searching_ad
     links = [hit["link"] for hit in found]
     assert ELSEWHERE.link not in links, f"{engine.name} ignored the domain filter list{issue}"
     assert HARBOUR.link in links
+
+
+@pytest.mark.regression
+def test_serpstack_https_switches_between_https_and_http(searching, searching_admin, apis):
+    serpstack = ENGINES_BY_NAME["serpstack"]
+    serpstack.serve(apis, [HARBOUR, ELSEWHERE])
+
+    for https_enabled, expected_scheme in ((True, "https"), (False, "http")):
+        save_web_settings(
+            searching_admin,
+            **engine_settings(serpstack, apis, result_count=2),
+            SERPSTACK_HTTPS=https_enabled,
+        )
+        stored = searching_admin.get(RETRIEVAL_CONFIG[0]).json()["web"]
+        assert stored["SERPSTACK_HTTPS"] is https_enabled, stored
+
+        before = len(apis.proxied_schemes)
+        found = search(searching, f"ferry serpstack {expected_scheme}")
+
+        assert found == serpstack.found([HARBOUR, ELSEWHERE]), found
+        assert apis.proxied_schemes[before:] == [("api.serpstack.com", expected_scheme)], (
+            f"SERPSTACK_HTTPS={https_enabled} did not use {expected_scheme}: "
+            f"{apis.proxied_schemes[before:]}"
+        )
