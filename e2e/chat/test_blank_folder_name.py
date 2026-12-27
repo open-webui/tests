@@ -73,9 +73,13 @@ def folder_menu(sidebar: Locator, name: str) -> Locator:
     return sidebar.page.get_by_role("menu")
 
 
-def submit_folder_modal(page: Page, name: str) -> None:
+def submit_folder_modal(page: Page, name: str, *, current_name: str | None = None) -> None:
     dialog = page.get_by_role("dialog")
-    dialog.get_by_placeholder("Enter folder name").fill(name)
+    name_input = dialog.get_by_placeholder("Enter folder name")
+    if current_name is not None:
+        # the modal loads the folder asynchronously and overwrites the input once it arrives
+        expect(name_input).to_have_value(current_name)
+    name_input.fill(name)
     dialog.get_by_role("button", name="Save").click()
 
 
@@ -94,7 +98,7 @@ def sidebar(page_for, owner, folder_id) -> Locator:
 
 def rename_from_the_menu(sidebar: Locator, name: str) -> None:
     folder_menu(sidebar, NAME).get_by_role("menuitem", name="Edit").click()
-    submit_folder_modal(sidebar.page, name)
+    submit_folder_modal(sidebar.page, name, current_name=NAME)
 
 
 def reload_sidebar(sidebar: Locator) -> None:
@@ -103,7 +107,7 @@ def reload_sidebar(sidebar: Locator) -> None:
 
 
 def test_renaming_a_folder_to_spaces_or_nothing_is_refused_and_surrounding_spaces_are_trimmed(
-    sidebar, owner
+    sidebar, owner, folder_id
 ):
     rename_from_the_menu(sidebar, "   ")
     expect_refused(sidebar.page, owner)
@@ -115,7 +119,16 @@ def test_renaming_a_folder_to_spaces_or_nothing_is_refused_and_surrounding_space
     reload_sidebar(sidebar)
     expect(folder_row(sidebar, NAME)).to_be_visible()
 
-    rename_from_the_menu(sidebar, "  Projects  ")
+    # the sidebar shows the new name optimistically before the update request finishes
+    with sidebar.page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith(f"/api/v1/folders/{folder_id}/update")
+        )
+    ) as saved:
+        rename_from_the_menu(sidebar, "  Projects  ")
+    assert saved.value.status == 200, f"renaming the folder got {saved.value.status}"
+    expect(sidebar.page.get_by_text("Folder updated successfully")).to_be_visible()
     expect(folder_row(sidebar, "Projects")).to_be_visible()
     assert [folder["name"] for folder in stored_folders(owner)] == ["Projects"]
 
@@ -140,6 +153,6 @@ def test_renaming_on_the_folder_page_to_spaces_is_refused(page_for, owner, folde
     page = page_for(owner, path=f"/folders/{folder_id}")
     page.get_by_label("Folder options").click()
     page.get_by_role("menu").get_by_role("menuitem", name="Edit").click()
-    submit_folder_modal(page, "   ")
+    submit_folder_modal(page, "   ", current_name=NAME)
 
     expect_refused(page, owner)
