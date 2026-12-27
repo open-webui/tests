@@ -41,6 +41,16 @@ Typing alone through the group save, and reopening a note and reconnecting with 
 Discriminates: the group save and offline tests fail on the dev 812bb3864 build (the other writer
 and the saved note miss all 35 words typed from the drop on) and pass on the b4eed5d80 build. The
 alone and nothing-typed tests pass on both builds.
+
+Opening an untouched markdown-only note created over the API or by the notes tool saved it back to
+the server after the 500 ms debounce and on close, bumping `updated_at` and the page's `revision`
+(open-webui/open-webui#37222, fixed in 03d01f7da4). The untouched markdown-note test opens one,
+waits past the debounce and closes its tab to confirm neither `updated_at` nor `revision` moves,
+adds a selection comment on formatted markdown (no 409 conflict and still no save), then edits the
+note and closes its tab to confirm real edits still flush to the server.
+
+Discriminates: the untouched markdown-note test fails on dev 329d62a727 (opening and waiting bumps
+`updated_at` and `revision`) and passes on 03d01f7da4.
 """
 
 from __future__ import annotations
@@ -56,6 +66,7 @@ from playwright.sync_api import Locator, Page, WebSocket, expect
 
 from harness.access import grant
 from harness.actors import Actor
+from harness.comments import switch_comments, thread
 from harness.socket_client import connected, on_live
 from harness.upstream import MOCK_MODEL_ID
 from utils.note_pages import create_page
@@ -584,6 +595,15 @@ def _updated_at(owner: Actor, note_id: str) -> int:
     return note.json()["updated_at"]
 
 
+def _note_version(owner: Actor, note_id: str) -> tuple[int, int]:
+    """The stored note's edit time and first page revision."""
+    with owner.client() as client:
+        response = client.get(f"/api/v1/notes/{note_id}")
+    assert response.status_code == 200, response.text
+    note = response.json()
+    return note["updated_at"], note["data"]["pages"][0].get("revision", 0)
+
+
 def test_opening_a_note_and_reconnecting_without_typing_leaves_it_unedited(
     page_for, make_user, make_team, admin
 ):
@@ -621,3 +641,99 @@ def test_opening_a_note_and_reconnecting_without_typing_leaves_it_unedited(
     _type_words(page, ["edited"])
     _expect_saved(owner, note_id, "left as it was edited")
     assert _updated_at(owner, note_id) > saved_at, "typing in the note left its edit time as it was"
+
+
+@pytest.mark.regression
+def test_opening_an_untouched_markdown_note_does_not_save_it_and_allows_comments_and_edits(
+    page_for, make_user, admin, preserve
+):
+    """Regression test for open-webui/open-webui#37222, fixed in 03d01f7da4."""
+    preserve("admin_config")
+    switch_comments(admin, True)
+    owner = make_user()
+    title = f"Harbour log {uuid.uuid4().hex[:6]}"
+    markdown = "## Harbour Plan\n\nCheck **tide tables** before boarding."
+    with owner.client() as client:
+        created = client.post(
+            "/api/v1/notes/create",
+            json={"title": title, "data": {"content": {"md": markdown}}, "access_grants": []},
+        )
+    assert created.status_code == 200, created.text
+    note = created.json()
+    note_id = note["id"]
+    assert note["data"]["pages"][0]["content"].get("json") is None
+    initial_updated_at, initial_revision = _note_version(owner, note_id)
+
+    page = page_for(owner, path=f"/notes/{note_id}")
+    editor = _open_note(page)
+    expect(editor).to_contain_text("Check tide tables before boarding.")
+    # bounded: nothing typed, so no save may follow loading or the 500 ms debounce
+    page.wait_for_timeout(1500)
+    opened_at, opened_revision = _note_version(owner, note_id)
+    assert (opened_at, opened_revision) == (initial_updated_at, initial_revision), (
+        "opening an untouched markdown-only note saved it back to the server: "
+        f"updated_at {initial_updated_at} -> {opened_at}, "
+        f"revision {initial_revision} -> {opened_revision}"
+    )
+
+    page.get_by_role("button", name=f"Close {title}", exact=True).click()
+    expect(page.get_by_role("tab", name=title, exact=True)).to_have_count(0)
+    closed_at, closed_revision = _note_version(owner, note_id)
+    assert (closed_at, closed_revision) == (initial_updated_at, initial_revision), (
+        "closing an untouched markdown-only note saved it back to the server: "
+        f"updated_at {initial_updated_at} -> {closed_at}, "
+        f"revision {initial_revision} -> {closed_revision}"
+    )
+
+    # Reopen the still-untouched note and add a selection comment on formatted markdown
+    page.goto(f"/notes/{note_id}")
+    editor = _open_note(page)
+    expect(editor).to_contain_text("Check tide tables before boarding.")
+    editor.get_by_text("tide tables", exact=True).click()
+    page.keyboard.press("End")
+    page.keyboard.press("Shift+Home")
+    toolbar = page.locator("#bubble-menu")
+    expect(toolbar).to_be_visible()
+    toolbar.get_by_role("button", name="Comment", exact=True).click()
+
+    comment_box = page.get_by_label("Add a comment…")
+    expect(comment_box).to_be_visible()
+    comment_text = f"Verify high water {uuid.uuid4().hex[:6]}."
+    comment_box.click()
+    comment_box.press_sequentially(comment_text)
+    with page.expect_response(
+        lambda response: "/api/v1/comments" in response.url and response.request.method == "POST"
+    ) as posted:
+        comment_box.press("Enter")
+    assert posted.value.status == 200, (
+        f"adding a selection comment on an untouched markdown note answered "
+        f"HTTP {posted.value.status}: {posted.value.text()}"
+    )
+    listed = thread(owner, "note", note_id)
+    assert listed.status_code == 200, listed.text
+    assert any(item["content"] == comment_text for item in listed.json()["items"]), (
+        f"the selection comment was not stored: {listed.json()!r}"
+    )
+    commented_at, commented_revision = _note_version(owner, note_id)
+    assert (commented_at, commented_revision) == (initial_updated_at, initial_revision), (
+        "commenting on an untouched markdown note unexpectedly saved the note: "
+        f"updated_at {initial_updated_at} -> {commented_at}, "
+        f"revision {initial_revision} -> {commented_revision}"
+    )
+
+    # Dismiss any comment preview popup, then edit the note and close its tab immediately
+    page.keyboard.press("Escape")
+    added = f"Bring rain gear {uuid.uuid4().hex[:6]}."
+    _type_line(page, editor, f" {added}")
+    expect(editor).to_contain_text(added)
+    page.get_by_role("button", name=f"Close {title}", exact=True).click()
+    expect(page.get_by_role("tab", name=title, exact=True)).to_have_count(0)
+
+    stored = _stored_markdown(owner, note_id)
+    assert added in stored, f"closing an edited markdown note lost the edit; stored {stored!r}"
+    edited_at, edited_revision = _note_version(owner, note_id)
+    assert edited_at > initial_updated_at and edited_revision > initial_revision, (
+        f"editing and closing the note did not advance its version: "
+        f"updated_at {initial_updated_at} -> {edited_at}, "
+        f"revision {initial_revision} -> {edited_revision}"
+    )

@@ -25,12 +25,20 @@ consolidations in d11d602db, 222785d71, 325e066a6 and c4ccae698 (`manage_automat
 `generate_image`, `view_channel_message`, `search_knowledge_bases`, `view_file`) and for
 c15ac6f1b (`Attach from Library` replacing `Attach Notes`); the folder Tasks tools are offered
 only once folder tasks are on, which the page's setup leaves off.
+
+Regression open-webui/open-webui#37222 (fixed in 03d01f7da4): opening a markdown-only note created
+or updated by `manage_note` in the side note editor saved it back after the 500 ms debounce,
+bumping the page revision and breaking follow-up `manage_note` updates with `page_conflict`. The
+consecutive-updates test fails on dev 329d62a727 (`page_conflict`: "Page changed since you read it.
+View it again before editing") and passes on 03d01f7da4.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 import uuid
 
 import pytest
@@ -63,9 +71,11 @@ from utils.cached_chat import (
     calling_together,
     chat_requests,
     offered_tools,
+    this_turns_tool_results,
     tool_results,
 )
 from utils.chat_ui import expect_reply, send, turn_on_integration
+from utils.page_tabs import page_tab
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -353,6 +363,106 @@ def test_the_note_and_chat_history_tools_only_append(page_for, cached_setup, mak
     assert "view_chat" in called_tools(requests[-1])
     assert "06:50 from pier 7" in tool_results(requests[-1]), tool_results(requests[-1])
     assert_append_only(requests)
+
+
+def _wait_for_turn_requests(upstream, prompt: str, count: int, timeout: float = 30.0) -> list[dict]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        matched = [body for body in chat_requests(upstream) if reply.answering(prompt)(body)]
+        if len(matched) >= count:
+            return matched
+        time.sleep(0.05)
+    matched = [body for body in chat_requests(upstream) if reply.answering(prompt)(body)]
+    raise AssertionError(
+        f"expected at least {count} provider requests for {prompt!r}, got {len(matched)}"
+    )
+
+
+@pytest.mark.regression
+def test_manage_note_consecutive_updates_succeed_while_the_note_is_open_beside_the_chat(
+    page_for, cached_setup, make_user, upstream
+):
+    """Regression test for open-webui/open-webui#37222, fixed in 03d01f7da4."""
+    person = make_user()
+    title = f"Ferry plan {uuid.uuid4().hex[:6]}"
+    page = page_for(person, path=f"/?models={cached_setup.id}")
+
+    ask(
+        page,
+        upstream,
+        "write down the ferry plan",
+        calling(
+            "manage_note",
+            {"method": "create", "title": title, "content": "06:40 from pier 7"},
+        ),
+        reply.text("Noted."),
+    )
+    note_id = last_result(upstream)["id"]
+    side_editor = page_tab(page, title).get_by_label("Write something...")
+    expect(side_editor).to_have_attribute("contenteditable", "true")
+    expect(side_editor).to_contain_text("06:40 from pier 7")
+
+    prompt = f"update the ferry plan twice ({uuid.uuid4().hex[:6]})"
+    allow_first_update = threading.Event()
+    allow_second_update = threading.Event()
+    for scripted in (
+        calling("manage_note", {"method": "view", "note_id": note_id, "open": True}),
+        calling(
+            "manage_note",
+            {"method": "update", "note_id": note_id, "content": "06:50 from pier 7"},
+            hold=allow_first_update,
+        ),
+        calling(
+            "manage_note",
+            {"method": "update", "note_id": note_id, "content": "07:00 from pier 9"},
+            hold=allow_second_update,
+        ),
+        reply.text("Updated twice."),
+    ):
+        scripted.match = reply.answering(prompt)
+        upstream.queue(scripted)
+
+    try:
+        send(page, prompt)
+        _wait_for_turn_requests(upstream, prompt, 2)
+        # bounded: wait past the note editor's 500 ms save debounce before the first update
+        page.wait_for_timeout(1500)
+        allow_first_update.set()
+
+        after_first_update = _wait_for_turn_requests(upstream, prompt, 3)
+        first_update_result = json.loads(
+            this_turns_tool_results(after_first_update[-1])[-1]["content"]
+        )
+        if first_update_result.get("status") == "success":
+            expect(side_editor).to_contain_text("06:50 from pier 7")
+            expect(side_editor).to_have_attribute("contenteditable", "true")
+        # bounded: wait past the note editor's 500 ms save debounce before the second update
+        page.wait_for_timeout(1500)
+        allow_second_update.set()
+
+        expect_reply(page, "Updated twice.")
+    finally:
+        allow_first_update.set()
+        allow_second_update.set()
+
+    turn_requests = _wait_for_turn_requests(upstream, prompt, 4)
+    results = this_turns_tool_results(turn_requests[-1])
+    assert len(results) == 3, f"expected view plus two updates, got {results!r}"
+    for step, entry in zip(("first update", "second update"), results[1:]):
+        raw = str(entry["content"])
+        payload = json.loads(raw)
+        assert (
+            payload.get("code") != "page_conflict" and "Page changed since you read it" not in raw
+        ), f"manage_note {step} hit a page conflict while the note was open: {raw}"
+        assert payload.get("status") == "success", f"manage_note {step} failed: {raw}"
+
+    expect(side_editor).to_contain_text("07:00 from pier 9")
+    with person.client() as client:
+        stored = client.get(f"/api/v1/notes/{note_id}")
+    assert stored.status_code == 200, stored.text
+    stored_md = str(((stored.json().get("data") or {}).get("content") or {}).get("md"))
+    assert "07:00 from pier 9" in stored_md, f"stored note missed the second edit: {stored_md!r}"
+    assert_append_only(chat_requests(upstream))
 
 
 def test_every_memory_tool_only_appends(page_for, cached_setup, make_user, upstream):
