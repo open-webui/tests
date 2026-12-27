@@ -77,6 +77,11 @@ Where Qdrant's score is passed on raw, the hash lookup filters on a key no chunk
 delete returns early, point ids are fresh on every write, `delete_collection` does nothing and
 the reset lists no collection, each Qdrant test fails in all three modes; ignoring
 `QDRANT_PREFER_GRPC` fails the gRPC check of the ranking test.
+Fix 5a760fc7ce (#37095) normalized cosine scores in `milvus-multitenant` to 0 to 1 (matching
+standard Milvus) and converted `PINECONE_METRIC=euclidean` distances to `(0, 1]` so exact matches
+rank first when merging queries. Both pass on dev 329d62a727 and fail on 5a760fc7ce~1
+(`milvus-multitenant` scores an orthogonal chunk 0.0 instead of 0.5, and Euclidean Pinecone returns
+raw distances 0.0 and 2.0 so collection queries rank the farthest chunk first).
 """
 
 from __future__ import annotations
@@ -144,6 +149,12 @@ def opensearch():
 
 @pytest.fixture(scope="module")
 def pinecone():
+    with serving_pinecone() as fake:
+        yield fake
+
+
+@pytest.fixture(scope="module")
+def pinecone_euclidean():
     with serving_pinecone() as fake:
         yield fake
 
@@ -265,9 +276,8 @@ def test_a_query_ranks_the_nearest_chunk_first_and_scores_it_near_one(store, req
     assert len(documents) == 2, documents
     assert documents[0].strip() == LIGHTHOUSE
     assert scores[0] == pytest.approx(1.0, abs=1e-3)
-    # a chunk sharing no keyword sits at a right angle: distance 1, score one half; the shared
-    # Milvus collection passes Milvus's own cosine similarity on, 0 at a right angle
-    assert scores[1] == pytest.approx(0.0 if which == "milvus-multitenant" else 0.5, abs=0.01)
+    # a chunk sharing no keyword sits at a right angle, giving distance 1 and score one half
+    assert scores[1] == pytest.approx(0.5, abs=0.01), scores
     assert found["metadatas"][0][0]["name"] == "lighthouse.txt"
     if which == "qdrant-grpc":
         assert request.getfixturevalue("qdrant").grpc_calls, "the instance never spoke gRPC"
@@ -425,6 +435,50 @@ def test_pinecone_gets_its_index_created_signed_calls_and_a_reset(
         "region": REGION,
     }
     assert pinecone.api_keys and set(pinecone.api_keys) == {API_KEY}
+
+
+def test_pinecone_euclidean_ranks_exact_matches_first_and_normalizes_scores(
+    instance_with, embeddings, pinecone_euclidean, tmp_path_factory
+):
+    env = {
+        **keyword_embedding_env(embeddings),
+        **pinecone_env(
+            pinecone_euclidean,
+            tmp_path_factory.mktemp("pinecone-euclidean"),
+            dimension=len(KEYWORDS) + 1,
+            metric="euclidean",
+        ),
+    }
+    instance = instance_with(env)
+    with admin_of(instance).client() as client, knowledge_base(client) as knowledge_id:
+        for name, text in (
+            ("ferry.txt", FERRY),
+            ("lighthouse.txt", LIGHTHOUSE),
+            ("tides.txt", TIDES),
+        ):
+            add_text_file(client, knowledge_id, name, text)
+
+        doc_found = _query(client, knowledge_id, "Where is the lighthouse?", k=2)
+        collection_answer = client.post(
+            "/api/v1/retrieval/query/collection",
+            json={
+                "collection_names": [knowledge_id],
+                "query": "Where is the lighthouse?",
+                "k": 2,
+            },
+        )
+        assert collection_answer.status_code == 200, collection_answer.text
+        collection_found = collection_answer.json()
+
+    assert pinecone_euclidean.indexes[INDEX_NAME]["metric"] == "euclidean"
+    for found in (doc_found, collection_found):
+        [documents], [scores] = found["documents"], found["distances"]
+        assert len(documents) == 2, documents
+        assert documents[0].strip() == LIGHTHOUSE, documents
+        assert scores[0] == pytest.approx(1.0, abs=1e-3), scores
+        assert 0.0 < scores[1] < scores[0], scores
+        # squared Euclidean distance between orthogonal keyword vectors is 2, giving 1 / (1 + 2)
+        assert scores[1] == pytest.approx(1.0 / 3.0, abs=0.01), scores
 
 
 CHROMA_CREDENTIALS = "harbour:master-key"

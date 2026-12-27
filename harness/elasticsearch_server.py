@@ -3,8 +3,9 @@
 `serving_elasticsearch()` yields a `FakeElasticsearch` speaking the part of the REST API Open
 WebUI's Elasticsearch store uses: index create and exists, `_bulk` index, update-as-upsert and
 delete, `_count`, `_search` (a `bool` filter of `term` and `terms` clauses, optionally inside a
-`script_score` query scored by cosine similarity, with the `_shards` summary the `scan` helper
-reads), `_delete_by_query` and a one-page scroll.
+`script_score` query that evaluates the Painless `cosineSimilarity` arithmetic script sent by the
+client, with the `_shards` summary the `scan` helper reads), `_delete_by_query` and a one-page
+scroll.
 Every answer carries `X-Elastic-Product: Elasticsearch`, which the client insists on, and
 `searches` holds every search body it got. `elasticsearch_env(fake)` is the environment of an
 instance that stores its vectors there.
@@ -12,6 +13,7 @@ instance that stores its vectors there.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import fnmatch
 import json
@@ -71,6 +73,45 @@ def _filter_holds(document_id: str, source: dict, clauses: list | dict) -> bool:
 def _cosine(left: list[float], right: list[float]) -> float:
     norms = math.sqrt(sum(x * x for x in left)) * math.sqrt(sum(y * y for y in right))
     return sum(x * y for x, y in zip(left, right)) / norms if norms else 0.0
+
+
+def _eval_script_score(expression: str, params: dict, source: dict) -> float:
+    """Evaluate a Painless cosineSimilarity arithmetic expression against a stored document."""
+
+    def evaluate(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float, str)):
+            return node.value
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "params"
+        ):
+            return params[node.attr]
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "cosineSimilarity"
+        ):
+            query_vector, field_name = (evaluate(arg) for arg in node.args)
+            return _cosine(query_vector, source[field_name])
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = evaluate(node.operand)
+            return +operand if isinstance(node.op, ast.UAdd) else -operand
+        if isinstance(node, ast.BinOp):
+            left, right = evaluate(node.left), evaluate(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+        raise ValueError(f"the stand-in cannot evaluate script {expression!r}")
+
+    return float(evaluate(ast.parse(expression, mode="eval")))
 
 
 class _Api:
@@ -160,20 +201,21 @@ class _Api:
     def _search(self, index: str, params: dict, body: dict) -> tuple[int, Any]:
         self.fake.searches.append(body)
         query = body.get("query") or {}
-        vector = None
+        script = None
         if "script_score" in query:
-            vector = query["script_score"]["script"]["params"]["vector"]
+            script = query["script_score"]["script"]
             query = query["script_score"]["query"]
         size = int(body.get("size", params.get("size", 10)))
-        hits = [
-            {
-                "_index": name,
-                "_id": document_id,
-                "_score": (_cosine(vector, source["vector"]) + 1.0) if vector else 1.0,
-                "_source": source,
-            }
-            for name, document_id, source in self._documents(index, query)
-        ]
+        hits = []
+        for name, document_id, source in self._documents(index, query):
+            if script is not None:
+                try:
+                    score = _eval_script_score(script["source"], script.get("params") or {}, source)
+                except (KeyError, SyntaxError, TypeError, ValueError) as exc:
+                    return 400, {"error": {"type": "script_exception", "reason": str(exc)}}
+            else:
+                score = 1.0
+            hits.append({"_index": name, "_id": document_id, "_score": score, "_source": source})
         hits.sort(key=lambda hit: hit["_score"], reverse=True)
         answer = {
             "took": 1,

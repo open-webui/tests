@@ -6,8 +6,9 @@ local REST service), and the index host that `describe_index` names is reached o
 TLS. `serving_pinecone()` runs both and yields a `FakePinecone`: `indexes` holds the indexes by
 name (their dimension and metric), `vectors` every stored vector by id with its values and
 metadata, and `api_keys` the key each call carried. The index answers `Upsert`, `Query` (cosine
-similarity, a metadata filter of `$eq`, `$ne`, `$in`, `$nin`, `$and` and `$or`, `top_k`) and
-`Delete` (by ids, by filter or all), and refuses a vector of the wrong dimension as Pinecone does.
+similarity descending or squared Euclidean distance ascending according to the index metric, a
+metadata filter of `$eq`, `$ne`, `$in`, `$nin`, `$and` and `$or`, `top_k`) and `Delete` (by ids,
+by filter or all), and refuses a vector of the wrong dimension as Pinecone does.
 
 The index's certificate is issued by a scratch authority. `pinecone_env(fake, directory,
 dimension)` is the environment of an instance on the fake with an index of that dimension, whose
@@ -51,7 +52,9 @@ class FakePinecone:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def pinecone_env(fake: FakePinecone, directory: Path, dimension: int) -> dict[str, str]:
+def pinecone_env(
+    fake: FakePinecone, directory: Path, dimension: int, *, metric: str = "cosine"
+) -> dict[str, str]:
     (directory / "sitecustomize.py").write_text(
         f"import certifi\ncertifi.where = lambda: {fake.ca_bundle!r}\n", encoding="utf-8"
     )
@@ -67,7 +70,7 @@ def pinecone_env(fake: FakePinecone, directory: Path, dimension: int) -> dict[st
         "PINECONE_CLOUD": "aws",
         "PINECONE_INDEX_NAME": INDEX_NAME,
         "PINECONE_DIMENSION": str(dimension),
-        "PINECONE_METRIC": "cosine",
+        "PINECONE_METRIC": metric,
     }
 
 
@@ -107,6 +110,10 @@ def filter_holds(metadata: dict, pinecone_filter: dict) -> bool:
 def _cosine(left: list[float], right: list[float]) -> float:
     norms = math.sqrt(sum(x * x for x in left)) * math.sqrt(sum(y * y for y in right))
     return sum(x * y for x, y in zip(left, right)) / norms if norms else 0.0
+
+
+def _squared_euclidean(left: list[float], right: list[float]) -> float:
+    return sum((x - y) ** 2 for x, y in zip(left, right))
 
 
 # ---------------------------------------------------------------- the control plane
@@ -261,12 +268,20 @@ def _serving_index(fake: FakePinecone, key: bytes, chain: bytes) -> Iterator[str
             wanted = as_dict(request.filter) if request.HasField("filter") else {}
             with fake.lock:
                 stored = list(fake.vectors.items())
+                metrics = {index["metric"] for index in fake.indexes.values()}
+            metric = next(iter(metrics), "cosine").lower()
+            if metric == "euclidean":
+                score_fn, descending = _squared_euclidean, False
+            elif metric == "cosine":
+                score_fn, descending = _cosine, True
+            else:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"unsupported metric {metric!r}")
             scored = [
-                (_cosine(list(request.vector), values), vector_id, metadata)
+                (score_fn(list(request.vector), values), vector_id, metadata)
                 for vector_id, (values, metadata) in stored
                 if filter_holds(metadata, wanted)
             ]
-            scored.sort(key=lambda entry: entry[0], reverse=True)
+            scored.sort(key=lambda entry: entry[0], reverse=descending)
             matches = [
                 messages.ScoredVector(
                     id=vector_id,
