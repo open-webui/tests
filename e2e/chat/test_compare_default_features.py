@@ -40,7 +40,13 @@ from harness.python_tools import EVERYONE_READS, python_tool
 from harness.upstream import MOCK_MODEL_ID
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
 from utils.chat_surface import EVERYWHERE, ChatSurface
-from utils.chat_ui import chat_input, close_menu, open_integrations_menu, start_on_default_models
+from utils.chat_ui import (
+    chat_input,
+    close_menu,
+    open_input_dialog,
+    open_integrations_menu,
+    start_on_default_models,
+)
 from utils.model_selector import model_search
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -166,16 +172,15 @@ def web_search_sent_on(chat: ChatSurface, upstream, question: str) -> bool:
 
 def open_tools(chat: ChatSurface) -> Locator:
     """The Tools list of the chat input's Integrations menu."""
-    menu = open_integrations_menu(chat)
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
-    expect(menu.get_by_placeholder("Search tools")).to_be_visible()
-    return menu
+    tools = open_input_dialog(chat, re.compile(r"^Tools"), "Tools")
+    expect(tools.get_by_placeholder("Search tools")).to_be_visible()
+    return tools
 
 
-def close_tools(chat: ChatSurface, menu: Locator) -> None:
+def close_tools(chat: ChatSurface, tools: Locator) -> None:
     """Go back to the menu's first list and close it; the menu reopens on the list it closed on."""
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
-    expect(menu.get_by_placeholder("Search tools")).to_be_hidden()
+    tools.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
+    expect(tools).to_have_count(0)
     close_menu(chat)
 
 

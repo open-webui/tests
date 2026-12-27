@@ -916,7 +916,9 @@ def test_a_repository_that_cannot_be_cloned_says_why(
 
     clone_in(dialog, address.format(git_server=git_server))
 
-    expect(dialog.get_by_role("alert")).to_contain_text(reason, timeout=REPLY_TIMEOUT_MS)
+    expect(
+        dialog.locator("form").get_by_text(reason).and_(page.locator(":not([aria-live])"))
+    ).to_be_visible(timeout=REPLY_TIMEOUT_MS)
     expect(directory_button(page)).not_to_contain_text("lighthouse")
     assert sorted(entry.name for entry in folder.iterdir()) == ["charts"], (
         f"a failed clone left something in the folder: {list(folder.iterdir())}"

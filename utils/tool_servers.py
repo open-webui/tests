@@ -16,7 +16,7 @@ from utils.chat_ui import (
     close_menu,
     conversation,
     integration_row,
-    open_integrations_menu,
+    open_input_dialog,
 )
 
 INTEGRATIONS = "/settings/admin/integrations"
@@ -150,10 +150,9 @@ def open_tools_menu(chat: Chat) -> Locator:
         chat.goto("/")
     elif not chat.is_side:
         chat.page.goto("/")
-    menu = open_integrations_menu(chat)
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
-    expect(menu.get_by_placeholder("Search tools")).to_be_visible()
-    return menu
+    tools = open_input_dialog(chat, re.compile(r"^Tools"), "Tools")
+    expect(tools.get_by_placeholder("Search tools")).to_be_visible()
+    return tools
 
 
 def press_to_sign_in(menu: Locator, server_name: str) -> None:

@@ -27,7 +27,7 @@ from harness import upstream as reply
 from harness.chat_history import seed_chat
 from utils.cached_chat import this_turns_tool_results
 from utils.chat_surface import ChatSurface
-from utils.chat_ui import conversation, expect_reply, open_add_context, send
+from utils.chat_ui import conversation, expect_reply, open_input_dialog, send
 from utils.menus import late_menu_entry
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -58,9 +58,9 @@ def referenced(account) -> tuple[str, str]:
 
 
 def _chat_picker(chat: ChatSurface) -> Locator:
-    menu = open_add_context(chat)
-    menu.get_by_role("menuitem", name="Reference Chats").click()
-    return menu
+    dialog = open_input_dialog(chat, "Reference Chats", "Chats", under_attachments=True)
+    expect(dialog.get_by_placeholder("Search Chats")).to_be_visible()
+    return dialog
 
 
 def test_a_referenced_chat_reaches_the_model_with_the_message(
@@ -100,5 +100,7 @@ def test_the_open_chat_is_not_offered_as_a_reference_to_itself(chat_for, account
 
     picker = _chat_picker(chat)
     picker.get_by_placeholder("Search Chats").fill(title)
-    expect(picker.get_by_text("No chats found")).to_be_visible()
+    expect(
+        picker.get_by_text("No chats found").and_(chat.page.locator(":not([aria-live])"))
+    ).to_be_visible()
     expect(late_menu_entry(picker, title)).to_have_count(0)

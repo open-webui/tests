@@ -29,7 +29,7 @@ from harness.listener import json_answer, listening
 from harness.mcp_server import TOOL_SERVERS
 from harness.openapi_server import openapi_connection, serve_openapi
 from utils.admin_areas import admin_tab
-from utils.chat_ui import expect_reply, send
+from utils.chat_ui import close_menu, expect_reply, send
 from utils.tool_servers import (
     INTEGRATIONS,
     connection_form,
@@ -99,7 +99,7 @@ def test_a_server_among_many_is_found_by_part_of_its_name_and_offered_alone(
         expect(menu.get_by_role("menuitemcheckbox", name=target)).to_have_attribute(
             "aria-checked", "true"
         )
-        page.keyboard.press("Escape")
+        close_menu(page)
         question = ask(page, upstream)
 
     assert offered_operations(upstream, question, {"get_tides", "get_gusts"}) == {"get_tides"}

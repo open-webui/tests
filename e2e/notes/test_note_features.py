@@ -63,7 +63,7 @@ from harness import upstream as reply
 from harness.access import grant, make_group
 from harness.actors import Actor
 from utils.cached_chat import this_turns_tool_results
-from utils.chat_ui import chat_input, expect_reply, open_add_context, send
+from utils.chat_ui import chat_input, expect_reply, open_input_dialog, send
 from utils.menus import late_menu_entry
 from utils.note_chat import expand_note_chat
 from utils.note_menu import open_note_menu
@@ -365,11 +365,10 @@ def test_the_notes_search_keeps_only_matching_notes(page_for, make_user):
 
 
 def _open_note_picker(page: Page) -> Locator:
-    menu = open_add_context(page)
     # since c15ac6f1b the composer attaches notes, canvases and artifacts via Attach from Library
-    menu.get_by_role("menuitem", name="Attach from Library").click()
-    expect(menu.get_by_placeholder("Search Library")).to_be_visible()
-    return menu
+    dialog = open_input_dialog(page, "Attach from Library", "Library", under_attachments=True)
+    expect(dialog.get_by_placeholder("Search Library")).to_be_visible()
+    return dialog
 
 
 def test_a_note_attached_in_the_composer_reaches_the_model(page_for, make_user, upstream):

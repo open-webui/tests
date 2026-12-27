@@ -31,7 +31,7 @@ from harness import upstream as reply
 from harness.actors import Actor
 from utils.cached_chat import attach, attach_from_menu, this_turns_tool_results
 from utils.chat_surface import ChatSurface
-from utils.chat_ui import conversation, expect_reply, open_add_context, send
+from utils.chat_ui import conversation, expect_reply, open_input_dialog, send
 from utils.menus import late_menu_entry
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -74,10 +74,9 @@ def question(text: str) -> str:
 
 
 def open_attach_files(chat: ChatSurface) -> Locator:
-    menu = open_add_context(chat)
-    menu.get_by_role("menuitem", name="Attach Files").click()
-    expect(menu.get_by_placeholder("Search Files")).to_be_visible()
-    return menu
+    dialog = open_input_dialog(chat, "Attach Files", "Files", under_attachments=True)
+    expect(dialog.get_by_placeholder("Search Files")).to_be_visible()
+    return dialog
 
 
 def test_an_earlier_file_picked_in_attach_files_reaches_the_model_in_a_new_chat(

@@ -30,8 +30,8 @@ from utils.chat_ui import (
     close_menu,
     expect_reply,
     open_add_context,
+    open_input_dialog,
     open_input_menu,
-    open_integrations_menu,
     send,
 )
 from utils.menus import late_menu_entry
@@ -174,9 +174,8 @@ def tool_results(request: dict) -> str:
 
 def turn_on_tool(chat: Chat, tool_name: str | re.Pattern) -> None:
     """Switch a workspace tool on for this chat from the Integrations menu."""
-    menu = open_integrations_menu(chat)
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
-    tool = menu.get_by_role("menuitemcheckbox", name=tool_name)
+    tools = open_input_dialog(chat, re.compile(r"^Tools"), "Tools")
+    tool = tools.get_by_role("menuitemcheckbox", name=tool_name)
     tool.click()
     expect(tool).to_have_attribute("aria-checked", "true")
     close_menu(chat)

@@ -188,8 +188,9 @@ def close_menu(chat: Chat) -> None:
     """Close the open menu and wait until it is gone, so the next click or key reaches the page."""
     page = _page(chat)
     menu = page.get_by_role("menu")
-    # a tooltip the pointer left open over the menu takes the first Escape for itself
-    for _ in range(3):
+    # a tooltip the pointer left open over the menu takes an Escape for itself, and a search view
+    # steps back to its parent menu before closing
+    for _ in range(4):
         page.keyboard.press("Escape")
         try:
             menu.first.wait_for(state="detached", timeout=2_000)
@@ -302,6 +303,22 @@ def open_add_context(chat: Chat) -> Locator:
     return menu
 
 
+def open_input_dialog(
+    chat: Chat,
+    entry: str | re.Pattern[str],
+    title: str,
+    *,
+    under_attachments: bool = False,
+) -> Locator:
+    """Open one of the More menu's searchable views (Tools, Skills, Files, Library, Knowledge,
+    Chats, Image model), which becomes a dialog named `title` since open-webui/open-webui#36919."""
+    menu = open_add_context(chat) if under_attachments else open_integrations_menu(chat)
+    menu.get_by_role("menuitem", name=entry).click()
+    dialog = _page(chat).get_by_role("dialog", name=title, exact=True)
+    expect(dialog).to_be_visible()
+    return dialog
+
+
 def _get(page: Page, path: str):
     """What `path` answers the page's account."""
     answered = page.request.get(
@@ -331,9 +348,8 @@ def _pick_model(chat: ChatSurface, name: str) -> None:
 
 
 def _pick_tool(chat: ChatSurface, name: str) -> None:
-    menu = open_input_menu(chat)
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
-    tool = menu.get_by_role("menuitemcheckbox", name=name, exact=True)
+    tools = open_input_dialog(chat, re.compile(r"^Tools"), "Tools")
+    tool = tools.get_by_role("menuitemcheckbox", name=name, exact=True)
     if tool.get_attribute("aria-checked") != "true":
         tool.click()
     expect(tool).to_have_attribute("aria-checked", "true")

@@ -55,6 +55,7 @@ from utils.chat_ui import (
     close_menu,
     expect_picked,
     expect_reply,
+    open_input_dialog,
     open_integrations_menu,
     send,
     start_from_link,
@@ -205,10 +206,10 @@ def builder(make_user) -> tuple[Actor, str]:
 
 
 def open_list(chat: ChatSurface, entry: str) -> Locator:
-    menu = open_integrations(chat)
-    menu.get_by_role("menuitem", name=re.compile(rf"^{entry}")).click()
-    expect(menu.get_by_placeholder(f"Search {entry.lower()}")).to_be_visible()
-    return menu
+    ready(chat)
+    dialog = open_input_dialog(chat, re.compile(rf"^{entry}"), entry)
+    expect(dialog.get_by_placeholder(f"Search {entry.lower()}")).to_be_visible()
+    return dialog
 
 
 def test_the_tool_search_narrows_the_list_by_name_and_by_description(chat_for, builder):
@@ -280,19 +281,21 @@ def test_the_tools_and_skills_rows_count_what_is_picked(chat_for, builder):
     ready(chat)
     # the integrations live in the + menu, with no button of their own beside it
     expect(page.get_by_role("button", name="Integrations", exact=True)).to_have_count(0)
-    menu = open_list(chat, "Tools")
-    menu.get_by_role("menuitemcheckbox", name=f"Puffin counter {suffix}").click()
-    menu.get_by_role("menuitemcheckbox", name=f"Tide table {suffix}").click()
+    tools = open_list(chat, "Tools")
+    tools.get_by_role("menuitemcheckbox", name=f"Puffin counter {suffix}").click()
+    tools.get_by_role("menuitemcheckbox", name=f"Tide table {suffix}").click()
     # the list's heading leads back to the menu's first page
-    menu.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
+    tools.get_by_role("menuitem", name=re.compile(r"^Tools")).click()
+    menu = page.get_by_role("menu")
     tools_row = menu.get_by_role("menuitem", name=re.compile(r"^Tools"))
     expect(tools_row).to_contain_text("2 selected")
     skills_row = menu.get_by_role("menuitem", name=re.compile(r"^Skills"))
     expect(skills_row).not_to_contain_text("selected")
 
     skills_row.click()
-    menu.get_by_role("menuitemcheckbox", name=re.compile(f"Rigging {suffix}")).click()
-    menu.get_by_role("menuitem", name=re.compile(r"^Skills")).click()
+    skills = page.get_by_role("dialog", name="Skills", exact=True)
+    skills.get_by_role("menuitemcheckbox", name=re.compile(f"Rigging {suffix}")).click()
+    skills.get_by_role("menuitem", name=re.compile(r"^Skills")).click()
     expect(menu.get_by_role("menuitem", name=re.compile(r"^Skills"))).to_contain_text("1 selected")
 
     close_menu(chat)
@@ -314,7 +317,7 @@ def test_picks_show_beside_the_plus_button_once_show_input_selections_is_on(chat
     pick_from_list(chat, "Tools", f"Puffin counter {suffix}")
     expect_picked(chat, "Tools", 1)
     expect(page.get_by_role("button", name="Available Tools")).to_have_count(0)
-    tools_chip = chat.panel.get_by_role("button", name="Available Tools")
+    tools_chip = chat.panel.get_by_role("button", name="1 Available Tools", exact=True)
 
     open_settings(page)
     settings = page.get_by_role("dialog")
@@ -332,7 +335,7 @@ def test_picks_show_beside_the_plus_button_once_show_input_selections_is_on(chat
     # the setting is the account's, so a page opened afresh shows the chips too
     chat = chat_for(account)
     pick_from_list(chat, "Tools", f"Tide table {suffix}")
-    expect(chat.panel.get_by_role("button", name="Available Tools")).to_have_text("1")
+    expect(chat.panel.get_by_role("button", name="1 Available Tools", exact=True)).to_have_text("1")
 
 
 def tool_group_of(entry: Locator) -> Locator:

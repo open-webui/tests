@@ -371,7 +371,9 @@ def test_a_user_picks_one_of_their_image_models_from_the_image_entry(
     image_entry = menu.get_by_role("menuitemcheckbox", name=re.compile(r"^Image\b"))
     expect(image_entry).to_have_accessible_name(re.compile(r"^Image\s+Default$"))
     menu.get_by_role("menuitem", name="Choose image model").click()
-    models = menu.get_by_role("group", name="Image model")
+    models = menu.page.get_by_role("dialog", name="Image model", exact=True).get_by_role(
+        "menu", name="Image model", exact=True
+    )
     expect(models.get_by_role("menuitemradio", name="Default")).to_have_attribute(
         "aria-checked", "true"
     )

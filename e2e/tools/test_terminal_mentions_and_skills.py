@@ -54,6 +54,7 @@ from utils.chat_ui import (
     close_menu,
     conversation,
     expect_reply,
+    open_input_dialog,
     open_integrations_menu,
     show_input_selections,
     skill_group_of,
@@ -267,10 +268,9 @@ def test_a_terminal_skill_switched_on_in_the_skills_menu_is_listed_under_availab
     page = page_for(person)
     choose_terminal(page, terminal_name)
 
-    menu = open_integrations_menu(page)
-    menu.get_by_role("menuitem", name=re.compile(r"^Skills")).click()
-    workspace_row = menu.get_by_role("menuitemcheckbox", name=cellar.workspace_skill, exact=True)
-    terminal_row = menu.get_by_role("menuitemcheckbox", name=cellar.terminal_skill, exact=True)
+    skills = open_input_dialog(page, re.compile(r"^Skills"), "Skills")
+    workspace_row = skills.get_by_role("menuitemcheckbox", name=cellar.workspace_skill, exact=True)
+    terminal_row = skills.get_by_role("menuitemcheckbox", name=cellar.terminal_skill, exact=True)
     expect(workspace_row).to_be_visible()
     expect(skill_group_of(workspace_row)).to_have_text("Workspace")
     expect(skill_group_of(terminal_row)).to_have_text(terminal_name)
@@ -280,7 +280,9 @@ def test_a_terminal_skill_switched_on_in_the_skills_menu_is_listed_under_availab
     expect(workspace_row).to_have_attribute("aria-checked", "true")
     close_menu(page)
 
-    available = page.get_by_role("main").get_by_role("button", name="Available Skills", exact=True)
+    available = page.get_by_role("main").get_by_role(
+        "button", name="2 Available Skills", exact=True
+    )
     expect(available).to_have_text("2")
     available.click()
     dialog = page.get_by_role("dialog", name="Available Skills")
@@ -325,6 +327,7 @@ def test_the_more_menu_offers_a_terminals_skills_before_anything_is_typed(
     # red on dev c15f28649: with no workspace skill the entry only shows once `$` or `/` listed
     # the terminal's skills (finding open-webui-terminal-skills-unknown-until-listed)
     menu.get_by_role("menuitem", name=re.compile(r"^Skills")).click(timeout=10_000)
-    terminal_row = menu.get_by_role("menuitemcheckbox", name=cellar.terminal_skill, exact=True)
+    skills = page.get_by_role("dialog", name="Skills", exact=True)
+    terminal_row = skills.get_by_role("menuitemcheckbox", name=cellar.terminal_skill, exact=True)
     expect(terminal_row).to_be_visible()
     expect(skill_group_of(terminal_row)).to_have_text(terminal_name)

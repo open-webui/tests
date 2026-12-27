@@ -36,7 +36,7 @@ from harness.mcp_oauth import register_oauth_mcp, serving_protected_mcp
 from harness.mcp_server import TOOL_SERVERS
 from harness.plain_http import serve_at_lan_host
 from utils.admin_areas import admin_tab
-from utils.chat_ui import expect_reply, integration_row, send
+from utils.chat_ui import close_menu, expect_reply, integration_row, send
 from utils.menus import late_menu_entry
 from utils.tool_servers import (
     CONNECTION_TYPES,
@@ -83,7 +83,7 @@ def sign_in_from_the_tools_menu(page, mcp, server_name: str) -> None:
     assert "error=" not in page.url, page.url
     # a server that needs a sign-in is a plain menu item, one signed in can be switched on
     expect(menu.get_by_role("menuitemcheckbox", name=server_name)).to_be_visible()
-    page.keyboard.press("Escape")
+    close_menu(page)
 
 
 def pick_connected_server(page, server_name: str) -> None:
@@ -91,7 +91,7 @@ def pick_connected_server(page, server_name: str) -> None:
     server = menu.get_by_role("menuitemcheckbox", name=server_name)
     server.click()
     expect(server).to_have_attribute("aria-checked", "true")
-    page.keyboard.press("Escape")
+    close_menu(page)
 
 
 def echo_through(page, upstream, tool_name: str, phrase: str) -> None:
@@ -177,7 +177,7 @@ def test_disconnecting_signs_out_and_the_next_use_signs_in_again(
     late_menu_entry(integration_row(menu, server_id), "Disconnect OAuth").click()
     expect(page.get_by_text("OAuth session disconnected")).to_be_visible()
     expect(menu.get_by_role("menuitem", name=server_id)).to_be_visible()
-    page.keyboard.press("Escape")
+    close_menu(page)
 
     sign_in_from_the_tools_menu(page, mcp, server_id)
     pick_connected_server(page, server_id)
