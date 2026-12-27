@@ -792,6 +792,7 @@ def test_in_a_long_chat_an_agent_waiting_for_permission_leaves_the_server_idle(
             params={"tool_approval_mode": "ask"},
         )
         asked = _stored_pending_call(instance, turn)
+        time.sleep(0.5)  # let post-commit flush and GC from the 130 MB turn settle
         started = instance.cpu_seconds()
         time.sleep(IDLE_SECONDS)  # nobody answers: the server only waits
         waiting_cpu = instance.cpu_seconds() - started
