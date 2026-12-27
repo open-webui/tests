@@ -57,12 +57,20 @@ as run with its output and a single request, which names the risky command once 
 Allow reaches Codex. Discriminates: passes on the dev f80a4f782 build with Open Terminal 0.18.1;
 fails with a backend copy that starts the agent as for Ask whatever the chat's mode (the routine
 command waits for the person in place of running).
+
+Coding agent chats started in a folder or a chat tab save initially as "New Chat" so after the
+first reply their title shortens to 50 characters when title generation is off and gets replaced by
+the generated title when automatic title generation is on (#37107, fix de56a614d0 / #37112).
+Discriminates: passes on dev 329d62a727; fails before de56a614d0 (the folder or chat tab saves the
+full first message as the title and skips shortening and title generation).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import threading
+import time
 import uuid
 
 import pytest
@@ -92,6 +100,7 @@ from utils.browser_session import session_token
 from utils.cached_chat import choose_terminal
 from utils.chat_controls import choose_model_control, model_control_row
 from utils.chat_surface import (
+    ChatSurface,
     main_chat,
     open_chat_tab_from,
     open_sidebar,
@@ -570,3 +579,113 @@ def test_a_pinned_pi_agent_model_opens_a_chat_on_that_model(
     expect(chat.button("Selected model: pi/acme/pi-fake")).to_be_visible()
     chat.send(prompt)
     chat.expect_reply(f"pi heard: {prompt} [model acme/pi-fake,")
+
+
+def _wait_for_chat_title(account, chat_id: str, expected: str, timeout: float = 20.0) -> str:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        with account.client() as client:
+            fetched = client.get(f"/api/v1/chats/{chat_id}")
+        assert fetched.status_code == 200, fetched.text
+        last = fetched.json()["title"]
+        if last == expected:
+            return last
+        time.sleep(0.2)
+    raise AssertionError(f"expected chat {chat_id} title {expected!r}, still {last!r}")
+
+
+@pytest.mark.regression
+def test_coding_agent_chats_in_a_folder_or_chat_tab_get_shortened_and_generated_titles(
+    page_for, make_user, admin, preserve, upstream
+):
+    preserve(TERMINAL_SERVERS_CONFIG)
+    preserve("tasks")
+    person = make_user()
+    box_name = f"Agent box {uuid.uuid4().hex[:6]}"
+    with serving_terminal() as terminal:
+        agents = serving_agents(terminal)
+        agents.catalog = lambda _folder: catalog(agent("opencode", {"id": "title-agent"}))
+        connection = terminal.connection(name=box_name)
+        connection["config"]["access_grants"] = [read_grant(person.id)]
+        with admin.client() as client:
+            configure_terminals(client, connection)
+        folder_name = f"Harbour {uuid.uuid4().hex[:6]}"
+        with person.client() as client:
+            created = client.post(
+                "/api/v1/folders/",
+                json={
+                    "name": folder_name,
+                    "data": {"machine_id": connection["id"], "working_directory": "/srv/harbour"},
+                },
+            )
+        assert created.status_code == 200, created.text
+        folder_id = created.json()["id"]
+
+        # With title generation off, a folder coding-agent chat shortens its >50-char first prompt
+        long_prompt = (
+            f"Inspect the harbour lighthouse timing relay circuit and record every reading "
+            f"{uuid.uuid4().hex[:6]}"
+        )
+        assert len(long_prompt) > 60
+        folder_page = page_for(person, path=f"/folders/{folder_id}")
+        show_the_folders_chat(folder_page, folder_name, "/srv/harbour")
+        select_model(folder_page, "opencode/title-agent")
+        folder_chat = start_on_folder_page(folder_page, long_prompt)
+        expect_reply(folder_chat, f"Scripted agent heard: {long_prompt}")
+        expect(folder_chat.stop_button).to_have_count(0, timeout=REPLY_TIMEOUT_MS)
+
+        expected_short = long_prompt[:50]
+        _wait_for_chat_title(person, folder_chat.chat_id, expected_short)
+        expect(folder_chat.tab).to_have_text(expected_short, timeout=REPLY_TIMEOUT_MS)
+
+        # With title generation on, a chat tab with a coding agent gets the generated title
+        with admin.client() as client:
+            current_tasks = client.get("/api/v1/system_model/config").json()
+            updated = client.post(
+                "/api/v1/system_model/config/update",
+                json={
+                    **current_tasks,
+                    "SYSTEM_MODEL": "",
+                    "SYSTEM_MODEL_EXTERNAL": MOCK_MODEL_ID,
+                    "ENABLE_TITLE_GENERATION": True,
+                },
+            )
+            assert updated.status_code == 200, updated.text
+
+        generated_title = f"Lighthouse Relay Check {uuid.uuid4().hex[:6]}"
+        tab_prompt = (
+            f"Review the north breakwater power telemetry log and summarize every anomaly "
+            f"{uuid.uuid4().hex[:6]}"
+        )
+        upstream.queue(
+            reply.text(
+                json.dumps({"title": generated_title}),
+                match=reply.answering("Generate a concise"),
+            )
+        )
+        folder_chat.tab_bar.get_by_role("button", name="New tab", exact=True).click()
+        folder_page.get_by_role("menu").get_by_role(
+            "menuitem", name=re.compile(r"^New Chat\b")
+        ).click()
+        new_tab_panel = folder_page.get_by_role("tabpanel", name=re.compile(r"^New Chat \d+$"))
+        expect(new_tab_panel).to_have_count(1, timeout=REPLY_TIMEOUT_MS)
+        panel_id = new_tab_panel.get_attribute("id")
+        assert panel_id, "new chat tab panel has no id"
+
+        tab_chat = ChatSurface(folder_page, folder_page.locator(f"[id='{panel_id}']"), "side chat")
+        expect(tab_chat.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+        select_model(tab_chat, "opencode/title-agent")
+        tab_chat.send(tab_prompt)
+        tab_chat.expect_reply(f"Scripted agent heard: {tab_prompt}")
+        expect(tab_chat.stop_button).to_have_count(0, timeout=REPLY_TIMEOUT_MS)
+
+        expect(tab_chat.tab).to_have_text(generated_title, timeout=REPLY_TIMEOUT_MS)
+        with person.client() as client:
+            all_res = client.get("/api/v1/chats/all")
+        assert all_res.status_code == 200, all_res.text
+        chats = [json.loads(line) for line in all_res.text.splitlines() if line.strip()]
+        assert any(chat["title"] == generated_title for chat in chats), (
+            f"generated title {generated_title!r} not stored in chat list: "
+            f"{[chat['title'] for chat in chats]}"
+        )

@@ -12,7 +12,10 @@ or in the channel itself. A Folder Max File Count refuses, in a folder's edit di
 more files than it allows, with the limit named, while a folder within it saves its files. A Chat
 Read Limit (0.13.1, #33695) typed there is saved and shown again after a reload, and clearing it
 saves no limit. Tool Sandbox (0.14.0) toggles on with its Sandbox Engine dropdown and off again,
-and persists across reloads on both the UI and the server.
+and persists across reloads on both the UI and the server. Memory character limits (User Memory
+Limit, Context Memory Limit) and Background Memory Review with its Memory Review Interval (#36940)
+are configured under Features next to Memories, hide when their parent switches are off, persist
+across reloads and cap the user memories sent to the model.
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose General form sends the stored
 settings back in place of the edited ones, every test but the "own setting" one fails; in a backend
@@ -31,7 +34,8 @@ The Model Response Mode tests are red on dev 149d7289d, where every model reply 
 Since 8a0ea3d55 Notes shares the user menu's Library entry with Canvas and Artifacts; after
 e6e9287308 flipped Canvas and Artifacts to on by default, the two feature tests switch Notes,
 Canvas and Artifacts together and check Library and all three of its sections; both pass on dev
-73cc89edb.
+73cc89edb. The memory limits and background memory review test passes on dev 329d62a727 (fix
+6574f5ee2d, #36940) and fails before it (no UI fields or admin config keys for those settings).
 """
 
 from __future__ import annotations
@@ -473,3 +477,84 @@ def test_tool_sandbox_toggles_on_and_off_and_persists_across_reloads(page_for, a
         "Tool Sandbox did not stay off after reload",
     ).to_have_attribute("aria-checked", "false")
     expect(reloaded.get_by_role("combobox", name="Sandbox Engine", exact=True)).to_have_count(0)
+
+
+@pytest.mark.regression
+def test_memory_limits_and_background_review_save_reload_and_cap_memory_context(
+    page_for, admin, make_user, upstream, preserve
+):
+    preserve("admin_config")
+    set_features(
+        admin,
+        ENABLE_MEMORIES=True,
+        ENABLE_MEMORY_SYSTEM_CONTEXT=True,
+        ENABLE_MEMORY_BACKGROUND_REVIEW=False,
+        MEMORIES_REVIEW_INTERVAL_TURNS=10,
+        MEMORIES_USER_CHAR_LIMIT=2000,
+        MEMORIES_CONTEXT_CHAR_LIMIT=2000,
+    )
+
+    admin_page = page_for(admin, path=FEATURES_PATH)
+    settings = feature_settings(admin_page)
+    user_limit = settings.get_by_label("User Memory Limit", exact=True)
+    context_limit = settings.get_by_label("Context Memory Limit", exact=True)
+    review_switch = settings.get_by_role("switch", name="Background Memory Review", exact=True)
+    expect(user_limit).to_have_value("2000")
+    expect(context_limit).to_have_value("2000")
+    expect(review_switch).to_have_attribute("aria-checked", "false")
+    expect(settings.get_by_label("Memory Review Interval", exact=True)).to_have_count(0)
+
+    user_limit.fill("260")
+    context_limit.fill("350")
+    set_switch(settings, "Background Memory Review", turn_on=True)
+    interval_input = settings.get_by_label("Memory Review Interval", exact=True)
+    expect(interval_input).to_be_visible()
+    interval_input.fill("4")
+    save(settings)
+
+    with admin.client() as client:
+        stored = client.get(ADMIN_CONFIG).json()
+    assert stored["MEMORIES_USER_CHAR_LIMIT"] == 260, stored
+    assert stored["MEMORIES_CONTEXT_CHAR_LIMIT"] == 350, stored
+    assert stored["ENABLE_MEMORY_BACKGROUND_REVIEW"] is True, stored
+    assert stored["MEMORIES_REVIEW_INTERVAL_TURNS"] == 4, stored
+
+    reopened = open_feature_settings(admin_page)
+    expect(reopened.get_by_label("User Memory Limit", exact=True)).to_have_value("260")
+    expect(reopened.get_by_label("Context Memory Limit", exact=True)).to_have_value("350")
+    expect(
+        reopened.get_by_role("switch", name="Background Memory Review", exact=True)
+    ).to_have_attribute("aria-checked", "true")
+    expect(reopened.get_by_label("Memory Review Interval", exact=True)).to_have_value("4")
+
+    # Confirm the saved User Memory Limit actually caps user memories injected into chat
+    account = make_user()
+    first_marker = "NORTH_QUAY_MEMORY_ALPHA"
+    second_marker = "SOUTH_PIER_MEMORY_OMEGA"
+    padding = " harbour logbook entry" * 10
+    with account.client() as client:
+        for text in (f"{first_marker}{padding}", f"{second_marker}{padding}"):
+            added = client.post("/api/v1/memories/add", json={"content": text, "type": "user"})
+            added.raise_for_status()
+
+    upstream.reset()
+    chat_once(page_for(account), upstream)
+    sent_payload = json.dumps(
+        next(filter(reply.answering(QUESTION), upstream.chat_requests()))["messages"]
+    )
+    included = [marker for marker in (first_marker, second_marker) if marker in sent_payload]
+    assert len(included) == 1, (
+        f"expected User Memory Limit (260) to fit only one ~240-char memory, got {included!r}"
+    )
+
+    # Turning off the parent switches hides their dependent inputs and persists
+    set_switch(reopened, "Memory System Context", turn_on=False)
+    expect(reopened.get_by_label("User Memory Limit", exact=True)).to_have_count(0)
+    expect(reopened.get_by_label("Context Memory Limit", exact=True)).to_have_count(0)
+    set_switch(reopened, "Background Memory Review", turn_on=False)
+    expect(reopened.get_by_label("Memory Review Interval", exact=True)).to_have_count(0)
+    save(reopened)
+
+    with admin.client() as client:
+        disabled = client.get(ADMIN_CONFIG).json()
+    assert disabled["ENABLE_MEMORY_BACKGROUND_REVIEW"] is False, disabled

@@ -8,7 +8,10 @@ the chat plays no sound of its own; dictation from the chat input sends the reco
 engine and its transcript lands in the chat input, unsent; Instant
 Auto-Send sends that transcript as the message. On the admin side, moving either engine to the
 browser's Web API hides that engine's controls, and once saved the user's tab and the voice call
-button follow.
+button follow. Allowed File Extensions under Admin Settings > Audio (#36942) normalizes saved
+extensions, persists across reloads, hides for the Web API engine and filters voice transcription
+uploads. Saving a temporary chat during a standard voice call (#37131, fix 7ffb412f63) saves the
+chat and navigates to its address while keeping the active call running.
 
 Since 78613d86f a voice call speaks with a user's Kokoro.js (Browser) voice when the admin set no
 server speech engine; before it the call fell back to the browser's own speechSynthesis. The
@@ -21,7 +24,11 @@ button turns the auto-playback test red (on dev f659c0d12, a copy with 456849a4f
 first click plays a silent clip to unlock audio whatever the setting, turns the auto-playback
 off test red), a recording that is never transcribed turns the dictation test red, a transcript
 that is not submitted turns the auto-send test red, and the speech-to-text controls or the chat's
-call button staying on the page for the Web API turn the hide test red. The Kokoro call test
+call button staying on the page for the Web API turn the hide test red. The Allowed File Extensions
+test passes on dev 329d62a727 (fix 6ac7c6cd78, #36942) and fails before it (no Allowed File
+Extensions field in Admin Settings > Audio). The temporary-chat Save Chat standard voice call test
+passes on dev 329d62a727 (fix 7ffb412f63, #37131) and fails before it (Save Chat ended the call).
+The Kokoro call test
 passes on dev c31423955 and turns red in a build of it whose call plays its audio only for a
 server speech engine, as before 78613d86f (the reply goes to speechSynthesis, no Kokoro
 audio plays).
@@ -44,9 +51,15 @@ from harness import upstream as reply
 from harness.audio_engine import AUDIO_CONFIG, SPEECH_MODEL, TRANSCRIPT, VOICE, AudioEngine
 from harness.chat_history import seed_chat
 from utils import admin_settings
-from utils.chat_ui import chat_input, conversation, expect_reply, send
+from utils.chat_ui import chat_input, conversation, expect_reply, send, turn_temporary
 from utils.speech_audio import silent_wav
-from utils.voice_call import TURN_TIMEOUT_MS, start_call
+from utils.voice_call import (
+    TURN_TIMEOUT_MS,
+    call_panel,
+    end_call_button,
+    start_call,
+    wait_for_transcriptions,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -237,6 +250,7 @@ def test_the_web_api_engines_hide_their_controls_for_the_admin_and_the_user(
     expect(voice.get_by_role("option")).to_have_count(0)
     expect(settings.get_by_role("combobox", name="TTS Model")).to_be_visible()
     expect(settings.get_by_text("Supported MIME Types")).to_be_visible()
+    expect(settings.get_by_label("Allowed File Extensions", exact=True)).to_be_visible()
 
     tts_engine.select_option(label="Web API")
     expect(settings.get_by_role("textbox", name="API Base URL")).to_have_count(1)
@@ -249,6 +263,7 @@ def test_the_web_api_engines_hide_their_controls_for_the_admin_and_the_user(
     expect(settings.get_by_role("textbox", name="API Key")).to_have_count(0)
     expect(settings.get_by_role("combobox", name="STT Model")).to_have_count(0)
     expect(settings.get_by_text("Supported MIME Types")).to_have_count(0)
+    expect(settings.get_by_label("Allowed File Extensions", exact=True)).to_have_count(0)
     admin_settings.save(settings)
 
     page = page_for(make_user())
@@ -330,3 +345,89 @@ def test_a_call_speaks_with_the_users_kokoro_voice_when_the_server_has_no_speech
     spoken = page.evaluate("() => window.kokoro")
     assert spoken["asked"] == [answer], spoken
     assert spoken["synthesized"] == [], "the browser's own voice spoke the reply"
+
+
+@pytest.mark.regression
+def test_allowed_audio_file_extensions_save_normalize_and_filter_transcriptions(
+    page_for, make_user, admin, speech_engine
+):
+    admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
+    settings = admin_page.get_by_role("dialog")
+    extensions_input = settings.get_by_label("Allowed File Extensions", exact=True)
+    expect(extensions_input).to_be_visible()
+
+    extensions_input.fill(".MP3, wav ")
+    admin_settings.save(settings)
+
+    with admin.client() as client:
+        stored = client.get(AUDIO_CONFIG[0]).json()
+    assert stored["stt"]["ALLOWED_EXTENSIONS"] == ["mp3", "wav"], stored
+
+    admin_page.goto("/admin/settings/audio")
+    reloaded = admin_page.get_by_role("dialog")
+    reloaded_input = reloaded.get_by_label("Allowed File Extensions", exact=True)
+    expect(reloaded_input).to_have_value("mp3, wav")
+
+    # Allowed extension reaches the transcription engine, disallowed extension is refused
+    caller = make_user()
+    audio_bytes = silent_wav(1)
+    with caller.client() as client:
+        allowed = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("clip.wav", audio_bytes, "audio/wav")},
+        )
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json()["text"] == TRANSCRIPT
+        calls_after_wav = len(speech_engine.transcription_requests())
+
+        refused = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("clip.ogg", audio_bytes, "audio/ogg")},
+        )
+        assert refused.status_code == 400, refused.text
+        assert "extension" in refused.text.lower(), refused.text
+        assert len(speech_engine.transcription_requests()) == calls_after_wav, (
+            "disallowed audio extension still reached the speech engine"
+        )
+
+    # Clearing the list accepts any extension again
+    reloaded_input.fill("")
+    admin_settings.save(reloaded)
+    with admin.client() as client:
+        assert client.get(AUDIO_CONFIG[0]).json()["stt"]["ALLOWED_EXTENSIONS"] == []
+    with caller.client() as client:
+        accepted = client.post(
+            "/api/v1/audio/transcriptions",
+            files={"file": ("clip.ogg", audio_bytes, "audio/ogg")},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["text"] == TRANSCRIPT
+
+
+@pytest.mark.regression
+def test_saving_a_temporary_chat_during_a_standard_voice_call_keeps_the_call_alive(
+    voice_page_for, make_user, speech_engine, upstream
+):
+    speech_engine.speech = _silent_mp3()
+    speech_engine.transcript = f"is the channel clear {uuid.uuid4().hex[:6]}"
+    answer = f"Channel is clear {uuid.uuid4().hex[:6]}."
+    upstream.queue(reply.text(answer, match=reply.answering(speech_engine.transcript)))
+    caller = make_user()
+    page = voice_page_for(caller)
+    turn_temporary(page)
+
+    start_call(page)
+    wait_for_transcriptions(speech_engine, 1)
+    expect_reply(page, answer)
+    expect(call_panel(page)).to_be_visible()
+    assert "/c/" not in page.url, f"temporary chat unexpectedly navigated before save: {page.url}"
+
+    page.get_by_role("button", name="Save Chat", exact=True).click()
+    expect(page.get_by_text("Conversation saved successfully")).to_be_visible()
+    page.wait_for_url("**/c/**", timeout=TURN_TIMEOUT_MS)
+
+    expect(call_panel(page), "Save Chat ended the standard voice call").to_be_visible()
+    expect(end_call_button(page)).to_be_visible()
+
+    end_call_button(page).click()
+    expect(call_panel(page)).to_have_count(0)

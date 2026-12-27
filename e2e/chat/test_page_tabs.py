@@ -46,6 +46,12 @@ The second pins dismissing the beside pill so the note stays omitted until a new
 third pins keeping an attachable note on New Chat while dropping a non-attachable list, and
 opening a new chat tab beside an active note with that note attached. No mutated frontend build
 was run for these three tests.
+
+A note tab can be closed while the note's live document is still loading (#37128, fix bd2f561214)
+without flushing an unsynced editor and failing with "Tab is not connected", while closing a loaded
+note tab still flushes unsaved edits. Discriminates: passes on dev 329d62a727; fails before
+bd2f561214 (closing the note tab before its live state arrives raises "Tab is not connected" and
+keeps the tab open).
 """
 
 from __future__ import annotations
@@ -761,3 +767,86 @@ def test_new_chat_keeps_an_attachable_beside_tab_and_new_chat_tabs_open_beside_i
     assert f'<file type="note" id="{note_id}"' in str(reply.conversation(asked)[-1]["content"]), (
         "the new chat tab beside the note did not attach the note to its first message"
     )
+
+
+# Holds the server's ydoc:document:state frame while window.__holdNoteSync is true.
+HOLD_NOTE_SYNC = """
+(() => {
+    window.__holdNoteSync = true;
+    const PageWebSocket = window.WebSocket;
+    const setOnMessage = Object.getOwnPropertyDescriptor(PageWebSocket.prototype, 'onmessage').set;
+    window.WebSocket = new Proxy(PageWebSocket, {
+        construct: (target, args) => {
+            const socket = new target(...args);
+            if (!String(args[0]).includes('/ws/socket.io/')) return socket;
+            Object.defineProperty(socket, 'onmessage', {
+                set: (handler) =>
+                    setOnMessage.call(
+                        socket,
+                        handler &&
+                            ((event) => {
+                                if (
+                                    window.__holdNoteSync &&
+                                    typeof event.data === 'string' &&
+                                    event.data.includes('ydoc:document:state')
+                                ) {
+                                    return;
+                                }
+                                handler.call(socket, event);
+                            })
+                    )
+            });
+            return socket;
+        }
+    });
+})();
+"""
+
+
+@pytest.mark.regression
+def test_a_note_tab_can_be_closed_while_the_note_is_still_loading(page_for, make_user):
+    account = make_user()
+    note_title = f"Loading note {uuid.uuid4().hex[:8]}"
+    original_text = "Harbour signal flags."
+    with account.client() as client:
+        note_id = create_note(client, note_title, original_text)
+    chat_title = f"Island ferry {uuid.uuid4().hex[:8]}"
+    chat_id = _saved_chat(account, chat_title)
+
+    page = page_for(account, path=f"/c/{chat_id}", init_script=HOLD_NOTE_SYNC)
+    expect_reply(page, CHAT[1]["content"])
+
+    _library_link(page).click()
+    notes_list = page_tab(page, "Notes")
+    note_link = notes_list.get_by_role("link", name=note_title, exact=True)
+    expect(note_link).to_be_visible()
+    note_link.click()
+
+    expect(_tab(page, note_title)).to_have_attribute("aria-selected", "true")
+    editor = _note_editor(page, note_title)
+    expect(editor).to_be_visible()
+    # Live sync is held, so the editor is still read-only while loading
+    expect(editor).to_have_attribute("contenteditable", "false")
+
+    _bar(page).get_by_role("button", name=f"Close {note_title}", exact=True).click()
+
+    expect(_tab(page, note_title), "the loading note tab refused to close").to_have_count(0)
+    expect(page.get_by_text("Tab is not connected")).to_have_count(0)
+    _expect_selected(page, "Notes", f"/c/{chat_id}")
+
+    # Once live sync arrives, closing a loaded note tab still flushes unsaved edits
+    page.evaluate("window.__holdNoteSync = false")
+    note_link.click()
+    expect(editor).to_have_attribute("contenteditable", "true")
+    expect(editor).to_contain_text(original_text)
+    added = f"Red pennant {uuid.uuid4().hex[:6]}."
+    editor.click()
+    page.keyboard.press("End")
+    page.keyboard.insert_text(f" {added}")
+    expect(editor).to_contain_text(added)
+
+    _bar(page).get_by_role("button", name=f"Close {note_title}", exact=True).click()
+    expect(_tab(page, note_title)).to_have_count(0)
+    with account.client() as client:
+        stored = client.get(f"/api/v1/notes/{note_id}").json()
+    assert added in str((stored.get("data") or {}).get("content")), stored

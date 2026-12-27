@@ -8,7 +8,9 @@ while with None chosen the newcomer joins no group. On the auth page a wrong pas
 sign-in error and leaves the sign-in form where it is. On an instance that asks for a password
 confirmation, a sign-up whose two passwords differ says so and creates no account, while matching
 passwords sign in. With Login Form switched off, the auth page offers no email and password form and
-a sign-up over the API is refused, while signing in with a password over the API still works.
+a sign-up over the API is refused, while signing in with a password over the API still works. The
+Password Change Form switch (#36943) shows under Authentication while Login Form is on and hides
+or shows the Change Password form in each user's Settings > Account.
 
 Discriminates: passes on dev 0ef83a734, where Authentication and Groups are Settings tabs; in a
 frontend copy of dev 30f3f6a8f, the page saving the endpoint list as
@@ -17,6 +19,8 @@ saving no group turns the Default Group test red (the group stays empty), the si
 skipping its password comparison turns the mismatch test red (the account is created), and the
 sign-in handler swallowing the error turns the wrong password test red. In a frontend build of dev
 30f3f6a8f whose Authentication form saves the stored admin settings, the Login Form test goes red.
+The Password Change Form switch test passes on dev 329d62a727 (fix fb2276baeb, #36943) and fails
+before it (no Password Change Form switch or admin config key).
 """
 
 from __future__ import annotations
@@ -293,3 +297,56 @@ def test_with_the_login_form_off_the_auth_page_offers_no_password_form(
         json={"email": account.email, "password": account.password},
     )
     assert signed_in.status_code == 200, signed_in.text
+
+
+@pytest.mark.regression
+def test_password_change_form_switch_hides_and_shows_the_users_password_form(
+    authentication_settings, page_for, admin, make_user, preserve
+):
+    preserve("admin_config")
+    _change_admin_config(admin, ENABLE_LOGIN_FORM=True, ENABLE_PASSWORD_CHANGE_FORM=True)
+    account = make_user()
+
+    def open_account_settings(user_page: Page) -> Locator:
+        user_page.goto("/?settings=account")
+        dialog = user_page.get_by_role("dialog")
+        expect(dialog.get_by_role("button", name="Save", exact=True)).to_be_visible()
+        return dialog
+
+    user_page = page_for(account, path="/?settings=account")
+    account_dialog = user_page.get_by_role("dialog")
+    expect(account_dialog.get_by_role("button", name="Save", exact=True)).to_be_visible()
+    expect(account_dialog.get_by_text("Change Password", exact=True)).to_be_visible()
+
+    settings = authentication_settings()
+    pw_switch = settings.get_by_role("switch", name="Password Change Form", exact=True)
+    expect(pw_switch).to_be_checked()
+    pw_switch.click()
+    expect(pw_switch).not_to_be_checked()
+    save(settings)
+
+    with admin.client() as client:
+        assert client.get(ADMIN_CONFIG).json()["ENABLE_PASSWORD_CHANGE_FORM"] is False
+
+    account_dialog = open_account_settings(user_page)
+    expect(
+        account_dialog.get_by_text("Change Password", exact=True),
+        "disabling Password Change Form left Change Password visible in user Account settings",
+    ).to_have_count(0)
+
+    reopened = authentication_settings()
+    reloaded_switch = reopened.get_by_role("switch", name="Password Change Form", exact=True)
+    expect(reloaded_switch).not_to_be_checked()
+    reloaded_switch.click()
+    expect(reloaded_switch).to_be_checked()
+    save(reopened)
+
+    account_dialog = open_account_settings(user_page)
+    expect(
+        account_dialog.get_by_text("Change Password", exact=True),
+        "re-enabling Password Change Form did not restore Change Password in user Account settings",
+    ).to_be_visible()
+
+    # Switching Login Form off hides the dependent Password Change Form switch
+    reopened.get_by_role("switch", name="Login Form", exact=True).click()
+    expect(reopened.get_by_role("switch", name="Password Change Form", exact=True)).to_have_count(0)

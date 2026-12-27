@@ -14,7 +14,9 @@ empty API Base URL to https://api.openai.com/v1 when selected under Hybrid Searc
 endpoint settings across reloads, reranks hybrid search queries through `/decisions` and refuses an
 invalid URL or empty model with the server's error message without changing stored settings. Vector
 Database View (5740b67f8) opens the Vector Database modal listing labeled Knowledge and File
-collections, opens a collection and displays its stored chunk text and metadata.
+collections, opens a collection and displays its stored chunk text and metadata. External reranker
+API Timeout and Tiktoken Encoding (#36941) are editable under Documents settings, where an unknown
+Tiktoken encoding is refused with "Unknown Tiktoken encoding." without altering stored settings.
 
 Discriminates: passes on dev 30f3f6a8f; in a backend copy whose retrieval settings update ignores
 Top K, Bypass Embedding and Retrieval, Max Upload Size, Max Upload Count and Allowed File
@@ -26,7 +28,9 @@ The Decisions API reranker journey passes on dev 222785d71 (451751915, fbf796594
 Decisions reranking is omitted or scores are ignored; the invalid Decisions settings test pins
 #35854 (Documents.svelte catching errors thrown by updateRAGConfig). The Vector Database inspector
 test passes on dev 5168c0b61 and fails in backend copies where `/vector/collections` omits labels or
-`/vector/collections/{name}` returns no chunks.
+`/vector/collections/{name}` returns no chunks. The Tiktoken encoding and external reranker
+timeout test passes on dev 329d62a727 (fix 808002741a, #36941) and fails before it (no UI fields
+or validation for Tiktoken encoding and external reranker timeout).
 """
 
 from __future__ import annotations
@@ -625,3 +629,71 @@ def test_vector_database_inspector_lists_labeled_collections_and_shows_stored_ch
         expect(modal.get_by_role("textbox", name="Search Collections", exact=True)).to_be_visible()
         modal.get_by_role("button", name="Close", exact=True).click()
         expect(modal).to_be_hidden()
+
+
+@pytest.mark.regression
+def test_tiktoken_encoding_and_external_reranker_timeout_save_validate_and_reload(
+    admin, page_for, make_user, preserve
+):
+    preserve(RETRIEVAL_CONFIG)
+    _reset_reranking_config(admin)
+    with admin.client() as client:
+        reset_chunking = client.post(
+            RETRIEVAL_CONFIG[1],
+            json={
+                "TEXT_SPLITTER": "",
+                "TIKTOKEN_ENCODING_NAME": "cl100k_base",
+                "RAG_FULL_TEXT_THRESHOLD_TYPE": "character",
+                "RAG_EXTERNAL_RERANKER_TIMEOUT": "",
+            },
+        )
+        assert reset_chunking.status_code == 200, reset_chunking.text
+
+    admin_page, settings = open_documents_page(page_for, make_user)
+    expect(settings.get_by_label("Tiktoken Encoding", exact=True)).to_have_count(0)
+
+    settings.get_by_label("Text Splitter", exact=True).select_option("token")
+    encoding_input = settings.get_by_label("Tiktoken Encoding", exact=True)
+    expect(encoding_input).to_be_visible()
+    expect(encoding_input).to_have_value("cl100k_base")
+
+    # Unknown encoding must be rejected with the server error and leave stored settings intact
+    encoding_input.fill("not-a-real-encoding")
+    submit(settings)
+    expect(admin_page.get_by_text("Unknown Tiktoken encoding.")).to_be_visible()
+    with admin.client() as client:
+        rejected = client.get(RETRIEVAL_CONFIG[0]).json()
+    assert rejected["TIKTOKEN_ENCODING_NAME"] == "cl100k_base", rejected
+
+    # Valid Tiktoken encoding and external reranker API Timeout both save and reload
+    encoding_input.fill("o200k_base")
+    retrieval = _retrieval_section(settings)
+    set_switch(retrieval, "Hybrid Search", turn_on=True)
+    retrieval.get_by_label("Reranking Engine", exact=True).select_option("external")
+    retrieval.get_by_label("API Base URL", exact=True).fill("https://rerank.example.com/v1")
+    retrieval.get_by_label("Reranking Model", exact=True).fill("rerank-v1")
+    timeout_input = retrieval.get_by_label("API Timeout", exact=True)
+    expect(timeout_input).to_be_visible()
+    timeout_input.fill("12")
+    save(settings)
+
+    with admin.client() as client:
+        stored = client.get(RETRIEVAL_CONFIG[0]).json()
+    assert stored["TEXT_SPLITTER"] == "token", stored
+    assert stored["TIKTOKEN_ENCODING_NAME"] == "o200k_base", stored
+    assert str(stored["RAG_EXTERNAL_RERANKER_TIMEOUT"]) == "12", stored
+
+    reloaded = open_documents(admin_page)
+    expect(reloaded.get_by_label("Tiktoken Encoding", exact=True)).to_have_value("o200k_base")
+    reloaded_timeout = _retrieval_section(reloaded).get_by_label("API Timeout", exact=True)
+    expect(reloaded_timeout).to_have_value("12")
+
+    # Clearing API Timeout removes the limit and persists across reload
+    reloaded_timeout.fill("")
+    save(reloaded)
+    with admin.client() as client:
+        cleared = client.get(RETRIEVAL_CONFIG[0]).json()["RAG_EXTERNAL_RERANKER_TIMEOUT"]
+    assert not cleared, f"clearing API Timeout persisted {cleared!r}"
+    expect(
+        _retrieval_section(open_documents(admin_page)).get_by_label("API Timeout", exact=True)
+    ).to_have_value("")

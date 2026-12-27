@@ -8,11 +8,14 @@ language, and its results are what the model reads.
 
 With web search off, the tab still saves the loader settings when no engine is picked or the
 picked engine is missing its address, while with web search on it keeps asking for them (issue
-#32831).
+#32831). Azure AI Search (API key, endpoint and index name) and the Serpstack HTTPS toggle can
+both be configured, saved and reloaded under Admin Settings > Web Search (#36939).
 
 Discriminates: passes on dev 30f3f6a8f; in a frontend build whose Web Search form sends the stored
 settings back in place of the edited ones, every test fails. On dev ca8f451cc both loader tests are
-red: the engine list or the engine's own fields block the save even with web search off.
+red: the engine list or the engine's own fields block the save even with web search off. The Azure
+AI Search and Serpstack HTTPS test passes on dev 329d62a727 (fix 8fa07ae2d3, #36939) and fails
+before it (no Azure AI Search option or fields, no Serpstack HTTPS switch).
 """
 
 from __future__ import annotations
@@ -187,3 +190,85 @@ def test_web_search_on_still_asks_for_the_engine(page_for, admin, preserve, engi
         missing = settings.get_by_placeholder("Enter Searxng Query URL")
     expect(missing).to_be_focused()
     assert saved_loader_timeout(admin) == timeout_before
+
+
+@pytest.mark.regression
+def test_azure_ai_search_and_serpstack_https_save_and_reload_in_web_search_settings(
+    page_for, admin, preserve
+):
+    preserve(RETRIEVAL_CONFIG)
+    with admin.client() as client:
+        save_web_settings(
+            client,
+            ENABLE_WEB_SEARCH=True,
+            WEB_SEARCH_ENGINE="searxng",
+            SEARXNG_QUERY_URL="https://search.example.com/searxng",
+            SERPSTACK_HTTPS=True,
+        )
+
+    admin_page, settings = web_search_tab(page_for, admin)
+    engine_select = settings.get_by_role("combobox").filter(
+        has=admin_page.get_by_role("option", name="Azure AI Search", exact=True)
+    )
+    engine_select.select_option("azure")
+
+    api_key_input = settings.get_by_placeholder("Enter Azure AI Search API Key")
+    endpoint_input = settings.get_by_label("Azure AI Search Endpoint", exact=True)
+    index_input = settings.get_by_label("Azure AI Search Index Name", exact=True)
+    expect(api_key_input).to_be_visible()
+    expect(endpoint_input).to_be_visible()
+    expect(index_input).to_be_visible()
+
+    api_key_input.fill("azure-search-key-test")
+    endpoint_input.fill("https://search.example.com")
+    index_input.fill("harbour-index")
+    save(settings)
+
+    with admin.client() as client:
+        stored_azure = client.get(RETRIEVAL_CONFIG[0]).json()["web"]
+    assert stored_azure["WEB_SEARCH_ENGINE"] == "azure", stored_azure
+    assert stored_azure["AZURE_AI_SEARCH_API_KEY"] == "azure-search-key-test", stored_azure
+    assert stored_azure["AZURE_AI_SEARCH_ENDPOINT"] == "https://search.example.com", stored_azure
+    assert stored_azure["AZURE_AI_SEARCH_INDEX_NAME"] == "harbour-index", stored_azure
+
+    admin_page.goto("/admin/settings/web")
+    reloaded = admin_page.get_by_role("dialog")
+    expect(reloaded.get_by_role("switch", name="Web Search", exact=True)).to_be_checked()
+    reloaded_select = reloaded.get_by_role("combobox").filter(
+        has=admin_page.get_by_role("option", name="Azure AI Search", exact=True)
+    )
+    expect(reloaded_select).to_have_value("azure")
+    expect(reloaded.get_by_placeholder("Enter Azure AI Search API Key")).to_have_value(
+        "azure-search-key-test"
+    )
+    expect(reloaded.get_by_label("Azure AI Search Endpoint", exact=True)).to_have_value(
+        "https://search.example.com"
+    )
+    expect(reloaded.get_by_label("Azure AI Search Index Name", exact=True)).to_have_value(
+        "harbour-index"
+    )
+
+    reloaded_select.select_option("serpstack")
+    reloaded.get_by_placeholder("Enter Serpstack API Key").fill("serpstack-key-test")
+    https_switch = reloaded.get_by_role("switch", name="Serpstack HTTPS", exact=True)
+    expect(https_switch).to_be_checked()
+    https_switch.click()
+    expect(https_switch).not_to_be_checked()
+    save(reloaded)
+
+    with admin.client() as client:
+        stored_serpstack = client.get(RETRIEVAL_CONFIG[0]).json()["web"]
+    assert stored_serpstack["WEB_SEARCH_ENGINE"] == "serpstack", stored_serpstack
+    assert stored_serpstack["SERPSTACK_API_KEY"] == "serpstack-key-test", stored_serpstack
+    assert stored_serpstack["SERPSTACK_HTTPS"] is False, stored_serpstack
+
+    admin_page.goto("/admin/settings/web")
+    reloaded_serpstack = admin_page.get_by_role("dialog")
+    expect(
+        reloaded_serpstack.get_by_role("switch", name="Serpstack HTTPS", exact=True)
+    ).not_to_be_checked()
+    reloaded_serpstack.get_by_role("switch", name="Serpstack HTTPS", exact=True).click()
+    save(reloaded_serpstack)
+
+    with admin.client() as client:
+        assert client.get(RETRIEVAL_CONFIG[0]).json()["web"]["SERPSTACK_HTTPS"] is True

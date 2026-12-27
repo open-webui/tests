@@ -29,10 +29,17 @@ allowlist tests go red (no suggestions; the dialog saves on Enter). In a fronten
 Retargeted for 792dcb2ff, which adds a connection through a menu of kinds and moves the
 OpenAI-Compatible and Ollama switches under Advanced, and for b94518d7a / b185d6c02, which
 replaces the Model IDs input and datalist with a Tags combobox and suggestion listbox.
+Adding a model provider from the catalog (#36898, fix 954b532833 / #36922) fetches a fresh copy of
+its SVG logo even after the catalog preview cached it, saves it as a PNG data URL and serves that
+PNG logo for the provider's models instead of falling back to the default favicon. Passes on dev
+329d62a727; fails before 954b532833 (stored as SVG or dropped on cache hit, so the model profile
+image redirects to `/static/favicon.png`).
 """
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 
 import pytest
@@ -357,3 +364,125 @@ def test_the_openai_api_switch_takes_every_openai_model_away_and_back(
     page.reload()
     expect(chat_input(page)).to_be_visible()
     expect(model_options(page, reply.MOCK_MODEL_ID)).to_have_count(1)
+
+
+# --------------------------------------------------------------------------- catalog provider logo
+
+CATALOG_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+    '<circle cx="12" cy="12" r="10" fill="#1d4ed8"/>'
+    "</svg>"
+)
+
+
+@pytest.mark.regression
+def test_a_catalog_model_provider_saves_its_svg_logo_as_png_and_serves_it_for_models(
+    page_for, make_user, admin, preserve, listener, prefix
+):
+    preserve(OPENAI_CONFIG)
+    model_id = f"catalog-model-{prefix}"
+    provider_name = f"Harbour AI {prefix}"
+    url = f"{listener.base_url}/v1"
+    logo_url = f"{listener.base_url}/provider-logo.svg"
+    listener.route("GET", "/v1/models", json_answer({"object": "list", "data": [{"id": model_id}]}))
+    listener.route(
+        "GET",
+        "/provider-logo.svg",
+        (
+            200,
+            {
+                "Content-Type": "image/svg+xml",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "public, max-age=3600",
+            },
+            CATALOG_SVG.encode(),
+        ),
+    )
+
+    page = page_for(make_user(role="admin"))
+
+    def enable_catalog(route):
+        response = route.fetch()
+        body = response.json()
+        body.setdefault("features", {})["offline_mode"] = False
+        route.fulfill(response=response, json=body)
+
+    page.route("**/api/config", enable_catalog)
+    page.route(
+        "**/api/v1/configs/connections/catalog",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(
+                {
+                    "providers": [
+                        {
+                            "id": f"harbour-{prefix}",
+                            "name": provider_name,
+                            "base_url": url,
+                            "logo_url": logo_url,
+                            "protocol": "chat_completions",
+                        }
+                    ]
+                }
+            ),
+        ),
+    )
+
+    settings = open_admin_connections(page)
+    settings.get_by_role("button", name="Add Connection", exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitem", name="Search providers", exact=True).click()
+    catalog_dialog = page.get_by_role("dialog", name="Search providers")
+    expect(catalog_dialog).to_be_visible()
+    provider_button = catalog_dialog.get_by_role(
+        "button", name=re.compile(re.escape(provider_name))
+    )
+    expect(provider_button).to_be_visible()
+    # Wait for the catalog preview image to finish loading and prime the browser cache
+    expect(provider_button.locator("img")).to_have_js_property("complete", True)
+    assert len(listener.requests_to("/provider-logo.svg")) >= 1
+
+    provider_button.click()
+    form = connection_dialog(page, "Add Connection")
+    expect(form.get_by_label("URL", exact=True)).to_have_value(url)
+    with page.expect_response(is_openai_save):
+        form.get_by_role("button", name="Save").click()
+    expect(form).to_be_hidden()
+
+    _, config = saved_openai_connection(admin, url)
+    saved_logo = config.get("profile_image_url") or ""
+    assert saved_logo, "catalog provider logo was dropped instead of saved"
+    assert len(listener.requests_to("/provider-logo.svg")) >= 2, (
+        "catalogLogoImage did not fetch a fresh copy of the cached preview logo"
+    )
+
+    # Confirm the backend stores and serves the saved PNG logo (not SVG or a 302 fallback)
+    with admin.client() as client:
+        if saved_logo.startswith("/api/v1/files/"):
+            file_res = client.get(saved_logo)
+            assert file_res.status_code == 200, file_res.text
+            assert file_res.headers["content-type"].startswith("image/png"), file_res.headers
+            assert file_res.content.startswith(b"\x89PNG\r\n\x1a\n")
+        else:
+            assert saved_logo.startswith("data:image/png;base64,"), saved_logo
+        listed = client.get("/api/models")
+        assert listed.status_code == 200, listed.text
+        logo_res = client.get(
+            "/api/v1/models/model/profile/image",
+            params={"id": model_id},
+            follow_redirects=False,
+        )
+    assert logo_res.status_code == 200, (
+        f"model profile image fell back instead of serving the PNG logo: "
+        f"{logo_res.status_code} {logo_res.headers.get('location')}"
+    )
+    assert logo_res.headers["content-type"].startswith("image/png"), logo_res.headers
+    assert logo_res.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    open_chat(page)
+    option = model_options(page, model_id)
+    expect(option).to_have_count(1)
+    logo_img = option.locator("img").first
+    expect(logo_img).to_be_visible()
+    expect(logo_img).to_have_js_property("complete", True)
+    assert logo_img.evaluate("el => el.naturalWidth") == 128
