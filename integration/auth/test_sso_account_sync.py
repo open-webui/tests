@@ -4,10 +4,12 @@ With group management on, each sign-in makes the account's memberships match the
 groups claim, sent as a list or as one `;`-separated string; groups the claim leaves out are
 left, and an absent or empty claim changes nothing. Group creation adds a missing group for the
 claim. The name and picture come from the provider when the account is created and, with the
-update switches on, again on every later sign-in; the picture is fetched with the provider's
-access token and stored as an image, and anything that is not an image falls back to the default
-avatar. Role mapping reads a separated string or a nested claim, honours the configured role
-names and `*`, and refuses a sign-in whose roles match none of them without creating the account.
+update switches on, again on every later sign-in. Since 21a651a6ed (#37015) the picture fetch
+sends the provider's access token only when the picture lives on the provider's own origin and
+withholds it from outside hosts. The fetched bytes are stored as an image and anything that is not
+an image falls back to the default avatar. Role mapping reads a separated string or a nested claim,
+honours the configured role names and `*`, and refuses a sign-in whose roles match none of them
+without creating the account.
 
 The provider's back-channel logout ends the SSO sessions of the account whose `sub` it names and
 no one else's, and with them its browser sessions: the browser's cookies are refused and cannot
@@ -20,7 +22,8 @@ configured separator turns the separated-string test red, dropping the name upda
 turns the name test red, decoding the logout token unverified turns the foreign-key and
 other-audience cases red and decoding it without the expiry check turns the expired case red.
 On dev 0ef83a7345, in a backend copy, a logout that skips the account-wide revocation leaves the
-browser signed in and turns the logout test red.
+browser signed in and turns the logout test red. Both picture token checks pass on dev 329d62a727
+and fail on 21a651a6ed~1 (the access token is sent to outside picture hosts).
 """
 
 from __future__ import annotations
@@ -183,26 +186,62 @@ def profile_image(sso, account: dict) -> bytes:
     return answer.content
 
 
+def authorization_header(headers: dict[str, str]) -> str | None:
+    return next(
+        (value for name, value in headers.items() if name.lower() == "authorization"),
+        None,
+    )
+
+
 def test_a_new_account_gets_the_providers_picture(sso, idp, pictures):
-    idp.sign_in_as(picture=f"{pictures.base_url}/avatar.png")
+    idp.serve_get("/avatar.png", PNG, content_type="image/png")
+    idp.sign_in_as(picture=f"{idp.base_url}/avatar.png")
     account = signed_in_user(sso)
 
     assert account["profile_image_url"].startswith("data:image/png;base64,")
     assert profile_image(sso, account) == PNG
-    [fetch] = pictures.requests_to("/avatar.png")
-    assert fetch.headers["Authorization"] == f"Bearer {idp.issued[-1]['access_token']}"
+    [same_origin] = idp.requests_to("/avatar.png")
+    assert authorization_header(same_origin.headers) == f"Bearer {idp.issued[-1]['access_token']}"
+
+    idp.sign_in_as(picture=f"{pictures.base_url}/avatar.png")
+    outside_account = signed_in_user(sso)
+
+    assert outside_account["profile_image_url"].startswith("data:image/png;base64,")
+    assert profile_image(sso, outside_account) == PNG
+    [outside_fetch] = pictures.requests_to("/avatar.png")
+    outside_auth = authorization_header(outside_fetch.headers)
+    assert outside_auth is None, (
+        "the OAuth access token was sent to a picture host outside the provider (#37015): "
+        f"{outside_auth!r}"
+    )
 
 
 @pytest.mark.parametrize("update", [True, False], ids=["update-on", "update-off"])
 def test_the_picture_follows_the_provider_when_updates_are_on(sso, idp, pictures, update):
-    person = idp.sign_in_as(picture=f"{pictures.base_url}/avatar.png")
+    idp.serve_get("/avatar.png", PNG, content_type="image/png")
+    idp.serve_get("/other.png", PNG[::-1], content_type="image/png")
+    person = idp.sign_in_as(picture=f"{idp.base_url}/avatar.png")
     signed_in_user(sso)
 
     with oauth_settings(sso, OAUTH_UPDATE_PICTURE_ON_LOGIN=update):
-        idp.sign_in_as(**{**person, "picture": f"{pictures.base_url}/other.png"})
+        idp.sign_in_as(**{**person, "picture": f"{idp.base_url}/other.png"})
         later = signed_in_user(sso)
-
-    assert profile_image(sso, later) == (PNG[::-1] if update else PNG)
+        assert profile_image(sso, later) == (PNG[::-1] if update else PNG)
+        if update:
+            [same_origin] = idp.requests_to("/other.png")
+            assert (
+                authorization_header(same_origin.headers)
+                == f"Bearer {idp.issued[-1]['access_token']}"
+            )
+            idp.sign_in_as(**{**person, "picture": f"{pictures.base_url}/avatar.png"})
+            outside = signed_in_user(sso)
+            assert profile_image(sso, outside) == PNG
+            [outside_fetch] = pictures.requests_to("/avatar.png")
+            outside_auth = authorization_header(outside_fetch.headers)
+            assert outside_auth is None, (
+                "a login picture update sent the OAuth access token outside the provider (#37015): "
+                f"{outside_auth!r}"
+            )
 
 
 def test_a_picture_that_is_not_an_image_becomes_the_default_avatar(sso, idp, pictures):

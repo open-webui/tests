@@ -25,7 +25,9 @@ firewall turns away anonymous scripts.
 `endpoint_bases` names an endpoint of the discovery document by another base URL than the
 provider's own (`{"token_endpoint": "http://ip6-localhost:PORT"}`), which is how a test reaches
 one endpoint by a host name; `serve(addresses)` listens on those local addresses too, on the
-provider's port. The introspection endpoint answers `active` for a token the provider issued,
+provider's port. `serve_get(path, body, content_type=...)` serves a fixed GET response on the
+provider's own origin (for same-origin assets like a profile picture) until the next `reset()`.
+The introspection endpoint answers `active` for a token the provider issued,
 naming `introspected_client_id` as the client it was minted for.
 
 `sso_env(provider)` is the environment that points an instance at it, `sign_in(instance)` walks
@@ -113,6 +115,7 @@ class OidcProvider:
     endpoint_bases: dict[str, str] = field(default_factory=dict)  # discovery key -> base URL
     introspected_client_id: str = CLIENT_ID  # the client the introspection endpoint names
     authorize_gate: threading.Event | None = None  # the authorize answer waits until it is set
+    extra_gets: dict[str, tuple[int, dict[str, str], bytes]] = field(default_factory=dict)
 
     @property
     def issuer(self) -> str:
@@ -136,6 +139,7 @@ class OidcProvider:
             self.sends_refresh_token = True
             self.jwks_refused_agent = None
             self.authorize_gate = None
+            self.extra_gets.clear()
         self.sign_in_as()
 
     def sign_in_as(
@@ -214,6 +218,11 @@ class OidcProvider:
         payload = {name: value for name, value in payload.items() if value is not None}
         signing_key = _new_key() if signature == "foreign-key" else self.key
         return jwt.encode(payload, signing_key, algorithm="RS256", headers={"kid": self.kid})
+
+    def serve_get(self, path: str, body: bytes, *, content_type: str, status: int = 200) -> None:
+        """Serve `body` on GET `path` under the provider's own origin until the next `reset()`."""
+        with self.lock:
+            self.extra_gets[path] = (status, {"Content-Type": content_type}, body)
 
     def requests_to(self, path: str) -> list[ProviderRequest]:
         with self.lock:
@@ -374,14 +383,19 @@ def serve(addresses: Sequence[str] = ()) -> tuple[OidcProvider, Callable[[], Non
                 provider.requests.append(entry)
             return entry
 
+        def _send_bytes(self, status: int, body: bytes, headers: dict[str, str]) -> None:
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def _send(self, status: int, payload: dict, headers: dict | None = None) -> None:
             encoded = json.dumps(payload).encode()
-            self.send_response(status)
-            for name, value in {"Content-Type": "application/json", **(headers or {})}.items():
-                self.send_header(name, value)
-            self.send_header("Content-Length", str(len(encoded)))
-            self.end_headers()
-            self.wfile.write(encoded)
+            self._send_bytes(
+                status, encoded, {"Content-Type": "application/json", **(headers or {})}
+            )
 
         def do_GET(self) -> None:
             entry = self._record()
@@ -403,7 +417,13 @@ def serve(addresses: Sequence[str] = ()) -> tuple[OidcProvider, Callable[[], Non
             elif entry.path == "/userinfo":
                 self._send(*provider._userinfo(entry.headers.get("Authorization", "")))
             else:
-                self._send(404, {"error": "not_found"})
+                with provider.lock:
+                    extra = provider.extra_gets.get(entry.path)
+                if extra is not None:
+                    status, headers, body = extra
+                    self._send_bytes(status, body, headers)
+                else:
+                    self._send(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
             entry = self._record()
