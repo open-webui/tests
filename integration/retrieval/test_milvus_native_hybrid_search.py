@@ -2,18 +2,18 @@
 
 PRs #31645 and #31660 (merges 75bff4bcd and aee7c4727). On Milvus 2.5 or newer each collection
 carries a `sparse` field filled by a BM25 function over its `text` column, the hybrid search asks
-Milvus for the keyword hits and merges them with the vector hits, and at startup (with
-`ENABLE_DB_MIGRATIONS`) every existing collection without the field is copied into one that has
-it, in both store layouts (a collection per knowledge base or file, and the shared multitenant
-collections). A server older than 2.5 keeps its collections and the BM25 that runs in Python.
-Milvus is played by `harness.milvus_server`, which scores text searches on the `sparse` field with
-BM25 and records them.
+Milvus for the keyword hits and merges them with the vector hits, and on first retrieval use (with
+`ENABLE_DB_MIGRATIONS`, deferred from startup in PR #37216, cbe68542d7) every existing collection
+without the field is copied into one that has it, in both store layouts (a collection per knowledge
+base or file, and the shared multitenant collections). A server older than 2.5 keeps its
+collections and the BM25 that runs in Python. Milvus is played by `harness.milvus_server`, which
+scores text searches on the `sparse` field with BM25 and records them.
 
 The scripted embedding is one constant vector, so vector search cannot prefer a chunk. The
 keyword chunk is spelled `LIGHTHOUSE-keeper`, which Milvus's analyzer splits and lowercases and
 the Python path's whitespace split does not, so only Milvus's BM25 finds it by `lighthouse keeper`.
 
-Discriminates: passes on dev 015dbc861. In a backend copy, `_supports_bm25` returning False fails
+Discriminates: passes on dev cecfffe15c. In a backend copy, `_supports_bm25` returning False fails
 the migration, native-search and weight tests in both layouts (nothing is migrated, no `sparse`
 search reaches Milvus and the Python path misses the `LIGHTHOUSE-keeper` chunk); skipping the
 migration's swap fails the migration tests in both layouts and the native ones in the shared
@@ -167,10 +167,18 @@ def _notes_base(client, fake) -> Iterator[str]:
         yield knowledge_id
 
 
-def test_startup_migrates_a_collection_without_the_sparse_field_and_keeps_every_row(
+def _connect_vector_db(instance) -> None:
+    # Open WebUI connects to the vector database on first retrieval use (#37216).
+    with admin_of(instance).client() as client:
+        listed = client.get("/api/v1/retrieval/vector/collections")
+    assert listed.status_code == 200, listed.text
+
+
+def test_first_retrieval_migrates_a_collection_without_the_sparse_field_and_keeps_every_row(
     native, multitenancy
 ):
-    fake, _ = native
+    fake, instance = native
+    _connect_vector_db(instance)
     name = _seeded_name(multitenancy)
 
     fields = _fields(fake, name)
@@ -237,9 +245,11 @@ def test_milvus_bm25_returns_only_the_chunks_sharing_a_term_strongest_first(nati
 
 
 def test_an_older_server_keeps_its_collection_as_it_was(older_server, multitenancy):
-    fake, _ = older_server
+    fake, instance = older_server
+    _connect_vector_db(instance)
     name = _seeded_name(multitenancy)
 
+    assert fake.call_metadata, "Open WebUI never connected to Milvus"
     assert "sparse" not in _fields(fake, name)
     assert len(fake.collections[name].rows) == len(SEEDED_TEXTS)
     assert not [other for other in fake.collections if other.endswith("_bm25_staging")]
