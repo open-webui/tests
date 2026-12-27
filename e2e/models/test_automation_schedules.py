@@ -83,11 +83,14 @@ from harness.upstream import MOCK_MODEL_ID
 from utils.automations_page import (
     automation_row,
     create_manually,
+    days_button,
     dialog_name_box,
     dialog_trigger_kind,
     expect_instructions,
     expect_trigger,
     name_box,
+    open_destination_picker,
+    pick_model,
     pick_trigger_kind,
     property_row,
     run_entries,
@@ -127,13 +130,6 @@ def open_create_dialog(page: Page) -> Locator:
     # a model picked before the dialog finished loading is cleared again
     wait_until_loaded(dialog)
     return dialog
-
-
-def pick_model(page: Page, dialog: Locator, name: str) -> None:
-    dialog.get_by_role("button", name="Select model").first.click()
-    picker = page.get_by_role("menu")
-    picker.get_by_role("textbox", name="Search a model").fill(name)
-    picker.get_by_role("menuitemradio", name=name).click()
 
 
 def choose_schedule(page: Page, dialog: Locator, kind: str) -> None:
@@ -182,8 +178,9 @@ def set_weekly(page: Page, dialog: Locator) -> None:
     set_start(page, dialog)
     dialog.get_by_label("Time", exact=True).fill("08:15")
     # the start's Monday is picked already
-    days = dialog.get_by_role("button", name="Days", exact=True)
+    days = days_button(dialog)
     expect(days).to_have_text("Mo")
+    expect(days).to_have_accessible_name("Days: Mo")
     days.click()
     days_menu = page.get_by_role("menu")
     expect(days_menu.get_by_role("menuitemcheckbox", name="Monday", exact=True)).to_be_checked()
@@ -192,6 +189,7 @@ def set_weekly(page: Page, dialog: Locator) -> None:
     thursday.click()
     expect(thursday).to_be_checked()
     expect(days).to_have_text("Mo, Th")
+    expect(days).to_have_accessible_name("Days: Mo, Th")
     page.keyboard.press("Escape")
     expect(page.get_by_role("menu")).to_have_count(0)
 
@@ -373,8 +371,9 @@ def test_an_automation_filed_in_a_folder_runs_into_it_under_its_prompt(
     dialog = open_create_dialog(page)
     pick_model(page, dialog, MOCK_MODEL_ID)
 
-    dialog.get_by_role("button", name="New chat", exact=True).last.click()
-    destinations = page.get_by_role("menu")
+    destinations = open_destination_picker(
+        page, dialog.get_by_role("button", name="New chat", exact=True).last
+    )
     destinations.get_by_role("menuitemradio", name="Folder", exact=True).click()
     destinations.get_by_placeholder("Search folders").fill(folder)
     destinations.get_by_role("menuitemradio", name=folder).click()

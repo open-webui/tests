@@ -48,6 +48,8 @@ from utils.automations_page import (
     create_manually,
     dialog_name_box,
     expect_instructions,
+    model_picker,
+    open_model_picker,
     open_terminal_menu,
     save_changes,
     terminal_button,
@@ -114,15 +116,14 @@ def _open_create_dialog(page: Page) -> Locator:
 
 def _model_menu(page: Page, dialog: Locator, shown: str, search: str) -> Locator:
     """The dialog's model dropdown, opened and narrowed to `search`."""
-    dialog.get_by_role("button", name=shown).first.click()
-    menu = page.get_by_role("menu")
-    menu.get_by_role("textbox", name="Search a model").fill(search)
-    return menu
+    picker = open_model_picker(page, dialog.get_by_role("button", name=shown).first)
+    picker.get_by_role("textbox", name="Search a model").fill(search)
+    return picker
 
 
 def _pick_model(page: Page, dialog: Locator, name: str, shown: str = "Select model") -> None:
     _model_menu(page, dialog, shown, name).get_by_role("menuitemradio", name=name).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(model_picker(page)).to_have_count(0)
     expect(dialog.get_by_role("button", name=name).first).to_be_visible()
 
 
@@ -250,7 +251,7 @@ def test_the_agents_of_a_picked_terminal_join_the_models_of_an_automation(
     models.get_by_role("textbox", name="Search a model").fill(AGENT_NAME)
     expect(models.get_by_role("menuitemradio")).to_have_count(0)
     dialog.get_by_role("button", name="Select model").first.click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(model_picker(page)).to_have_count(0)
 
     toggle_terminal(page, open_terminal_menu(page, dialog), name)
     _pick_model(page, dialog, AGENT_NAME)

@@ -48,6 +48,7 @@ from utils.automations_page import (
     expect_instructions,
     expect_no_runs,
     name_box,
+    pick_model,
     run_entries,
     run_now,
     wait_until_loaded,
@@ -71,10 +72,7 @@ def test_run_now_lists_a_run_whose_chat_holds_the_answer(page_for, scheduler, up
     # a field filled before the dialog finished loading is cleared again
     wait_until_loaded(creating)
     dialog_name_box(creating).fill(title)
-    creating.get_by_role("button", name="Select model").first.click()
-    picker = page.get_by_role("menu")
-    picker.get_by_role("textbox", name="Search a model").fill("mock-model")
-    picker.get_by_role("menuitemradio", name="mock-model").click()
+    pick_model(page, creating, "mock-model")
     creating.get_by_role("textbox", name="Instructions").fill(prompt)
     creating.get_by_role("button", name="Create", exact=True).click()
 

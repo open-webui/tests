@@ -94,8 +94,9 @@ def pick_action(page: Page, dialog: Locator, kind: str) -> None:
 
 def dialog_trigger_kind(dialog: Locator) -> Locator:
     """The kind of the Create dialog's one trigger (Schedule, Once, Custom); it opens the kind
-    menu. Since dev 792dcb2ff the dialog lays its schedule out on a trigger card like the page."""
-    return dialog.get_by_role("button", name="Trigger", exact=True)
+    menu. Since dev 792dcb2ff the dialog lays its schedule out on a trigger card like the page,
+    and since #36910 its name carries the kind it shows (Trigger: Schedule)."""
+    return dialog.get_by_role("button", name=re.compile(r"^Trigger: "))
 
 
 def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
@@ -103,6 +104,41 @@ def pick_trigger_kind(page: Page, dialog: Locator, kind: str) -> None:
     page.get_by_role("menu").get_by_role("menuitemradio", name=kind, exact=True).click()
     expect(page.get_by_role("menu")).to_have_count(0)
     expect(dialog_trigger_kind(dialog)).to_have_text(kind)
+    expect(dialog_trigger_kind(dialog)).to_have_accessible_name(f"Trigger: {kind}")
+
+
+def model_picker(page: Page) -> Locator:
+    """The open Model dropdown dialog (role=dialog since #36917)."""
+    return page.get_by_role("dialog", name="Model", exact=True)
+
+
+def open_model_picker(page: Page, trigger: Locator) -> Locator:
+    """Open the Model dropdown from `trigger` and return its dialog."""
+    trigger.click()
+    picker = model_picker(page)
+    expect(picker.get_by_role("textbox", name="Search a model")).to_be_visible()
+    return picker
+
+
+def pick_model(page: Page, scope: Locator, name: str, shown: str = "Select model") -> None:
+    """Open the Model dropdown in `scope`, search for `name` and pick it."""
+    picker = open_model_picker(page, scope.get_by_role("button", name=shown).first)
+    picker.get_by_role("textbox", name="Search a model").fill(name)
+    picker.get_by_role("menuitemradio", name=name).click()
+    expect(picker).to_have_count(0)
+
+
+def destination_picker(page: Page) -> Locator:
+    """The open Destination dropdown dialog (role=dialog since #36917)."""
+    return page.get_by_role("dialog", name="Destination", exact=True)
+
+
+def open_destination_picker(page: Page, trigger: Locator) -> Locator:
+    """Open the Destination dropdown from `trigger` and return its dialog."""
+    trigger.click()
+    picker = destination_picker(page)
+    expect(picker.get_by_role("menuitemradio", name="New chat")).to_be_visible()
+    return picker
 
 
 def automation_page(page: Page) -> Locator:
@@ -225,8 +261,14 @@ def open_page_menu_entry(page: Page, name: str) -> None:
 
 
 def trigger_kinds(page: Page) -> Locator:
-    """Each trigger's kind (Schedule, Once, Custom or Webhook) in order; each opens its menu."""
-    return automation_page(page).get_by_role("button", name="Trigger", exact=True)
+    """Each trigger's kind (Schedule, Once, Custom or Webhook) in order; each opens its menu.
+    Since #36910 its name carries the kind it shows (Trigger: Schedule)."""
+    return automation_page(page).get_by_role("button", name=re.compile(r"^Trigger: "))
+
+
+def days_button(scope: Locator) -> Locator:
+    """The schedule's Days value, named after the days it shows (Days: all days) since #36910."""
+    return scope.get_by_role("button", name=re.compile(r"^Days: "))
 
 
 def _card_of(kind: Locator) -> Locator:
@@ -256,17 +298,22 @@ def expect_trigger(page: Page, kind: str, fields: dict[str, str | dt.date], inde
     """The trigger at `index` is of `kind` and shows each field (by its label) as given: the
     picked unit of Repeat, the text of Days, the day a date field holds, the value of every field
     typed into."""
-    expect(trigger_kinds(page).nth(index)).to_have_text(kind)
+    trigger = trigger_kinds(page).nth(index)
+    expect(trigger).to_have_text(kind)
+    expect(trigger).to_have_accessible_name(f"Trigger: {kind}")
     card = trigger_card(page, index)
     for label, value in fields.items():
         if isinstance(value, dt.date):
             expect(date_field(card, label)).to_have_accessible_name(f"{label}: {full_date(value)}")
             continue
+        if label == "Days":
+            days = days_button(card)
+            expect(days).to_have_text(value)
+            expect(days).to_have_accessible_name(f"Days: {value}")
+            continue
         field = card.get_by_label(label, exact=True)
         if label == "Repeat":
             expect(field.locator("option:checked")).to_have_text(value)
-        elif label == "Days":
-            expect(field).to_have_text(value)
         else:
             expect(field).to_have_value(value)
 
@@ -277,32 +324,37 @@ def expect_schedule(page: Page, unit: str, at: str | None = None, index: int = 0
     expect_trigger(page, "Schedule", fields, index)
 
 
-def terminal_button(scope: Locator, shown: str = "Machine") -> Locator:
-    """The Terminal dropdown, which reads the picked terminal's name once one is picked."""
-    return scope.get_by_role("button", name=shown, exact=True).first
+def terminal_button(scope: Locator, shown: str = "None") -> Locator:
+    """The Machine dropdown trigger, named `Machine: None` or `Machine: <name>` since #36910."""
+    return scope.get_by_role("button", name=f"Machine: {shown}", exact=True).first
 
 
-def open_terminal_menu(page: Page, scope: Locator, shown: str = "Machine") -> Locator:
-    expect(page.get_by_role("menu")).to_have_count(0)
+def terminal_picker(page: Page) -> Locator:
+    """The open Machine dropdown dialog (role=dialog since #36917)."""
+    return page.get_by_role("dialog", name="Machine", exact=True)
+
+
+def open_terminal_menu(page: Page, scope: Locator, shown: str = "None") -> Locator:
+    expect(terminal_picker(page)).to_have_count(0)
     terminal_button(scope, shown).click()
-    menu = page.get_by_role("menu")
-    expect(menu.get_by_text("Machine", exact=True)).to_be_visible()
-    return menu
+    picker = terminal_picker(page)
+    expect(picker.get_by_text("Machine", exact=True)).to_be_visible()
+    return picker
 
 
 def toggle_terminal(page: Page, menu: Locator, name: str) -> None:
     """Click the terminal in the open dropdown, which closes it: picks the terminal, or takes
     it off when it was the picked one."""
     menu.get_by_role("menuitemradio", name=name).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(terminal_picker(page)).to_have_count(0)
 
 
-def close_terminal_menu(page: Page, scope: Locator, shown: str = "Machine") -> None:
+def close_terminal_menu(page: Page, scope: Locator, shown: str = "None") -> None:
     terminal_button(scope, shown).click()
-    # a dropdown opened while this one still fades out would be a second menu on the page
-    expect(page.get_by_role("menu")).to_have_count(0)
+    # a dropdown opened while this one still fades out would be a second popup on the page
+    expect(terminal_picker(page)).to_have_count(0)
 
 
 def working_directory(menu: Locator) -> Locator:
-    """The Working Directory field of the open Terminal dropdown; it has no label of its own."""
-    return menu.get_by_placeholder("/home/user/project")
+    """The Working Directory field of the open Machine dropdown."""
+    return menu.get_by_role("textbox", name="Working Directory", exact=True)

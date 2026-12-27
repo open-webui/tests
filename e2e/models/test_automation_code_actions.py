@@ -56,6 +56,7 @@ from utils.automations_page import (
     dialog_name_box,
     name_box,
     pick_action,
+    pick_model,
     property_row,
     run_entries,
     save_changes,
@@ -134,10 +135,7 @@ def test_a_code_automation_is_written_run_and_its_output_and_state_read(page_for
     pick_action(page, creating, "Code")
     creating.get_by_role("textbox", name="Code", exact=True).click()
     page.keyboard.insert_text(first_code)
-    creating.get_by_role("button", name="Select model").first.click()
-    picker = page.get_by_role("menu")
-    picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
-    picker.get_by_role("menuitemradio", name=MOCK_MODEL_ID).click()
+    pick_model(page, creating, MOCK_MODEL_ID)
     creating.get_by_role("button", name="Create", exact=True).click()
 
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))

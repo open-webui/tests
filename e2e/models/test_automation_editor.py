@@ -71,13 +71,18 @@ from utils.automations_page import (
     action_button,
     automation_page,
     create_manually,
+    days_button,
+    destination_picker,
     dialog_name_box,
     dialog_trigger_kind,
     expect_instructions,
     expect_schedule,
     instructions,
+    model_picker,
     name_box,
     new_automation_button,
+    open_destination_picker,
+    open_model_picker,
     pick_action,
     pick_trigger_kind,
     property_row,
@@ -88,7 +93,10 @@ from utils.automations_page import (
     trigger_kinds,
     wait_until_loaded,
 )
-from utils.date_field import date_field, full_date, pick_date, shown_date
+from utils.automations_page import (
+    pick_model as pick_automation_model,
+)
+from utils.date_field import date_dialog, date_field, full_date, pick_date, shown_date
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -119,11 +127,7 @@ def shown_code(editor: Locator) -> str:
 
 
 def pick_model(page: Page, dialog: Locator, name: str = MOCK_MODEL_ID) -> None:
-    dialog.get_by_role("button", name="Select model").first.click()
-    picker = page.get_by_role("menu")
-    picker.get_by_role("textbox", name="Search a model").fill(name)
-    picker.get_by_role("menuitemradio", name=name).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    pick_automation_model(page, dialog, name)
 
 
 def stored_automations(owner: Actor) -> list[dict]:
@@ -225,7 +229,7 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     once_date = date_field(dialog, "Date")
     today = dt.date.fromisoformat(page.evaluate("new Date().toLocaleDateString('en-CA')"))
     once_date.click()
-    month = page.get_by_role("menu")
+    month = date_dialog(page)
     expect(month.get_by_label(full_date(today), exact=True)).to_be_focused()
     page.keyboard.press("ArrowLeft")
     page.keyboard.press("Enter")
@@ -235,7 +239,7 @@ def test_create_refuses_what_cannot_run_with_a_readable_error_and_saves_nothing(
     ).to_have_accessible_name(f"Date: {full_date(today)}")
 
     once_date.click()
-    month.get_by_role("menuitem", name="Previous month").click()
+    month.get_by_role("button", name="Previous month", exact=True).click()
     shown_days = month.get_by_role("gridcell")
     expect(shown_days.first).to_be_visible()
     past_days = [
@@ -361,13 +365,13 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
 
     tab_to(page, dialog, dialog.get_by_role("button", name="Select model").first)
     page.keyboard.press("Enter")
-    search = page.get_by_role("menu").get_by_role("textbox", name="Search a model")
+    search = model_picker(page).get_by_role("textbox", name="Search a model")
     expect(search).to_be_focused()
     page.keyboard.type(MOCK_MODEL_ID)
     page.keyboard.press("Tab")
-    expect(page.get_by_role("menuitemradio", name=MOCK_MODEL_ID)).to_be_focused()
+    expect(model_picker(page).get_by_role("menuitemradio", name=MOCK_MODEL_ID)).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(model_picker(page)).to_have_count(0)
     expect(dialog.get_by_role("button", name=MOCK_MODEL_ID).first).to_be_visible()
 
     tab_to(page, dialog, dialog.get_by_role("button", name="Create", exact=True))
@@ -389,11 +393,13 @@ def test_the_create_dialog_works_from_the_keyboard(page_for, scheduler):
 
 
 def destination_menu(page: Page, scope: Locator) -> Locator:
-    """Open the Destination menu from its value in `scope` and return it."""
-    scope.click()
-    menu = page.get_by_role("menu")
-    expect(menu.get_by_role("menuitemradio", name="New chat")).to_be_visible()
-    return menu
+    """Open the Destination dropdown from its value in `scope` and return its dialog."""
+    return open_destination_picker(page, scope)
+
+
+def close_destination(page: Page) -> None:
+    page.keyboard.press("Escape")
+    expect(destination_picker(page)).to_have_count(0)
 
 
 def close_menu(page: Page) -> None:
@@ -433,18 +439,18 @@ def test_a_channel_and_its_thread_options_are_saved_from_the_dialog_and_the_page
     expect(menu.get_by_role("menuitemradio", name="New chat", exact=True)).to_be_checked()
     menu.get_by_role("menuitemradio", name="Channel", exact=True).click()
     menu.get_by_role("menuitemradio", name=channel).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destination_picker(page)).to_have_count(0)
     menu = destination_menu(page, dialog.get_by_role("button", name=f"#{channel}"))
     expect(menu.get_by_role("menuitemradio", name=channel)).to_be_checked()
-    reply_in_thread = menu.get_by_role("switch", name="Reply in thread")
-    new_thread = menu.get_by_role("switch", name="Start each run in new thread")
+    reply_in_thread = menu.get_by_role("menuitemcheckbox", name="Reply in thread")
+    new_thread = menu.get_by_role("menuitemcheckbox", name="Start each run in new thread")
     expect(reply_in_thread).to_be_checked()
     expect(new_thread).to_be_checked()
     reply_in_thread.click()
     expect(reply_in_thread).not_to_be_checked()
     # a reply posted in the channel itself cannot continue a thread
     expect(new_thread).to_be_hidden()
-    close_menu(page)
+    close_destination(page)
     dialog.get_by_role("button", name="Create", exact=True).click()
     expect(page).to_have_url(re.compile(r"/automations/[0-9a-f-]+$"))
     automation_id = page.url.rsplit("/", 1)[-1]
@@ -457,21 +463,23 @@ def test_a_channel_and_its_thread_options_are_saved_from_the_dialog_and_the_page
     ), f"the dialog saved the channel destination as {target}"
     expect(destination_value(page)).to_have_text(f"#{channel}")
     menu = destination_menu(page, destination_value(page))
-    expect(menu.get_by_role("switch", name="Reply in thread")).not_to_be_checked()
-    menu.get_by_role("switch", name="Reply in thread").click()
-    new_thread = menu.get_by_role("switch", name="Start each run in new thread")
+    expect(menu.get_by_role("menuitemcheckbox", name="Reply in thread")).not_to_be_checked()
+    menu.get_by_role("menuitemcheckbox", name="Reply in thread").click()
+    new_thread = menu.get_by_role("menuitemcheckbox", name="Start each run in new thread")
     expect(new_thread).to_be_checked()
     new_thread.click()
     expect(new_thread).not_to_be_checked()
-    close_menu(page)
+    close_destination(page)
     save_changes(page)
 
     page.reload()
     expect(destination_value(page)).to_have_text(f"#{channel}")
     menu = destination_menu(page, destination_value(page))
-    expect(menu.get_by_role("switch", name="Reply in thread")).to_be_checked()
-    expect(menu.get_by_role("switch", name="Start each run in new thread")).not_to_be_checked()
-    close_menu(page)
+    expect(menu.get_by_role("menuitemcheckbox", name="Reply in thread")).to_be_checked()
+    expect(
+        menu.get_by_role("menuitemcheckbox", name="Start each run in new thread")
+    ).not_to_be_checked()
+    close_destination(page)
     target = target_of(scheduler, automation_id)
     assert (target.get("channel_id"), target.get("new_thread"), target.get("reply_in_thread")) == (
         channel_id,
@@ -505,17 +513,17 @@ def test_runs_continue_one_chat_until_new_chats_are_switched_back_on(
     # from the keyboard: open the menu, switch new chats off, close it and save
     destination_value(page).focus()
     page.keyboard.press("Enter")
-    menu = page.get_by_role("menu")
+    menu = destination_picker(page)
     new_chat_item = menu.get_by_role("menuitemradio", name="New chat")
     expect(new_chat_item).to_be_focused()
     expect(new_chat_item).to_be_checked()
-    new_chat = menu.get_by_role("switch", name="Start each run in new chat")
+    new_chat = menu.get_by_role("menuitemcheckbox", name="Start each run in new chat")
     expect(new_chat).to_be_checked()
     tab_to(page, menu, new_chat)
     page.keyboard.press("Space")
     expect(new_chat).not_to_be_checked()
     page.keyboard.press("Escape")
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destination_picker(page)).to_have_count(0)
     expect(destination_value(page)).to_be_focused()
     expect(destination_value(page)).to_have_text("Ongoing chat")
     save = automation_page(page).get_by_role("button", name="Save", exact=True)
@@ -536,8 +544,8 @@ def test_runs_continue_one_chat_until_new_chats_are_switched_back_on(
 
     automation_page(page).get_by_role("tab", name="Overview").click()
     menu = destination_menu(page, destination_value(page))
-    menu.get_by_role("switch", name="Start each run in new chat").click()
-    close_menu(page)
+    menu.get_by_role("menuitemcheckbox", name="Start each run in new chat").click()
+    close_destination(page)
     expect(destination_value(page)).to_have_text("New chat")
     save_changes(page)
     page.reload()
@@ -580,8 +588,7 @@ def test_model_destination_and_action_edits_on_the_page_survive_a_reload(
         ).to_have_value(prompt)
         expect(save, "Save stays after switching back to the saved prompt").to_have_count(0)
 
-        property_row(page, "Model").get_by_role("button").click()
-        picker = page.get_by_role("menu")
+        picker = open_model_picker(page, property_row(page, "Model").get_by_role("button"))
         picker.get_by_role("textbox", name="Search a model").fill(other_model)
         picker.get_by_role("menuitemradio", name=other_model).click()
         expect(property_row(page, "Model")).to_contain_text(other_model)
@@ -657,7 +664,7 @@ def expect_no_menu_from(page: Page, value: Locator) -> None:
     """Clicking the value opens nothing: the field is not this person's to change."""
     expect(value).to_be_visible()
     value.click(force=True)
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(page.get_by_role("menu").or_(page.get_by_role("dialog"))).to_have_count(0)
 
 
 def what_it_does(automation: dict) -> dict:
@@ -687,7 +694,7 @@ def test_a_reader_sees_the_editor_read_only(page_for, scheduler, make_automation
     expect_schedule(page, "day", at="09:00")
     schedule = trigger_card(page)
     expect_no_menu_from(page, trigger_kinds(page).first)
-    expect_no_menu_from(page, schedule.get_by_role("button", name="Days", exact=True))
+    expect_no_menu_from(page, days_button(schedule))
     repeat = schedule.get_by_role("combobox", name="Repeat")
     repeat.focus()
     expect(repeat, "the reader can pick how often it repeats").not_to_be_focused()

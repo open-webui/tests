@@ -1,6 +1,6 @@
 """A date field, as in the calendar's event editor and an automation's schedule: a button named by
-its label and the date it holds ("Start date: December 8, 2026") that opens a month to pick the
-day from, with Previous month and Next month arrows. It takes no typed date, so a person clicks
+its label and the date it holds ("Start date: December 8, 2026") that opens a month dialog to pick
+the day from, with Previous month and Next month buttons. It takes no typed date, so a person clicks
 through to the month and picks the day.
 """
 
@@ -24,6 +24,13 @@ def date_field(scope: Page | Locator, label: str) -> Locator:
     return scope.get_by_role("button", name=re.compile(rf"^{re.escape(label)}(: .+)?$"))
 
 
+def date_dialog(page: Page) -> Locator:
+    """The open month dialog of a date field (role=dialog since #36917)."""
+    return page.get_by_role("dialog").filter(
+        has=page.get_by_role("button", name="Next month", exact=True)
+    )
+
+
 def shown_date(field: Locator) -> dt.date:
     """The date the field shows ("Dec 8, 2026")."""
     return dt.datetime.strptime(field.inner_text().strip(), "%b %d, %Y").date()
@@ -32,14 +39,14 @@ def shown_date(field: Locator) -> dt.date:
 def pick_date(field: Locator, day: dt.date) -> None:
     """Open the field, step to the day's month and click the day."""
     field.click()
-    month = field.page.get_by_role("menu").filter(
-        has=field.page.get_by_role("menuitem", name="Next month")
-    )
+    month = date_dialog(field.page)
     heading = month.get_by_text(MONTH_HEADING)
     expect(heading).to_be_visible()
     shown = dt.datetime.strptime(heading.inner_text(), "%B %Y")
     steps = (day.year - shown.year) * 12 + day.month - shown.month
-    arrow = month.get_by_role("menuitem", name="Next month" if steps > 0 else "Previous month")
+    arrow = month.get_by_role(
+        "button", name="Next month" if steps > 0 else "Previous month", exact=True
+    )
     for _ in range(abs(steps)):
         before = heading.inner_text()
         arrow.click()
