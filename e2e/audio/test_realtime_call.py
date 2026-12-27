@@ -20,7 +20,10 @@ Since 8a14b03a2a the call lives in a floating Voice call window above the chat r
 tab: the chat stays visible beside it, minimizing collapses it to a compact row with status, Mute,
 End call and Expand while keeping the call running, expanding brings back the full window and Move
 handle, clicking Return to call while the call runs focuses the call window, switching chats or
-starting a new chat ends the call, and End call closes the window and the provider's session. A
+starting a new chat ends the call, and End call closes the window and the provider's session.
+Saving a temporary chat during a realtime voice call (open-webui/open-webui#37207, fix 29918d4276)
+saves the chat and moves to its address while keeping the call running so further spoken turns
+save to that chat, while starting a new chat still ends the call. A
 provider that refuses or drops the call ends it: a minimized window expands on its own so the
 message and Retry show, Retry calls again and End call closes it. Realtime calls open on the
 browser's speech-to-text engine too, which the standard
@@ -65,6 +68,9 @@ The two router model tests without a task model are red on dev bd150cdf6
 which matches the `def ` pattern (saved without its trailing space) against the word "default" in
 the built-in title and tags instructions, so the code model titles and tags a legal chat, and the
 answer's own title and tags are routed the same way. The task model test passes there.
+`test_saving_a_temporary_chat_during_a_realtime_voice_call_keeps_the_call_alive` passes on
+29918d4276 (open-webui/open-webui#37207) and fails on dev 329d62a727 (Save Chat ends the realtime
+voice call and closes the floating Voice call window).
 """
 
 from __future__ import annotations
@@ -91,7 +97,14 @@ from harness.router_journeys import (
     save_router,
 )
 from harness.router_models import ROUTER_MODELS_CONFIG
-from utils.chat_ui import chat_input, chat_tab_bar, conversation, expect_reply, send
+from utils.chat_ui import (
+    chat_input,
+    chat_tab_bar,
+    conversation,
+    expect_reply,
+    send,
+    turn_temporary,
+)
 from utils.model_selector import select_model
 from utils.voice_call import (
     TURN_TIMEOUT_MS,
@@ -438,6 +451,60 @@ def test_minimizing_the_call_keeps_it_running_and_switching_chats_ends_it(
     expect_reply(page, answer)
     expect(panel).to_have_count(0)
     realtime.wait_for(second_call.ended.is_set, "switching chats to end the call")
+    expect(page.get_by_role("button", name="Voice mode")).to_be_visible()
+
+
+@pytest.mark.regression
+def test_saving_a_temporary_chat_during_a_realtime_voice_call_keeps_the_call_alive(
+    voice_page_for, make_user, realtime
+):
+    # Regression for open-webui/open-webui#37207: Save Chat must keep a realtime call running.
+    first_question, first_answer = f"when is high tide {words()}", f"High tide is at six {words()}."
+    second_question, second_answer = (
+        f"and when is low tide {words()}",
+        f"Low tide is at noon {words()}.",
+    )
+    realtime.hears(first_question, answers=first_answer)
+    caller = make_user()
+    page = voice_page_for(caller)
+    turn_temporary(page)
+
+    start_call(page)
+    call = realtime.wait_for_call()
+    expect(conversation(page).get_by_text(first_question)).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    expect_reply(page, first_answer)
+    realtime.wait_for(lambda: first_answer in realtime.spoken, "the first answer spoken")
+    expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    assert "/c/" not in page.url, f"temporary chat unexpectedly navigated before save: {page.url}"
+
+    page.get_by_role("button", name="Save Chat", exact=True).click()
+    expect(page.get_by_text("Conversation saved successfully")).to_be_visible()
+    chat_id = chat_id_of(page)
+
+    panel = call_panel(page)
+    expect(panel, "Save Chat ended the realtime voice call").to_be_visible()
+    expect(end_call_button(page)).to_be_visible()
+    expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    expect(page.get_by_role("button", name="Voice mode")).to_have_count(0)
+    assert not call.ended.is_set(), "Save Chat closed the realtime provider session"
+    assert len(realtime.calls) == 1, "Save Chat opened a new realtime call"
+
+    realtime.hears(second_question, answers=second_answer)
+    expect(conversation(page).get_by_text(second_question)).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    expect_reply(page, second_answer)
+    realtime.wait_for(lambda: second_answer in realtime.spoken, "the second answer spoken")
+    stored = wait_for_stored(
+        caller,
+        chat_id,
+        lambda messages: any(second_answer in spoken_of(message) for message in messages),
+        "the second spoken answer in the saved chat",
+    )
+    contents = {message["content"] for message in stored}
+    assert {first_question, first_answer, second_question, second_answer} <= contents, stored
+
+    page.get_by_role("link", name="New Chat").first.click()
+    expect(panel).to_have_count(0)
+    realtime.wait_for(call.ended.is_set, "starting a new chat to end the call")
     expect(page.get_by_role("button", name="Voice mode")).to_be_visible()
 
 
