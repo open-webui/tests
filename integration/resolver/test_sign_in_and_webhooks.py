@@ -14,7 +14,10 @@ resolve fails the same way under both: the default avatar, no forwarded token an
 test button, with the account still created. Since ab73749ca (#34585) a refresh endpoint that does
 not resolve counts as a provider outage: the session is kept, and once the name resolves again the
 next call refreshes and forwards a token. That test passes on dev b6e71d4d7 and fails on
-ab73749ca~1 (the session is gone). Where the fetch guard is on (the default) a webhook naming a
+ab73749ca~1 (the session is gone). Since 21a651a6ed (#37015) a picture served outside the
+provider's own origin is fetched without the OAuth access token. That check passes on dev
+329d62a727 and fails on 21a651a6ed~1 (the access token is sent to the picture host). Where the
+fetch guard is on (the default) a webhook naming a
 local service or an unresolvable host is refused at once, identically under both.
 
 The requests, httpx and authlib calls are not affected by the flag: the code and token exchange
@@ -180,7 +183,14 @@ def test_a_new_account_gets_the_picture_fetched_by_name(resolver, name_form, sso
 
     assert account["profile_image_url"].startswith("data:image/png;base64,")
     [fetch] = pictures.requests_to("/avatar.png")
-    assert fetch.headers["Authorization"] == f"Bearer {idp.issued[-1]['access_token']}"
+    authorization = next(
+        (value for name, value in fetch.headers.items() if name.lower() == "authorization"),
+        None,
+    )
+    assert authorization is None, (
+        "the OAuth access token was sent to a picture host outside the provider (#37015): "
+        f"{authorization!r}"
+    )
     assert fetch.headers["Host"] == urlsplit(pictures.base_url).netloc
 
 
