@@ -67,6 +67,7 @@ from playwright.sync_api import expect
 from harness import upstream as reply
 from harness.access import make_group
 from harness.mcp_server import SNAPSHOT_PNG
+from harness.open_terminal import SHELL_TAB
 from harness.prompt_caching import (
     assert_append_only,
     cache_optimal_model,
@@ -284,8 +285,12 @@ def test_opening_a_folder_in_the_terminal_file_browser_keeps_the_prefix(terminal
 def test_a_reload_with_the_terminal_shell_open_keeps_the_prefix(terminal_chat, upstream):
     page = terminal_chat
     open_new_terminal(page)
+    # the shell focuses itself on connect, so wait for it before typing into the chat input
+    expect(page.get_by_role("tab", name=SHELL_TAB, exact=True)).to_be_visible()
     ask(page, upstream, "good morning", reply.text("Morning."))
     page.reload()
+    expect_reply(page, "Morning.")
+    expect(page.get_by_role("tab", name=SHELL_TAB, exact=True)).to_be_visible()
     ask(page, upstream, "anything new?", reply.text("Nothing new."))
 
     requests = chat_requests(upstream)
