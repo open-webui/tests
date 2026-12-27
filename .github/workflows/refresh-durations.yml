@@ -33,13 +33,12 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Download the refreshed durations
+      - name: Download the shard JUnit reports
         if: github.event.workflow_run.name == 'Regression suite'
         uses: actions/download-artifact@v4
         with:
-          pattern: test-durations-*
-          merge-multiple: true
-          path: refreshed
+          pattern: '*-junit-*'
+          path: reports
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
@@ -47,12 +46,23 @@ jobs:
       - name: Refresh the durations
         if: github.event.workflow_run.name == 'Regression suite'
         run: |
-          tested=$(cat refreshed/tested-commit)
+          shopt -s nullglob
+          commit_files=(reports/*-junit-*/tested-commit)
+          if [ "${#commit_files[@]}" -eq 0 ]; then
+            echo "No tested-commit found in JUnit artifacts; skipping duration refresh."
+            exit 0
+          fi
+          tested=$(cat "${commit_files[0]}")
           if ! git merge-base --is-ancestor "$tested" HEAD || ! git diff --quiet "$tested" HEAD -- durations; then
             echo "The run tested $tested, whose timings no longer match main; nothing to commit."
             exit 0
           fi
-          cp refreshed/*.json durations/
+          for suite in integration integration-postgres-redis e2e; do
+            files=(reports/"${suite}"-junit-*/junit.xml)
+            if [ "${#files[@]}" -gt 0 ]; then
+              python3 scripts/refresh_durations.py "durations/${suite}.json" "${files[@]}"
+            fi
+          done
 
       # The workflows take each job's timeout from these.
       - name: Record the job times

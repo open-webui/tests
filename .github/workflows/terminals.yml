@@ -426,7 +426,7 @@ jobs:
   # Built once for the browser shards, which restore it from the cache the regression workflow
   # shares.
   e2e-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     outputs:
       cache-key: ${{ steps.key.outputs.cache-key }}

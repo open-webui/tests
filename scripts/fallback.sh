@@ -18,7 +18,7 @@ retry() {
 }
 
 # apt_mirror [failed mirror]: points apt at a single mirror, the first from the runner's list (then
-# archive.ubuntu.com) after the failed one whose update completes in two minutes. With the list
+# archive.ubuntu.com) after the failed one whose update completes in 30 seconds. With the list
 # itself, apt falls back to the next mirror when one fails, and on 2026-11-23 that fallback hung
 # apt-get for over an hour in a tenth of the jobs that hit it.
 apt_mirror() {
@@ -27,7 +27,7 @@ apt_mirror() {
     sudo cp "$apt_sources" "$RUNNER_TEMP/ubuntu.sources"
     # Third-party repos preinstalled on the runner (e.g. packages.microsoft.com) can 403 and break apt-get update.
     sudo find /etc/apt/sources.list.d -mindepth 1 ! -name 'ubuntu.sources' -delete
-    printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nDPkg::Lock::Timeout "60";\n' | sudo tee /etc/apt/apt.conf.d/99-timeouts > /dev/null
+    printf 'Acquire::Retries "1";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\nDPkg::Lock::Timeout "60";\n' | sudo tee /etc/apt/apt.conf.d/99-timeouts > /dev/null
   fi
   for mirror in $(awk '{print $1}' /etc/apt/apt-mirrors.txt) http://archive.ubuntu.com/ubuntu/; do
     if [ -n "$failed" ]; then
@@ -35,7 +35,7 @@ apt_mirror() {
       continue
     fi
     sed "s|mirror+file:/etc/apt/apt-mirrors.txt|$mirror|" "$RUNNER_TEMP/ubuntu.sources" | sudo tee "$apt_sources" > /dev/null
-    if sudo timeout 120 apt-get update --error-on=any; then
+    if sudo timeout 30 apt-get update --error-on=any; then
       echo "$mirror" > "$RUNNER_TEMP/apt-mirror"
       echo "apt uses $mirror"
       return 0
@@ -53,6 +53,31 @@ apt_install() {
     [ "$attempt" = 3 ] || apt_mirror "$(cat "$RUNNER_TEMP/apt-mirror")" || sleep 30
   done
   return 1
+}
+
+# install_apt_deps <needs_browser> <needs_redis>: picks an apt mirror, waits for Playwright when
+# browser libraries are needed, and installs all required system packages in one apt-get call.
+install_apt_deps() {
+  local needs_browser=$1 needs_redis=$2
+  local pw_ready="$RUNNER_TEMP/playwright.ready"
+  local pw_failed="$RUNNER_TEMP/playwright.failed"
+  local deps_out pkgs=()
+  apt_mirror
+  if [ "$needs_browser" = "true" ]; then
+    while [ ! -f "$pw_ready" ]; do
+      [ -f "$pw_failed" ] && return 1
+      sleep 0.2
+    done
+    # dry-run exits non-zero when libraries are missing, which is expected here
+    deps_out=$(python -m playwright install-deps --dry-run chromium || true)
+    mapfile -t pkgs < <(printf '%s\n' "$deps_out" | awk '/^  /{print $1}')
+  fi
+  if [ "$needs_redis" = "true" ]; then
+    pkgs+=(redis-server)
+  fi
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    apt_install --no-install-recommends "${pkgs[@]}"
+  fi
 }
 
 # install_browser: Playwright's Chromium with its system libraries, which it installs from the mirror

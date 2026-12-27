@@ -168,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -202,14 +202,10 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration.json --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 10 ${{ matrix.shard }} durations/integration.json --workers 4)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
-
-      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
-      - name: Install uv
-        run: bash tests/scripts/fallback.sh retry 5 pip install uv
 
       # The instances run offline, so the default embedding model is fetched up front where needed.
       - name: Cache the embedding model
@@ -220,17 +216,37 @@ jobs:
           path: ~/.cache/huggingface/hub
           key: embedding-model-hub-sentence-transformers-all-MiniLM-L6-v2
 
-      # The runner's mirror list can hang apt-get for over an hour; see the script.
-      - name: Pick an apt mirror
-        if: steps.shard.outputs.needs_browser == 'true'
-        run: bash tests/scripts/fallback.sh apt_mirror
-
+      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
+      # When this shard needs Playwright, apt mirror selection and system library install run in parallel.
       - name: Install dependencies
+        env:
+          NEEDS_BROWSER: ${{ steps.shard.outputs.needs_browser }}
         run: |
+          set -euo pipefail
           . tests/scripts/fallback.sh
+          apt_pid=""
+          if [ "$NEEDS_BROWSER" = "true" ]; then
+            install_apt_deps true false > "$RUNNER_TEMP/apt.log" 2>&1 &
+            apt_pid=$!
+            trap 'touch "$RUNNER_TEMP/playwright.failed"' EXIT
+          fi
+          retry 5 pip install uv
+          if [ "$NEEDS_BROWSER" = "true" ]; then
+            pw_spec=$(awk '/^playwright==/{print $1; exit}' open-webui/backend/requirements.lock)
+            [ -n "$pw_spec" ] || pw_spec=$(awk -F'"' '/"playwright==/{print $2; exit}' tests/pyproject.toml)
+            retry 10 uv pip install --system "${pw_spec:-playwright}"
+            touch "$RUNNER_TEMP/playwright.ready"
+          fi
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
           retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]" pytest-xdist
+          if [ -n "$apt_pid" ]; then
+            if ! wait "$apt_pid"; then
+              cat "$RUNNER_TEMP/apt.log"
+              exit 1
+            fi
+            trap - EXIT
+          fi
 
       # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
       - name: Install Open Terminal
@@ -252,16 +268,16 @@ jobs:
 
       - name: Cache the browser
         if: steps.shard.outputs.needs_browser == 'true'
+        id: browser-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ steps.playwright.outputs.version }}
 
-      # With the browser restored from the cache, this only installs its system libraries.
       - name: Install the browser
-        if: steps.shard.outputs.needs_browser == 'true'
+        if: steps.shard.outputs.needs_browser == 'true' && steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: bash tests/scripts/fallback.sh install_browser
+        run: bash tests/scripts/fallback.sh retry 5 python -m playwright install chromium
 
       - name: Check out oix
         if: steps.shard.outputs.needs_oix == 'true'
@@ -303,13 +319,13 @@ jobs:
         shell: bash
         run: |
           if [ -z "$SERIAL_TESTS" ]; then
-            pytest $PARALLEL_TESTS -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+            pytest $PARALLEL_TESTS -n 4 --xdist-durations=durations/integration.json -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
           else
             rc=0
             saved="$RUNNER_TEMP/test-results-parallel"
             if [ -n "$PARALLEL_TESTS" ]; then
               set +e
-              pytest $PARALLEL_TESTS -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              pytest $PARALLEL_TESTS -n 4 --xdist-durations=durations/integration.json -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
               p_rc=${PIPESTATUS[0]}
               set -e
               [ "$p_rc" -ne 0 ] && rc=$p_rc
@@ -331,7 +347,12 @@ jobs:
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python scripts/junit_summary.py test-results/junit.xml "Integration suite, shard ${{ matrix.shard }} of 10" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            mkdir -p test-results
+            git rev-parse HEAD > test-results/tested-commit
+          fi
 
       - name: Upload report and server logs
         if: always()
@@ -346,7 +367,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-junit-${{ matrix.shard }}
-          path: tests/test-results/junit.xml
+          path: |
+            tests/test-results/junit.xml
+            tests/test-results/tested-commit
           if-no-files-found: ignore
 
   # The integration suite again with every instance on Postgres and Redis. Reports without
@@ -359,7 +382,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -393,14 +416,10 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh integration 13 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
+          tests=$(bash scripts/select_tests.sh integration 12 ${{ matrix.shard }} durations/integration-postgres-redis.json --exclude-marker backend_invariant --workers 3)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --split-serial $tests >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
-
-      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
-      - name: Install uv
-        run: bash tests/scripts/fallback.sh retry 5 pip install uv
 
       # The instances run offline, so the default embedding model is fetched up front where needed.
       - name: Cache the embedding model
@@ -412,29 +431,37 @@ jobs:
           key: embedding-model-hub-sentence-transformers-all-MiniLM-L6-v2
 
       # The suite starts a redis-server of its own per instance and Postgres through pgserver.
-      # apt mirror selection and redis-server install run alongside uv pip install to cut setup time.
+      # apt mirror selection, redis-server and optional Playwright libs run alongside Python installs.
       - name: Install dependencies
+        env:
+          NEEDS_BROWSER: ${{ steps.shard.outputs.needs_browser }}
+          NEEDS_OPEN_TERMINAL: ${{ steps.shard.outputs.needs_open_terminal }}
         run: |
           set -euo pipefail
           . tests/scripts/fallback.sh
-          (apt_mirror && apt_install redis-server) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          install_apt_deps "$NEEDS_BROWSER" true > "$RUNNER_TEMP/apt.log" 2>&1 &
           apt_pid=$!
+          trap 'touch "$RUNNER_TEMP/playwright.failed"' EXIT
+          retry 5 pip install uv
+          if [ "$NEEDS_BROWSER" = "true" ]; then
+            pw_spec=$(awk '/^playwright==/{print $1; exit}' open-webui/backend/requirements.lock)
+            [ -n "$pw_spec" ] || pw_spec=$(awk -F'"' '/"playwright==/{print $2; exit}' tests/pyproject.toml)
+            retry 10 uv pip install --system "${pw_spec:-playwright}"
+            touch "$RUNNER_TEMP/playwright.ready"
+          fi
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
           retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e "./tests[postgres]" pytest-xdist
+          if [ "$NEEDS_OPEN_TERMINAL" = "true" ]; then
+            uv venv "$RUNNER_TEMP/open-terminal"
+            retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
+            echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
+          fi
           if ! wait "$apt_pid"; then
             cat "$RUNNER_TEMP/apt.log"
             exit 1
           fi
-
-      # Open Terminal gets an environment of its own; the suite starts it from OPEN_TERMINAL_BIN.
-      - name: Install Open Terminal
-        if: steps.shard.outputs.needs_open_terminal == 'true'
-        run: |
-          . tests/scripts/fallback.sh
-          uv venv "$RUNNER_TEMP/open-terminal"
-          retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
-          echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
+          trap - EXIT
 
       - name: Download the embedding model
         if: steps.shard.outputs.needs_embedding_model == 'true' && steps.embedding-model.outputs.cache-hit != 'true'
@@ -447,16 +474,16 @@ jobs:
 
       - name: Cache the browser
         if: steps.shard.outputs.needs_browser == 'true'
+        id: browser-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ steps.playwright.outputs.version }}
 
-      # With the browser restored from the cache, this only installs its system libraries.
       - name: Install the browser
-        if: steps.shard.outputs.needs_browser == 'true'
+        if: steps.shard.outputs.needs_browser == 'true' && steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        run: bash tests/scripts/fallback.sh install_browser
+        run: bash tests/scripts/fallback.sh retry 5 python -m playwright install chromium
 
       - name: Check out oix
         if: steps.shard.outputs.needs_oix == 'true'
@@ -504,13 +531,13 @@ jobs:
             marker_args=(-m "not backend_invariant")
           fi
           if [ -z "$SERIAL_TESTS" ]; then
-            pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+            pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --xdist-durations=durations/integration-postgres-redis.json -q --junitxml=test-results/junit.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
           else
             rc=0
             saved="$RUNNER_TEMP/test-results-parallel"
             if [ -n "$PARALLEL_TESTS" ]; then
               set +e
-              pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
+              pytest $PARALLEL_TESTS "${marker_args[@]}" -n 3 --xdist-durations=durations/integration-postgres-redis.json -q --junitxml=test-results/junit-parallel.xml --html=test-results/integration-report.html --self-contained-html 2>&1 | cut -c -10000
               p_rc=${PIPESTATUS[0]}
               set -e
               [ "$p_rc" -ne 0 ] && rc=$p_rc
@@ -532,7 +559,12 @@ jobs:
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 13" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python scripts/junit_summary.py test-results/junit.xml "Integration suite on Postgres and Redis, shard ${{ matrix.shard }} of 12" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            mkdir -p test-results
+            git rev-parse HEAD > test-results/tested-commit
+          fi
 
       - name: Upload report and server logs
         if: always()
@@ -547,52 +579,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-postgres-redis-junit-${{ matrix.shard }}
-          path: tests/test-results/junit.xml
+          path: |
+            tests/test-results/junit.xml
+            tests/test-results/tested-commit
           if-no-files-found: ignore
-
-  # Each mode's shards split on its own timings in durations/. This folds the run's timings into
-  # them; the refresh-durations workflow commits the result after a completed run on main.
-  durations:
-    needs: [integration, integration-postgres-redis, e2e]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out the test suite
-        uses: actions/checkout@v5
-        with:
-          repository: open-webui/tests
-          ref: ${{ inputs.tests-ref }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Download the shard JUnit reports
-        uses: actions/download-artifact@v4
-        with:
-          pattern: '*-junit-*'
-          path: reports
-
-      # A run of selected tests has reports of some modes only.
-      - name: Refresh the durations
-        run: |
-          shopt -s nullglob
-          python scripts/refresh_durations.py durations/integration.json reports/integration-junit-*/junit.xml
-          python scripts/refresh_durations.py durations/integration-postgres-redis.json reports/integration-postgres-redis-junit-*/junit.xml
-          python scripts/refresh_durations.py durations/e2e.json reports/e2e-junit-*/junit.xml
-          git rev-parse HEAD > durations/tested-commit
-
-      - name: Upload the refreshed durations
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-durations-${{ github.run_id }}
-          path: durations
 
   # Built once for the browser shards, which restore it from the cache.
   e2e-build:
     if: ${{ !inputs.select || contains(inputs.select, 'e2e/') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     continue-on-error: true
     outputs:
@@ -708,7 +703,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]') }}
+        shard: ${{ fromJSON(inputs.select && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]') }}
     steps:
       - name: Check out the test suite
         uses: actions/checkout@v5
@@ -749,60 +744,56 @@ jobs:
           SELECT: ${{ inputs.select }}
         shell: bash
         run: |
-          tests=$(bash scripts/select_tests.sh e2e 32 ${{ matrix.shard }} durations/e2e.json --workers 4)
+          tests=$(bash scripts/select_tests.sh e2e 36 ${{ matrix.shard }} durations/e2e.json --workers 4)
           echo "tests=${tests//$'\n'/ }" >> "$GITHUB_OUTPUT"
           python3 scripts/shard.py --needs $tests >> "$GITHUB_OUTPUT"
 
-      # From PyPI: setup-uv fetches its binary from GitHub releases without the job's token.
-      - name: Install uv
-        run: bash tests/scripts/fallback.sh retry 5 pip install uv
-
-      # The instances that share a Redis start a redis-server of their own.
-      # apt mirror selection and redis-server install run alongside uv pip install to cut setup time.
+      # apt mirror selection, Playwright system libraries and optional redis-server run alongside
+      # Python and optional Open Terminal installs to cut per-shard setup time.
       - name: Install dependencies
+        env:
+          NEEDS_REDIS: ${{ steps.shard.outputs.needs_redis }}
+          NEEDS_OPEN_TERMINAL: ${{ steps.shard.outputs.needs_open_terminal }}
         run: |
           set -euo pipefail
           . tests/scripts/fallback.sh
-          (apt_mirror && apt_install redis-server) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          install_apt_deps true "$NEEDS_REDIS" > "$RUNNER_TEMP/apt.log" 2>&1 &
           apt_pid=$!
+          trap 'touch "$RUNNER_TEMP/playwright.failed"' EXIT
+          retry 5 pip install uv
+          pw_spec=$(awk '/^playwright==/{print $1; exit}' open-webui/backend/requirements.lock)
+          [ -n "$pw_spec" ] || pw_spec=$(awk -F'"' '/"playwright==/{print $2; exit}' tests/pyproject.toml)
+          retry 10 uv pip install --system "${pw_spec:-playwright}"
+          touch "$RUNNER_TEMP/playwright.ready"
           retry 10 uv pip install --system 'torch<=2.9.1' --index-url https://download.pytorch.org/whl/cpu
           retry 10 uv pip install --system --no-deps --require-hashes -r open-webui/backend/requirements.lock
           retry 10 uv pip install --system -e ./tests pytest-xdist
+          if [ "$NEEDS_OPEN_TERMINAL" = "true" ]; then
+            uv venv "$RUNNER_TEMP/open-terminal"
+            retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
+            echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
+          fi
           if ! wait "$apt_pid"; then
             cat "$RUNNER_TEMP/apt.log"
             exit 1
           fi
+          trap - EXIT
 
       - name: Name the Playwright build
         id: playwright
         run: echo "version=$(python -c 'from importlib.metadata import version; print(version("playwright"))')" >> "$GITHUB_OUTPUT"
 
       - name: Cache the browser
+        id: browser-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
-      # With the browser restored from the cache, this only installs its system libraries.
-      # Open Terminal installs alongside it when this shard needs it.
       - name: Install the browser
+        if: steps.browser-cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
-        env:
-          NEEDS_OPEN_TERMINAL: ${{ steps.shard.outputs.needs_open_terminal }}
-        run: |
-          set -euo pipefail
-          . tests/scripts/fallback.sh
-          ot_pid=""
-          if [ "$NEEDS_OPEN_TERMINAL" = "true" ]; then
-            (uv venv "$RUNNER_TEMP/open-terminal" && retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal) > "$RUNNER_TEMP/open-terminal.log" 2>&1 &
-            ot_pid=$!
-            echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
-          fi
-          install_browser
-          if [ -n "$ot_pid" ] && ! wait "$ot_pid"; then
-            cat "$RUNNER_TEMP/open-terminal.log"
-            exit 1
-          fi
+        run: bash tests/scripts/fallback.sh retry 5 python -m playwright install chromium
 
       - name: Check out oix
         if: steps.shard.outputs.needs_oix == 'true'
@@ -848,12 +839,17 @@ jobs:
           TESTS: ${{ steps.shard.outputs.tests }}
         shell: bash
         run: |
-          pytest $TESTS -n 4 --dist loadscope --no-loadscope-reorder -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
+          pytest $TESTS -n 4 --xdist-durations=durations/e2e.json -q --junitxml=test-results/junit.xml --html=test-results/e2e-report.html --self-contained-html 2>&1 | cut -c -10000
 
       - name: Summarise the results
         if: always()
         working-directory: tests
-        run: python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 32" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python scripts/junit_summary.py test-results/junit.xml "Browser suite, shard ${{ matrix.shard }} of 36" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ matrix.shard }}" = "1" ]; then
+            mkdir -p test-results
+            git rev-parse HEAD > test-results/tested-commit
+          fi
 
       - name: Upload report, traces and server logs
         if: always()
@@ -868,13 +864,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e2e-junit-${{ matrix.shard }}
-          path: tests/test-results/junit.xml
+          path: |
+            tests/test-results/junit.xml
+            tests/test-results/tested-commit
           if-no-files-found: ignore
 
   # The vitest suite drives the frontend source, so it needs the checkout's node_modules.
   frontend:
     if: ${{ !inputs.select }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
       - name: Check out the test suite
