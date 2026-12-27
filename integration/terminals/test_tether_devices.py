@@ -130,10 +130,10 @@ once the default goes off, once its person leaves the group that allowed it, or 
 stops allowing it, while an admin's device and one of a member who stays in the group stay.
 Every refused or closed device connects again with the same session once its access is back.
 On dev 55b4ea435, in a backend copy: the switch left out of the access check fails both switch
-tests; the permission left out fails the three permission tests; no check on connect fails both
-refusal tests; no check at the session check fails the three closing tests; admins held to the
-permission fails the permission refusal test and the default-permission closing test; groups
-ignored (the defaults alone) fails the three permission tests; Tether for admins only fails the
+tests; the permission left out fails the permission tests; no check on connect fails both
+refusal tests; no check at the session check fails the closing tests; admins held to the
+permission fails the permission refusal test and the access-revocation closing test; groups
+ignored (the defaults alone) fails the permission tests; Tether for admins only fails the
 default test; the config offering Tether whatever the switch and permission fails both refusal
 tests, and offering it by the switch alone fails the permission refusal test.
 """
@@ -1258,31 +1258,6 @@ def test_a_device_gets_no_call_once_its_person_is_archived_while_the_model_think
     )
 
 
-def test_a_device_of_an_archived_person_is_disconnected_and_cannot_connect_again(
-    instance, admin, make_user, connect_device
-):
-    """#36245: archiving ends the person's sessions, so the session check closes their device and
-    its session cannot connect it again."""
-    owner = make_user()
-    device = connect_device(owner)
-    assert _devices(owner), "the device was never listed"
-
-    _archive(admin, owner)
-    closed = device.wait_closed(SESSION_CHECK + 10)
-    with tether_device(instance.base_url, device.session["token"]) as again:
-        refused = again.wait_closed(10)
-
-    assert closed is not None, (
-        f"the device of an archived person was still connected {SESSION_CHECK + 10} seconds "
-        "after the archiving (#36245)"
-    )
-    assert closed[0] == 4001, f"the device was disconnected with {closed}"
-    assert again.ready is None, f"the archived person's session connected a device: {again.ready}"
-    assert refused is not None and refused[0] == 4001, (
-        f"the archived person's session connecting again was closed with {refused}"
-    )
-
-
 def _uploaded_file(request: DeviceRequest) -> tuple[str | None, bytes]:
     """The file name and bytes of a multipart upload the device received."""
     head = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
@@ -1965,80 +1940,80 @@ def test_without_the_tether_permission_only_admins_and_members_of_a_group_allowi
     )
 
 
-def test_a_connected_device_is_closed_within_a_session_check_once_the_default_permission_goes(
+def test_a_connected_device_is_closed_within_a_session_check_once_its_access_is_revoked(
     instance, admin, make_user, connect_device, preserve
 ):
+    """Default permission off, group removal, group permission off and archiving (#36245) each
+    close the connected device at the next session check while unaffected devices stay open."""
     preserve("permissions")
-    plain, member, other_admin = make_user(), make_user(), make_user("admin")
-    make_group(admin, [member], TETHER_ALLOWED)
-    leaving = connect_device(plain)
-    staying = {"group with Tether": connect_device(member), "admin": connect_device(other_admin)}
-
-    _permit_tether(admin, False)
-    changed_at = time.monotonic()
-    closed = leaving.wait_closed(SESSION_CHECK + 10)
-    gone = wait_until(lambda: _devices(plain) == {}, 10)
-    _wait_past_the_next_session_check(changed_at)
-    still_open = {name: device.closed for name, device in staying.items()}
-    _permit_tether(admin, True)
-    again = _try_to_connect(
-        instance, plain, leaving.session["token"], connection_id=leaving.connection_id
-    )
-
-    assert closed is not None and closed[0] == 4001, (
-        f"{SESSION_CHECK + 10} seconds after Tether left the default permissions the user's "
-        f"device ended with {closed} (None: still connected)"
-    )
-    assert gone, f"the closed device is still listed: {_devices(plain)}"
-    assert still_open == {"group with Tether": None, "admin": None}, (
-        f"a device still allowed to connect was closed: {still_open}"
-    )
-    assert again == "connected", (
-        f"with Tether back in the default permissions the closed device was {again}"
-    )
-
-
-def test_a_connected_device_is_closed_within_a_session_check_once_its_group_stops_allowing_it(
-    instance, admin, make_user, connect_device, preserve
-):
-    preserve("permissions")
-    _permit_tether(admin, False)
-    kept, removed, switched_off = make_user(), make_user(), make_user()
+    plain, kept, removed, switched_off = make_user(), make_user(), make_user(), make_user()
+    archived, other_admin = make_user(), make_user("admin")
     shared_group = make_group(admin, [kept, removed], TETHER_ALLOWED)
     own_group = make_group(admin, [switched_off], TETHER_ALLOWED)
-    staying = connect_device(kept)
+    # group access keeps the archived user independent of the default permission going off
+    make_group(admin, [archived], TETHER_ALLOWED)
     leaving = {
+        "default permission off": (plain, connect_device(plain)),
         "removed from the group": (removed, connect_device(removed)),
         "group switched Tether off": (switched_off, connect_device(switched_off)),
+        "archived account": (archived, connect_device(archived)),
     }
+    staying = {"group with Tether": connect_device(kept), "admin": connect_device(other_admin)}
+    assert _devices(archived), "the archived person's device was never listed"
 
+    _permit_tether(admin, False)
     _change_members(admin, shared_group, "remove", removed)
     _allow_tether_in_group(admin, own_group, False)
+    _archive(admin, archived)
     changed_at = time.monotonic()
     closed = {name: device.wait_closed(SESSION_CHECK + 10) for name, (_, device) in leaving.items()}
     gone = {
         name: wait_until(lambda account=account: _devices(account) == {}, 10)
         for name, (account, _) in leaving.items()
+        if name != "archived account"
     }
     _wait_past_the_next_session_check(changed_at)
-    still_open = staying.closed
+    still_open = {name: device.closed for name, device in staying.items()}
+
+    with tether_device(
+        instance.base_url, leaving["archived account"][1].session["token"]
+    ) as archived_again:
+        archived_refused = archived_again.wait_closed(10)
     _change_members(admin, shared_group, "add", removed)
     _allow_tether_in_group(admin, own_group, True)
-    again = {
+    group_again = {
         name: _try_to_connect(
             instance, account, device.session["token"], connection_id=device.connection_id
         )
         for name, (account, device) in leaving.items()
+        if name in ("removed from the group", "group switched Tether off")
     }
+    _permit_tether(admin, True)
+    plain_account, plain_device = leaving["default permission off"]
+    plain_again = _try_to_connect(
+        instance,
+        plain_account,
+        plain_device.session["token"],
+        connection_id=plain_device.connection_id,
+    )
 
     assert _close_codes(closed) == dict.fromkeys(closed, 4001), (
-        f"{SESSION_CHECK + 10} seconds after their group stopped allowing Tether the devices "
-        f"ended with {closed} (None: still connected)"
+        f"{SESSION_CHECK + 10} seconds after access was revoked the devices ended with "
+        f"{closed} (None: still connected)"
     )
     assert gone == dict.fromkeys(gone, True), f"a closed device is still listed: {gone}"
-    assert still_open is None, (
-        f"the device of a member who stayed in the group was closed with {still_open}"
+    assert still_open == {"group with Tether": None, "admin": None}, (
+        f"a device still allowed to connect was closed: {still_open}"
     )
-    assert again == dict.fromkeys(again, "connected"), (
-        f"once their group allowed Tether again the closed devices were {again}"
+    assert archived_again.ready is None, (
+        f"the archived person's session connected a device: {archived_again.ready}"
+    )
+    assert archived_refused is not None and archived_refused[0] == 4001, (
+        f"the archived person's session connecting again was closed with {archived_refused}"
+    )
+    assert group_again == dict.fromkeys(group_again, "connected"), (
+        f"once their group allowed Tether again the closed devices were {group_again}"
+    )
+    assert plain_again == "connected", (
+        f"with Tether back in the default permissions the closed device was {plain_again}"
     )

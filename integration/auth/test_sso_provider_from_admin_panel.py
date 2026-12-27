@@ -105,21 +105,22 @@ def test_a_provider_saved_in_the_admin_panel_gets_a_sign_in_button_after_a_resta
     assert _login_redirect(persistent, "oidc").status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("field", "unusable"), [("OAUTH_CODE_CHALLENGE_METHOD", "plain"), ("OAUTH_TIMEOUT", "soon")]
-)
-def test_a_value_the_provider_cannot_use_is_rejected_on_save(persistent, idp, field, unusable):
+UNUSABLE_VALUES = [("OAUTH_CODE_CHALLENGE_METHOD", "plain"), ("OAUTH_TIMEOUT", "soon")]
+
+
+def test_a_value_the_provider_cannot_use_is_rejected_on_save(persistent, idp):
     """Narrow: the save is refused before it is stored, and the provider works after a restart."""
     name = f"Panel SSO {uuid.uuid4().hex[:8]}"
     try:
         with oauth_settings(persistent, **_saved_provider(idp, name)):
             with persistent.client() as admin:
-                refused = admin.post(OAUTH_CONFIG_PATH, json={field: unusable})
-                stored = admin.get(OAUTH_CONFIG_PATH).json()[field]
-            assert refused.status_code == 400, (
-                f"saving {field}={unusable!r} answered {refused.status_code}"
-            )
-            assert stored != unusable, f"the refused {field} was stored anyway"
+                for field, unusable in UNUSABLE_VALUES:
+                    refused = admin.post(OAUTH_CONFIG_PATH, json={field: unusable})
+                    stored = admin.get(OAUTH_CONFIG_PATH).json()[field]
+                    assert refused.status_code == 400, (
+                        f"saving {field}={unusable!r} answered {refused.status_code}"
+                    )
+                    assert stored != unusable, f"the refused {field} was stored anyway"
             persistent.restart()
             _assert_signs_in_through(persistent, idp, name)
     finally:

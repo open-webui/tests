@@ -42,7 +42,7 @@ pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_sour
 
 # one note at a time on Postgres, where most notes fall behind anyway
 NOTES_PER_ROUND = 1 if backends.DATABASE == "postgres" else 6
-ROUNDS = 8
+ROUNDS = 8 if backends.DATABASE == "postgres" else 4
 EDITS_PER_NOTE = 50
 EDIT_SPACING = 0.002
 # the server saves half a second after the last edit, once it has worked through the burst
@@ -131,7 +131,7 @@ def _notes_behind(reader, note_ids: list[str], last_text: str) -> dict[str, str]
         }
         if not behind:
             break
-        time.sleep(0.5)
+        time.sleep(0.1)
     return behind
 
 

@@ -21,6 +21,7 @@ import pytest
 
 pytestmark = [pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
 
+WARMUP_ROUNDS = 3
 ROUNDS = 40
 SOURCE_BYTES = 4 * 1024 * 1024
 ALLOWED_GROWTH = 64 * 1024 * 1024
@@ -45,8 +46,10 @@ class Filter:
 """
 
 
-def _install_load_delete(client: httpx.Client, kind: str, source: str, load: bool) -> None:
-    for round_number in range(ROUNDS):
+def _install_load_delete(
+    client: httpx.Client, kind: str, source: str, load: bool, rounds: int = ROUNDS
+) -> None:
+    for round_number in range(rounds):
         plugin_id = f"bulk_{kind}_{round_number}"
         created = client.post(
             f"/api/v1/{kind}/create",
@@ -65,7 +68,8 @@ def _install_load_delete(client: httpx.Client, kind: str, source: str, load: boo
 
 def _growth_after(instance, kind: str, source: str, load: bool) -> int:
     with instance.client() as client:
-        _install_load_delete(client, kind, source, load=False)  # a load here would fill the cache
+        # a load here would fill the cache
+        _install_load_delete(client, kind, source, load=False, rounds=WARMUP_ROUNDS)
         before = instance.rss_bytes()
         _install_load_delete(client, kind, source, load)
         return instance.rss_bytes() - before

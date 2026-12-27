@@ -42,6 +42,7 @@ pytestmark = [
 
 BEFORE = "5e7a2c9d4b13-1"
 COPIES = 3000
+HTTP_SAMPLE_EDGE = 25
 STILL_IN_THE_BLOB = sqlalchemy.text(
     "SELECT id FROM chat WHERE CAST(chat AS TEXT) LIKE '%\"history\"%'"
 )
@@ -178,7 +179,9 @@ def _prepare(release: ReleaseData, killed: Killed) -> None:
 class Restarted:
     upgraded: Upgraded
     killed: Killed
-    opened: dict[str, dict]  # chat id -> the messages its owner sees after the restart
+    stored: dict[str, dict]  # chat id -> messages reconstructed from chat_message rows
+    still_in_blob: set[str]  # chats whose blob still carries history after the restart
+    opened: dict[str, dict]  # sampled chat id -> messages its owner sees over HTTP
 
 
 def _open(client: httpx.Client, chat_id: str) -> dict:
@@ -186,6 +189,93 @@ def _open(client: httpx.Client, chat_id: str) -> dict:
     if response.status_code != 200:
         return {"status": response.status_code}
     return _shown(response.json()["chat"]["history"]["messages"])
+
+
+def _edge_sample(chat_ids: list[str], edge: int) -> list[str]:
+    """First `edge` and last `edge` ids in migration order, keeping boundary chats at the kill."""
+    if len(chat_ids) <= edge * 2:
+        return list(chat_ids)
+    return [*chat_ids[:edge], *chat_ids[-edge:]]
+
+
+def _http_sample_ids(killed: Killed) -> list[str]:
+    originals = [chat_id for chat_id in killed.before if chat_id not in killed.copies]
+    moved_before = _edge_sample(sorted(killed.copies & killed.moved_at_kill), HTTP_SAMPLE_EDGE)
+    moved_after = _edge_sample(sorted(killed.copies - killed.moved_at_kill), HTTP_SAMPLE_EDGE)
+    return list(dict.fromkeys([*originals, *moved_before, *moved_after]))
+
+
+def _stored_messages(database_url: str, chat_ids: set[str]) -> tuple[set[str], dict[str, dict]]:
+    """Every chat's migrated rows in one bulk query, shaped the same way `_shown` returns them."""
+    engine = sqlalchemy.create_engine(database_url)
+    try:
+        with engine.connect() as connection:
+            still_in_blob = set(connection.execute(STILL_IN_THE_BLOB).scalars()) & chat_ids
+            message_table = sqlalchemy.Table(
+                "chat_message", sqlalchemy.MetaData(), autoload_with=connection
+            )
+            cols = message_table.c
+            rows = connection.execute(
+                sqlalchemy.select(
+                    cols.chat_id,
+                    cols.id,
+                    cols.role,
+                    cols.content,
+                    cols.parent_id,
+                    cols.data,
+                    cols.created_at,
+                ).order_by(cols.created_at, cols.id)
+            ).all()
+    finally:
+        engine.dispose()
+
+    rows_by_chat: dict[str, list] = {}
+    for row in rows:
+        if row.chat_id in chat_ids:
+            rows_by_chat.setdefault(row.chat_id, []).append(row)
+
+    stored: dict[str, dict] = {}
+    for chat_id, chat_rows in rows_by_chat.items():
+        messages: dict[str, dict] = {}
+        for row in chat_rows:
+            message_id = row.id.removeprefix(f"{chat_id}-")
+            extra = _blob(row.data)
+            role = extra["role"] if "role" in extra else (row.role or None)
+            content = (
+                extra["content"]
+                if "content" in extra
+                else ("" if row.content is None else row.content)
+            )
+            parent_id = extra["parentId"] if "parentId" in extra else row.parent_id
+            saved_children = extra.get("childrenIds")
+            children = (
+                [child_id for child_id in saved_children if isinstance(child_id, str)]
+                if isinstance(saved_children, list)
+                else []
+            )
+            messages[message_id] = {
+                "role": role,
+                "content": content,
+                "parentId": parent_id,
+                "childrenIds": children,
+            }
+        parent_ids = {message_id: msg["parentId"] for message_id, msg in messages.items()}
+        for message_id, msg in messages.items():
+            msg["childrenIds"] = [
+                child_id
+                for child_id in msg["childrenIds"]
+                if parent_ids.get(child_id, message_id) == message_id
+            ]
+        for message_id, msg in messages.items():
+            parent_id = msg["parentId"]
+            if (
+                parent_id
+                and parent_id in messages
+                and message_id not in messages[parent_id]["childrenIds"]
+            ):
+                messages[parent_id]["childrenIds"].append(message_id)
+        stored[chat_id] = _shown(messages)
+    return still_in_blob, stored
 
 
 @pytest.fixture(scope="module", params=data_set_params())
@@ -198,7 +288,9 @@ def restarted(request, tmp_path_factory) -> Iterator[Restarted]:
         {"BYPASS_MODEL_ACCESS_CONTROL": "true"},  # the scripted model is shared with no one
         prepare=lambda release: _prepare(release, killed),
     ) as upgraded:
-        owners = {chat["owner"] for chat in killed.before.values()}
+        still_in_blob, stored = _stored_messages(killed.release.database_url, set(killed.before))
+        sample_ids = _http_sample_ids(killed)
+        owners = {killed.before[chat_id]["owner"] for chat_id in sample_ids}
         for owner in owners:
             upgraded.client(owner).close()  # signs in once, before the threads share the tokens
         limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
@@ -219,22 +311,38 @@ def restarted(request, tmp_path_factory) -> Iterator[Restarted]:
                 return _open(clients[killed.before[chat_id]["owner"]], chat_id)
 
             with ThreadPoolExecutor(max_workers=8) as pool:
-                opened = dict(zip(killed.before, pool.map(open_chat, killed.before)))
-        yield Restarted(upgraded, killed, opened)
+                opened = dict(zip(sample_ids, pool.map(open_chat, sample_ids)))
+        yield Restarted(upgraded, killed, stored, still_in_blob, opened)
 
 
 def test_every_chat_opens_with_every_message_after_the_restart(restarted):
     before = restarted.killed.before
-    changed = {
-        chat_id: restarted.opened[chat_id]
+    assert not restarted.still_in_blob, (
+        f"{len(restarted.still_in_blob)} of {len(before)} chats still hold history in their blob "
+        "after the restart"
+    )
+    stored_changed = {
+        chat_id: restarted.stored.get(chat_id, {})
         for chat_id in before
-        if restarted.opened[chat_id] != before[chat_id]["messages"]
+        if restarted.stored.get(chat_id, {}) != before[chat_id]["messages"]
     }
-    moved_early = changed.keys() & restarted.killed.moved_at_kill
-    assert not changed, (
-        f"{len(changed)} of {len(before)} chats open with other messages after the restart "
-        f"({len(moved_early)} of them moved before the kill); "
-        f"for example {next(iter(changed))}: {next(iter(changed.values()))}"
+    stored_early = stored_changed.keys() & restarted.killed.moved_at_kill
+    assert not stored_changed, (
+        f"{len(stored_changed)} of {len(before)} chats hold other stored messages after the "
+        f"restart ({len(stored_early)} of them moved before the kill); "
+        f"for example {next(iter(stored_changed))}: {next(iter(stored_changed.values()))}"
+    )
+    assert restarted.opened, "no chats were opened over HTTP after the restart"
+    opened_changed = {
+        chat_id: messages
+        for chat_id, messages in restarted.opened.items()
+        if messages != before[chat_id]["messages"]
+    }
+    opened_early = opened_changed.keys() & restarted.killed.moved_at_kill
+    assert not opened_changed, (
+        f"{len(opened_changed)} of {len(restarted.opened)} sampled chats open with other messages "
+        f"after the restart ({len(opened_early)} of them moved before the kill); "
+        f"for example {next(iter(opened_changed))}: {next(iter(opened_changed.values()))}"
     )
 
 
