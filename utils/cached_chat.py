@@ -56,6 +56,8 @@ def attach_from_menu(chat: Chat, submenu: str, name: str) -> None:
     menu.get_by_role("menuitem", name=submenu).click()
     late_menu_entry(menu, name).first.click()
     expect(chat_scope(chat).locator("form").get_by_text(name).first).to_be_visible()
+    # wait for the dropdown's fade-out so the next menu or dialog lookup does not see it
+    expect(menu).to_have_count(0)
 
 
 def ask(page: Page, upstream, prompt: str, *replies: Reply) -> None:
