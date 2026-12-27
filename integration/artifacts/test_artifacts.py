@@ -35,9 +35,11 @@ The test that a page's tool runs as the person using it passes on dev ee4b7d5e0 
 reader's page made its note for the page's owner. In a backend copy of ee4b7d5e0 that guarded only
 `__user__`, the tool still saw the chat the page named and the test went red.
 
-Since 51ec2e377b (#36601) a preview is read only from PNG, JPEG, WebP, GIF, BMP, TIFF, AVIF and
-ICO; PPM, PCX and TGA get 400 and leave the last preview in place. The test passes on dev
-929085ab46 and fails on 5b32954a7d, the commit before (a PPM preview is saved).
+Since a3951a1258 (#37064, tightening 51ec2e377b / #36601) a preview is accepted only as a PNG
+of at most 1 megapixel and 4 MiB. Other formats (JPEG, WebP, GIF, BMP, TIFF, ICO, PPM, PCX and
+TGA) and oversized PNGs get 400 and leave the last preview in place. The test passes on dev
+329d62a727 and fails on b4e68e0dce, the commit before (JPEG, 1001x1000 PNG and over-4 MiB PNG
+previews are saved).
 
 Since 18568e0a92 (#36742) the frame around a page picks its sandbox and the view answer no longer
 names one, so the test reads the sandbox flags from the policy each served page carries. In a
@@ -75,6 +77,7 @@ from harness.tool_calls import offered_tools, run_tool
 from harness.upstream import conversation
 
 Image = pytest.importorskip("PIL.Image")
+PngImagePlugin = pytest.importorskip("PIL.PngImagePlugin")
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -1267,57 +1270,90 @@ def test_artifact_list_filters_sorts_counts_and_owners(admin, make_user, artifac
 
 
 PREVIEW_COLOR = (24, 120, 200)
-COMMON_FORMATS = ["JPEG", "WEBP", "GIF", "BMP", "TIFF", "ICO"]
-# formats Pillow can read that a browser does not show
-RARE_FORMATS = ["PPM", "PCX", "TGA"]
+PREVIEW_MAX_BYTES = 4 * 1024 * 1024
+NON_PNG_FORMATS = ["JPEG", "WEBP", "GIF", "BMP", "TIFF", "ICO", "PPM", "PCX", "TGA"]
 
 
-def _picture_in(image_format: str) -> bytes:
+def _picture_in(
+    image_format: str, size: tuple[int, int] = (16, 16), *, pad_bytes: int = 0
+) -> bytes:
     buffer = io.BytesIO()
-    Image.new("RGB", (16, 16), color=PREVIEW_COLOR).save(buffer, format=image_format)
+    kwargs = {}
+    if pad_bytes:
+        info = PngImagePlugin.PngInfo()
+        info.add_text("pad", "a" * pad_bytes)
+        kwargs["pnginfo"] = info
+    Image.new("RGB", size, color=PREVIEW_COLOR).save(buffer, format=image_format, **kwargs)
     return buffer.getvalue()
 
 
-def _upload_preview(client: httpx.Client, artifact_id: str, version_id: str, image_format: str):
+def _upload_preview(
+    client: httpx.Client,
+    artifact_id: str,
+    version_id: str,
+    payload: bytes,
+    filename: str = "preview.png",
+    content_type: str = "image/png",
+):
     return client.post(
         f"{ARTIFACTS}/{artifact_id}/preview",
         data={"version_id": version_id},
-        files={"file": (f"preview.{image_format.lower()}", _picture_in(image_format), "image/*")},
+        files={"file": (filename, payload, content_type)},
     )
 
 
-def test_a_preview_is_taken_from_common_image_formats_only(make_user, artifacts_on):
-    """51ec2e377b (#36601): any format Pillow could open was read, PPM included."""
+def test_a_preview_must_be_a_png_within_size_limits(make_user, artifacts_on):
+    """a3951a1258 (#37064): previews are restricted to PNG up to 1 megapixel and 4 MiB."""
     owner = make_user()
     artifact = create_artifact(owner, f"Tide chart {_tag()}")
     artifact_id, version_id = artifact["id"], artifact["version_id"]
 
     with owner.client() as client:
-        for image_format in COMMON_FORMATS:
-            saved = _upload_preview(client, artifact_id, version_id, image_format)
+        for label, size in (("16x16", (16, 16)), ("1000x1000", (1000, 1000))):
+            saved = _upload_preview(client, artifact_id, version_id, _picture_in("PNG", size))
             assert saved.status_code == 200 and saved.json() is True, (
-                f"a {image_format} preview was refused: {saved.status_code} {saved.text}"
+                f"a {label} PNG preview was refused: {saved.status_code} {saved.text}"
             )
             served = client.get(f"{ARTIFACTS}/{artifact_id}/preview")
             assert served.status_code == 200, served.text
             assert served.headers["content-type"] == "image/png"
             with Image.open(io.BytesIO(served.content)) as shown:
-                assert shown.format == "PNG", (
-                    f"a {image_format} preview is served as {shown.format}"
-                )
+                assert shown.format == "PNG", f"a {label} PNG preview is served as {shown.format}"
+                assert shown.size == size, f"a {label} PNG preview came back as {shown.size}"
                 pixel = shown.convert("RGB").getpixel((8, 8))
-            assert all(abs(got - want) <= 8 for got, want in zip(pixel, PREVIEW_COLOR)), (
-                f"the {image_format} preview is served with the colour {pixel}, "
+            assert pixel == PREVIEW_COLOR, (
+                f"the {label} PNG preview is served with the colour {pixel}, "
                 f"not the {PREVIEW_COLOR} uploaded"
             )
         kept = served.content
 
-        for image_format in RARE_FORMATS:
-            refused = _upload_preview(client, artifact_id, version_id, image_format)
-            assert refused.status_code == 400, (
-                f"a {image_format} preview was read: {refused.status_code} {refused.text}"
+        refused_cases = [
+            (
+                image_format,
+                _picture_in(image_format),
+                f"preview.{image_format.lower()}",
+                "image/*",
             )
-            assert refused.json()["detail"] == "Not an image"
+            for image_format in NON_PNG_FORMATS
+        ] + [
+            ("1001x1000 PNG", _picture_in("PNG", (1001, 1000)), "large.png", "image/png"),
+            (
+                "PNG over 4 MiB",
+                _picture_in("PNG", pad_bytes=PREVIEW_MAX_BYTES),
+                "huge.png",
+                "image/png",
+            ),
+        ]
+        for label, payload, filename, content_type in refused_cases:
+            refused = _upload_preview(
+                client, artifact_id, version_id, payload, filename, content_type
+            )
+            assert refused.status_code == 400, (
+                f"a {label} preview was accepted: {refused.status_code} {refused.text}"
+            )
+            assert refused.json()["detail"] == "Not an image", (
+                f"a {label} preview returned unexpected detail: {refused.text}"
+            )
         served = client.get(f"{ARTIFACTS}/{artifact_id}/preview")
     assert served.status_code == 200 and served.content == kept, (
         "a refused preview replaced the last good one"
