@@ -501,6 +501,20 @@ def browser_for(instance: LaunchedInstance) -> httpx.Client:
     return httpx.Client(base_url=instance.base_url, follow_redirects=False, timeout=60.0)
 
 
+@contextmanager
+def started_login(instance: LaunchedInstance) -> Iterator[tuple[httpx.Client, str]]:
+    """Start /oauth/saml/login in a fresh browser and yield it with the login request's ID."""
+    with browser_for(instance) as browser:
+        start = browser.get("/oauth/saml/login")
+        assert start.is_redirect, f"SAML login did not redirect: {start.status_code} {start.text}"
+        raw_query = urllib.parse.urlsplit(start.headers["location"]).query
+        query = dict(urllib.parse.parse_qsl(raw_query))
+        document = etree.fromstring(zlib.decompress(base64.b64decode(query["SAMLRequest"]), -15))
+        request_id = document.get("ID")
+        assert request_id, "the login request carried no ID"
+        yield browser, request_id
+
+
 def post_response(
     instance: LaunchedInstance,
     saml_response: str,

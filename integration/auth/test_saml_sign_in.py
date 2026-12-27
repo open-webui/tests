@@ -10,22 +10,26 @@ an SSO return, whatever RelayState the post carries. Attributes map through the 
 settings like OIDC claims (a multi-valued attribute is a list), and merging by email, sign-up,
 role and group management and the SSO master switch follow the OAuth settings.
 
-Only an assertion the provider signed, meant for this service provider, within its validity
-window and carrying the bearer NotOnOrAfter the Web SSO profile requires, signs anyone in, and
-only once. Everything else (unsigned, signed only around the assertion, signed by another key,
-changed after signing, expired, not yet valid, for another audience, recipient or destination,
-from another issuer, a failed status, a wrapped assertion, a replay, garbage) lands back on the
-sign-in page with the provider-failed message, without an account or a session. A comment slipped
-into a signed address does not shorten it to someone else's, and while the provider's metadata
-is unreachable no one signs in.
+Only an assertion the provider signed, meant for this service provider, answering a login request
+started by the same browser, within its validity window and carrying the bearer NotOnOrAfter the
+Web SSO profile requires, signs anyone in, and only once. An unsolicited response sends the
+browser to start a login request, a cross-site post without session cookies bounces through a
+same-origin form and completes once the originating browser posts it back, and a response for
+another browser's request is refused. Everything else (unsigned, signed only around the assertion,
+signed by another key, changed after signing, expired, not yet valid, for another audience,
+recipient or destination, from another issuer, a failed status, a wrapped assertion, a replay,
+garbage) lands back on the sign-in page with the provider-failed message, without an account or a
+session. A comment slipped into a signed address does not shorten it to someone else's, and while
+the provider's metadata is unreachable no one signs in.
 
 With an SP certificate and key set, a provider that asks for signed login requests gets them and
 an assertion encrypted for the SP is read. The provider's metadata is read at each sign-in, so a
 rotated provider key works without a restart and the retired key stops working.
 
-Discriminates: passes on dev 0ef83a734. In a backend copy, sending a signed-in browser to the
-posted RelayState fails the new-person test; making the replay check always pass fails the
-replay test; dropping the NotOnOrAfter check fails the two missing-NotOnOrAfter cases;
+Discriminates: passes on dev 329d62a727; the browser-binding test fails on 8202fa6e39~1 (before
+#37119, unsolicited and cross-browser responses sign in). In a backend copy, sending a signed-in
+browser to the posted RelayState fails the new-person test; making the replay check always pass
+fails the replay test; dropping the NotOnOrAfter check fails the two missing-NotOnOrAfter cases;
 `wantAssertionsSigned` False fails the response-signed-only case and the metadata test; `strict`
 False (with the NotOnOrAfter check dropped too, which non-strict parsing never feeds) fails the
 expiry, not-yet-valid, audience, recipient, destination and issuer cases; keeping only the first
@@ -57,7 +61,9 @@ from harness.saml_idp import (
     SAML,
     SAMLP,
     SamlIdp,
+    SamlSignIn,
     acs_url,
+    browser_for,
     default_entity_id,
     encode,
     new_key_pair,
@@ -65,6 +71,7 @@ from harness.saml_idp import (
     saml_env,
     serving_idp,
     sign_in,
+    started_login,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
@@ -266,21 +273,23 @@ def test_a_provider_that_wants_signed_requests_without_an_sp_key_fails_on_the_si
 
 def test_while_the_provider_metadata_is_unreachable_no_one_signs_in(saml, idp):
     person = idp.sign_in_as()
-    genuine = idp.response(**addressed_to(saml))
-    idp.metadata_outage = 503
+    with started_login(saml) as (browser, request_id):
+        genuine = idp.response(**addressed_to(saml), in_response_to=request_id)
+        idp.metadata_outage = 503
 
-    with httpx.Client(base_url=saml.base_url, follow_redirects=False, timeout=30) as browser:
-        start = browser.get("/oauth/saml/login")
-    posted = post_response(saml, genuine)
-    idp.metadata_outage = None
+        with httpx.Client(base_url=saml.base_url, follow_redirects=False, timeout=30) as fresh:
+            start = fresh.get("/oauth/saml/login")
+        posted = post_response(saml, genuine, browser=browser)
+        idp.metadata_outage = None
 
-    landing = start.headers.get("location", "")
-    assert start.is_redirect, f"login answered {start.status_code}: {start.text[:300]}"
-    assert landing.startswith(f"{saml.base_url}/auth?"), f"the browser was sent to {landing}"
-    assert_sent_back_with(posted, saml, PROVIDER_FAILED)
-    assert accounts_with(saml, person.email) == []
-    # the same response is still good once the metadata is back
-    assert post_response(saml, genuine).token, "the response was spent by the failed attempt"
+        landing = start.headers.get("location", "")
+        assert start.is_redirect, f"login answered {start.status_code}: {start.text[:300]}"
+        assert landing.startswith(f"{saml.base_url}/auth?"), f"the browser was sent to {landing}"
+        assert_sent_back_with(posted, saml, PROVIDER_FAILED)
+        assert accounts_with(saml, person.email) == []
+        # the same response is still good once the metadata is back
+        recovered = post_response(saml, genuine, browser=browser)
+        assert recovered.token, f"the response was spent by the failed attempt: {recovered.error}"
 
 
 # --------------------------------------------------------------------------- signing in
@@ -302,14 +311,73 @@ def test_a_new_person_gets_an_account_and_comes_back_to_it(saml, idp):
     # a later sign-in, with the name changed at the provider, reaches the same account and stays
     # on this site whatever RelayState the post carries
     idp.sign_in_as(name_id=person.name_id, email=person.email, name="Ada King")
-    again = post_response(
-        saml, idp.response(**addressed_to(saml)), relay_state="https://elsewhere.example.com/"
-    )
+    with started_login(saml) as (browser, request_id):
+        again = post_response(
+            saml,
+            idp.response(**addressed_to(saml), in_response_to=request_id),
+            relay_state="https://elsewhere.example.com/",
+            browser=browser,
+        )
     assert again.token, f"the returning sign-in failed: {again.error}"
     landing = again.answer.headers["location"]
     assert landing == signed_in_landing(saml), f"the RelayState sent the browser to {landing}"
     assert session_user(saml, again.token)["id"] == account["id"]
     assert len(accounts_with(saml, person.email)) == 1
+
+
+def _submit_same_origin_bounce(
+    instance, browser: httpx.Client, answer: httpx.Response
+) -> SamlSignIn:
+    """Submit the auto-posting form the ACS returns when a cross-site post drops cookies."""
+    assert answer.status_code == 200, (
+        f"expected the same-origin repost form, got {answer.status_code}: {answer.text[:300]}"
+    )
+    page = etree.HTML(answer.text)
+    form = page.find(".//form")
+    assert form is not None, f"the ACS answer has no repost form: {answer.text[:300]}"
+    fields = {
+        element.get("name"): element.get("value") or ""
+        for element in form.findall(".//input")
+        if element.get("name")
+    }
+    resubmitted = browser.post(
+        form.get("action") or "/oauth/saml/acs",
+        data=fields,
+        headers={"Origin": instance.base_url, "Referer": acs_url(instance)},
+    )
+    landing = urllib.parse.urlsplit(resubmitted.headers.get("location", ""))
+    error = dict(urllib.parse.parse_qsl(landing.query)).get("error")
+    return SamlSignIn(token=resubmitted.cookies.get("token"), error=error, answer=resubmitted)
+
+
+def test_a_response_must_match_a_login_request_from_the_same_browser(saml, idp):
+    # an unsolicited response has no InResponseTo and starts a real login instead of signing in
+    unsolicited_person = idp.sign_in_as()
+    unsolicited = post_response(saml, idp.response(**addressed_to(saml)))
+    assert unsolicited.token is None, "an unsolicited response handed out a session"
+    assert unsolicited.answer.status_code == 303
+    assert unsolicited.answer.headers["location"] == f"{saml.base_url}/oauth/saml/login"
+    assert accounts_with(saml, unsolicited_person.email) == []
+
+    # a response for browser A's login request cannot sign in browser B, even after the repost
+    person = idp.sign_in_as()
+    with started_login(saml) as (originating_browser, request_id):
+        genuine = idp.response(**addressed_to(saml), in_response_to=request_id)
+
+        with browser_for(saml) as other_browser:
+            first_try = post_response(saml, genuine, browser=other_browser)
+            assert first_try.token is None, "another browser signed in without a matching request"
+            reposted = _submit_same_origin_bounce(saml, other_browser, first_try.answer)
+            assert_sent_back_with(reposted, saml, PROVIDER_FAILED)
+        assert accounts_with(saml, person.email) == []
+
+        # a cross-site post that drops SameSite cookies still completes once the originating browser
+        # submits the same-origin repost form with its session cookie
+        cross_site = post_response(saml, genuine)
+        assert cross_site.token is None
+        finished = _submit_same_origin_bounce(saml, originating_browser, cross_site.answer)
+        assert finished.token, f"the same-origin repost failed to sign in: {finished.error}"
+        assert session_user(saml, finished.token)["email"] == person.email
 
 
 def test_an_email_nameid_stands_in_for_a_missing_email_attribute(saml, idp):
@@ -353,14 +421,14 @@ def _without_signature(assertion: etree._Element) -> etree._Element:
     return assertion
 
 
-def changed_after_signing(idp, instance):
-    document = idp.document(**addressed_to(instance))
+def changed_after_signing(idp, instance, request_id):
+    document = idp.document(**addressed_to(instance), in_response_to=request_id)
     victim = _forged_identity(document.find(f"{{{SAML}}}Assertion"))
     return encode(document), [victim]
 
 
-def unsigned_assertion_beside_the_signed_one(idp, instance):
-    document = idp.document(**addressed_to(instance))
+def unsigned_assertion_beside_the_signed_one(idp, instance, request_id):
+    document = idp.document(**addressed_to(instance), in_response_to=request_id)
     signed = document.find(f"{{{SAML}}}Assertion")
     forged = _without_signature(copy.deepcopy(signed))
     forged.set("ID", f"_{secrets.token_hex(16)}")
@@ -369,8 +437,8 @@ def unsigned_assertion_beside_the_signed_one(idp, instance):
     return encode(document), [victim]
 
 
-def signed_assertion_hidden_in_an_unsigned_one(idp, instance):
-    document = idp.document(**addressed_to(instance))
+def signed_assertion_hidden_in_an_unsigned_one(idp, instance, request_id):
+    document = idp.document(**addressed_to(instance), in_response_to=request_id)
     signed = document.find(f"{{{SAML}}}Assertion")
     forged = _without_signature(copy.deepcopy(signed))
     forged.set("ID", f"_{secrets.token_hex(16)}")
@@ -383,7 +451,10 @@ def signed_assertion_hidden_in_an_unsigned_one(idp, instance):
 
 
 def keyword_case(**bends):
-    return lambda idp, instance: (idp.response(**{**addressed_to(instance), **bends}), [])
+    return lambda idp, instance, request_id: (
+        idp.response(**{**addressed_to(instance), "in_response_to": request_id, **bends}),
+        [],
+    )
 
 
 HOUR = 3600
@@ -410,16 +481,16 @@ REFUSED = {
     "failed-status": keyword_case(status=REQUESTER),
     "unsigned-assertion-beside-the-signed-one": unsigned_assertion_beside_the_signed_one,
     "signed-assertion-inside-an-unsigned-one": signed_assertion_hidden_in_an_unsigned_one,
-    "not-a-saml-response": lambda idp, instance: ("bm90IGEgU0FNTCByZXNwb25zZQ==", []),
+    "not-a-saml-response": lambda idp, instance, request_id: ("bm90IGEgU0FNTCByZXNwb25zZQ==", []),
 }
 
 
 @pytest.mark.parametrize("build", REFUSED.values(), ids=REFUSED.keys())
 def test_a_forged_or_broken_response_signs_no_one_in(saml, idp, build):
     person = idp.sign_in_as()
-    value, claimed = build(idp, saml)
-
-    refused = post_response(saml, value)
+    with started_login(saml) as (browser, request_id):
+        value, claimed = build(idp, saml, request_id)
+        refused = post_response(saml, value, browser=browser)
 
     assert_sent_back_with(refused, saml, PROVIDER_FAILED)
     for email in [person.email, *claimed]:
@@ -430,20 +501,25 @@ def test_a_forged_or_broken_response_signs_no_one_in(saml, idp, build):
 
 def test_a_replayed_assertion_signs_no_one_in(saml, idp):
     person = idp.sign_in_as()
-    captured = idp.document(**addressed_to(saml))
+    with started_login(saml) as (browser, request_id):
+        captured = idp.document(**addressed_to(saml), in_response_to=request_id)
 
-    first = post_response(saml, encode(captured))
-    assert first.token, f"the genuine response was refused: {first.error}"
+        first = post_response(saml, encode(captured), browser=browser)
+        assert first.token, f"the genuine response was refused: {first.error}"
+        # drop the auth cookie so the replay reaches the assertion check instead of CSRF origin
+        browser.cookies.delete("token")
 
-    replayed = post_response(saml, encode(captured))
-    assert_sent_back_with(replayed, saml, PROVIDER_FAILED)
+        replayed = post_response(saml, encode(captured), browser=browser)
+        assert_sent_back_with(replayed, saml, PROVIDER_FAILED)
 
-    # the captured signed assertion inside a fresh response is the same assertion
-    rewrapped = idp.document(**addressed_to(saml), signature="none")
-    rewrapped.remove(rewrapped.find(f"{{{SAML}}}Assertion"))
-    rewrapped.append(copy.deepcopy(captured.find(f"{{{SAML}}}Assertion")))
-    assert rewrapped.get("ID") != captured.get("ID")
-    assert_sent_back_with(post_response(saml, encode(rewrapped)), saml, PROVIDER_FAILED)
+        # the captured signed assertion inside a fresh response is the same assertion
+        rewrapped = idp.document(**addressed_to(saml), in_response_to=request_id, signature="none")
+        rewrapped.remove(rewrapped.find(f"{{{SAML}}}Assertion"))
+        rewrapped.append(copy.deepcopy(captured.find(f"{{{SAML}}}Assertion")))
+        assert rewrapped.get("ID") != captured.get("ID")
+        assert_sent_back_with(
+            post_response(saml, encode(rewrapped), browser=browser), saml, PROVIDER_FAILED
+        )
     assert len(accounts_with(saml, person.email)) == 1
 
 
@@ -459,15 +535,17 @@ def test_a_comment_inside_a_signed_address_cannot_reach_the_account_it_spells(sa
     else:
         idp.sign_in_as(name_id=attacker, name_id_format=EMAIL_ADDRESS, email=None)
         path = f".//{{{SAML}}}NameID"
-    document = idp.document(**addressed_to(saml))
-    carrying = document.find(path)
-    carrying.text = victim.email
-    carrying.append(etree.Comment(""))
-    carrying[-1].tail = ".attacker.example"
+    with started_login(saml) as (browser, request_id):
+        document = idp.document(**addressed_to(saml), in_response_to=request_id)
+        carrying = document.find(path)
+        carrying.text = victim.email
+        carrying.append(etree.Comment(""))
+        carrying[-1].tail = ".attacker.example"
 
-    with oauth_settings(saml, OAUTH_MERGE_ACCOUNTS_BY_EMAIL=True):
-        result = post_response(saml, encode(document))
+        with oauth_settings(saml, OAUTH_MERGE_ACCOUNTS_BY_EMAIL=True):
+            result = post_response(saml, encode(document), browser=browser)
 
+    assert result.answer.headers.get("location") != f"{saml.base_url}/oauth/saml/login"
     if result.token:
         signed_in_as = session_user(saml, result.token)
         assert signed_in_as["id"] != victim.id, "the attacker signed in to the victim's account"
@@ -513,13 +591,14 @@ def test_with_oauth_sign_up_off_only_known_people_sign_in(saml, idp):
 
 def test_with_sso_turned_off_saml_signs_no_one_in(saml, idp):
     person = idp.sign_in_as()
-    genuine = idp.response(**addressed_to(saml))
+    with started_login(saml) as (browser, request_id):
+        genuine = idp.response(**addressed_to(saml), in_response_to=request_id)
 
-    with oauth_settings(saml, ENABLE_OAUTH=False):
-        with httpx.Client(base_url=saml.base_url, timeout=30) as anonymous:
-            providers = anonymous.get("/api/config").json()["oauth"]["providers"]
-            login = anonymous.get("/oauth/saml/login", follow_redirects=False)
-        posted = post_response(saml, genuine)
+        with oauth_settings(saml, ENABLE_OAUTH=False):
+            with httpx.Client(base_url=saml.base_url, timeout=30) as anonymous:
+                providers = anonymous.get("/api/config").json()["oauth"]["providers"]
+                login = anonymous.get("/oauth/saml/login", follow_redirects=False)
+            posted = post_response(saml, genuine, browser=browser)
 
     assert "saml" not in providers, "the sign-in page still offers SAML"
     assert not login.headers.get("location", "").startswith(idp.sso_url)
