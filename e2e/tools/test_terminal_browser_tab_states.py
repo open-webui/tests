@@ -312,7 +312,15 @@ def test_a_tab_whose_session_the_terminal_does_not_end_is_put_back(scripted):
 
     # a session the terminal no longer knows needs no ending
     browser.end_answer = json_answer({"detail": "Browser session not found"}, 404)
-    close.click()
+    # the tab leaves the strip before DELETE finishes, so wait for the response first
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "DELETE" and response.url.endswith(browser.session_path)
+        )
+    ) as ended:
+        close.click()
+    assert ended.value.finished() is None, f"closing the tab failed: {ended.value.finished()}"
+    assert ended.value.status == 404, f"closing the tab got {ended.value.status}"
     expect(tab(page, "Browser")).to_have_count(0)
     assert tab_names(page) == [HOME_CHAT_TAB], f"closing the tab left {tab_names(page)}"
     assert browser.ends() == 2, f"the tab asked the terminal {browser.ends()} times to end it"
