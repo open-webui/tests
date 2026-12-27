@@ -375,6 +375,10 @@ def _git_row(section: Locator, host: str) -> Locator:
     return section.get_by_text(host, exact=True).locator("xpath=../..")
 
 
+def _saves_git_identity(response) -> bool:
+    return response.request.method == "POST" and "/git/identity" in response.url
+
+
 def _open_git_accounts(page: Page, name: str) -> Locator:
     dialog = _open_system_info(page, name)
     tabs = dialog.get_by_role("tablist", name="Settings")
@@ -522,7 +526,8 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
 
     # Save errors surface in the live region and visibly and leave the identity unsaved
     git.identity_error = "Permission denied writing gitconfig"
-    save_identity.click()
+    with page.expect_response(_saves_git_identity):
+        save_identity.click()
     _expect_error(commit_as, "Permission denied writing gitconfig")
     expect(commit_as).to_contain_text("Not set on this machine yet.")
     expect(save_identity).to_be_enabled()
@@ -530,10 +535,12 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
 
     # Saving persists to the terminal server and survives a reload and reopening the dialog
     git.identity_error = None
-    save_identity.click()
+    with page.expect_response(_saves_git_identity):
+        save_identity.click()
     expect(commit_as.locator("[aria-live]")).to_have_text("")
     expect(commit_as.get_by_text("Permission denied writing gitconfig")).to_have_count(0)
     expect(commit_as).to_contain_text("The name and email on commits made on this machine.")
+    expect(name_input).to_be_enabled()
     expect(save_identity).to_be_disabled()
     assert git.identity_saves == [("Ada Harbour", "ada@example.com")]
 
@@ -555,7 +562,9 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
     name_input.fill("Grace Hopper")
     email_input.fill("grace@example.com")
     expect(save_identity).to_be_enabled()
-    save_identity.click()
+    with page.expect_response(_saves_git_identity):
+        save_identity.click()
+    expect(name_input).to_be_enabled()
     expect(save_identity).to_be_disabled()
     assert git.identity_saves == [
         ("Ada Harbour", "ada@example.com"),
