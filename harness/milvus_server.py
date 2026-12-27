@@ -16,8 +16,9 @@ refused, as Milvus does.
 `index_requests` lists every `(collection, field, index type)` the server was asked to build;
 an empty type is a request that leaves the choice to the server. `index_settings` holds the
 parameters of the last index asked for on each `(collection, field)` (`index_type`,
-`metric_type` and the JSON `params`), and `call_metadata` the gRPC metadata of every call, where
-the client's credentials (`authorization`) and database (`dbname`) travel. Setting
+`metric_type` and the JSON `params`), `calls` lists `(rpc_name, metadata)` for every gRPC call
+and `call_metadata` keeps the metadata dicts alone, where the client's credentials
+(`authorization`) and database (`dbname`) travel. Setting
 `refuse_untyped_scalar_index` makes the server refuse a scalar index without a type, the way a
 Milvus Lite or an older standalone server does. `milvus_env(fake, multitenancy)` is the
 environment of an instance that stores its vectors there.
@@ -241,6 +242,7 @@ class FakeMilvus(milvus_pb2_grpc.MilvusServiceServicer):
         self.collections: dict[str, Collection] = {}
         self.index_requests: list[tuple[str, str, str]] = []
         self.index_settings: dict[tuple[str, str], dict[str, str]] = {}
+        self.calls: list[tuple[str, dict[str, str]]] = []
         self.call_metadata: list[dict[str, str]] = []
         self.searches: list[tuple[str, str, int, list[str]]] = []
         self.sparse_searches: list[tuple[str, str, int, str]] = []
@@ -579,8 +581,11 @@ class _MetadataRecorder(grpc.ServerInterceptor):
         self.fake = fake
 
     def intercept_service(self, continuation, handler_call_details):
+        method = handler_call_details.method.rsplit("/", 1)[-1]
+        metadata = dict(handler_call_details.invocation_metadata)
         with self.fake.lock:
-            self.fake.call_metadata.append(dict(handler_call_details.invocation_metadata))
+            self.fake.calls.append((method, metadata))
+            self.fake.call_metadata.append(metadata)
         return continuation(handler_call_details)
 
 

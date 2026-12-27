@@ -626,7 +626,7 @@ def test_milvus_gets_the_token_database_and_index_the_admin_configured(
 
     env = {**keyword_embedding_env(embeddings), **_milvus_env(milvus, False), **MILVUS_SETTINGS}
     instance = instance_with(env)
-    milvus.call_metadata.clear()
+    milvus.calls.clear()
     with admin_of(instance).client() as client, knowledge_base(client) as knowledge_id:
         add_text_file(client, knowledge_id, "ferry.txt", FERRY)
         assert _documents(client, knowledge_id, "ferry") == [FERRY]
@@ -657,9 +657,22 @@ def test_milvus_gets_the_token_database_and_index_the_admin_configured(
     sparse = milvus.index_settings[(collection, "sparse")]
     assert (sparse["index_type"], sparse["metric_type"]) == ("SPARSE_INVERTED_INDEX", "BM25")
     credentials = base64.b64encode(MILVUS_TOKEN.encode()).decode()
-    assert milvus.call_metadata, "the instance never reached Milvus"
-    assert all(metadata.get("authorization") == credentials for metadata in milvus.call_metadata)
-    assert all(metadata.get("dbname") == "harbour" for metadata in milvus.call_metadata)
+    assert milvus.calls, "the instance never reached Milvus"
+    wrong_auth = [
+        (method, metadata.get("authorization"))
+        for method, metadata in milvus.calls
+        if metadata.get("authorization") != credentials
+    ]
+    assert not wrong_auth, f"Milvus calls missing the configured token: {wrong_auth}"
+    # pymilvus's Connect handshake carries auth only, while every RPC after it carries dbname
+    db_calls = [(method, metadata) for method, metadata in milvus.calls if method != "Connect"]
+    assert db_calls, "the instance made no database-scoped Milvus call"
+    wrong_db = [
+        (method, metadata.get("dbname"))
+        for method, metadata in db_calls
+        if metadata.get("dbname") != "harbour"
+    ]
+    assert not wrong_db, f"Milvus calls missing the configured database: {wrong_db}"
 
 
 @pytest.mark.parametrize("multitenancy", [False, True], ids=["milvus", "milvus-multitenant"])
