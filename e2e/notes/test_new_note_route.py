@@ -60,6 +60,9 @@ def _confirm_dialog(page: Page) -> Locator:
 def _open_new_note(page: Page) -> str:
     _confirm_dialog(page).get_by_role("button", name="Confirm").click()
     expect(page).to_have_url(NOTE_URL)
+    expect(page.get_by_role("main").get_by_label("Write something...")).to_have_attribute(
+        "contenteditable", "true"
+    )
     return page.url.rsplit("/", 1)[1]
 
 
