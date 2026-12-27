@@ -67,6 +67,9 @@ MACHINE_ID = "workshop-terminal"
 OPENS_TIMED = 7
 # about 1.4 on dev before the fix of #34962 and 0.9 to 1.0 with it
 NO_MACHINE_TO_MACHINE_BOUND = 1.2
+CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
+# the 130 MB chat opens about 1.4 times slower with compaction on than off, 1.0 times before #34670
+ON_TO_OFF_RATIO_FLOOR = 1.15
 
 
 @pytest.fixture
@@ -409,3 +412,47 @@ def test_a_130_mb_chat_with_no_machine_opens_as_fast_as_one_with_a_machine(owner
             f"the 130 MB chat with {name} opened in {medians[name]:.3f} s median and the same "
             f"chat with a machine in {baseline:.3f} s. With no machine there is nothing to look up"
         )
+
+
+def test_with_compaction_off_opening_a_130_mb_chat_skips_the_usage_estimate(
+    admin, make_user, fat_chat, preserve
+):
+    """open-webui/open-webui#34670."""
+    preserve(CHAT_CONFIG)
+    owner = make_user()
+    large = fat_chat(owner, "fat-130mb")
+    opens: dict[bool, list[tuple[float, dict | None]]] = {True: [], False: []}
+    with admin.client() as admin_client, owner.client() as client:
+        current_resp = admin_client.get(CHAT_CONFIG[0])
+        current_resp.raise_for_status()
+        base_config = current_resp.json()
+        for _ in range(OPENS_TIMED):
+            for enabled in (True, False):
+                updated = admin_client.post(
+                    CHAT_CONFIG[1],
+                    json={
+                        **base_config,
+                        "ENABLE_CONTEXT_COMPACTION": enabled,
+                        "CONTEXT_COMPACTION_THRESHOLD": 50,
+                        "CONTEXT_COMPACTION_RETENTION_PERCENTAGE": 25,
+                    },
+                )
+                assert updated.status_code == 200, updated.text
+                started = time.perf_counter()
+                opened = client.get(
+                    f"/api/v1/chats/{large.chat_id}", headers={"Accept-Encoding": "identity"}
+                )
+                seconds = time.perf_counter() - started
+                assert opened.status_code == 200, opened.text[:300]
+                opens[enabled].append((seconds, opened.json()["context_usage"]))
+    fastest = {enabled: min(timed, key=lambda pair: pair[0]) for enabled, timed in opens.items()}
+    (on_seconds, usage_when_on), (off_seconds, usage_when_off) = fastest[True], fastest[False]
+
+    assert usage_when_on and usage_when_on["tokens"] > 0, (
+        f"with compaction on the chat reported no context usage: {usage_when_on}"
+    )
+    assert usage_when_off is None, f"with compaction off the chat reported {usage_when_off}"
+    assert on_seconds / off_seconds > ON_TO_OFF_RATIO_FLOOR, (
+        f"the 130 MB chat opened in {off_seconds:.3f} s with compaction off and {on_seconds:.3f} s "
+        f"with it on; with it off the open should skip reading the chat again for the estimate"
+    )
