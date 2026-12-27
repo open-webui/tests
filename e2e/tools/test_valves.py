@@ -271,7 +271,7 @@ def test_tool_valves_of_every_field_type_are_saved_and_reach_the_tool(
     region.get_by_role("combobox").select_option("us-east")
     api_key = valve(dialog, "Api Key", "Key for the booking service")
     customise(api_key)
-    api_key.get_by_label("Key for the booking service").fill("sk-desk-42")
+    api_key.get_by_label("Api Key", exact=True).fill("sk-desk-42")
     dialog.get_by_role("button", name="Save").click()
     expect(page.get_by_text("Valves updated successfully")).to_be_visible()
 
