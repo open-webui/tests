@@ -17,7 +17,7 @@ import re
 import uuid
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import open_chat_tab_from
@@ -89,6 +89,16 @@ def test_try_in_chat_opens_a_chat_on_that_model(page_for, builder, own_model):
     expect(chat.button(f"Selected model: {own_model['name']}")).to_be_visible()
 
 
+def toggle_switch(page: Page, switch: Locator) -> None:
+    def is_toggle(response) -> bool:
+        return response.request.method == "POST" and "/api/v1/models/model/toggle" in response.url
+
+    # the switch flips before the server has stored the toggle
+    with page.expect_response(is_toggle) as toggled:
+        switch.click()
+    assert toggled.value.ok, toggled.value.text()
+
+
 def test_the_rows_switch_turns_the_model_off_and_on_and_the_selector_follows(
     page_for, builder, own_model
 ):
@@ -97,7 +107,7 @@ def test_the_rows_switch_turns_the_model_off_and_on_and_the_selector_follows(
     switch = page.get_by_role("switch", name=f"Enabled: {own_model['name']}")
     expect(switch).to_be_checked()
 
-    switch.click()
+    toggle_switch(page, switch)
 
     expect(switch).not_to_be_checked()
     expect(switch).to_be_enabled()
@@ -110,6 +120,8 @@ def test_the_rows_switch_turns_the_model_off_and_on_and_the_selector_follows(
 
     find_in_list(page, own_model)
     switch = page.get_by_role("switch", name=f"Enabled: {own_model['name']}")
-    switch.click()
+    expect(switch).not_to_be_checked()
+    toggle_switch(page, switch)
     expect(switch).to_be_checked()
+    expect(switch).to_be_enabled()
     assert stored_is_active(builder, own_model["id"]) is True
