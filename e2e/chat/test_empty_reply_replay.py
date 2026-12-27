@@ -19,6 +19,8 @@ provider's refusal instead of the answer).
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from playwright.sync_api import expect
 
@@ -42,17 +44,23 @@ def answering_without_empty_replies(prompt: str):
 
 
 def test_a_chat_answers_again_after_a_reply_stopped_before_any_text(chat_for, make_user, upstream):
+    held = threading.Event()
     upstream.reset("error")
     upstream.queue(
-        reply.text("too late", delay=10, match=reply.answering("first question")),
+        reply.text("too late", hold=held, match=reply.answering("first question")),
         reply.text("here you go", match=answering_without_empty_replies("second question")),
     )
     chat = chat_for(make_user())
 
-    send(chat, "first question")
-    expect(stop_button(chat)).to_be_visible()
-    stop_button(chat).click()
-    expect(stop_button(chat)).to_be_hidden()
-    send(chat, "second question")
+    try:
+        send(chat, "first question")
+        # Stop ignores a click until the new chat's completion request returns its chat and run ids
+        assert chat.chat_id
+        expect(stop_button(chat)).to_be_visible()
+        stop_button(chat).click()
+        expect(stop_button(chat)).to_be_hidden()
+        send(chat, "second question")
 
-    expect_reply(chat, "here you go")
+        expect_reply(chat, "here you go")
+    finally:
+        held.set()
