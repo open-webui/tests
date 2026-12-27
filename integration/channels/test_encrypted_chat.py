@@ -488,13 +488,14 @@ def test_a_guest_who_leaves_is_reported_to_the_host_and_the_chat_goes_on(pair):
         departed = host_tab.encryption_event("departed")
         after_leaving = _send(guest_tab, guest_ticket, b"after leaving")
         status = _status(host_tab, channel_id)
+        host_kinds = [event["kind"] for event in host_tab.encryption_events]
 
     assert left["ok"], left
     assert departed["participation"] == guest_ticket["participation"], departed
     assert after_leaving["ok"] is False, "a guest who left could still send into the chat"
     assert status["available"] is True, f"the chat ended when a guest left: {status}"
     assert "ended" in [event["kind"] for event in guest_tab.encryption_events]
-    assert "ended" not in [event["kind"] for event in host_tab.encryption_events]
+    assert "ended" not in host_kinds
 
 
 @pytest.mark.parametrize("how", ["leaves", "disconnects"])
