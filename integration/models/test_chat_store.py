@@ -31,11 +31,6 @@
 * #34126 a full save from a window that missed a turn stored that window's older position as the
   chat's open position, while reading the chat back already moved the history to the newest
   turn. The chat page opens on the stored position, so it reopened on the older turn.
-* #34962 since dev df6be8c3a every open of a chat with no machine selected read the whole
-  conversation again, looking for a coding agent's machine to restore, so a 130 MB chat opened
-  about 1.4 times slower than the same chat with a machine saved. With no machine there is
-  nothing to look up, so it now opens as fast, also when it was saved before Terminals were
-  renamed to Machines.
 * #35007 since chats are stored message by message (#34689), a save that left out a reply's
   usage, output or error wiped them from the stored reply, so the admin's analytics lost the
   reply's tokens and its failed status. Before, the analytics kept them.
@@ -64,10 +59,6 @@ The history search and the older-message edit also run on a stored 130 MB chat (
 the word in one early message is found, and the edit keeps the open position and every message.
 Both pass on dev f8a518648 on SQLite and Postgres.
 
-The #34962 open test fails on dev c56ba4e75 just before the fix (no machine opens about 1.4
-times slower than a machine on SQLite and 1.65 on Postgres, bound 1.2) and passes on dev
-90116cd36 with the fix of PR #34963 merged (0.9 to 1.0).
-
 On dev 36ccecd88 the #35007 save test and the #35008 analytics test fail on SQLite and
 Postgres and pass with the fixes on branches fix-rows-save-keeps-output and
 fix-rows-analytics-done. On dev b6aac5dee, before #34689, the analytics test passes and the save
@@ -77,8 +68,6 @@ whole), while the analytics kept the usage and the error. The cleared-error save
 
 from __future__ import annotations
 
-import statistics
-import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -845,59 +834,3 @@ def test_a_plain_history_without_ids_is_walked_from_its_root(capped_instance):
     chain = id_less_history("c", {"a": None, "b": "a", "c": "b"})
     with capped_instance.client() as admin_client:
         assert exported_message_count(admin_client, chain) == 3
-
-
-# --- #34962: a long chat with no machine opens as fast as one with a machine ---------------
-
-MACHINE_ID = "workshop-terminal"
-OPENS_TIMED = 7
-# about 1.4 on dev before the fix of #34962 and 0.9 to 1.0 with it
-NO_MACHINE_TO_MACHINE_BOUND = 1.2
-
-
-def save_selection(client: httpx.Client, chat_id: str, machine_id: str | None) -> None:
-    """Save the chat's model and machine the way the chat page does."""
-    selection = {"models": ["mock-model"], "machine_id": machine_id, "working_directory": ""}
-    saved = client.post(f"/api/v1/chats/{chat_id}", json={"chat": selection})
-    assert saved.status_code == 200, saved.text[:500]
-
-
-def timed_open(client: httpx.Client, chat_id: str) -> tuple[float, dict]:
-    started = time.perf_counter()
-    opened = client.get(f"/api/v1/chats/{chat_id}", headers={"Accept-Encoding": "identity"})
-    seconds = time.perf_counter() - started
-    assert opened.status_code == 200, opened.text[:500]
-    return seconds, opened.json()["chat"]
-
-
-def test_a_130_mb_chat_with_no_machine_opens_as_fast_as_one_with_a_machine(owner, client, fat_chat):
-    """open-webui/open-webui#34962, fixed by open-webui/open-webui#34963."""
-    # the stored chat keeps its empty machine under the name it had before the rename
-    saved_before_the_rename = fat_chat(owner, "fat-130mb")
-    saved_today = fat_chat(owner, "fat-130mb")
-    with_machine = fat_chat(owner, "fat-130mb")
-    save_selection(client, saved_today.chat_id, None)
-    save_selection(client, with_machine.chat_id, MACHINE_ID)
-    chats = {
-        "no machine, saved before the rename": (saved_before_the_rename.chat_id, None),
-        "no machine": (saved_today.chat_id, None),
-        "a machine": (with_machine.chat_id, MACHINE_ID),
-    }
-
-    timings: dict[str, list[float]] = {name: [] for name in chats}
-    for _ in range(OPENS_TIMED):
-        for name, (chat_id, machine_id) in chats.items():
-            seconds, chat = timed_open(client, chat_id)
-            assert chat.get("machine_id") == machine_id and chat["models"] == ["mock-model"], (
-                f"the chat with {name} opened with machine {chat.get('machine_id')!r} and models "
-                f"{chat['models']}"
-            )
-            timings[name].append(seconds)
-
-    medians = {name: statistics.median(samples) for name, samples in timings.items()}
-    baseline = medians["a machine"]
-    for name in ("no machine, saved before the rename", "no machine"):
-        assert medians[name] / baseline < NO_MACHINE_TO_MACHINE_BOUND, (
-            f"the 130 MB chat with {name} opened in {medians[name]:.3f} s median and the same "
-            f"chat with a machine in {baseline:.3f} s. With no machine there is nothing to look up"
-        )

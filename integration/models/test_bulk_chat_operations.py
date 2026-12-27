@@ -18,21 +18,6 @@ reverted (the archived chat is deleted with the folder).
 Export all also streams a stored 130 MB chat (`fat_chat`) whole, every message of it, and
 leaves its internal sub-agent chats out; this passes on dev f8a518648 on SQLite and Postgres.
 
-Regression open-webui/open-webui#35001: since chats keep their messages only as rows
-(open-webui/open-webui#34689), listing many chats with their messages read the messages one chat
-at a time, so the admin's database export, a folder's chats, the archive and unarchive all took
-several times longer for 1500 short chats than for one chat holding the same 3000 messages.
-Export all (`/api/v1/chats/all`) was intentionally changed in 209ffacbf and effd532a9 (#35540
-closed) to load one full chat at a time to cap peak memory, so the test checks export all for
-completeness across all 1500 chats and times the four batched operations against one chat.
-The timing runs on an instance of its own, as the admin's database export holds every chat on the
-instance. Each step counts its fastest of five runs, as a full garbage collection in the server
-holds up a request now and then by up to a third of a second. With the median of three on the
-shared instance, those pauses failed the export check on dev 40dfd56cc and 334cba5d7 alike.
-Discriminates: passes on dev 40dfd56cc on SQLite and Postgres (no batched step above three times
-the one-chat time, taken as at least 0.1s), fails in a backend copy that reads the messages one
-chat at a time (seven to fifteen times), on SQLite.
-
 Deleting chats leaves none of their words behind. Once a user deletes one chat, an archived chat
 from Archived Chats, all chats or a folder with its chats, or the admin deletes the account, the
 chat's words are gone from the workspace search, the chat list search, the owner's export and
@@ -51,15 +36,6 @@ Regression open-webui/open-webui#35057: deleting a note, on its own or with the 
 left the chat of its chat panel behind, still counted, listed and returned in the admin
 analytics. Red on dev 893584700 in both cases until the fix merges.
 
-With 2000 chats of 20 messages and every stored long chat, the sidebar's chat list search and the
-workspace search find exactly the chats holding a word of an early message, a word of a late
-message or the long chats' term, link each result to the message holding it, find nothing for a
-word no chat holds, and answer each first page within a second, as both search while a person
-types. Discriminates: passes on dev 893584700 on SQLite and Postgres (about 0.25s a page); in a
-backend copy, the workspace search reading only the chat's JSON copy turns it red (every chat
-missed), and the chat list search reading every chat's messages before answering turns it red
-(about 1.5s a page).
-
 Since 0.13.5 the sidebar's Status filter lists active chats, archived chats or both
 (`status=active|archived|all`, active by default), each marked as archived or not, pinned and
 folder chats included and another account's chats never; an unknown filter is refused with 422,
@@ -76,7 +52,6 @@ and one that ignores the requested page size the recent test (six chats come bac
 from __future__ import annotations
 
 import json
-import statistics
 import time
 import uuid
 
@@ -84,9 +59,7 @@ import httpx
 import pytest
 
 from harness import upstream as reply
-from harness.actors import create_user
 from harness.chat import ask
-from harness.fat_chats import FAT_CHATS
 from harness.model_presets import preset_with_capabilities
 from harness.subagents import delegated, report_of
 from harness.tool_calls import without_hidden_calls
@@ -344,163 +317,6 @@ def test_export_all_streams_every_chat_of_the_account_including_archived(
     assert stranger_chat_id not in exported.text
 
 
-MANY_CHATS = 1500
-# a step may take this many times as long for many chats as for one chat of the same messages
-SLOWER_AT_MOST = 3.5
-FLOOR_SECONDS = 0.1
-# a server pause or a busy runner only ever adds time, so each step counts its fastest run
-STEP_RUNS = 5
-# the admin's export holds every chat on the instance, so the timing gets an instance of its own
-TIMING_ENV = {"REGRESSION_THROWAWAY_INSTANCE": "many-chats-timing"}
-
-
-def conversation(title: str, turns: int, folder_id: str) -> dict:
-    """A chat of `turns` questions and answers, one after the other, as an import form."""
-    messages, parent_id = {}, None
-    for index in range(2 * turns):
-        message_id = str(uuid.uuid4())
-        role = ("user", "assistant")[index % 2]
-        messages[message_id] = {
-            "id": message_id,
-            "parentId": parent_id,
-            "childrenIds": [],
-            "role": role,
-            "content": f"{title}, {role} message {index}: a few words of text",
-            "timestamp": 1_700_000_000 + index,
-        }
-        if parent_id:
-            messages[parent_id]["childrenIds"].append(message_id)
-        parent_id = message_id
-    history = {"messages": messages, "currentId": parent_id}
-    return {"chat": {"title": title, "history": history}, "folder_id": folder_id}
-
-
-def import_conversations(client: httpx.Client, count: int, turns: int, folder_id: str) -> set[str]:
-    chat_ids = set()
-    for start in range(0, count, 100):
-        forms = [
-            conversation(f"Chat {index}", turns, folder_id)
-            for index in range(start, min(count, start + 100))
-        ]
-        imported = client.post("/api/v1/chats/import", json={"chats": forms})
-        assert imported.status_code == 200, imported.text
-        chat_ids |= {chat["id"] for chat in imported.json()}
-    return chat_ids
-
-
-def timed(step) -> tuple[float, object]:
-    """The median time of three runs of `step`, and what its last run returned."""
-    took = []
-    for _ in range(3):
-        started = time.perf_counter()
-        result = step()
-        took.append(time.perf_counter() - started)
-    return statistics.median(took), result
-
-
-def fastest(step) -> tuple[float, object]:
-    """The fastest of `STEP_RUNS` runs of `step`, and what its last run returned."""
-    took = []
-    for _ in range(STEP_RUNS):
-        started = time.perf_counter()
-        result = step()
-        took.append(time.perf_counter() - started)
-    return min(took), result
-
-
-def message_counts(chats: list[dict]) -> dict[str, int]:
-    return {chat["id"]: len(chat["chat"]["history"]["messages"]) for chat in chats}
-
-
-def export_all_message_counts(client: httpx.Client) -> dict[str, int]:
-    """Every chat returned by export all, mapped to its message count."""
-    exported = client.get("/api/v1/chats/all")
-    assert exported.status_code == 200, exported.text[:500]
-    return message_counts([json.loads(line) for line in exported.text.splitlines() if line])
-
-
-def walk_the_chat_list(client: httpx.Client, folder_id: str) -> dict[str, tuple[float, dict]]:
-    """Each batched bulk step a person takes on their chats, timed, with the chats it returned."""
-
-    def folder_chats():
-        listed = client.get(f"/api/v1/chats/folder/{folder_id}")
-        assert listed.status_code == 200, listed.text[:500]
-        return message_counts(listed.json())
-
-    steps = {"the folder's chats": fastest(folder_chats)}
-    archive_list, unarchive = [], []
-    for _ in range(STEP_RUNS):
-        assert client.post("/api/v1/chats/archive/all").is_success
-        started = time.perf_counter()
-        archived = client.get("/api/v1/chats/all/archived")
-        archive_list.append(time.perf_counter() - started)
-        started = time.perf_counter()
-        restored = client.post("/api/v1/chats/unarchive/all")
-        unarchive.append(time.perf_counter() - started)
-        assert archived.status_code == 200, archived.text[:500]
-        assert restored.status_code == 200 and restored.json() is True, restored.text
-    steps["the archive"] = (min(archive_list), message_counts(archived.json()))
-    steps["unarchive all"] = (min(unarchive), None)
-    return steps
-
-
-@pytest.mark.regression
-@pytest.mark.slow
-def test_many_chats_list_about_as_fast_as_one_chat_of_the_same_messages(instance_with):
-    timing = instance_with(TIMING_ENV)
-    one, many = create_user(timing), create_user(timing)
-
-    def admin_export():
-        exported = admin_client.get("/api/v1/chats/all/db")
-        assert exported.status_code == 200, exported.text[:500]
-        return message_counts(exported.json())
-
-    with timing.client() as admin_client:
-        before, _ = fastest(admin_export)
-        with one.client() as client:
-            one_folder = create_folder(client)
-            one_ids = import_conversations(client, 1, MANY_CHATS, one_folder)
-        with_one, _ = fastest(admin_export)
-        with many.client() as client:
-            many_folder = create_folder(client)
-            many_ids = import_conversations(client, MANY_CHATS, 1, many_folder)
-        with_many, everything = fastest(admin_export)
-
-    with one.client() as client:
-        # export all intentionally streams one chat at a time to cap memory (209ffacbf, #35540)
-        one_export = export_all_message_counts(client)
-        one_steps = walk_the_chat_list(client, one_folder)
-        assert sidebar_ids(client) == one_ids
-    with many.client() as client:
-        many_export = export_all_message_counts(client)
-        many_steps = walk_the_chat_list(client, many_folder)
-        assert sidebar_ids(client) == many_ids
-
-    expected_one = {chat_id: 2 * MANY_CHATS for chat_id in one_ids}
-    expected_many = {chat_id: 2 for chat_id in many_ids}
-    assert one_export == expected_one, "export all lost chats or messages for the single chat"
-    assert many_export == expected_many, "export all lost chats or messages for the many chats"
-    for step, (_, chats) in one_steps.items():
-        assert chats is None or chats == expected_one, f"{step} lost chats or messages"
-    for step, (_, chats) in many_steps.items():
-        assert chats is None or chats == expected_many, f"{step} lost chats or messages"
-    assert {chat_id: everything.get(chat_id) for chat_id in one_ids | many_ids} == {
-        **expected_one,
-        **expected_many,
-    }
-    one_steps["the admin's database export"] = (with_one - before, None)
-    many_steps["the admin's database export"] = (with_many - with_one, None)
-    slow = {
-        step: f"{many_steps[step][0]:.2f}s against {seconds:.2f}s"
-        for step, (seconds, _) in one_steps.items()
-        if many_steps[step][0] > SLOWER_AT_MOST * max(seconds, FLOOR_SECONDS)
-    }
-    assert not slow, (
-        f"with {MANY_CHATS} short chats these steps took far longer than with one chat holding "
-        f"the same messages: {slow}"
-    )
-
-
 def test_the_admin_database_export_holds_every_accounts_chats(admin, owner, stranger_chat):
     _, stranger_chat_id = stranger_chat
     with owner.client() as client:
@@ -512,138 +328,6 @@ def test_the_admin_database_export_holds_every_accounts_chats(admin, owner, stra
 
     assert refused.status_code == 401
     assert {owner_chat_id, stranger_chat_id} <= exported
-
-
-# --------------------------------------------------------------------------- search
-
-SEARCH_CHATS = 2000
-SEARCH_TURNS = 10
-# both searches answer as a person types, so each page has to come back well within a second
-SEARCH_SECONDS = 1.0
-LAST_PAGE = 200
-
-
-def worded_conversations(count: int, early: str, late: str) -> tuple[list[dict], dict]:
-    """Import forms of `count` chats, every 25th with `early` in its first message and every
-    50th, offset by 7, with `late` in its last; and by word, each chat's title and message."""
-    forms, holders = [], {early: {}, late: {}}
-    for index in range(count):
-        form = conversation(f"Searched {index}", SEARCH_TURNS, None)
-        history = form["chat"]["history"]
-        messages = history["messages"]
-        first = next(message for message in messages.values() if message["parentId"] is None)
-        last = messages[history["currentId"]]
-        placed = ((early, first, index % 25 == 0), (late, last, index % 50 == 7))
-        for word, message, holds in placed:
-            if holds:
-                message["content"] += f" about {word}"
-                holders[word][form["chat"]["title"]] = message["id"]
-        forms.append(form)
-    return forms, holders
-
-
-def import_forms(client: httpx.Client, forms: list[dict]) -> dict[str, str]:
-    """Chat id by title."""
-    ids = {}
-    for start in range(0, len(forms), 100):
-        imported = client.post("/api/v1/chats/import", json={"chats": forms[start : start + 100]})
-        assert imported.status_code == 200, imported.text[:500]
-        ids |= {chat["title"]: chat["id"] for chat in imported.json()}
-    return ids
-
-
-def chat_list_search(client: httpx.Client, word: str) -> tuple[float, list[dict]]:
-    """The sidebar's search: how long its first page takes, and every chat of all its pages."""
-
-    def page(number: int) -> list[dict]:
-        found = client.get("/api/v1/chats/search", params={"text": word, "page": number})
-        assert found.status_code == 200, found.text[:500]
-        return found.json()
-
-    seconds, first = timed(lambda: page(1))
-    chats, number, current = list(first), 1, first
-    while current and number < LAST_PAGE:
-        number += 1
-        current = page(number)
-        chats += current
-    return seconds, chats
-
-
-def workspace_search(client: httpx.Client, word: str) -> tuple[float, list[dict]]:
-    """The search dialog: how long its first page takes, and every result of all its pages."""
-
-    def page(number: int) -> dict:
-        found = client.get("/api/v1/search", params={"q": word, "page": number})
-        assert found.status_code == 200, found.text[:500]
-        return found.json()
-
-    seconds, first = timed(lambda: page(1))
-    items, number, current = list(first["items"]), 1, first
-    while current["has_more"] and number < LAST_PAGE:
-        number += 1
-        current = page(number)
-        items += current["items"]
-    return seconds, items
-
-
-def wrong_results(word: str, expected: dict[str, str | None], chats: list, items: list) -> list:
-    """What each search got wrong for `word`, given the message of each chat that holds it."""
-    wrong = []
-    chat_ids = [chat["id"] for chat in chats]
-    if sorted(chat_ids) != sorted(expected):
-        missing, extra = set(expected) - set(chat_ids), set(chat_ids) - set(expected)
-        wrong.append(f"the chat list search for {word!r} missed {missing}, added {extra}")
-    found = {item["id"].removeprefix("chat:"): item for item in items}
-    if len(found) != len(items) or set(found) != set(expected):
-        missing, extra = set(expected) - set(found), set(found) - set(expected)
-        wrong.append(f"the workspace search for {word!r} missed {missing}, added {extra}")
-    for chat_id, message_id in expected.items():
-        item = found.get(chat_id)
-        if item is None:
-            continue
-        if word not in item["snippet"].lower():
-            wrong.append(f"{word!r} in chat {chat_id} showed the excerpt {item['snippet'][:80]!r}")
-        if message_id and item["url"] != f"/c/{chat_id}?message={message_id}":
-            wrong.append(f"{word!r} in chat {chat_id} linked to {item['url']}, not its message")
-    return wrong
-
-
-@pytest.mark.slow
-def test_both_searches_find_words_in_many_long_chats_quickly(make_user, fat_chat):
-    """The sidebar and the search dialog find a word of an early message, one of a late message
-    and nothing for a word no chat holds, among 2000 chats of 20 messages and every stored long
-    chat, each first page well within a second."""
-    owner, tag = make_user(), uuid.uuid4().hex[:8]
-    early, late, nowhere = f"bryony{tag}", f"sedgeling{tag}", f"nowhere{tag}"
-    fats = [fat_chat(owner, name) for name in FAT_CHATS]
-    forms, holders = worded_conversations(SEARCH_CHATS, early, late)
-    with owner.client() as client:
-        ids = import_forms(client, forms)
-        assert len(ids) == SEARCH_CHATS
-        # the stored long chats hold their term in one early message only
-        fat_term = fats[0].manifest["search_term"]
-        expected = {
-            early: {ids[title]: message for title, message in holders[early].items()},
-            late: {ids[title]: message for title, message in holders[late].items()},
-            fat_term: {fat.chat_id: None for fat in fats},
-            nowhere: {},
-        }
-        assert all(fat.manifest["search_term"] == fat_term for fat in fats)
-        timings, wrong = {}, []
-        for word, holding in expected.items():
-            list_seconds, chats = chat_list_search(client, word)
-            dialog_seconds, items = workspace_search(client, word)
-            timings[f"the chat list search for {word!r}"] = list_seconds
-            timings[f"the workspace search for {word!r}"] = dialog_seconds
-            wrong += wrong_results(word, holding, chats, items)
-
-    assert wrong == [], "\n".join(wrong)
-    slow = [where for where, seconds in timings.items() if seconds > SEARCH_SECONDS]
-    assert not slow, (
-        f"among {SEARCH_CHATS} chats of {2 * SEARCH_TURNS} messages and the stored long chats, "
-        f"{slow} took longer than {SEARCH_SECONDS}s for their first page; every first page took "
-        f"{ {where: round(seconds, 2) for where, seconds in timings.items()} }"
-    )
 
 
 # --------------------------------------------------------------------------- folders

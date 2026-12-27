@@ -54,24 +54,26 @@ PLAYWRIGHT_NAMES = frozenset(
         "async_playwright",
     }
 )
+REDIS_NAMES = frozenset({"redis_server", "RedisProcess"})
 # only module calling /api/v1/memories/add on prepared_data.serving without a mock embedder
 EMBEDDING_MODEL_MODULES = frozenset({"integration/migrations/test_lifecycle.py"})
 # modules with tight sub-second wall-clock latency floors; run serially after -n workers finish
 SERIAL_MODULES = frozenset(
     {
         "integration/footprint/test_chat_export_memory.py",
-        "integration/models/test_bulk_chat_operations.py",
-        "integration/models/test_chat_store.py",
+        "integration/models/test_chat_store_latency.py",
         "integration/security/test_nonblocking_search.py",
         "integration/resilience/test_slow_redis_does_not_stall_requests.py",
     }
 )
+# extra wall-clock seconds for the second pytest and Open WebUI boot on the serial shard
+SERIAL_BOOT_SECONDS = 15.0
 # extra wall-clock setup seconds for optional per-shard CI dependencies (scaled by workers)
 GROUP_SETUP_SECONDS = {
-    "integration/playwright": 30.0,
-    "integration/apps": 10.0,
+    "integration/playwright": 20.0,
+    "integration/apps": 5.0,
     "integration/open-terminal": 5.0,
-    "e2e/apps": 10.0,
+    "e2e/apps": 5.0,
 }
 
 _TEXT_CACHE: dict[Path, str] = {}
@@ -179,13 +181,32 @@ def _uses_oix(module: str, path: Path) -> bool:
     return False
 
 
+def _uses_redis(path: Path) -> bool:
+    text = _read_module(path)
+    if not any(name in text for name in REDIS_NAMES):
+        return False
+    tree = _parse_module(path)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in REDIS_NAMES:
+            return True
+        if isinstance(node, ast.Name) and node.id in REDIS_NAMES:
+            return True
+        if isinstance(node, ast.alias) and node.name in REDIS_NAMES:
+            return True
+    return False
+
+
 def _group_key(module: str) -> str | None:
+    if module in SERIAL_MODULES:
+        return "integration/serial"
     if module.startswith("integration/apps/"):
         return "integration/apps"
     if module.startswith("integration/resolver/"):
         return "integration/resolver"
     if module.startswith("e2e/apps/"):
         return "e2e/apps"
+    if module.startswith("e2e/") and _uses_redis(ROOT / module):
+        return "e2e/redis"
     if module.startswith("integration/"):
         path = ROOT / module
         if _uses_playwright(path):
@@ -229,13 +250,16 @@ def units(
     splits: int,
     workers: int = 1,
     max_tests: dict[str, float] | None = None,
+    setup_seconds: dict[str, float] | None = None,
 ) -> tuple[list[Unit], list[Unit]]:
     """Standalone untimed modules, and timed units (atomic groups plus split standalone modules)."""
-    known = [seconds for seconds in times.values() if seconds is not None]
+    # Exclude 0.0 (always-skipped) modules from the average used for genuinely new untimed modules.
+    known = [seconds for seconds in times.values() if seconds]
     average = sum(known) / len(known) if known else 1.0
     total = sum(average if seconds is None else seconds for seconds in times.values())
     divisor = max(2.0, workers * 1.5)
     largest = total / splits / divisor if total > 0 else 1.0
+    setup_map = {**GROUP_SETUP_SECONDS, **(setup_seconds or {})}
 
     grouped: dict[str, list[tuple[str, float]]] = {}
     new: list[Unit] = []
@@ -245,11 +269,6 @@ def units(
         key = _group_key(module)
         if key is not None:
             grouped.setdefault(key, []).append((module, average if seconds is None else seconds))
-        elif module in SERIAL_MODULES:
-            raw = average if seconds is None else seconds
-            # Serial modules run alone after parallel workers, so they take full wall time.
-            weight = raw * max(1, workers)
-            timed.append(([(module, 1, 1, weight)], weight, f"{module}:1"))
         elif seconds is None:
             new.append(([(module, 1, 1, average)], average, module))
         else:
@@ -269,7 +288,19 @@ def units(
                     )
 
     for key, members in sorted(grouped.items()):
-        setup_penalty = GROUP_SETUP_SECONDS.get(key, 0.0) * max(1, workers)
+        if key == "integration/serial":
+            # Serial modules run alone after parallel workers finish and pay one extra boot.
+            raw = sum(seconds for _, seconds in members)
+            weight = (raw + SERIAL_BOOT_SECONDS) * max(1, workers)
+            timed.append(
+                (
+                    [(module, 1, 1, seconds * max(1, workers)) for module, seconds in members],
+                    weight,
+                    key,
+                )
+            )
+            continue
+        setup_penalty = setup_map.get(key, 0.0) * max(1, workers)
         weight = sum(seconds for _, seconds in members) + setup_penalty
         timed.append(([(module, 1, 1, seconds) for module, seconds in members], weight, key))
 
@@ -281,8 +312,11 @@ def shards(
     splits: int,
     workers: int = 1,
     max_tests: dict[str, float] | None = None,
+    setup_seconds: dict[str, float] | None = None,
 ) -> list[list[Part]]:
-    new, timed = units(times, splits, workers=workers, max_tests=max_tests)
+    new, timed = units(
+        times, splits, workers=workers, max_tests=max_tests, setup_seconds=setup_seconds
+    )
     timed.sort(key=lambda unit: (-unit[1], unit[2]))
     groups: list[list[Part]] = [[] for _ in range(splits)]
     heap = [(0.0, group) for group in range(splits)]
@@ -331,6 +365,7 @@ def needs(items: list[str]) -> dict[str, bool]:
         ),
         "needs_oix": any(_uses_oix(module, path) for module, path in modules),
         "needs_open_terminal": any(_uses_open_terminal(path) for _, path in modules),
+        "needs_redis": any(_uses_redis(path) for _, path in modules),
         "needs_embedding_model": any(module in EMBEDDING_MODEL_MODULES for module, _ in modules),
     }
 
@@ -384,6 +419,10 @@ def main() -> None:
         durations_map,
         exclude_markers=tuple(parsed.exclude_marker),
     )
+    # Postgres+Redis shards already overlap apt mirror setup with Python installs.
+    setup_overrides = (
+        {"integration/playwright": 8.0} if "backend_invariant" in parsed.exclude_marker else None
+    )
     print(
         " ".join(
             arguments(
@@ -392,6 +431,7 @@ def main() -> None:
                     parsed.splits,
                     workers=parsed.workers,
                     max_tests=module_max_tests(durations_map),
+                    setup_seconds=setup_overrides,
                 )[parsed.group - 1],
                 parsed.durations,
             )
