@@ -64,12 +64,24 @@ def admin_page(make_user, page_for) -> Page:
     return page_for(make_user(role="admin"), path="/admin/settings/audio")
 
 
+def is_audio_config(response) -> bool:
+    return response.url.endswith("/api/v1/audio/config") and response.request.method == "GET"
+
+
 def open_audio_tab(page: Page, *, reload: bool = False) -> Locator:
-    if reload or not page.url.rstrip("/").endswith("/admin/settings/audio"):
-        page.goto("/admin/settings/audio")
+    if reload:
+        with page.expect_response(is_audio_config):
+            page.goto("/admin/settings/audio")
+    else:
+        # the audio form renders its defaults before GET /api/v1/audio/config finishes
+        page.wait_for_function(
+            "() => performance.getEntriesByType('resource').some("
+            "entry => entry.name.endsWith('/api/v1/audio/config') && entry.responseEnd > 0)"
+        )
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", selected=True)).to_be_visible()
     expect(settings.get_by_role("heading", name="Voice calls")).to_be_visible()
+    expect(settings.get_by_label("Allowed File Extensions", exact=True)).not_to_have_value("")
     return settings
 
 
