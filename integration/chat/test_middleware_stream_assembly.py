@@ -245,8 +245,11 @@ def model_with_system_prompt(owner):
     with owner.client() as client:
         created = client.post("/api/v1/models/create", json=form)
         assert created.status_code == 200, created.text
-        yield model_id
-        client.post("/api/v1/models/model/delete", json={"id": model_id})
+        try:
+            client.get("/api/models").raise_for_status()  # registers the preset for chats
+            yield model_id
+        finally:
+            client.post("/api/v1/models/model/delete", json={"id": model_id})
 
 
 def _system_prompt(request: dict) -> str:
