@@ -797,6 +797,10 @@ def ask_in_a_new_chat_tab(page: Page, upstream, question: str) -> list:
     """Open a New Chat tab with the shortcut, ask `question` there and wait for the answer;
     returns the user and assistant messages the model got for it."""
     expect(chat_input(page)).to_be_visible()
+    # a chat shows before its tabs load, and until then the shortcut opens nothing
+    expect(page.get_by_role("button", name="New tab", exact=True).first).to_be_visible(
+        timeout=REPLY_TIMEOUT_MS
+    )
     page.keyboard.press("Control+Alt+O")
     panel = page.get_by_role("tabpanel", name="New Chat 1", exact=True)
     expect(side_input(panel)).to_be_visible()
@@ -826,20 +830,10 @@ def test_a_side_chat_opens_from_an_empty_new_chat_and_answers_alone(
 ):
     account = make_user()
     page = page_for(account)
-    expect(chat_input(page)).to_be_visible()
-
-    page.keyboard.press("Control+Alt+O")
-
-    panel = page.get_by_role("tabpanel", name="New Chat 1", exact=True)
-    expect(side_input(panel)).to_be_visible()
     question = tagged("Which pass links Lienz and Matrei?")
-    upstream.queue(reply.text(SIDE_ANSWER, match=reply.answering(question)))
-    side_send(panel, question)
-    expect(side_reply(side_chat_panel(page, question))).to_contain_text(
-        SIDE_ANSWER, timeout=REPLY_TIMEOUT_MS
-    )
-    sent = reply.conversation(sent_for(upstream, question))
-    exchanged = [entry["content"] for entry in sent if entry["role"] in ("user", "assistant")]
+
+    exchanged = ask_in_a_new_chat_tab(page, upstream, question)
+
     assert exchanged == [question], f"the side chat of an empty chat was sent {exchanged}"
     with account.client() as client:
         listed = client.get("/api/v1/chats/").json()
