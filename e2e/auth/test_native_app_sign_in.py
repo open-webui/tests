@@ -165,9 +165,8 @@ def test_a_signed_in_person_is_sent_back_to_the_app_signed_in(
 ):
     account = make_user()
     app = NativeApp(e2e_instance.base_url, callback)
-    page = page_for(signed_in(e2e_instance, account))
+    page = page_for(signed_in(e2e_instance, account), path=app.approval_page)
 
-    page.goto(app.approval_page)
     approve(page, app, account)
 
     assert app.signed_in_account(app.code_from(page)) == account.id
@@ -179,9 +178,8 @@ def test_cancelling_the_prompt_leaves_the_app_signed_out(
 ):
     account = make_user()
     app = NativeApp(e2e_instance.base_url, callback)
-    page = page_for(signed_in(e2e_instance, account))
+    page = page_for(signed_in(e2e_instance, account), path=app.approval_page)
 
-    page.goto(app.approval_page)
     expect(page.get_by_text(f"Allow {app.name} to sign in as {account.email}?")).to_be_visible()
     page.get_by_role("button", name="Cancel").click()
 
@@ -204,8 +202,7 @@ def test_a_signed_out_visitor_signs_in_first_and_then_continues_to_the_app(
 def test_a_used_or_unknown_login_request_is_refused(page_for, make_user, e2e_instance, callback):
     account = make_user()
     app = NativeApp(e2e_instance.base_url, callback)
-    page = page_for(signed_in(e2e_instance, account))
-    page.goto(app.approval_page)
+    page = page_for(signed_in(e2e_instance, account), path=app.approval_page)
     approve(page, app, account)
     code = app.code_from(page)
     callback.received.clear()
@@ -250,10 +247,9 @@ def test_a_person_signed_in_long_ago_confirms_the_password_before_the_app_signs_
     request.getfixturevalue("confirmation_policy")(e2e_instance, REAUTHENTICATION_MAX_AGE=WINDOW)
     account = make_user()
     app = NativeApp(e2e_instance.base_url, callback)
-    page = page_for(account)
+    page = page_for(account, path=app.approval_page)
     wait_until_stale(page)
 
-    page.goto(app.approval_page)
     approve(page, app, account)
     password = confirm_password(page, account)
     password.fill("not-the-password")

@@ -31,11 +31,10 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from e2e.audio.test_web_api_dictation import LIVE_TRACKS, RECORD_MICROPHONE_TRACKS
-from e2e.conftest import APP_LOADED
 from harness.audio_engine import TRANSCRIPT
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import choose_terminal
-from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input
+from utils.chat_ui import chat_input
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -63,11 +62,8 @@ def terminal_chat(voice_page_for, make_user, admin, preserve, open_terminal):
 
     def open_chat(stt: bool = True, watch_microphone: bool = False) -> Page:
         _set_speech_to_text(admin, stt)
-        page = voice_page_for(person)
-        if watch_microphone:
-            page.add_init_script(f"({RECORD_MICROPHONE_TRACKS})()")
-            page.goto("/")
-            page.wait_for_function(APP_LOADED, timeout=REPLY_TIMEOUT_MS)
+        init_script = f"({RECORD_MICROPHONE_TRACKS})()" if watch_microphone else None
+        page = voice_page_for(person, init_script=init_script)
         choose_terminal(page, connection["name"])
         return page
 

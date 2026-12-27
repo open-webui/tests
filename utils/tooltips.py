@@ -24,7 +24,11 @@ WAKE_TOOLTIPS = """async (elements, includeSelf) => {
     await new Promise((resolve) => setTimeout(resolve));
 }"""
 
-MATCH_TOOLTIP = """(buttons, [tooltip, attr, token]) => {
+WAKE_AND_MATCH_TOOLTIP = """async (buttons, [tooltip, attr, token]) => {
+    for (const button of buttons) {
+        button.parentElement?.dispatchEvent(new Event('pointerenter'));
+    }
+    await new Promise((resolve) => setTimeout(resolve));
     const match = buttons.find(
         (button) => button.parentElement?._tippy?.props.content === tooltip
     );
@@ -51,11 +55,10 @@ def tooltip_button(scope: Locator, tooltip: str, role: str = "button") -> Locato
     token = f"m{next(_MATCH_TOKENS)}"
     deadline = time.monotonic() + TOOLTIP_WAIT_SECONDS
     while True:
-        wake_tooltips(buttons, include_self=False)
-        matched = buttons.evaluate_all(MATCH_TOOLTIP, [tooltip, MATCH_ATTR, token])
+        matched = buttons.evaluate_all(WAKE_AND_MATCH_TOOLTIP, [tooltip, MATCH_ATTR, token])
         if matched is not None or time.monotonic() > deadline:
             break
-        scope.page.wait_for_timeout(100)
+        scope.page.wait_for_timeout(40)
     assert matched is not None, f"no button shows the tooltip {tooltip!r}"
     # pin the matched element so buttons mounting or unmounting before it cannot shift nth()
     return buttons.and_(scope.locator(f'[{MATCH_ATTR}="{matched}"]'))

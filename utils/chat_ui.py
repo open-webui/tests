@@ -61,7 +61,7 @@ def send(chat: Chat, text: str) -> None:
             "button", name=re.compile("^Selected model")
         )
         expect(picker.first).to_be_visible(timeout=REPLY_TIMEOUT_MS)
-    chat_input(chat).click()
+    box.click()
     enter_chat_text(page, text)
     page.keyboard.press("Enter")
 
@@ -190,10 +190,10 @@ def close_menu(chat: Chat) -> None:
     menu = page.get_by_role("menu")
     # a tooltip the pointer left open over the menu takes an Escape for itself, and a search view
     # steps back to its parent menu before closing
-    for _ in range(4):
+    for attempt in range(4):
         page.keyboard.press("Escape")
         try:
-            menu.first.wait_for(state="detached", timeout=2_000)
+            menu.first.wait_for(state="detached", timeout=300 if attempt < 2 else 2_000)
             break
         except PlaywrightTimeoutError:
             continue

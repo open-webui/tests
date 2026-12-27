@@ -104,10 +104,7 @@ def web_api_dictation(voice_page_for, make_user) -> Page:
             "/api/v1/users/user/settings/update", json={"ui": {"audio": {"stt": {"engine": "web"}}}}
         )
     assert saved.status_code == 200, saved.text
-    page = voice_page_for(account)
-    page.add_init_script(f"({FAKE_RECOGNIZER})()")
-    page.goto("/")
-    return page
+    return voice_page_for(account, init_script=f"({FAKE_RECOGNIZER})()")
 
 
 def test_dictation_keeps_listening_through_a_long_phrase(web_api_dictation):
@@ -152,9 +149,9 @@ def test_leaving_the_chat_while_dictating_turns_the_microphone_off(voice_page_fo
                 {"role": "assistant", "content": "The answer before dictating."},
             ],
         )
-    page = voice_page_for(account)
-    page.add_init_script(f"({RECORD_MICROPHONE_TRACKS})()")
-    page.goto(f"/c/{chat_id}")
+    page = voice_page_for(
+        account, path=f"/c/{chat_id}", init_script=f"({RECORD_MICROPHONE_TRACKS})()"
+    )
     expect(chat_input(page)).to_be_visible()
 
     page.get_by_role("button", name="Voice Input").click()
@@ -265,9 +262,7 @@ DENY_THE_MICROPHONE = """() => {
 def test_a_denied_microphone_shows_an_error_and_leaves_the_message_box_usable(
     voice_page_for, make_user
 ):
-    page = voice_page_for(make_user())
-    page.add_init_script(f"({DENY_THE_MICROPHONE})()")
-    page.goto("/")
+    page = voice_page_for(make_user(), init_script=f"({DENY_THE_MICROPHONE})()")
     expect(chat_input(page)).to_be_visible()
 
     page.get_by_role("button", name="Voice Input").click()

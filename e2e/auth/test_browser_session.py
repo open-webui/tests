@@ -582,14 +582,10 @@ def test_a_shared_link_and_a_folder_opened_directly_find_the_person_signed_in(
     filed_chat = _seed_chat(owner, f"Shags {tag}", "Where do shags nest?", "On ledges")
     folder_id = _folder_with_chat(owner, f"Cliff birds {tag}", filed_chat)
 
-    owner_page = page_for(owner)
-    folder_tab = owner_page.context.new_page()
-    folder_tab.goto(f"/folders/{folder_id}")
+    folder_tab = page_for(owner, path=f"/folders/{folder_id}")
     expect(folder_chat(folder_tab, f"Shags {tag}")).to_be_visible()
 
-    reader_page = page_for(reader)
-    shared_tab = reader_page.context.new_page()
-    shared_tab.goto(f"/s/{share_id}")
+    shared_tab = page_for(reader, path=f"/s/{share_id}")
     expect(shared_tab.get_by_text(answer)).to_be_visible()
     shared_tab.get_by_role("button", name="Clone Chat").click()
     expect(shared_tab).to_have_url(re.compile(r"/c/[\w-]+$"))

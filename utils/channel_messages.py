@@ -48,7 +48,7 @@ def message_action(message: Locator, tooltip: str) -> Locator:
         tooltips = message_tooltips(message)
         if tooltip in tooltips or time.monotonic() > deadline:
             break
-        message.page.wait_for_timeout(100)
+        message.page.wait_for_timeout(50)
     assert tooltip in tooltips, (
         f"hovering the message shows no button with the tooltip {tooltip!r}, "
         f"only {[shown for shown in tooltips if shown]}"

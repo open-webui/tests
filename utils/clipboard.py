@@ -11,25 +11,36 @@ copy that never happens reads back as `NOTHING_COPIED`; `copied(reader)` reads i
 
 from __future__ import annotations
 
+import weakref
 from typing import Any
 
-from playwright.sync_api import Page
+from playwright.sync_api import BrowserContext, Page
 
 from harness.actors import Actor
 from harness.backends import wait_until
-from harness.plain_http import loopback_page
+from harness.plain_http import loopback_page, loopback_url
 
 COPIED = "navigator.clipboard.readText().then(text => text !== '')"
 NOTHING_COPIED = "nothing copied yet"
 
+_helpers: weakref.WeakKeyDictionary[BrowserContext, Page] = weakref.WeakKeyDictionary()
+
+
+def _clipboard_helper(page: Page) -> Page:
+    context = page.context
+    target_url = loopback_url(page.url, "/health")
+    helper = _helpers.get(context)
+    if helper is not None and not helper.is_closed() and helper.url == target_url:
+        return helper
+    helper = loopback_page(page)
+    _helpers[context] = helper
+    page.bring_to_front()
+    return helper
+
 
 def on_clipboard(page: Page, script: str, arg: Any = None) -> Any:
     """`script` evaluated beside `page` where `navigator.clipboard` exists, with `arg`."""
-    helper = loopback_page(page)
-    try:
-        return helper.evaluate(script, arg)
-    finally:
-        helper.close()
+    return _clipboard_helper(page).evaluate(script, arg)
 
 
 def read_text(page: Page) -> str:
@@ -42,19 +53,15 @@ def write_text(page: Page, text: str) -> None:
 
 def wait_for_text(page: Page) -> str:
     """The clipboard's text, once something was copied there."""
-    helper = loopback_page(page)
-    try:
-        helper.wait_for_function(COPIED)
-        return helper.evaluate("navigator.clipboard.readText()")
-    finally:
-        helper.close()
+    helper = _clipboard_helper(page)
+    helper.wait_for_function(COPIED)
+    return helper.evaluate("navigator.clipboard.readText()")
 
 
 def loopback_clipboard(page: Page, actor: Actor) -> Page:
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=actor.base_url)
-    reader = loopback_page(page)
+    reader = _clipboard_helper(page)
     reader.evaluate("text => navigator.clipboard.writeText(text)", NOTHING_COPIED)
-    page.bring_to_front()
     return reader
 
 

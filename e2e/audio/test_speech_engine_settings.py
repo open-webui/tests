@@ -353,8 +353,7 @@ def test_response_splitting_decides_how_many_speech_requests_a_reply_makes(
     save(settings)
 
     reader = make_user()
-    page = page_for(reader)
-    page.add_init_script(f"({COUNT_SPEECH})()")
+    page = page_for(reader, init_script=f"({COUNT_SPEECH})()")
     open_answer(page, reader, answer)
     page.get_by_role("button", name="Read Aloud").click()
     page.wait_for_function(f"() => window.speechCalls >= {parts}")
@@ -429,8 +428,7 @@ def test_a_new_admin_default_voice_replaces_the_voice_a_user_picked(
 def test_a_users_web_api_engine_dictates_without_calling_the_server_engine(
     voice_page_for, make_user, speech_engine
 ):
-    page = voice_page_for(make_user())
-    page.add_init_script(f"({FAKE_RECOGNIZER})()")
+    page = voice_page_for(make_user(), init_script=f"({FAKE_RECOGNIZER})()")
     tab = audio_tab(page)
     tab.get_by_role("combobox", name="Speech-to-Text Engine").select_option(label="Web API")
     save_user_audio(page, tab)

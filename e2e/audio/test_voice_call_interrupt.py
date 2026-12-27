@@ -88,9 +88,7 @@ def test_interrupting_the_call_stops_the_rest_of_the_reply(
     voice_page_for, make_user, upstream, long_sentences, split_on
 ):
     caller, words = queue_reply(upstream, make_user, split_on)
-    page = voice_page_for(caller)
-    page.add_init_script(f"({RECORD_PLAYS})()")
-    page.goto("/")
+    page = voice_page_for(caller, init_script=f"({RECORD_PLAYS})()")
     start_call(page)
     wait_for_sentence_audio(page, 1)
 

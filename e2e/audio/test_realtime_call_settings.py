@@ -61,11 +61,12 @@ def audio_restored(admin):
 @pytest.fixture
 def admin_page(make_user, page_for) -> Page:
     """A fresh admin's page, so nothing here touches the shared admin's own settings."""
-    return page_for(make_user(role="admin"))
+    return page_for(make_user(role="admin"), path="/admin/settings/audio")
 
 
-def open_audio_tab(page: Page) -> Locator:
-    page.goto("/admin/settings/audio")
+def open_audio_tab(page: Page, *, reload: bool = False) -> Locator:
+    if reload or not page.url.rstrip("/").endswith("/admin/settings/audio"):
+        page.goto("/admin/settings/audio")
     settings = page.get_by_role("dialog")
     expect(settings.get_by_role("tab", selected=True)).to_be_visible()
     expect(settings.get_by_role("heading", name="Voice calls")).to_be_visible()
@@ -128,7 +129,7 @@ def test_realtime_call_mode_saves_its_provider_and_a_users_call_uses_it(
     field(calls, "Prompt Template").fill(prompt)
     save(admin_page, settings)
 
-    calls = section(open_audio_tab(admin_page), "Voice calls")
+    calls = section(open_audio_tab(admin_page, reload=True), "Voice calls")
     expect(calls.get_by_role("combobox", name="Call mode")).to_have_value("true")
     expect(calls.get_by_role("combobox", name="Provider")).to_have_value("azure")
     expect(field(calls, "Azure OpenAI API Base URL")).to_have_value(provider.base_url)
@@ -148,9 +149,10 @@ def test_realtime_call_mode_saves_its_provider_and_a_users_call_uses_it(
 
 
 def test_standard_call_mode_hides_the_provider_and_calls_skip_it(
-    admin_page, admin, provider, speech_engine, voice_page_for, make_user
+    admin, provider, speech_engine, page_for, voice_page_for, make_user
 ):
     with admin.client() as client, using_realtime(client, provider):
+        admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
         settings = open_audio_tab(admin_page)
         calls = section(settings, "Voice calls")
         expect(calls.get_by_role("combobox", name="Call mode")).to_have_value("true")
@@ -190,7 +192,7 @@ def test_the_realtime_speech_engine_reads_a_reply_with_the_admins_prompt(
     field(speech, "Prompt Template").fill(prompt)
     save(admin_page, settings)
 
-    speech = section(open_audio_tab(admin_page), "Text-to-Speech")
+    speech = section(open_audio_tab(admin_page, reload=True), "Text-to-Speech")
     expect(speech.get_by_role("combobox", name="Text-to-Speech Engine")).to_have_value(
         "openai-realtime"
     )

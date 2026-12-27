@@ -57,11 +57,11 @@ class LiveConnections:
         """The sockets still open once all closed or `timeout_s` ran out, whichever came first."""
         deadline = time.monotonic() + timeout_s
         while self.still_open() and time.monotonic() < deadline:
-            self.page.wait_for_timeout(100)
+            self.page.wait_for_timeout(50)
         return self.still_open()
 
     def wait_until_open(self, timeout_s: float) -> bool:
         deadline = time.monotonic() + timeout_s
         while not self.still_open() and time.monotonic() < deadline:
-            self.page.wait_for_timeout(100)
+            self.page.wait_for_timeout(50)
         return bool(self.still_open())
