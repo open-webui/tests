@@ -560,7 +560,13 @@ def test_a_prompt_picked_from_the_slash_menu_posts_its_text(people, page_for, ad
         expect(
             chat_input(page), "the picked prompt did not put its text in the input"
         ).to_have_text(text)
-        page.keyboard.press("Enter")
+        expect(chat_input(page)).to_be_focused()
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith(f"/channels/{channel_id}/messages/post") and response.ok
+            )
+        ):
+            page.keyboard.press("Enter")
         expect(_message(page, text)).to_be_visible()
         assert [message["content"] for message in _stored(sender, channel_id)] == [text]
     finally:
