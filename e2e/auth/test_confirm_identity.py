@@ -128,6 +128,14 @@ def confirm_dialog(page: Page) -> Locator:
     return page.get_by_role("dialog", name="Confirm your identity")
 
 
+def expect_error(container: Locator, text: str) -> None:
+    """The error shows visibly and reaches the container's live region."""
+    expect(container.locator("[aria-live]")).to_have_text(text)
+    expect(
+        container.get_by_text(text, exact=True).and_(container.page.locator(":not([aria-live])"))
+    ).to_be_visible()
+
+
 def api_keys(page: Page) -> Locator:
     """The API keys section of Settings > Profile, opened to show the key."""
     section = profile(page).locator("section").filter(has_text="API keys")
@@ -184,7 +192,7 @@ def test_a_stale_sign_in_confirms_the_password_before_an_api_key_is_created(
     password = dialog.get_by_placeholder("Enter your current password")
     password.fill("not-the-password")
     dialog.get_by_role("button", name="Create new key").click()
-    expect(dialog.get_by_role("alert")).to_have_text(INCORRECT_PASSWORD)
+    expect_error(dialog, INCORRECT_PASSWORD)
     expect(password).to_have_value("")
     assert stored_key_hint(account) is None, "a wrong password created a key"
 
@@ -194,7 +202,8 @@ def test_a_stale_sign_in_confirms_the_password_before_an_api_key_is_created(
     assert stored_key_hint(account) is None, "a cancelled confirmation created a key"
 
     create.click()
-    expect(dialog.get_by_role("alert")).to_have_count(0)
+    expect(dialog.locator("[aria-live]")).to_have_text("")
+    expect(dialog.get_by_text(INCORRECT_PASSWORD)).to_have_count(0)
     password.fill(account.password)
     dialog.get_by_role("button", name="Create new key").click()
     expect(dialog).to_be_hidden()
@@ -315,7 +324,11 @@ def test_an_ldap_account_confirms_with_its_directory_username_and_password(
     dialog.get_by_label("Username").fill(username)
     dialog.get_by_label("Password", exact=True).fill("not-the-password")
     dialog.get_by_role("button", name="Create new key").click()
-    expect(dialog.get_by_role("alert")).not_to_have_text("")
+    live = dialog.locator("[aria-live]")
+    expect(live).not_to_have_text("")
+    expect(
+        dialog.get_by_text(live.inner_text(), exact=True).and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
     expect(page.get_by_text("API Key created.")).to_have_count(0)
 
     dialog.get_by_label("Username").fill(username)
@@ -419,9 +432,7 @@ def test_an_sso_account_confirms_at_its_provider_in_a_popup(
         popup = _confirm_at_the_provider(page, dialog, idp, None)
         expect(popup.get_by_text("The provider did not confirm a fresh sign-in.")).to_be_visible()
         popup.close()
-        expect(dialog.get_by_role("alert")).to_have_text(
-            "Could not confirm your identity. Please try again."
-        )
+        expect_error(dialog, "Could not confirm your identity. Please try again.")
         assert key_hint_in_page(page) == hint_of(key), "an unconfirmed try replaced the key"
 
         # the dialog asks to try again, and the next try at the provider confirms

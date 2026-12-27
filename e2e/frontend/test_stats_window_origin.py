@@ -20,7 +20,7 @@ from both `verify:chat` and the Sync button.
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
 from harness.chat import ask
@@ -67,6 +67,10 @@ def owner(make_user, upstream):
     return account, turn.chat_id
 
 
+def stats_dialog(stats_window: Page) -> Locator:
+    return stats_window.get_by_role("dialog", name="Sync Usage Stats")
+
+
 @pytest.fixture
 def open_stats_window(community_sharing, page_for):
     def open_from(origin: str, account) -> tuple[Page, Page]:
@@ -83,7 +87,9 @@ def open_stats_window(community_sharing, page_for):
                 f"{app_page.evaluate('location.origin')}/?sync=true",
             )
         stats_window = popup_info.value
-        expect(stats_window.get_by_text("Sync Usage Stats")).to_be_visible()
+        expect(
+            stats_dialog(stats_window).get_by_role("heading", name="Sync Usage Stats")
+        ).to_be_visible()
         opener.wait_for_function("() => window.received.includes('loaded')")
         return opener, stats_window
 
@@ -106,8 +112,9 @@ def request_chat_stats(opener: Page, stats_window: Page, chat_id: str) -> None:
 
 def sync(opener: Page, stats_window: Page) -> None:
     """Press Sync and wait until everything the window sent the opener has arrived."""
-    stats_window.get_by_role("button", name="Sync", exact=True).click()
-    expect(stats_window.get_by_text("Sync Complete!")).to_be_visible()
+    dialog = stats_dialog(stats_window)
+    dialog.get_by_role("button", name="Sync", exact=True).click()
+    expect(dialog.get_by_text("Sync Complete!")).to_be_visible()
     # one window's messages to another arrive in the order they were sent
     stats_window.evaluate("() => window.opener.postMessage('end of messages', '*')")
     opener.wait_for_function("() => window.received.includes('end of messages')")

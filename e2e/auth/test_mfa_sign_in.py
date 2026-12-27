@@ -146,6 +146,18 @@ def at_second_step(page: Page, account: MfaAccount) -> None:
     expect(page.get_by_role("heading", name="Verify your sign-in")).to_be_visible()
 
 
+def challenge_live_region(page: Page) -> Locator:
+    return page.locator("#auth-container [aria-live]")
+
+
+def expect_error(page: Page, text: str) -> None:
+    """The error shows visibly and reaches the challenge's live region."""
+    expect(challenge_live_region(page)).to_have_text(text)
+    expect(
+        page.get_by_text(text, exact=True).and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
+
+
 def test_a_first_sign_in_sets_up_the_authenticator_and_shows_the_codes_once(secured, open_page):
     email, password, _ = add_account(secured)
     page = open_page()
@@ -199,7 +211,7 @@ def test_a_later_sign_in_refuses_a_wrong_code_and_takes_a_current_one(secured, o
     at_second_step(page, account)
 
     enter_code(page, "Authenticator code", account.authenticator.wrong_code())
-    expect(page.get_by_role("alert")).to_have_text("Invalid or already used code.")
+    expect_error(page, "Invalid or already used code.")
     enter_code(page, "Authenticator code", account.authenticator.code())
 
     expect(chat_input(page)).to_be_visible()
@@ -336,12 +348,13 @@ def test_switching_between_authenticator_and_recovery_code_starts_the_field_afre
     page = open_page()
     at_second_step(page, account)
     enter_code(page, "Authenticator code", account.authenticator.wrong_code())
-    expect(page.get_by_role("alert")).to_have_text("Invalid or already used code.")
+    expect_error(page, "Invalid or already used code.")
 
     page.get_by_role("button", name="Use a recovery code").click()
     expect(page.get_by_text("Enter one of your saved recovery codes.")).to_be_visible()
     expect(page.get_by_label("Recovery code")).to_have_value("")
-    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(challenge_live_region(page)).to_have_text("")
+    expect(page.get_by_text("Invalid or already used code.")).to_have_count(0)
     page.get_by_label("Recovery code").fill(account.recovery_codes[0][:8])
 
     page.get_by_role("button", name="Use an authenticator code").click()
@@ -366,7 +379,7 @@ def test_a_used_recovery_code_is_refused_at_the_next_sign_in(secured, open_page)
     at_second_step(page, account)
     page.get_by_role("button", name="Use a recovery code").click()
     enter_code(page, "Recovery code", account.recovery_codes[0])
-    expect(page.get_by_role("alert")).to_have_text("Invalid or already used code.")
+    expect_error(page, "Invalid or already used code.")
     expect(chat_input(page)).to_be_hidden()
     enter_code(page, "Recovery code", account.recovery_codes[1].upper())
 
@@ -383,11 +396,11 @@ def test_too_many_wrong_codes_end_the_sign_in_until_the_password_is_entered_agai
     at_second_step(page, account)
     for _ in range(5):
         enter_code(page, "Authenticator code", account.authenticator.wrong_code())
-        expect(page.get_by_role("alert")).to_have_text("Invalid or already used code.")
+        expect_error(page, "Invalid or already used code.")
         expect(page.get_by_role("button", name="Continue")).to_be_enabled()
 
     enter_code(page, "Authenticator code", account.authenticator.code())
-    expect(page.get_by_role("alert")).to_have_text("Too many codes. Please sign in again.")
+    expect_error(page, "Too many codes. Please sign in again.")
     expect(chat_input(page)).to_be_hidden()
 
     page.get_by_role("button", name="Back to sign in").click()

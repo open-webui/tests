@@ -47,6 +47,7 @@ from e2e.auth.test_confirm_identity import (  # noqa: F401 (fixture)
     WINDOW,
     account_in_page,
     confirmation_policy,
+    expect_error,
     wait_until_stale,
 )
 from harness.actors import Actor, sign_in
@@ -151,9 +152,10 @@ def approve(page: Page, app: NativeApp, account: Actor) -> None:
 
 
 def expect_refusal(page: Page, reason: str, app: NativeApp | None = None) -> None:
-    expect(page.get_by_role("heading", name="Could not complete sign-in")).to_be_visible()
-    expect(page.get_by_role("alert")).to_have_text(reason)
-    expect(page.get_by_text("Return to the app and sign in again.")).to_be_visible()
+    main = page.get_by_role("main")
+    expect(main.get_by_role("heading", name="Could not complete sign-in")).to_be_visible()
+    expect_error(main, reason)
+    expect(main.get_by_text("Return to the app and sign in again.")).to_be_visible()
     if app is not None:
         assert app.received == [], "the app's callback was called after a refused sign-in"
 
@@ -256,7 +258,7 @@ def test_a_person_signed_in_long_ago_confirms_the_password_before_the_app_signs_
     password = confirm_password(page, account)
     password.fill("not-the-password")
     page.get_by_role("button", name="Sign in", exact=True).click()
-    expect(page.get_by_role("alert")).to_have_text(INCORRECT_PASSWORD)
+    expect_error(page.locator("form"), INCORRECT_PASSWORD)
     assert app.received == [], "a wrong password sent the app its callback"
     page.get_by_role("button", name="Cancel").click()
     expect_refusal(page, "Sign-in canceled.", app)
