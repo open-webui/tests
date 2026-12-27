@@ -137,6 +137,7 @@ def test_asking_while_a_reply_runs_sends_after_it_ends(browser, plan, upstream):
     )
     send(page, "Start the tally")
     expect(stop_button(page)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/c/"))
 
     select_line(browser, SELECTED)
     ask(page, instruction)
