@@ -51,7 +51,7 @@ from harness.backends import wait_until
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
 from utils.cached_chat import home_files_tab, open_files_tab, pick_terminal
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, chat_tab_bar, expect_reply, send
-from utils.file_browser import choose_view, rest_pointer
+from utils.file_browser import choose_view, rest_pointer, select
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -456,8 +456,10 @@ def _attach_by_dragging(browser: Locator, folder, *names: str) -> Page:
     page = _page(browser)
     _enter(browser, folder, names[-1])
     for name in names:
-        _row(browser, name).click(modifiers=["Control"])
+        select(browser, name)
     expect(browser.get_by_text(f"{len(names)} selected", exact=True)).to_be_visible()
+    # take the pointer off the last row so its hover preview cannot cover the row dragged next
+    rest_pointer(browser)
     page.keyboard.press("Control+Backslash")
     expect(chat_input(page)).to_be_visible()
     _visible_browser(page).get_by_text(names[0], exact=True).drag_to(chat_input(page))
