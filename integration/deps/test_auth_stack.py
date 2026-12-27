@@ -400,7 +400,7 @@ def test_accounts_keep_signing_in_when_the_hash_algorithm_switches(tmp_path):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     email = "switch@example.com"
-    with serving(data_dir) as bcrypt_server, bcrypt_server.client() as client:
+    with serving(data_dir, BCRYPT) as bcrypt_server, bcrypt_server.client() as client:
         signed_up = client.post(
             "/api/v1/auths/signup",
             json={"name": "Switch", "email": email, "password": FIRST_PASSWORD},
@@ -426,7 +426,7 @@ def test_accounts_keep_signing_in_when_the_hash_algorithm_switches(tmp_path):
     assert hashes["twin-a@example.com"] != hashes["twin-b@example.com"], "the hash has no salt"
 
     # bcrypt refuses to set a password this long, so only the argon2 hash can let it in
-    with serving(data_dir) as bcrypt_again:
+    with serving(data_dir, BCRYPT) as bcrypt_again:
         assert _signs_in(bcrypt_again, email, LONG_PASSWORD), "the argon2 account was refused"
         assert not _signs_in(bcrypt_again, email, LONG_PASSWORD[:-1] + "?")
 

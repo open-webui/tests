@@ -45,7 +45,7 @@ def _wait_for_heartbeat(process: subprocess.Popen, base_url: str) -> None:
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.2)
+        time.sleep(0.05)
     raise AssertionError("the chroma server never answered its heartbeat")
 
 

@@ -137,6 +137,8 @@ def _start(
             "STATIC_DIR": str(scratch / "static"),
             "FRONTEND_BUILD_DIR": str(scratch / "build"),
             "OFFLINE_MODE": "true",
+            "PASSWORD_HASH_ALGORITHM": "argon2",
+            "DATABASE_SQLITE_PRAGMA_SYNCHRONOUS": "OFF",
             "RAG_EMBEDDING_ENGINE": "openai",
             "ENABLE_OLLAMA_API": "false",
             "ENABLE_OPENAI_API": "false",
@@ -184,7 +186,7 @@ def boot_until_settled(
             healthy = exit_code is None and _answers_health(base_url)
             if exit_code is not None or healthy:
                 return BootOutcome(healthy=healthy, exit_code=exit_code, log=_read_log(scratch))
-            time.sleep(0.1)
+            time.sleep(0.025)
         pytest.fail(f"the backend neither exited nor answered /health within {timeout:.0f}s")
     finally:
         _stop(process, scratch)
@@ -252,7 +254,7 @@ def serving(
             if process.poll() is not None or time.monotonic() > deadline:
                 tail = _read_log(scratch)[-4000:]
                 pytest.fail(f"the backend did not start on {data_dir}:\n{tail}")
-            time.sleep(0.1)
+            time.sleep(0.025)
         yield RunningBackend(base_url, scratch, process.pid, time.monotonic() - launched)
     finally:
         _stop(process, scratch)

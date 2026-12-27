@@ -205,6 +205,7 @@ class LaunchedInstance:
     start_server: Callable[[], int] | None = field(default=None, repr=False)
     # a no-auth instance signs its first visitor in as the admin with empty ones
     admin_sign_in: tuple[str, str] = (ADMIN_EMAIL, ADMIN_PASSWORD)
+    admin_created_second: int | None = None
 
     def sign_in_again(self) -> str | None:
         return password_sign_in(self.base_url, *self.admin_sign_in)
@@ -297,11 +298,15 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
         pytest.skip("open-webui backend source not found (set OPEN_WEBUI_SOURCE_DIR)")
     build = resolve_frontend_build(backend)
     services = contextlib.ExitStack()
-    service_env = services.enter_context(backends.services_for(extra_env))
+    service_env = services.enter_context(backends.services_for(extra_env, backend=backend))
 
     scratch = Path(tempfile.mkdtemp(prefix="owui-integration-"))
     for name in ("data", "static"):
         (scratch / name).mkdir()
+    if "DATABASE_URL" not in service_env and not any(
+        name in extra_env for name in backends.SKIP_SQLITE_TEMPLATE_KEYS
+    ):
+        shutil.copyfile(backends.sqlite_template(backend), scratch / "data" / "webui.db")
     port = free_port()
     base_url = f"http://127.0.0.1:{port}"
     # a setting can name the instance's own address, which is only known here
@@ -322,6 +327,8 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
             "ENABLE_VERSION_UPDATE_CHECK": "false",
             # argon2 is faster than bcrypt cost 12 at sign-up and sign-in; bcrypt tests override it
             "PASSWORD_HASH_ALGORITHM": "argon2",
+            # ephemeral scratch database; durability across power loss is not needed
+            "DATABASE_SQLITE_PRAGMA_SYNCHRONOUS": "OFF",
             # the stand-in video provider finishes a job in one poll; 5s between polls only waits
             "VIDEO_GENERATION_POLL_INTERVAL": "0.2",
             "RAG_EMBEDDING_ENGINE": "openai",  # served by the mock, so nothing is downloaded
@@ -391,8 +398,7 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
                 )
         if signup.status_code != 200:
             pytest.fail(f"admin signup failed: HTTP {signup.status_code} {signup.text}")
-        if not joined_existing:
-            _wait_past_second(int(time.time()))
+        admin_created_second = None if joined_existing else int(time.time())
         yield LaunchedInstance(
             base_url=base_url,
             pid=processes[-1].pid,
@@ -406,6 +412,7 @@ def _launch_once(upstream: MockUpstream, extra_env: dict[str, str]) -> Iterator[
             stop_server=lambda: _stop_process(processes[-1]),
             start_server=start,
             admin_sign_in=admin_sign_in,
+            admin_created_second=admin_created_second,
         )
     finally:
         for process in processes:
@@ -462,6 +469,6 @@ def _wait_for_health(
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.1)
+        time.sleep(0.025)
     tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
     pytest.fail(f"backend did not become healthy within 300s:\n{tail}")

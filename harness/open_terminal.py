@@ -247,7 +247,7 @@ def _wait_until_it_answers(process: subprocess.Popen, base_url: str, log_path: P
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.2)
+        time.sleep(0.05)
     pytest.fail(f"open-terminal did not answer within {BOOT_SECONDS}s")
 
 
@@ -332,5 +332,5 @@ def _wait_until_the_container_answers(terminal: ContainedOpenTerminal) -> None:
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.2)
+        time.sleep(0.05)
     pytest.fail(f"the full Open Terminal did not answer within {BOOT_SECONDS}s")

@@ -390,7 +390,7 @@ def _wait_until_it_answers(terminals: Terminals) -> None:
                 return
         except httpx.HTTPError:
             pass
-        time.sleep(0.2)
+        time.sleep(0.05)
     pytest.fail(f"the Terminals service did not answer within {BOOT_SECONDS}s")
 
 

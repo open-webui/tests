@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -12,6 +13,7 @@ from harness.instance import (
     ADMIN_PASSWORD,
     LaunchedInstance,
     RenewedToken,
+    _wait_past_second,
     password_sign_in,
 )
 
@@ -68,13 +70,19 @@ def create_user(
     name: str | None = None,
     email: str | None = None,
     password: str = "userpassword123",
-    signed_in: bool = True,
+    signed_in: bool = False,
 ) -> Actor:
     """A new account added by the admin, the way the admin panel adds one.
 
-    Unless `signed_in` is false, the person then signs in once, which counts toward the email's
-    sign-in limit.
+    When `signed_in` is true, the person then signs in once with their password, which counts
+    toward the email's sign-in limit and sets a recent sign-in time.
     """
+    if (
+        role == "admin"
+        and instance.admin_created_second is not None
+        and int(time.time()) <= instance.admin_created_second
+    ):
+        _wait_past_second(instance.admin_created_second)
     suffix = uuid.uuid4().hex[:16]
     name = name or f"User {suffix}"
     email = email or f"user-{suffix}@example.com"

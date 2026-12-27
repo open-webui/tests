@@ -127,7 +127,7 @@ class Collector:
             result = found()
             if result:
                 return result
-            time.sleep(0.2)
+            time.sleep(0.05)
         pytest.fail(f"the collector never got {what}")
 
 
