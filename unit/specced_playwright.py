@@ -86,6 +86,9 @@ def specced_browser(
     def open_page(**options):
         page = create_autospec(api.Page, instance=True)
         _enters_as(page, page, asynchronous)
+        # create_autospec leaves @property attributes as unspecced MagicMocks
+        page.context = create_autospec(api.BrowserContext, instance=True)
+        _enters_as(page.context, page.context, asynchronous)
         page.content.return_value = PAGE_HTML
         # the loader reads the rendered text with a script
         page.evaluate.return_value = PAGE_TEXT
