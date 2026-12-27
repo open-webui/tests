@@ -118,11 +118,26 @@ def test_a_connected_terminal_opens_a_shell_from_the_chat(
     pick_terminal(page, NAME)
     shell = open_new_terminal(page)
 
+    def _shell_sessions():
+        with fake_terminal.lock:
+            return [
+                entry
+                for entry in fake_terminal.sessions
+                if entry.path.split("?")[0] == "/api/terminals/session-1"
+            ]
+
+    # xterm mounts its input before the shell socket opens and drops earlier keystrokes
+    assert wait_until(lambda: bool(_shell_sessions()), 15), (
+        f"the shell never connected; the terminal saw "
+        f"{[entry.path for entry in list(fake_terminal.sessions)]}"
+    )
+    session = _shell_sessions()[-1]
+    session.authenticated(15)
+
     type_into(shell, TYPED)
     expect_on_screen(shell, TYPED)
 
     assert fake_terminal.requests_to("/api/terminals"), "no session was created on the terminal"
-    session = fake_terminal.sessions[-1]
     assert session.path.startswith("/api/terminals/session-1")
     typed = b"".join(part for part in session.messages if isinstance(part, bytes))
     assert typed == TYPED.encode(), session.messages
