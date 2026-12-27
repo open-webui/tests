@@ -76,9 +76,10 @@ def open_section(panel: Locator, title: str) -> Locator:
     return panel
 
 
-def model_control_row(page: Page, label: str) -> Locator:
-    """A model control's row in the open Model controls menu; it reads the option in use."""
-    return late_menu_entry(page, label, exact=True)
+def model_control_row(scope: Page | Locator, label: str) -> Locator:
+    """A model control's row in the Model controls menu, named with the option in use."""
+    name = re.compile(rf"^{re.escape(label)}(?:\s|$)")
+    return scope.get_by_role("menuitem", name=name).or_(scope.get_by_role("button", name=name))
 
 
 def choose_model_control(chat: Page | ChatSurface, control_label: str, option_label: str) -> None:

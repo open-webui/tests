@@ -214,18 +214,25 @@ def test_state_clips_and_a_gesture_are_uploaded_and_saved(page_for, admin, realt
     states = setup.get_by_role("region", name="State animations")
     gestures = setup.get_by_role("region", name="Named gestures")
 
-    choose(page, states.get_by_role("button", name="Upload idle VRMA"), "drift.vrma", animation())
+    choose(
+        page,
+        states.get_by_role("button", name="Upload idle VRMA", exact=True),
+        "drift.vrma",
+        animation(),
+    )
     expect(states.get_by_text("drift.vrma")).to_be_visible()
+    expect(states.get_by_role("button", name="Replace idle VRMA", exact=True)).to_be_visible()
     gestures.get_by_role("button", name="Add gesture").click()
     expect(setup.get_by_role("button", name="Apply")).to_be_disabled()
     gestures.get_by_role("textbox", name="Gesture name").fill("wave")
     gestures.get_by_role("textbox", name="Gesture description").fill("Wave when greeting someone.")
     choose(
         page,
-        gestures.get_by_role("button", name="Upload gesture 1 VRMA"),
+        gestures.get_by_role("button", name="Upload VRMA 1", exact=True),
         "wave.vrma",
         animation(2),
     )
+    expect(gestures.get_by_role("button", name="Replace clip 1", exact=True)).to_be_visible()
     preview_wave = gestures.get_by_role("button", name="Preview gesture 1")
     expect(preview_wave).to_be_enabled(timeout=LOAD_TIMEOUT_MS)
     preview_wave.click()
@@ -254,7 +261,10 @@ def test_a_gesture_needs_a_lowercase_name_before_the_setup_applies(
     gestures = setup.get_by_role("region", name="Named gestures")
     gestures.get_by_role("button", name="Add gesture").click()
     choose(
-        page, gestures.get_by_role("button", name="Upload gesture 1 VRMA"), "wave.vrma", animation()
+        page,
+        gestures.get_by_role("button", name="Upload VRMA 1", exact=True),
+        "wave.vrma",
+        animation(),
     )
     gestures.get_by_role("textbox", name="Gesture description").fill("Wave hello.")
 

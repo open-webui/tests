@@ -56,7 +56,13 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.model_controls import LENGTH, THINKING, pick, preset_with_controls
 from harness.upstream import MOCK_MODEL_ID
-from utils.chat_controls import control_button, controls_entry, open_chat_controls, open_section
+from utils.chat_controls import (
+    control_button,
+    controls_entry,
+    model_control_row,
+    open_chat_controls,
+    open_section,
+)
 from utils.chat_surface import ChatSurface
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
@@ -105,7 +111,7 @@ def _open_menu(chat: Page | ChatSurface) -> Locator:
 
 
 def _control_row(chat: Page | ChatSurface, label: str) -> Locator:
-    return late_menu_entry(_page_of(chat), label, exact=True)
+    return model_control_row(_page_of(chat), label)
 
 
 def _choices(chat: ChatSurface, control_label: str) -> Locator:
@@ -152,8 +158,8 @@ def test_the_menu_lists_each_control_with_the_option_in_use(chat_for, make_user,
     _open_chat(chat, tuned["id"])
 
     _open_menu(chat)
-    expect(_control_row(chat, "Thinking")).to_contain_text("Medium")
-    expect(_control_row(chat, "Answer length")).to_contain_text("Default")
+    expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking Medium")
+    expect(_control_row(chat, "Answer length")).to_have_accessible_name("Answer length Default")
 
     options = _choices(chat, "Thinking")
     expect(chat.page.get_by_text(THINKING["description"])).to_be_visible()
@@ -191,7 +197,7 @@ def test_chat_variables_and_model_controls_each_open_their_own(chat_for, make_us
         expect(variables).to_be_hidden()
 
         _open_menu(chat)
-        expect(_control_row(chat, "Thinking")).to_contain_text("Medium")
+        expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking Medium")
 
 
 # --------------------------------------------------------------------------- what is sent
@@ -223,7 +229,7 @@ def test_a_pick_on_the_new_chat_screen_is_sent_and_kept(chat_for, make_user, tun
     chat = chat.reload()
     expect_reply(chat, "Sure.")
     _open_menu(chat)
-    expect(_control_row(chat, "Thinking")).to_contain_text("High")
+    expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking High")
     chat.page.keyboard.press("Escape")
     after_reload = _ask(chat, upstream, "Again.")
     assert after_reload.get("reasoning_effort") == "high"
@@ -257,7 +263,7 @@ def test_another_accounts_picks_are_its_own(chat_for, make_user, tuned, upstream
     _open_chat(chat, tuned["id"])
 
     _open_menu(chat)
-    expect(_control_row(chat, "Thinking")).to_contain_text("Medium")
+    expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking Medium")
     chat.page.keyboard.press("Escape")
     assert _ask(chat, upstream).get("reasoning_effort") == "medium"
 
@@ -287,9 +293,9 @@ def test_on_a_phone_the_options_open_in_place_with_a_way_back(page_for, make_use
     expect(_control_row(page, "Answer length")).to_have_count(0)
     with page.expect_response(re.compile(r"/api/v1/users/user/settings/update")):
         page.get_by_role("menuitemradio", name="Low", exact=True).click()
-    late_menu_entry(page, "Back", exact=True).click()
-    expect(_control_row(page, "Thinking")).to_contain_text("Low")
-    expect(_control_row(page, "Answer length")).to_be_visible()
+    late_menu_entry(page, "Back: Thinking", exact=True).click()
+    expect(_control_row(page, "Thinking")).to_have_accessible_name("Thinking Low")
+    expect(_control_row(page, "Answer length")).to_have_accessible_name("Answer length Default")
     page.keyboard.press("Escape")
 
     assert _ask(page, upstream).get("reasoning_effort") == "low"
@@ -311,7 +317,7 @@ def test_each_model_keeps_its_own_pick_when_switching(chat_for, make_user, admin
 
         chat = _open_another_chat(chat, keeper["id"])
         _open_menu(chat)
-        expect(_control_row(chat, "Thinking")).to_contain_text("Medium")
+        expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking Medium")
         chat.page.keyboard.press("Escape")
         assert _ask(chat, upstream, "Keeper.").get("reasoning_effort") == "medium"
 
@@ -394,7 +400,7 @@ def test_without_the_permissions_the_controls_are_still_picked_and_sent(
     chat = chat.reload()
     _open_chat(chat, tuned["id"])
     _open_menu(chat)
-    expect(_control_row(chat, "Thinking")).to_contain_text("High")
+    expect(_control_row(chat, "Thinking")).to_have_accessible_name("Thinking High")
     chat.page.keyboard.press("Escape")
     assert _ask(chat, upstream).get("reasoning_effort") == "high"
     expect(_withheld_panel(chat, withheld)).to_have_count(0)

@@ -299,7 +299,8 @@ def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for,
     _wait_prompt(page, ONE_LINE)
 
     comparison = _compare(page, "First draft")
-    layout = comparison.get_by_label("Diff layout", exact=True)
+    layout = comparison.get_by_role("button", name=re.compile(r"^Diff layout: "))
+    expect(layout).to_have_accessible_name("Diff layout: Split")
     expect(layout).to_have_text("Split")
     expect(comparison.locator(".split-row")).not_to_have_count(0)
     layout.click()
@@ -309,6 +310,7 @@ def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for,
     unified = page.get_by_role("menuitemradio", name="Unified", exact=True)
     expect(unified).to_have_attribute("aria-checked", "false")
     unified.click()
+    expect(layout).to_have_accessible_name("Diff layout: Unified")
     expect(layout).to_have_text("Unified")
     expect(comparison.locator(".split-row")).to_have_count(0)
     expect(comparison.locator(".unified-row.deletion .line-content")).to_have_text([THREE_LINES])
@@ -316,7 +318,8 @@ def test_the_unified_layout_shows_the_change_in_one_column_and_is_kept(page_for,
 
     _open(page, first["id"], ONE_LINE)
     comparison = _compare(page, "First draft")
-    layout = comparison.get_by_label("Diff layout", exact=True)
+    layout = comparison.get_by_role("button", name=re.compile(r"^Diff layout: "))
+    expect(layout).to_have_accessible_name("Diff layout: Unified")
     expect(layout).to_have_text("Unified")
     expect(comparison.locator(".split-row")).to_have_count(0)
     layout.click()

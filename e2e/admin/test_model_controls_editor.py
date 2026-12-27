@@ -44,9 +44,8 @@ from harness import upstream as reply
 from harness.actors import Actor
 from harness.model_controls import LENGTH, THINKING, preset_with_controls
 from harness.python_tools import EVERYONE_READS
-from utils.chat_controls import control_button
+from utils.chat_controls import control_button, model_control_row
 from utils.chat_ui import chat_input, close_menu, expect_reply, send
-from utils.menus import late_menu_entry
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -145,7 +144,7 @@ def fill_parameters(block: Locator, parameters: dict[str, str]) -> None:
     """A new option starts with one blank parameter row, which takes the first parameter."""
     for index, (name, value) in enumerate(parameters.items()):
         if index > 0:
-            block.get_by_role("button", name="Add Custom Parameter").click()
+            block.get_by_role("button", name="Add parameter", exact=True).click()
         block.get_by_label("Custom Parameter Name", exact=True).last.fill(name)
         block.get_by_label("Custom Parameter Value", exact=True).last.fill(value)
         block.get_by_label("Custom Parameter Value", exact=True).last.blur()
@@ -276,7 +275,7 @@ def test_a_removed_control_leaves_the_model_and_the_chat_input(
     user_page = page_for(make_user(), path=f"/?models={served_model['id']}")
     expect_chat(user_page, served_model)
     menu = open_controls_menu(user_page)
-    expect(late_menu_entry(menu, "Thinking", exact=True)).to_be_visible()
+    expect(model_control_row(menu, "Thinking")).to_have_accessible_name("Thinking Medium")
     close_menu(user_page)
     editor = open_admin_editor(page_for(builder, path=ADMIN_MODELS), served_model)
     editor.get_by_role("button", name="Remove Thinking").click()
@@ -288,7 +287,7 @@ def test_a_removed_control_leaves_the_model_and_the_chat_input(
     # with no model controls left the menu opens on the chat's own Controls only
     menu = open_controls_menu(user_page)
     expect(control_button(menu, "Controls")).to_have_attribute("aria-expanded", "true")
-    expect(late_menu_entry(menu, "Thinking", exact=True)).to_have_count(0)
+    expect(model_control_row(menu, "Thinking")).to_have_count(0)
 
 
 def test_controls_reordered_with_the_keyboard_are_stored_and_listed_in_that_order(

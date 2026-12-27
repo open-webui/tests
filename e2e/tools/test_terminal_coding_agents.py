@@ -390,7 +390,9 @@ def test_a_codex_models_reasoning_effort_is_picked_in_the_chat_and_reaches_the_a
     prompt = f"think harder {uuid.uuid4().hex[:6]}"
 
     page.get_by_label("Model controls", exact=True).click()
-    expect(model_control_row(page, "Reasoning effort")).to_contain_text("medium")
+    expect(model_control_row(page, "Reasoning effort")).to_have_accessible_name(
+        "Reasoning effort medium"
+    )
     page.keyboard.press("Escape")
     choose_model_control(page, "Reasoning effort", "high")
     send(page, prompt)
