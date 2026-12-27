@@ -708,10 +708,16 @@ def test_a_markdown_file_on_a_canvas_previews_edits_inline_and_persists_across_r
     expect(node.get_by_role("button", name="Edit", exact=True)).to_be_visible()
     editor.click()
     expect(editor).to_be_focused()
+    # Let ProseMirror's 20ms focus timer finish before moving the caret.
+    owner_page.evaluate("() => new Promise((resolve) => setTimeout(resolve, 25))")
     owner_page.keyboard.press("Control+End")
+    # Wait for the frame that delivers selectionchange to ProseMirror before Enter.
+    owner_page.evaluate(
+        "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    )
     owner_page.keyboard.press("Enter")
     owner_page.keyboard.insert_text(edited_line)
-    expect(editor).to_contain_text(edited_line)
+    expect(editor.get_by_text(edited_line, exact=True)).to_be_visible()
 
     updated = wait_until_stored(
         owner,
