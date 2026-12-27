@@ -68,7 +68,14 @@ def test_a_knowledge_base_embedded_locally_answers_a_chat(page_for, retrieving):
     creating = page.get_by_role("dialog")
     creating.get_by_role("textbox", name="What are you working on?").fill(name)
     creating.get_by_role("textbox", name="What are you trying to achieve?").fill("the orchard")
-    creating.get_by_role("button", name="Create Knowledge").click()
+    # first embedding use lazily loads SentenceTransformer and Chroma, which can take over 5s
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/api/v1/knowledge/create")
+        )
+    ) as created:
+        creating.get_by_role("button", name="Create Knowledge").click()
+    assert created.value.status == 200, created.value.text()
     expect(page).to_have_url(re.compile(r"/workspace/knowledge/[0-9a-f-]+$"))
 
     base = page.get_by_role("main")
