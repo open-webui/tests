@@ -44,7 +44,7 @@ from playwright.sync_api import Page, expect
 from harness.access import make_group
 from harness.python_tools import EVERYONE_READS
 from harness.upstream import MOCK_MODEL_ID
-from utils.chat_surface import EVERYWHERE, ChatSurface
+from utils.chat_surface import EVERYWHERE, MAIN_CHAT, ChatSurface
 from utils.chat_ui import chat_input, start_from_link
 from utils.model_editor import (
     chat_on,
@@ -76,13 +76,13 @@ def builder(make_user):
                 client.post("/api/v1/models/model/delete", json={"id": model["id"]})
 
 
-@pytest.fixture
-def preset(builder) -> dict:
+def _create_preset(builder, system_prompt: str | None = None) -> dict:
     """A preset on the scripted model that the builder made over the API, every account reads."""
     model = {
         "id": f"greeter-{uuid.uuid4().hex[:8]}",
         "name": f"Harbour greeter {uuid.uuid4().hex[:6]}",
     }
+    params = {"system": system_prompt} if system_prompt is not None else {}
     with builder.client() as client:
         created = client.post(
             "/api/v1/models/create",
@@ -90,12 +90,18 @@ def preset(builder) -> dict:
                 **model,
                 "base_model_id": MOCK_MODEL_ID,
                 "meta": {},
-                "params": {},
+                "params": params,
                 "access_grants": [EVERYONE_READS],
             },
         )
     assert created.status_code == 200, created.text
     return model
+
+
+@pytest.fixture
+def preset(builder) -> dict:
+    """A preset on the scripted model that the builder made over the API, every account reads."""
+    return _create_preset(builder)
 
 
 def write_system_prompt(page: Page, model: dict, system_prompt: str) -> None:
@@ -132,22 +138,27 @@ def today_in(zone: str) -> str:
     return datetime.now(ZoneInfo(zone)).strftime("%A %Y-%m-%d")
 
 
+BROWSER_VARIABLES_PROMPT = (
+    "You greet {{USER_NAME}} <{{USER_EMAIL}}>, who reads {{USER_LANGUAGE}}, "
+    "in {{CURRENT_TIMEZONE}} on {{CURRENT_WEEKDAY}} {{CURRENT_DATE}}."
+)
+
+
 # one model: the values come from the browser, whichever model the prompt belongs to
 @pytest.mark.chat_surfaces(*EVERYWHERE)
-def test_the_browser_fills_who_the_person_is_and_their_day(
-    page_for, chat_for, builder, preset, upstream
-):
+def test_the_browser_fills_who_the_person_is_and_their_day(page_for, chat_for, builder, upstream):
     """In a side chat: open-webui/open-webui#34032. Saving the model: #34087."""
-    write_system_prompt(
-        page_for(builder, path=editor_path(preset)),
-        preset,
-        "You greet {{USER_NAME}} <{{USER_EMAIL}}>, who reads {{USER_LANGUAGE}}, "
-        "in {{CURRENT_TIMEZONE}} on {{CURRENT_WEEKDAY}} {{CURRENT_DATE}}.",
-    )
+    if chat_for.place == MAIN_CHAT:
+        model = _create_preset(builder)
+        write_system_prompt(
+            page_for(builder, path=editor_path(model)), model, BROWSER_VARIABLES_PROMPT
+        )
+    else:
+        model = _create_preset(builder, BROWSER_VARIABLES_PROMPT)
     day_before = today_in(AUCKLAND)
 
     chat = chat_for(builder, timezone_id=AUCKLAND)
-    filled = system_message_in(chat, upstream, preset, "good morning").split("\n")[0]
+    filled = system_message_in(chat, upstream, model, "good morning").split("\n")[0]
 
     greeting = f"You greet {builder.name} <{builder.email}>, who reads en-US, in {AUCKLAND} on "
     assert filled.startswith(greeting), filled

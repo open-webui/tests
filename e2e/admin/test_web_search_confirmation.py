@@ -28,7 +28,7 @@ from playwright.sync_api import Locator, Page, expect
 from harness import upstream as reply
 from harness.web_retrieval import RETRIEVAL_CONFIG, save_web_settings, serve_search_results
 from utils.admin_settings import save
-from utils.chat_surface import EVERYWHERE, ChatSurface
+from utils.chat_surface import EVERYWHERE, MAIN_CHAT, ChatSurface
 from utils.chat_ui import expect_reply, open_integrations_menu, send
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -94,13 +94,25 @@ def answer_confirmation(page: Page, button: str) -> None:
     ).to_have_count(0)
 
 
+def _enable_confirmation(page_for, admin, place: str) -> None:
+    if place == MAIN_CHAT:
+        save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=True)
+        return
+    with admin.client() as client:
+        save_web_settings(
+            client,
+            ENABLE_WEB_SEARCH_CONFIRMATION=True,
+            WEB_SEARCH_CONFIRMATION_CONTENT=NOTICE,
+        )
+
+
 # one model only: the question comes as the switch is turned on, before any model answers
 @pytest.mark.chat_surfaces(*EVERYWHERE)
 def test_cancelling_the_confirmation_leaves_web_search_off(
     page_for, chat_for, admin, make_user, upstream, search_engine
 ):
     """In a side chat: open-webui/open-webui#34021."""
-    save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=True)
+    _enable_confirmation(page_for, admin, chat_for.place)
     chat = chat_for(make_user())
 
     turn_web_search_on(chat)
@@ -114,7 +126,7 @@ def test_continuing_the_confirmation_turns_web_search_on(
     page_for, chat_for, admin, make_user, upstream, search_engine
 ):
     """In a side chat: open-webui/open-webui#34021."""
-    save_confirmation(page_for(admin, path=WEB_SEARCH), turn_on=True)
+    _enable_confirmation(page_for, admin, chat_for.place)
     chat = chat_for(make_user())
 
     turn_web_search_on(chat)

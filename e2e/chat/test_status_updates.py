@@ -56,7 +56,7 @@ FIRST_STATUS = "Walking to the gauge at Portree"
 LAST_STATUS = "Gauge read: 3.2 metres"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def gauge_tool(admin):
     with python_tool(admin, GAUGE_TOOL, name="Tide gauge") as tool_id:
         yield tool_id
@@ -109,7 +109,7 @@ def test_the_status_history_is_kept_with_the_reply(chat_for, make_user, upstream
     _status_history_opens(chat, by_keyboard=True)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def quiet_model(admin):
     model_id = f"quiet-{uuid.uuid4().hex[:6]}"
     form = {
@@ -193,7 +193,7 @@ class Tools:
 '''
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def harbour_tool(admin):
     with python_tool(admin, HARBOUR_TOOL, name="Harbour master") as tool_id:
         yield tool_id

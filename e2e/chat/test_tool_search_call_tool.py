@@ -158,7 +158,7 @@ def tool_approval_on(admin, tool_search_on) -> None:
         ).raise_for_status()
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def shouter(admin) -> Iterator[str]:
     """A preset of the scripted model with the shouting tool attached; yields its name."""
     name = f"Shouter {uuid.uuid4().hex[:8]}"
@@ -349,7 +349,7 @@ def builtins_deferred(admin, tool_search_on) -> None:
         ).raise_for_status()
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def reporter(admin) -> Iterator[str]:
     """A preset of the scripted model with the harbour reporting tool attached; yields its name."""
     name = f"Reporter {uuid.uuid4().hex[:8]}"

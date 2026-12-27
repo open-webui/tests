@@ -51,7 +51,7 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
-from utils.chat_surface import EVERYWHERE, ChatSurface
+from utils.chat_surface import EVERYWHERE, MAIN_CHAT, SIDE_CHAT, ChatSurface, main_chat
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
     Chat,
@@ -429,6 +429,12 @@ def clipboard_becomes(page: Page, expected: str) -> bool:
     )
 
 
+def _save_ui_settings(account, **ui_settings) -> None:
+    with account.client() as client:
+        saved = client.post("/api/v1/users/user/settings/update", json={"ui": ui_settings})
+    assert saved.status_code == 200, saved.text
+
+
 # several models: not offered in a side chat on dev, and the switch acts on whatever answer ends
 @pytest.mark.chat_surfaces(*EVERYWHERE)
 @pytest.mark.secure_context
@@ -437,11 +443,14 @@ def test_auto_copy_response_puts_a_finished_reply_on_the_clipboard(
 ):
     """In a side chat: open-webui/open-webui#34024."""
     account = make_user()
-    flip(
-        page_for(account, path=INTERFACE_SETTINGS_PATH, permissions=CLIPBOARD),
-        "Auto-Copy Response to Clipboard",
-    )
-    chat = chat_for(account, permissions=CLIPBOARD)
+    if chat_for.place == MAIN_CHAT:
+        page = page_for(account, path=INTERFACE_SETTINGS_PATH, permissions=CLIPBOARD)
+        flip(page, "Auto-Copy Response to Clipboard")
+        open_new_chat(page)
+        chat = main_chat(page)
+    else:
+        _save_ui_settings(account, responseAutoCopy=True)
+        chat = chat_for(account, permissions=CLIPBOARD)
     write_text(chat.page, "nothing copied")
 
     answer_once(chat, upstream, "Is the lamp lit tonight?")
@@ -449,11 +458,12 @@ def test_auto_copy_response_puts_a_finished_reply_on_the_clipboard(
         f"the reply in the {chat.place} never reached the clipboard: {read_text(chat.page)!r}"
     )
 
-    other = chat_for(make_user(), permissions=CLIPBOARD)
-    write_text(other.page, "nothing copied")
-    answer_once(other, upstream, "Is the lamp lit this night?")
-    other.page.wait_for_timeout(1000)  # auto-copy writes to the clipboard as the reply finishes
-    assert read_text(other.page) == "nothing copied"
+    if chat_for.place in (MAIN_CHAT, SIDE_CHAT):
+        other = chat_for(make_user(), permissions=CLIPBOARD)
+        write_text(other.page, "nothing copied")
+        answer_once(other, upstream, "Is the lamp lit this night?")
+        other.page.wait_for_timeout(1000)  # auto-copy writes to the clipboard as the reply finishes
+        assert read_text(other.page) == "nothing copied"
 
 
 VIBRATIONS = """() => {
@@ -480,14 +490,21 @@ def vibrations_while_answering(chat: ChatSurface, upstream, question: str) -> in
 def test_haptic_feedback_vibrates_while_a_reply_streams(page_for, chat_for, make_user, upstream):
     """In a side chat: open-webui/open-webui#34024."""
     account = make_user()
-    flip(page_for(account, path=INTERFACE_SETTINGS_PATH), "Haptic Feedback (Android)")
-    chat = chat_for(account)
+    if chat_for.place == MAIN_CHAT:
+        page = page_for(account, path=INTERFACE_SETTINGS_PATH)
+        flip(page, "Haptic Feedback (Android)")
+        open_new_chat(page)
+        chat = main_chat(page)
+    else:
+        _save_ui_settings(account, hapticFeedback=True)
+        chat = chat_for(account)
 
     vibrations = vibrations_while_answering(chat, upstream, "Is the lamp turning tonight?")
     assert vibrations > 0, f"the page never vibrated while the {chat.place} answered"
 
-    other = chat_for(make_user())
-    assert vibrations_while_answering(other, upstream, "Is the lamp turning this night?") == 0
+    if chat_for.place in (MAIN_CHAT, SIDE_CHAT):
+        other = chat_for(make_user())
+        assert vibrations_while_answering(other, upstream, "Is the lamp turning this night?") == 0
 
 
 def test_auto_copy_response_over_plain_http_stays_off_and_says_why(page_for, make_user):

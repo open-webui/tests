@@ -30,7 +30,6 @@ from typing import Callable
 from playwright.sync_api import Locator, Page, expect
 
 from harness import upstream as reply
-from harness.chat_history import seed_chat
 from harness.plain_http import loopback_url
 from harness.upstream import MOCK_MODEL_ID
 from utils.browser_session import session_token
@@ -47,6 +46,13 @@ _KEYSTROKE_TRIGGERS = ("/", "@", "#", "$", "\n", "\r", "\t")
 
 def enter_chat_text(page: Page, text: str) -> None:
     """Put `text` into the focused chat box; plain single-line text skips per-keystroke events."""
+    for prefix in ("/side ", "/btw "):
+        if text.startswith(prefix):
+            rest = text[len(prefix) :]
+            if not any(char in rest for char in _KEYSTROKE_TRIGGERS):
+                page.keyboard.type(prefix)
+                page.keyboard.insert_text(rest)
+                return
     if any(char in text for char in _KEYSTROKE_TRIGGERS):
         page.keyboard.type(text)
     else:
@@ -130,7 +136,7 @@ class ChatSurface:
             assert time.monotonic() < deadline, (
                 f"the account holds {len(found)} chats titled {title!r} beside the main chat"
             )
-            time.sleep(0.2)
+            time.sleep(0.05)
 
     @property
     def tab_bar(self) -> Locator:
@@ -494,11 +500,7 @@ class ChatOpener:
         """A page on a saved chat of `actor` with one answered question, titled `parent_title`."""
         self.parent_title = f"Lienz to Matrei {uuid.uuid4().hex[:8]}"
         with actor.client() as client:
-            chat_id, _ = seed_chat(client, PARENT_CHAT)
-            renamed = client.post(
-                f"/api/v1/chats/{chat_id}", json={"chat": {"title": self.parent_title}}
-            )
-        assert renamed.status_code == 200, renamed.text
+            chat_id = _seed_titled_chat(client, PARENT_CHAT, self.parent_title)
         page = self.page_for(actor, path=f"/c/{chat_id}", **context_options)
         expect(main_chat(page).last_reply).to_contain_text(
             PARENT_CHAT[1]["content"], timeout=REPLY_TIMEOUT_MS
@@ -555,15 +557,41 @@ def _pinned_model_tab(opener: ChatOpener, actor, chat_id, context_options) -> Ch
     return open_pinned_model_tab(page, MOCK_MODEL_ID, opener.place)
 
 
+def _seed_titled_chat(client, messages: list[dict], title: str) -> str:
+    """Store `messages` as one branch under `title` in a single request; returns its chat id."""
+    history: dict[str, dict] = {}
+    parent_id = None
+    for message in messages:
+        message_id = message.get("id") or str(uuid.uuid4())
+        history[message_id] = {
+            "model": MOCK_MODEL_ID,
+            "timestamp": int(time.time()),
+            "done": True,
+            **message,
+            "id": message_id,
+            "parentId": parent_id,
+            "childrenIds": [],
+        }
+        if parent_id:
+            history[parent_id]["childrenIds"].append(message_id)
+        parent_id = message_id
+    chat = {
+        "title": title,
+        "models": [MOCK_MODEL_ID],
+        "history": {"currentId": parent_id, "messages": history},
+    }
+    created = client.post("/api/v1/chats/new", json={"chat": chat})
+    assert created.status_code == 200, f"seeding the chat failed: {created.text}"
+    return created.json()["id"]
+
+
 def _dragged_tab(opener: ChatOpener, actor, chat_id, context_options) -> ChatSurface:
     if chat_id:
         title = _title_of(actor, chat_id)
     else:
         title = f"Packing for the Grossglockner {uuid.uuid4().hex[:8]}"
         with actor.client() as client:
-            chat_id, _ = seed_chat(client, DRAGGED_CHAT)
-            renamed = client.post(f"/api/v1/chats/{chat_id}", json={"chat": {"title": title}})
-        assert renamed.status_code == 200, renamed.text
+            _seed_titled_chat(client, DRAGGED_CHAT, title)
     return drop_chat_beside(opener.beside_a_chat(actor, context_options), title, opener.place)
 
 

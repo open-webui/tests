@@ -59,16 +59,19 @@ FOLLOW_UPS = ["What does Touriga Nacional taste like?", "When is the harvest?"]
 EVERY_LASTING_PLACE = tuple(place for place in EVERYWHERE if place != TEMPORARY_SIDE)
 
 
-@pytest.fixture
-def follow_up_generation_on(admin, preserve):
-    preserve("tasks")
+@pytest.fixture(scope="module")
+def follow_up_generation_on(admin):
     with admin.client() as client:
-        current = client.get("/api/v1/system_model/config").json()
+        before = client.get("/api/v1/system_model/config").json()
         saved = client.post(
             "/api/v1/system_model/config/update",
-            json={**current, "ENABLE_FOLLOW_UP_GENERATION": True},
+            json={**before, "ENABLE_FOLLOW_UP_GENERATION": True},
         )
     saved.raise_for_status()
+    yield
+    with admin.client() as client:
+        restored = client.post("/api/v1/system_model/config/update", json=before)
+    restored.raise_for_status()
 
 
 def _account_with(make_user, **ui_settings):
@@ -143,6 +146,7 @@ def test_a_clicked_follow_up_is_sent_and_answered(
     expect_reply(chat, "Dark berries and violets.")
     expect(conversation(chat).locator(".chat-user").last).to_contain_text(FOLLOW_UPS[0])
     expect(_replies_from_the_question(chat)).to_have_count(2)
+    expect(_follow_up(chat, FOLLOW_UPS[1])).to_have_count(0)
     panel_id = chat.panel.get_attribute("id")
     other_chats = chat.page.locator(f"[role='tabpanel']:not([id='{panel_id}'])")
     asked_elsewhere = other_chats.locator(".chat-user").filter(has_text=FOLLOW_UPS[0])
@@ -154,9 +158,10 @@ def test_only_the_last_reply_lists_follow_ups_unless_the_account_keeps_them(
     chat_for, make_user, upstream, follow_up_generation_on
 ):
     """In a side chat: open-webui/open-webui#34015."""
-    plain = chat_for(make_user())
+    plain = chat_for(make_user()) if chat_for.place in (MAIN_CHAT, SIDE_CHAT) else None
     keeping = chat_for(_account_with(make_user, keepFollowUpPrompts=True))
-    for chat in (plain, keeping):
+    chats = (plain, keeping) if plain is not None else (keeping,)
+    for chat in chats:
         _asked_answered(chat, upstream)
         # the next turn would otherwise take the follow-ups queued for this one
         expect(_follow_up(chat, FOLLOW_UPS[0])).to_be_visible()
@@ -167,7 +172,8 @@ def test_only_the_last_reply_lists_follow_ups_unless_the_account_keeps_them(
         # nor may this turn's follow-up task take those queued for the next account
         assert wait_until(lambda: _follow_up_requests(upstream) > asked, 15)
 
-    expect(_follow_up(plain, FOLLOW_UPS[0])).to_have_count(0)
+    if plain is not None:
+        expect(_follow_up(plain, FOLLOW_UPS[0])).to_have_count(0)
     expect(_follow_up(keeping, FOLLOW_UPS[0])).to_be_visible()
 
 

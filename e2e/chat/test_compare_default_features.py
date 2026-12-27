@@ -99,6 +99,17 @@ LOOKUP_TOOL = '''class Tools:
 '''
 
 
+@pytest.fixture(scope="module")
+def pair_of_tools(admin):
+    """Two read-only lookup tools shared across the compare surface runs."""
+    with contextlib.ExitStack() as tools:
+        created = []
+        for _ in range(2):
+            name = f"Lookup {uuid.uuid4().hex[:8]}"
+            created.append((tools.enter_context(python_tool(admin, LOOKUP_TOOL, name=name)), name))
+        yield tuple(created)
+
+
 @pytest.fixture
 def make_tool(admin):
     """`make_tool()`: a tool every account may use; returns its id and its name."""
@@ -283,10 +294,10 @@ def test_switching_models_applies_the_new_defaults_but_keeps_the_tools_set_by_ha
 @pytest.mark.journey
 @pytest.mark.chat_surfaces(*EVERYWHERE)
 def test_comparing_two_models_turns_on_the_default_tools_of_both(
-    chat_for, make_user, make_model, make_tool, upstream
+    chat_for, make_user, make_model, pair_of_tools, upstream
 ):
     """In a side chat: open-webui/open-webui#34030."""
-    (first_tool, first_name), (second_tool, second_name) = make_tool(), make_tool()
+    (first_tool, first_name), (second_tool, second_name) = pair_of_tools
     first = make_model(False, (first_tool,))
     second = make_model(False, (second_tool,))
     chat = open_on(chat_for, make_user, first)

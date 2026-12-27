@@ -50,8 +50,10 @@ sign-in page (open-webui/open-webui#36276, #36283). Discriminates: fails on the 
 from __future__ import annotations
 
 import re
+import threading
 import time
 import uuid
+from typing import Iterator
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -213,6 +215,11 @@ def test_a_link_opened_without_a_session_lands_on_its_page_after_signing_in(page
     _expect_the_chat(page, path, answer)
 
 
+def _short_open_page_duration(session_length: SessionLength) -> str:
+    # legacy JWT_EXPIRES_IN ends a session a minute early, so it needs a full minute
+    return "15s" if session_length.key == "BROWSER_SESSION_MAX_AGE" else "1m"
+
+
 @pytest.mark.regression
 def test_a_session_expiring_while_the_page_is_open_disconnects_and_signs_in_again_to_the_same_page(
     page, chat_owner, session_length: SessionLength, upstream
@@ -220,7 +227,7 @@ def test_a_session_expiring_while_the_page_is_open_disconnects_and_signs_in_agai
     """Regression test for #36276: the sign-in page kept the ended session's live connection."""
     account, path, answer = chat_owner
     connections = LiveConnections(page)
-    session_length.set("1m")
+    session_length.set(_short_open_page_duration(session_length))
     page.goto(path)
     _sign_in_on_the_form(page, account)
     _expect_the_chat(page, path, answer)
@@ -269,7 +276,7 @@ def test_a_session_expiring_on_the_activation_screen_sends_the_pending_account_t
     """Regression test for #36276, fixed by #36283: a pending account whose session ended stayed
     on the activation screen."""
     account = make_user(role="pending")
-    session_length.set("1m")
+    session_length.set(_short_open_page_duration(session_length))
     page.goto("/auth")
     _sign_in_on_the_form(page, account)
     expect(page.get_by_text("Account Activation Pending")).to_be_visible(timeout=PAGE_TIMEOUT_MS)
@@ -286,9 +293,9 @@ def test_a_session_expiring_on_the_activation_screen_sends_the_pending_account_t
 # Max age and idle timeout while the person works: an instance with an idle timeout of its own
 # ---------------------------------------------------------------------------------------------
 
-IDLE_SECONDS = 15
+IDLE_SECONDS = 12
 IDLE_TIMEOUT = {"BROWSER_SESSION_IDLE_TIMEOUT": f"{IDLE_SECONDS}s"}
-MAX_AGE_SECONDS = 60
+MAX_AGE_SECONDS = 30
 # the app checks every 15 seconds, so an ended session shows within two checks of its end
 ENDED_WITHIN_S = 35
 RENEWAL = "/api/v1/auths/sessions/refresh/browser"
@@ -376,46 +383,55 @@ def test_a_session_ends_at_its_max_age_while_the_person_keeps_working(
     _expect_the_chat(page, path, answer)
 
 
+def _streaming_waves(flush_now: threading.Event) -> Iterator[str]:
+    for number in range(WAVES):
+        yield f"Wave {number} rolls in.\n\n"
+        if not flush_now.is_set():
+            flush_now.wait(WAVE_DELAY_S)
+
+
 def test_an_idle_session_ends_while_a_reply_streams_and_signs_in_again_to_that_chat(
     idle_timeout, page_for
 ):
     account = create_user(idle_timeout)
     question = f"Read me the shipping forecast {uuid.uuid4().hex[:6]}"
-    waves = [f"Wave {number} rolls in.\n\n" for number in range(WAVES)]
+    flush_now = threading.Event()
     idle_timeout.upstream.queue(
-        reply.text(waves, chunk_delay=WAVE_DELAY_S, match=reply.answering(question))
+        reply.text(lambda _body: _streaming_waves(flush_now), match=reply.answering(question))
     )
     page = page_for(account)
+    connections = LiveConnections(page)
 
-    send(page, question)
-    sent_at = time.monotonic()
-    expect(last_reply(page)).to_contain_text("Wave 0 rolls in.")
-    expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
-    path = urlsplit(page.url).path
-    # the person reads along while the reply streams and scrolls, and does nothing else
-    expect(page.get_by_text(EXPIRED_NOTICE)).to_be_visible(
-        timeout=(IDLE_SECONDS + ENDED_WITHIN_S) * 1000
-    )
-    idle_for = time.monotonic() - sent_at
-    assert idle_for >= IDLE_SECONDS - 2, (
-        f"the session ended {idle_for:.0f}s after the last key press, before its idle timeout"
-    )
-    assert idle_for < WAVES * WAVE_DELAY_S, "the reply ended before the session did"
-    # open-webui/open-webui#36773, fixed in #36774
-    expect(page, "the sign-in page forgot the chat the person had open").to_have_url(
-        _sign_in_page_for(path)
-    )
-    _sign_in_on_the_form(page, account)
+    try:
+        send(page, question)
+        sent_at = time.monotonic()
+        expect(last_reply(page)).to_contain_text("Wave 0 rolls in.")
+        expect(page).to_have_url(re.compile(r"/c/[\w-]+$"))
+        path = urlsplit(page.url).path
+        # the person reads along while the reply streams and scrolls, and does nothing else
+        expect(page.get_by_text(EXPIRED_NOTICE)).to_be_visible(
+            timeout=(IDLE_SECONDS + ENDED_WITHIN_S) * 1000
+        )
+        idle_for = time.monotonic() - sent_at
+        assert idle_for >= IDLE_SECONDS - 2, (
+            f"the session ended {idle_for:.0f}s after the last key press, before its idle timeout"
+        )
+        assert idle_for < WAVES * WAVE_DELAY_S, "the reply ended before the session did"
+        # open-webui/open-webui#36773, fixed in #36774
+        expect(page, "the sign-in page forgot the chat the person had open").to_have_url(
+            _sign_in_page_for(path)
+        )
+        _sign_in_on_the_form(page, account)
 
-    _expect_the_chat(page, path, "Wave 0 rolls in.")
-    # the remaining stream outlasts IDLE_SECONDS, so keep the new session active while it finishes
-    final_wave = f"Wave {WAVES - 1} rolls in."
-    deadline = time.monotonic() + WAVES * WAVE_DELAY_S
-    while time.monotonic() < deadline:
-        if _shows_within(page, final_wave, 1_000):
-            break
-        _work_in(page)
-    expect(conversation(page)).to_contain_text(final_wave)
+        _expect_the_chat(page, path, "Wave 0 rolls in.")
+        assert connections.wait_until_open(CONNECTION_TIMEOUT_S), (
+            "signing in opened no live connection"
+        )
+        flush_now.set()
+        final_wave = f"Wave {WAVES - 1} rolls in."
+        expect(conversation(page)).to_contain_text(final_wave, timeout=PAGE_TIMEOUT_MS)
+    finally:
+        flush_now.set()
 
 
 def test_working_in_one_tab_keeps_every_tab_signed_in_past_the_idle_timeout(idle_timeout, page_for):
@@ -438,7 +454,7 @@ def test_working_in_one_tab_keeps_every_tab_signed_in_past_the_idle_timeout(idle
     _expect_the_chat(other_tab, path, answer)
 
     # the person works only in the first tab, for well past the idle timeout
-    work_until = signed_in_at + IDLE_SECONDS * 3
+    work_until = signed_in_at + 26
     while time.monotonic() < work_until:
         _work_in(page)
         page.wait_for_timeout(1_000)

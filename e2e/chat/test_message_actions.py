@@ -54,6 +54,19 @@ EVERY_LASTING_PLACE = tuple(place for place in EVERYWHERE if place != TEMPORARY_
 
 
 @pytest.fixture
+def one_turn(chat_for, make_user, upstream) -> ChatSurface:
+    """A fresh account's chat with one question answered, open in the browser."""
+    chat = chat_for(make_user())
+    upstream.queue(
+        reply.text("About ten million people.", match=reply.answering("How many people"))
+    )
+    send(chat, "How many people live in Portugal?")
+    expect_reply(chat, "About ten million people.")
+    expect(chat.page).to_have_url(re.compile(r"/c/"))
+    return chat
+
+
+@pytest.fixture
 def two_turns(chat_for, make_user, upstream) -> ChatSurface:
     """A fresh account's chat with two questions answered, open in the browser."""
     chat = chat_for(make_user())
@@ -161,9 +174,9 @@ def _regenerate_menu(chat: ChatSurface) -> Locator:
 
 
 @pytest.mark.chat_surfaces(*EVERYWHERE)
-def test_a_suggested_change_is_sent_after_the_question(two_turns, upstream):
+def test_a_suggested_change_is_sent_after_the_question(one_turn, upstream):
     """In a side chat: open-webui/open-webui#34014."""
-    chat = two_turns
+    chat = one_turn
     upstream.queue(
         reply.text("Roughly 545,000 in the city.", match=reply.answering("just the city"))
     )
@@ -177,9 +190,9 @@ def test_a_suggested_change_is_sent_after_the_question(two_turns, upstream):
 
 
 @pytest.mark.chat_surfaces(*EVERYWHERE)
-def test_more_concise_asks_the_model_for_a_shorter_reply(two_turns, upstream):
+def test_more_concise_asks_the_model_for_a_shorter_reply(one_turn, upstream):
     """In a side chat: open-webui/open-webui#34014."""
-    chat = two_turns
+    chat = one_turn
     upstream.queue(reply.text("Ten million.", match=reply.answering("More Concise")))
     _regenerate_menu(chat).get_by_role("menuitem", name="More Concise").click()
 
@@ -188,9 +201,9 @@ def test_more_concise_asks_the_model_for_a_shorter_reply(two_turns, upstream):
 
 
 @pytest.mark.chat_surfaces(*EVERY_LASTING_PLACE)
-def test_a_saved_question_edit_is_kept_without_a_new_reply(two_turns, upstream):
+def test_a_saved_question_edit_is_kept_without_a_new_reply(one_turn, upstream):
     """In a side chat: open-webui/open-webui#34014."""
-    chat = two_turns
+    chat = one_turn
     requests_before = len(upstream.chat_requests())
     second_question = _shown(_questions(chat).last)
     second_question.get_by_role("button", name="Edit").click()

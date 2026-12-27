@@ -141,10 +141,15 @@ def open_documents(page: Page) -> Locator:
     return _documents_tab(page)
 
 
-@pytest.fixture
-def documents(ranked, page_for) -> Locator:
+def _admin_documents(page_for, ranked) -> Locator:
     """The admin's Documents tab on the keyword-embedding instance."""
     return _documents_tab(page_for(admin_of(ranked), path=DOCUMENTS_PATH))
+
+
+def _update_retrieval_config(ranked, **changes) -> None:
+    with ranked.client() as client:
+        saved = client.post(RETRIEVAL_CONFIG[1], json=changes)
+    assert saved.status_code == 200, saved.text
 
 
 @pytest.fixture
@@ -239,10 +244,14 @@ def unique_question(text: str) -> str:
 # one model: the sources belong to the reply the file was retrieved for; a temporary chat sends
 # the whole file without retrieving passages, the main chat alike
 @pytest.mark.chat_surfaces(*(place for place in EVERYWHERE if place != TEMPORARY_SIDE))
-def test_top_k_decides_how_many_passages_are_cited(documents, ranked_chat_for, ranked, reader):
+def test_top_k_decides_how_many_passages_are_cited(page_for, ranked_chat_for, ranked, reader):
     """In a side chat: open-webui/open-webui#34017."""
-    field(documents, "Top K").fill("2")
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "Top K").fill("2")
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, TOP_K=2)
 
     chat = ask_about_the_notes(
         ranked_chat_for, ranked, reader, unique_question("Where do herons hunt?")
@@ -252,13 +261,24 @@ def test_top_k_decides_how_many_passages_are_cited(documents, ranked_chat_for, r
 
 
 def test_hybrid_search_with_a_threshold_cites_only_matching_passages(
-    documents, ranked_chat_for, ranked, reader
+    page_for, ranked_chat_for, ranked, reader
 ):
-    field(documents, "Top K").fill("6")
-    set_switch(documents, "Hybrid Search", turn_on=True)
-    field(documents, "Top K Reranker").fill("6")
-    field(documents, "Relevance Threshold").fill("0.5")
-    save(documents)
+    documents = None
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "Top K").fill("6")
+        set_switch(documents, "Hybrid Search", turn_on=True)
+        field(documents, "Top K Reranker").fill("6")
+        field(documents, "Relevance Threshold").fill("0.5")
+        save(documents)
+    else:
+        _update_retrieval_config(
+            ranked,
+            TOP_K=6,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            TOP_K_RERANKER=6,
+            RELEVANCE_THRESHOLD=0.5,
+        )
 
     question = unique_question("Where do herons hunt?")
     chat = ask_about_the_notes(ranked_chat_for, ranked, reader, question)
@@ -267,9 +287,12 @@ def test_hybrid_search_with_a_threshold_cites_only_matching_passages(
     sent = sent_to_the_model(ranked, question)
     assert [paragraph for paragraph in PARAGRAPHS if paragraph in sent] == HERONS, sent
 
-    documents = open_documents(documents.page)
-    set_switch(documents, "Hybrid Search", turn_on=False)
-    save(documents)
+    if documents is not None:
+        documents = open_documents(documents.page)
+        set_switch(documents, "Hybrid Search", turn_on=False)
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, ENABLE_RAG_HYBRID_SEARCH=False)
     chat = ask_about_the_notes(
         ranked_chat_for, ranked, reader, unique_question("Where do herons hunt?")
     )
@@ -292,17 +315,30 @@ def reranker():
 
 
 def test_an_external_reranker_picks_the_cited_passage(
-    documents, ranked_chat_for, ranked, reader, reranker
+    page_for, ranked_chat_for, ranked, reader, reranker
 ):
-    field(documents, "Top K").fill("6")
-    set_switch(documents, "Hybrid Search", turn_on=True)
-    documents.get_by_role("combobox", name="Reranking Engine").select_option("external")
-    # the embedding engine's URL and key fields carry the same labels
-    field(documents, "API Base URL").last.fill(f"{reranker.base_url}/rerank")
-    documents.get_by_placeholder("API Key", exact=True).last.fill("rerank-key")
-    field(documents, "Reranking Model").fill("grebe-ranker")
-    field(documents, "Top K Reranker").fill("1")
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "Top K").fill("6")
+        set_switch(documents, "Hybrid Search", turn_on=True)
+        documents.get_by_role("combobox", name="Reranking Engine").select_option("external")
+        # the embedding engine's URL and key fields carry the same labels
+        field(documents, "API Base URL").last.fill(f"{reranker.base_url}/rerank")
+        documents.get_by_placeholder("API Key", exact=True).last.fill("rerank-key")
+        field(documents, "Reranking Model").fill("grebe-ranker")
+        field(documents, "Top K Reranker").fill("1")
+        save(documents)
+    else:
+        _update_retrieval_config(
+            ranked,
+            TOP_K=6,
+            ENABLE_RAG_HYBRID_SEARCH=True,
+            RAG_RERANKING_ENGINE="external",
+            RAG_EXTERNAL_RERANKER_URL=f"{reranker.base_url}/rerank",
+            RAG_EXTERNAL_RERANKER_API_KEY="rerank-key",
+            RAG_RERANKING_MODEL="grebe-ranker",
+            TOP_K_RERANKER=1,
+        )
 
     question = unique_question("Where do herons hunt?")
     chat = ask_about_the_notes(ranked_chat_for, ranked, reader, question)
@@ -321,10 +357,14 @@ def test_an_external_reranker_picks_the_cited_passage(
 
 
 def test_chunk_size_decides_how_much_each_cited_passage_holds(
-    documents, ranked_chat_for, ranked, reader
+    page_for, ranked_chat_for, ranked, reader
 ):
-    field(documents, "Chunk Size").fill("1000")
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "Chunk Size").fill("1000")
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, CHUNK_SIZE=1000)
 
     chat = ask_about_the_notes(
         ranked_chat_for, ranked, reader, unique_question("Where do herons hunt?")
@@ -335,12 +375,16 @@ def test_chunk_size_decides_how_much_each_cited_passage_holds(
 
 
 def test_chunk_overlap_repeats_a_sentence_in_neighbouring_passages(
-    documents, ranked_chat_for, ranked, reader
+    page_for, ranked_chat_for, ranked, reader
 ):
-    field(documents, "Top K").fill("2")
-    field(documents, "Chunk Size").fill("100")
-    field(documents, "Chunk Overlap").fill("50")
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "Top K").fill("2")
+        field(documents, "Chunk Size").fill("100")
+        field(documents, "Chunk Overlap").fill("50")
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, TOP_K=2, CHUNK_SIZE=100, CHUNK_OVERLAP=50)
 
     chat = ask_about_the_notes(
         ranked_chat_for, ranked, reader, unique_question("Where do otters play?")
@@ -352,11 +396,15 @@ def test_chunk_overlap_repeats_a_sentence_in_neighbouring_passages(
 
 
 def test_full_context_mode_gives_the_model_the_whole_file(
-    documents, ranked_chat_for, ranked, reader
+    page_for, ranked_chat_for, ranked, reader
 ):
-    set_switch(documents, "Always Use Full Text", turn_on=True)
-    expect(documents.get_by_text("Top K", exact=True)).to_have_count(0)
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        set_switch(documents, "Always Use Full Text", turn_on=True)
+        expect(documents.get_by_text("Top K", exact=True)).to_have_count(0)
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, RAG_FULL_CONTEXT=True)
 
     question = unique_question("Where do herons hunt?")
     chat = ask_about_the_notes(ranked_chat_for, ranked, reader, question)
@@ -366,10 +414,14 @@ def test_full_context_mode_gives_the_model_the_whole_file(
     expect_cited(cited_file(chat), PARAGRAPHS)
 
 
-def test_a_rag_template_frames_what_the_model_is_sent(documents, ranked_chat_for, ranked, reader):
+def test_a_rag_template_frames_what_the_model_is_sent(page_for, ranked_chat_for, ranked, reader):
     template = "Answer only from these notes:\n{{CONTEXT}}\nThe question was: {{QUERY}}"
-    field(documents, "RAG Template", kind="textarea").fill(template)
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "RAG Template", kind="textarea").fill(template)
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, RAG_TEMPLATE=template)
 
     question = unique_question("Which grebe dances?")
     ask_about_the_notes(ranked_chat_for, ranked, reader, question)
@@ -381,14 +433,18 @@ def test_a_rag_template_frames_what_the_model_is_sent(documents, ranked_chat_for
 
 
 def test_a_template_placing_the_context_twice_is_flagged_and_sends_it_twice(
-    documents, ranked_chat_for, ranked, reader
+    page_for, ranked_chat_for, ranked, reader
 ):
     template = "Notes:\n{{CONTEXT}}\nQuestion: {{QUERY}}\nNotes again:\n{{CONTEXT}}"
-    field(documents, "RAG Template", kind="textarea").fill(template)
-    expect(
-        documents.get_by_text("This template contains multiple context placeholders")
-    ).to_be_visible()
-    save(documents)
+    if ranked_chat_for.place == MAIN_CHAT:
+        documents = _admin_documents(page_for, ranked)
+        field(documents, "RAG Template", kind="textarea").fill(template)
+        expect(
+            documents.get_by_text("This template contains multiple context placeholders")
+        ).to_be_visible()
+        save(documents)
+    else:
+        _update_retrieval_config(ranked, RAG_TEMPLATE=template)
 
     question = unique_question("Which grebe dances?")
     ask_about_the_notes(ranked_chat_for, ranked, reader, question)

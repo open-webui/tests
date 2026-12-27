@@ -49,9 +49,12 @@ RECORD_RATES = """() => {
 PLAYED_RATES = "() => window.playedRates"
 
 
+AUDIO_SETTINGS_PATH = "/?settings=audio"
+
+
 @pytest.fixture(autouse=True)
 def short_sentences(speech_engine):
-    speech_engine.speech = silent_wav(1.5)
+    speech_engine.speech = silent_wav(0.5)
 
 
 def reply_text() -> str:
@@ -65,7 +68,6 @@ def reply_text() -> str:
 
 
 def set_speed(page: Page) -> None:
-    page.goto("/?settings=audio")
     tab = page.locator("#tab-audio")
     speed = tab.get_by_role("spinbutton", name="Speech Playback Speed")
     expect(speed).to_be_visible()
@@ -73,6 +75,15 @@ def set_speed(page: Page) -> None:
     with page.expect_response(lambda response: "/user/settings/update" in response.url):
         tab.get_by_role("button", name="Save").click()
     expect(page.get_by_text("Settings saved successfully!").first).to_be_visible()
+
+
+def _save_audio_settings(account, *, auto_playback: bool = False) -> None:
+    ui: dict = {"audio": {"tts": {"playbackRate": SPEED}}}
+    if auto_playback:
+        ui["responseAutoPlayback"] = True
+    with account.client() as client:
+        saved = client.post("/api/v1/users/user/settings/update", json={"ui": ui})
+    assert saved.status_code == 200, saved.text
 
 
 def played_rates(page: Page) -> list[float]:
@@ -85,7 +96,10 @@ def played_rates(page: Page) -> list[float]:
 def test_every_sentence_read_aloud_plays_at_the_chosen_speed(page_for, chat_for, make_user):
     """In a side chat: open-webui/open-webui#34014."""
     owner = make_user()
-    set_speed(page_for(owner))
+    if chat_for.place == MAIN_CHAT:
+        set_speed(page_for(owner, path=AUDIO_SETTINGS_PATH))
+    else:
+        _save_audio_settings(owner)
     text = reply_text()
     with owner.client() as client:
         chat_id, _ = seed_chat(
@@ -108,12 +122,15 @@ def test_every_sentence_of_an_auto_played_reply_plays_at_the_chosen_speed(
 ):
     """In a side chat: open-webui/open-webui#34024."""
     account = make_user()
-    page = page_for(account)
-    set_speed(page)
-    switch = page.locator("#tab-audio").get_by_role("switch", name="Auto-Playback Response")
-    with page.expect_response(lambda response: "/user/settings/update" in response.url):
-        switch.click()
-    expect(switch).to_be_checked()
+    if chat_for.place == MAIN_CHAT:
+        page = page_for(account, path=AUDIO_SETTINGS_PATH)
+        set_speed(page)
+        switch = page.locator("#tab-audio").get_by_role("switch", name="Auto-Playback Response")
+        with page.expect_response(lambda response: "/user/settings/update" in response.url):
+            switch.click()
+        expect(switch).to_be_checked()
+    else:
+        _save_audio_settings(account, auto_playback=True)
     question = "which lamps burn?"
     text = reply_text()
     upstream.queue(reply.text(text, match=reply.answering(question)))
