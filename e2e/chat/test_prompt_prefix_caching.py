@@ -407,7 +407,8 @@ def test_a_chat_in_a_folder_with_its_own_prompt_and_knowledge_only_appends(
         calling("query_knowledge_files", {"query": "ferry"}),
         reply.text("At 06:40 (handbook.txt)."),
     )
-    title = chat.tab.inner_text().strip()
+    expect(chat.stop_button).to_be_hidden()
+    title = chat.title
     # since 1fbb42be9 a folder opens again as it was left, its chat in the tab beside it
     chat.page.reload()
     chat = side_chat_titled(chat.page, title, chat.place)
