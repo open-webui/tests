@@ -324,21 +324,9 @@ def upgrade(request, tmp_path_factory) -> Iterator[Upgrade]:
     ) as upgraded:
         restart = _measured(upgraded.backend)
         owners = {chat["owner"] for chat in before.chats.values()}
-        for owner in owners:
-            upgraded.client(owner).close()  # signs in once, before the threads share the tokens
-        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
         with contextlib.ExitStack() as stack:
-            clients = {
-                owner: stack.enter_context(
-                    httpx.Client(
-                        base_url=upgraded.backend.base_url,
-                        headers={"Authorization": f"Bearer {upgraded.tokens[owner]}"},
-                        timeout=120.0,
-                        limits=limits,
-                    )
-                )
-                for owner in owners
-            }
+            # sign in once per owner sequentially before threads share the pooled clients
+            clients = {owner: stack.enter_context(upgraded.client(owner)) for owner in owners}
             with ThreadPoolExecutor(max_workers=8) as pool:
                 opened = dict(
                     zip(

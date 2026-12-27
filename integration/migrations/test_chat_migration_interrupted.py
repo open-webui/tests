@@ -291,21 +291,9 @@ def restarted(request, tmp_path_factory) -> Iterator[Restarted]:
         still_in_blob, stored = _stored_messages(killed.release.database_url, set(killed.before))
         sample_ids = _http_sample_ids(killed)
         owners = {killed.before[chat_id]["owner"] for chat_id in sample_ids}
-        for owner in owners:
-            upgraded.client(owner).close()  # signs in once, before the threads share the tokens
-        limits = httpx.Limits(max_connections=16, max_keepalive_connections=16)
         with contextlib.ExitStack() as stack:
-            clients = {
-                owner: stack.enter_context(
-                    httpx.Client(
-                        base_url=upgraded.backend.base_url,
-                        headers={"Authorization": f"Bearer {upgraded.tokens[owner]}"},
-                        timeout=120.0,
-                        limits=limits,
-                    )
-                )
-                for owner in owners
-            }
+            # sign in once per owner sequentially before threads share the pooled clients
+            clients = {owner: stack.enter_context(upgraded.client(owner)) for owner in owners}
 
             def open_chat(chat_id: str) -> dict:
                 return _open(clients[killed.before[chat_id]["owner"]], chat_id)

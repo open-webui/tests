@@ -28,6 +28,12 @@ def _expire_idle_early(init):
             limits = httpx.Limits(
                 max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEPALIVE_EXPIRY
             )
+        elif limits.keepalive_expiry is None or limits.keepalive_expiry > KEEPALIVE_EXPIRY:
+            limits = httpx.Limits(
+                max_connections=limits.max_connections,
+                max_keepalive_connections=limits.max_keepalive_connections,
+                keepalive_expiry=KEEPALIVE_EXPIRY,
+            )
         if (
             kwargs.get("verify", True) is True
             and not kwargs.get("cert")
