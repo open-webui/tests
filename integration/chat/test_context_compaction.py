@@ -279,13 +279,13 @@ def compaction_model(upstream, admin):
     upstream.models.append(COMPACTION_MODEL)
     try:
         with admin.client() as client:
-            client.get("/api/models").raise_for_status()
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
         yield COMPACTION_MODEL
     finally:
         if COMPACTION_MODEL in upstream.models:
             upstream.models.remove(COMPACTION_MODEL)
         with admin.client() as client:
-            client.get("/api/models").raise_for_status()
+            client.get("/api/models", params={"refresh": "true"}).raise_for_status()
 
 
 @pytest.mark.parametrize(
