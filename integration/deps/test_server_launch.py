@@ -5,17 +5,19 @@ with `forwarded_allow_ips='*'`, `workers=UVICORN_WORKERS` and
 `ws_per_message_deflate=UVICORN_WS_PER_MESSAGE_DEFLATE`. So a reverse proxy's `X-Forwarded-For`
 and `X-Forwarded-Proto` are trusted from any address (the client address the audit log records,
 the scheme of the SSO callback it sends the provider), `UVICORN_WORKERS` worker processes serve
-the port, and the socket's WebSocket takes per-message compression unless it is switched off.
+the port, and the socket's WebSocket leaves per-message compression off by default (since
+699473e85c, #37120) unless `UVICORN_WS_PER_MESSAGE_DEFLATE` switches it on.
 `open-webui dev` runs it with `reload=True`: uvicorn's reloader starts the server in a process of
 its own and starts a new one when a Python file under the working directory changes.
 Each boot runs the real launcher from a scratch directory; requests reach it from 127.0.0.2, an
 address uvicorn trusts only when told to. The container's `start.sh`, which runs the uvicorn
 command line instead, is integration/config/test_start_sh.py (twin of unit/deps/test_uvicorn.py).
 
-Discriminates: passes on dev ef67cc3fa. In a backend copy whose launcher leaves out
+Discriminates: passes on dev 329d62a727. In a backend copy whose launcher leaves out
 `forwarded_allow_ips`, the audit log records 127.0.0.2 and the callback stays on http; one that
-passes `workers=1` starts no worker processes; one that leaves out `ws_per_message_deflate` keeps
-compression on with it switched off; `dev` passing `reload=False` runs no reloader.
+passes `workers=1` starts no worker processes; on 699473e85c~1 (or a copy that leaves out
+`ws_per_message_deflate`), compression stays on by default; `dev` passing `reload=False` runs no
+reloader.
 """
 
 from __future__ import annotations
@@ -110,6 +112,8 @@ def serving(directory: Path, settings: dict[str, str], command: str = "serve") -
         }
     )
     env.pop("FORWARDED_ALLOW_IPS", None)  # uvicorn's own default, which the launcher overrides
+    if "UVICORN_WS_PER_MESSAGE_DEFLATE" not in settings:
+        env.pop("UVICORN_WS_PER_MESSAGE_DEFLATE", None)
     log_path = directory / "server.log"
     with open(log_path, "w", encoding="utf-8") as log_file:
         process = subprocess.Popen(
@@ -224,14 +228,19 @@ def test_the_scheme_a_proxy_forwards_names_the_sso_callback(launched):
     assert query["redirect_uri"].startswith("https://127.0.0.1:"), query["redirect_uri"]
 
 
-def test_the_socket_takes_per_message_compression_by_default(launched):
-    assert _offers_compression(launched)
+def test_the_socket_leaves_per_message_compression_off_by_default(launched):
+    assert not _offers_compression(launched), (
+        "open-webui serve negotiated permessage-deflate by default, "
+        "although UVICORN_WS_PER_MESSAGE_DEFLATE defaults to false (#37120)"
+    )
 
 
-def test_per_message_compression_can_be_switched_off(tmp_path):
-    settings = {"UVICORN_WS_PER_MESSAGE_DEFLATE": "false"}
+def test_per_message_compression_can_be_switched_on(tmp_path):
+    settings = {"UVICORN_WS_PER_MESSAGE_DEFLATE": "true"}
     with serving(tmp_path, settings) as served:
-        assert not _offers_compression(served)
+        assert _offers_compression(served), (
+            "UVICORN_WS_PER_MESSAGE_DEFLATE=true did not enable permessage-deflate"
+        )
 
 
 def test_the_development_launcher_restarts_the_server_when_code_changes(tmp_path):
