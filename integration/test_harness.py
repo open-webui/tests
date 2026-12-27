@@ -53,9 +53,11 @@ def test_the_shared_instance_keeps_its_accounts_in_postgres(instance, admin):
 
 
 @pytest.mark.skipif(not backends.REDIS, reason="OWUI_TEST_REDIS is not set")
-def test_the_shared_instance_keeps_its_model_pool_in_redis(instance):
+def test_the_shared_instance_keeps_its_model_pool_in_redis(instance, admin):
     import redis
 
     assert instance.redis_url, "the shared instance was booted without Redis"
+    with admin.client() as http:
+        http.get("/api/models").raise_for_status()
     with redis.Redis.from_url(instance.redis_url, decode_responses=True) as client:
         assert MOCK_MODEL_ID in client.hkeys("open-webui:models")
