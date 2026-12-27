@@ -206,7 +206,7 @@ def test_shift_tab_reaches_regenerate_and_try_again_adds_a_version(keyboard_chat
 
     press_until_focused(keyboard_chat, "Shift+Tab", reply_button(keyboard_chat, "Regenerate"))
     keyboard_chat.page.keyboard.press("Enter")
-    menu = keyboard_chat.page.get_by_role("menu")
+    menu = keyboard_chat.page.get_by_role("dialog", name="Regenerate", exact=True)
     expect_focus_inside(keyboard_chat.page, menu)
     try_again = menu.get_by_role("menuitem", name="Try Again")
     press_until_focused(keyboard_chat, "Tab", try_again, limit=5)
@@ -222,11 +222,12 @@ def test_escape_closes_the_regenerate_menu_and_gives_the_focus_back(keyboard_cha
     regenerate = reply_button(keyboard_chat, "Regenerate")
     press_until_focused(keyboard_chat, "Shift+Tab", regenerate)
     keyboard_chat.page.keyboard.press("Enter")
-    expect_focus_inside(keyboard_chat.page, keyboard_chat.page.get_by_role("menu"))
+    menu = keyboard_chat.page.get_by_role("dialog", name="Regenerate", exact=True)
+    expect_focus_inside(keyboard_chat.page, menu)
 
     keyboard_chat.page.keyboard.press("Escape")
 
-    expect(keyboard_chat.page.get_by_role("menu")).to_have_count(0)
+    expect(menu).to_have_count(0)
     expect(regenerate).to_be_focused()
 
 

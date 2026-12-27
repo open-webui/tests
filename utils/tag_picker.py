@@ -15,11 +15,13 @@ from utils.chat_ui import chat_input
 
 
 def open_tag_picker(page: Page) -> Locator:
-    """Open the open chat's Chat actions menu and its Tags entry; return the picker's menu."""
+    """Open the open chat's Chat actions menu and its Tags entry; return the picker's dialog."""
     expect(chat_input(page)).to_be_visible()
     page.get_by_label("Chat actions").first.click()
     page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^Tags\b")).click()
-    picker = page.get_by_role("menu").filter(has=page.get_by_label("Find or create a tag"))
+    picker = page.get_by_role("dialog", name="Tags", exact=True).filter(
+        has=page.get_by_label("Find or create a tag")
+    )
     expect(picker.get_by_label("Find or create a tag")).to_be_visible()
     return picker
 

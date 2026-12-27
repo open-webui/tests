@@ -337,7 +337,7 @@ def test_text_typed_into_a_new_note_chat_leaves_a_new_chats_unsent_text_alone(
     note_chat = _note_tab_chat(page)
     note_chat.expect_reply("Gloves and a hat.")
     # a second, new chat next to the note; the answer's notification can cover the button
-    note_chat.button("Chat history").press("Enter")
+    note_chat.button(re.compile(r"^Chat history: ")).press("Enter")
     page.get_by_role("menu").get_by_text("New chat", exact=True).click()
     expect(note_chat.replies).to_have_count(0)
     note_chat.input.click()

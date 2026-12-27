@@ -109,7 +109,7 @@ def _exit_edit_layout(page: Page) -> None:
 def _open_add_widget(page: Page) -> tuple[Locator, Locator]:
     menu = _open_edit_home(page)
     menu.get_by_role("menuitem", name="Add widget", exact=True).click()
-    sub_menu = page.get_by_role("menu").last
+    sub_menu = page.get_by_role("dialog", name="Add widget", exact=True)
     expect(sub_menu.get_by_placeholder("Search widgets")).to_be_visible()
     return menu, sub_menu
 

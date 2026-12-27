@@ -653,15 +653,16 @@ def test_knowledge_added_on_the_folder_page_is_listed_kept_and_reaches_a_new_cha
         section = _show_knowledge(page)
         expect(section.get_by_text("No knowledge yet")).to_be_visible()
         section.get_by_role("button", name="Add knowledge").click()
-        page.get_by_role("menu").get_by_placeholder("Search knowledge").fill(tag)
-        page.get_by_role("menuitem", name=base_name).click()
+        knowledge = page.get_by_role("dialog", name="Knowledge", exact=True)
+        knowledge.get_by_placeholder("Search knowledge").fill(tag)
+        knowledge.get_by_role("menuitem", name=base_name).click()
         expect(_knowledge_row(section, base_name)).to_be_visible()
         _settled(section)
-        page.get_by_role("menuitem", name=note_title).click()
+        knowledge.get_by_role("menuitem", name=note_title).click()
         expect(_knowledge_row(section, note_title)).to_be_visible()
         _settled(section)
         with page.expect_file_chooser() as chooser:
-            page.get_by_role("menuitem", name="Upload Files").click()
+            knowledge.get_by_role("menuitem", name="Upload Files").click()
         chooser.value.set_files(
             files=[{"name": "moorings.txt", "mimeType": "text/plain", "buffer": b"Berth 4."}]
         )
@@ -1105,11 +1106,11 @@ def test_a_tag_made_and_coloured_in_the_chat_menu_shows_its_colour_on_the_folder
     late_menu_entry(picker, f"Create “{tag}”").click()
     expect(tag_entry(picker, tag)).to_have_attribute("aria-checked", "true")
     late_menu_entry(picker, f"Color for {tag}", exact=True).click()
-    colours = picker.get_by_role("radiogroup", name=f"Color for {tag}")
-    current = colours.get_by_role("radio", checked=True)
+    colours = picker.get_by_role("group", name=f"Color for {tag}")
+    current = colours.get_by_role("menuitemradio", checked=True)
     expect(current).to_have_count(1)
     choice = "teal" if current.get_attribute("aria-label") != "teal" else "red"
-    swatch = colours.get_by_role("radio", name=choice, exact=True)
+    swatch = colours.get_by_role("menuitemradio", name=choice, exact=True)
     with page.expect_response(
         lambda response: response.request.method == "PATCH" and response.url.endswith("/tags")
     ) as coloured:
@@ -1189,7 +1190,7 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
         "(open-webui/open-webui#36499)",
     ).to_be_visible()
     new_button.click()
-    creating = page.get_by_role("dialog")
+    creating = page.get_by_role("dialog").filter(has=page.get_by_placeholder("Automation name"))
     wait_until_loaded(creating)
     destination = (
         creating.get_by_text("Destination", exact=True).locator("xpath=..").get_by_role("button")
@@ -1201,14 +1202,14 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
     ).to_have_text(folder_name)
 
     destination.click()
-    destinations = page.get_by_role("menu")
+    destinations = page.get_by_role("dialog", name="Destination", exact=True)
     expect(destinations.get_by_role("menuitemradio", name=folder_name, exact=True)).to_be_checked()
     destinations.get_by_role("menuitemradio", name="New chat", exact=True).click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destinations).to_have_count(0)
     expect(destination).to_have_text("New chat")
 
     destination.click()
-    destinations = page.get_by_role("menu")
+    destinations = page.get_by_role("dialog", name="Destination", exact=True)
     expect(destinations.get_by_role("menuitemradio", name="New chat", exact=True)).to_be_checked()
     destinations.get_by_role("menuitemradio", name="Folder", exact=True).click()
     destinations.get_by_placeholder("Search folders").fill(readonly_folder_name)
@@ -1224,11 +1225,11 @@ def test_a_writing_member_creates_an_automation_from_the_shared_folders_page(
         "(open-webui/open-webui#36499)",
     ).to_be_visible()
     shared_option.click()
-    expect(page.get_by_role("menu")).to_have_count(0)
+    expect(destinations).to_have_count(0)
     expect(destination).to_have_text(folder_name)
 
     creating.get_by_role("button", name="Select model").first.click()
-    picker = page.get_by_role("menu")
+    picker = page.get_by_role("dialog", name="Model", exact=True)
     picker.get_by_role("textbox", name="Search a model").fill(MOCK_MODEL_ID)
     picker.get_by_role("menuitemradio", name=MOCK_MODEL_ID).click()
     dialog_name_box(creating).fill(name)

@@ -157,7 +157,7 @@ def test_a_deleted_question_and_its_reply_stay_gone(two_turns, upstream):
 def _regenerate_menu(chat: ChatSurface) -> Locator:
     regenerate = _shown(_whole_reply(last_reply(chat))).get_by_role("button", name="Regenerate")
     regenerate.last.click()  # the menu trigger wraps the button of the same name
-    return chat.page.get_by_role("menu")
+    return chat.page.get_by_role("dialog", name="Regenerate", exact=True)
 
 
 @pytest.mark.chat_surfaces(*EVERYWHERE)
@@ -169,7 +169,7 @@ def test_a_suggested_change_is_sent_after_the_question(two_turns, upstream):
     )
     menu = _regenerate_menu(chat)
     menu.get_by_placeholder("Suggest a change").fill("just the city, please")
-    menu.get_by_role("menuitem", name="Submit suggestion").click()
+    menu.get_by_role("button", name="Submit suggestion").click()
 
     expect_reply(chat, "Roughly 545,000 in the city.")
     expect(conversation(chat).get_by_text("2/2")).to_be_visible()

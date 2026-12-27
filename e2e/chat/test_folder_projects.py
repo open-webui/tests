@@ -226,23 +226,24 @@ def test_the_folder_settings_reach_a_new_chat_started_in_the_folder(
         page = page_for(owner)
         sidebar = open_sidebar(page)
         folder_menu(sidebar, "Harbour").get_by_role("menuitem", name="Edit").click()
-        dialog = page.get_by_role("dialog")
+        dialog = page.get_by_role("dialog", name="Edit Folder", exact=True)
         open_advanced(dialog)
         dialog.get_by_placeholder(re.compile("Write your model system prompt")).fill(SYSTEM_PROMPT)
         dialog.get_by_role("button", name=re.compile("^Knowledge")).and_(
             dialog.locator("button[aria-expanded]")
         ).click()
-        page.get_by_placeholder("Search knowledge").fill(base_name)
-        page.get_by_role("menuitem", name=base_name).click()
+        knowledge = page.get_by_role("dialog", name="Knowledge", exact=True)
+        knowledge.get_by_placeholder("Search knowledge").fill(base_name)
+        knowledge.get_by_role("menuitem", name=base_name).click()
         expect(dialog.get_by_text(base_name)).to_be_visible()
         with page.expect_file_chooser() as chooser:
-            page.get_by_role("menuitem", name="Upload Files").click()
+            knowledge.get_by_role("menuitem", name="Upload Files").click()
         chooser.value.set_files(
             files=[{"name": "moorings.txt", "mimeType": "text/plain", "buffer": b"Berth 4."}]
         )
         expect(dialog.get_by_text("moorings.txt")).to_be_visible()
         expect(page.get_by_text("Uploading")).to_have_count(0)
-        page.get_by_role("menuitem", name="Done").click()
+        knowledge.get_by_role("menuitem", name="Done").click()
         dialog.get_by_role("button", name="Save").click()
         expect(page.get_by_text("Folder updated successfully")).to_be_visible()
 

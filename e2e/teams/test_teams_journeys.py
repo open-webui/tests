@@ -310,7 +310,7 @@ def test_a_user_joins_a_public_team_from_its_page_and_another_from_the_sidebar(
     assert member_roles(owner, from_page["id"]).get(visitor.id) == "member"
 
     sidebar.get_by_role("button", name="Add", exact=True).click()
-    menu = page.get_by_role("menu")
+    menu = page.get_by_role("dialog", name="Add", exact=True)
     menu.get_by_role("textbox", name="Search").fill(from_sidebar["name"])
     expect(late_menu_entry(menu, from_page["name"])).to_have_count(0)
     expect(late_menu_entry(menu, "Create Team")).to_have_count(0)

@@ -45,7 +45,7 @@ def _open_user_menu(page: Page) -> None:
 def _set_status(page: Page, message: str) -> None:
     _open_user_menu(page)
     page.get_by_role("menuitem", name="Update your status").click()
-    dialog = page.get_by_role("dialog")
+    dialog = page.get_by_role("dialog", name="Set your status", exact=True)
     # the emoji picker button has no name; it is the dialog's second button after Close
     dialog.get_by_role("button").nth(1).click()
     pick_emoji(page, "rocket")

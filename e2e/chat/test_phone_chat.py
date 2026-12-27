@@ -364,7 +364,7 @@ def test_try_again_from_the_regenerate_menu_adds_a_version(phone, upstream):
     upstream.queue(reply.text("The Mekong.", match=reply.answering(question)))
 
     tap_on_screen(whole_reply(phone).get_by_role("button", name="Regenerate").last)
-    menu = phone.get_by_role("menu")
+    menu = phone.get_by_role("dialog", name="Regenerate", exact=True)
     for entry in ("Try Again", "Add Details", "More Concise"):
         expect_on_screen(menu.get_by_role("menuitem", name=entry))
     expect_on_screen(menu.get_by_placeholder("Suggest a change"))
