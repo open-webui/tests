@@ -54,6 +54,7 @@ from utils.file_browser import (
     crumb,
     enter,
     entries_of,
+    expect_browser_error,
     expect_listed,
     file_browser,
     folder_menu,
@@ -181,7 +182,7 @@ def test_a_path_typed_into_the_path_above_the_list_opens_that_folder(browser, qu
     path = _type_path(browser, quay.name)
     path.fill(str(quay / "nowhere"))
     path.press("Enter")
-    expect(browser.get_by_text("Failed to load directory.", exact=False)).to_be_visible()
+    expect_browser_error(browser, "Failed to load directory.", exact=False)
 
     # the folders in the path still lead there
     crumb(browser, quay.name).click()

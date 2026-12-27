@@ -160,6 +160,14 @@ def test_system_info_shows_what_the_terminal_reports(
     assert fake_terminal.requests_to("/system/info"), "the window never asked the terminal"
 
 
+def _expect_error(container: Locator, text: str) -> Locator:
+    """The error shows visibly and reaches a live region inside `container`; returns it."""
+    expect(container.locator("[aria-live]").filter(has_text=text)).to_have_count(1)
+    visible = container.get_by_text(text).and_(container.page.locator(":not([aria-live])"))
+    expect(visible).to_be_visible()
+    return visible
+
+
 def test_system_info_says_when_the_terminal_cannot_answer(
     page_for, make_user, admin, preserve, fake_terminal
 ):
@@ -170,7 +178,7 @@ def test_system_info_says_when_the_terminal_cannot_answer(
 
     dialog = _open_system_info(page, name)
 
-    expect(dialog.get_by_role("alert")).to_contain_text("System info unavailable")
+    _expect_error(dialog, "System info unavailable")
     expect(dialog.get_by_role("progressbar")).to_have_count(0)
 
 
@@ -474,9 +482,7 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
     expect(section.get_by_role("button", name="Add", exact=True)).to_be_disabled()
     address.fill("unknown.example.invalid")
     section.get_by_role("button", name="Add", exact=True).click()
-    expect(section.get_by_role("alert")).to_contain_text(
-        "Unsupported Git host: unknown.example.invalid"
-    )
+    _expect_error(section, "Unsupported Git host: unknown.example.invalid")
 
     address.fill("git.example.com")
     section.get_by_role("button", name="Add", exact=True).click()
@@ -514,10 +520,10 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
     email_input.fill("ada@example.com")
     expect(save_identity).to_be_enabled()
 
-    # Save errors surface in an alert and leave the identity unsaved
+    # Save errors surface in the live region and visibly and leave the identity unsaved
     git.identity_error = "Permission denied writing gitconfig"
     save_identity.click()
-    expect(commit_as.get_by_role("alert")).to_contain_text("Permission denied writing gitconfig")
+    _expect_error(commit_as, "Permission denied writing gitconfig")
     expect(commit_as).to_contain_text("Not set on this machine yet.")
     expect(save_identity).to_be_enabled()
     assert git.identity_saves == []
@@ -525,7 +531,8 @@ def test_machine_settings_switches_tabs_and_manages_git_accounts_and_identity(
     # Saving persists to the terminal server and survives a reload and reopening the dialog
     git.identity_error = None
     save_identity.click()
-    expect(commit_as.get_by_role("alert")).to_have_count(0)
+    expect(commit_as.locator("[aria-live]")).to_have_text("")
+    expect(commit_as.get_by_text("Permission denied writing gitconfig")).to_have_count(0)
     expect(commit_as).to_contain_text("The name and email on commits made on this machine.")
     expect(save_identity).to_be_disabled()
     assert git.identity_saves == [("Ada Harbour", "ada@example.com")]
@@ -625,9 +632,8 @@ def test_clone_repository_auth_failure_opens_git_sign_in_and_retries(
     picker.get_by_label("Repository URL").fill("https://github.com/harbour/private-charts.git")
     picker.get_by_role("button", name="Clone repository").click()
 
-    alert = picker.get_by_role("alert")
-    expect(alert).to_contain_text("could not read Username")
-    sign_in_prompt = alert.get_by_role("button", name="Sign in to github.com…", exact=True)
+    error = _expect_error(picker.locator("form"), "could not read Username")
+    sign_in_prompt = error.get_by_role("button", name="Sign in to github.com…", exact=True)
     expect(sign_in_prompt).to_be_visible()
     expect(picker).to_contain_text("github.com · not signed in")
 
@@ -650,7 +656,8 @@ def test_clone_repository_auth_failure_opens_git_sign_in_and_retries(
 
     settings.get_by_role("button", name="Back", exact=True).click()
     expect(settings).to_have_count(0)
-    expect(picker.get_by_role("alert")).to_have_count(0)
+    expect(picker.locator("form [aria-live]")).to_have_text("")
+    expect(picker.get_by_text("could not read Username")).to_have_count(0)
     expect(picker).to_contain_text("github.com · signed in as octo-sailor")
 
     picker.get_by_role("button", name="Clone repository").click()

@@ -459,6 +459,14 @@ def _actions(page: Page, git: Locator) -> Locator:
     return menu
 
 
+def _expect_error(git: Locator, text: str) -> None:
+    """The error shows visibly and reaches a live region inside the Git panel."""
+    expect(git.locator("[aria-live]").filter(has_text=text)).to_have_text(text)
+    expect(
+        git.get_by_text(text, exact=True).and_(git.page.locator(":not([aria-live])"))
+    ).to_be_visible()
+
+
 def test_pull_requests_show_only_for_a_repository_that_has_them_and_list_by_state_and_search(
     page_for, forge
 ):
@@ -507,7 +515,7 @@ def test_pull_requests_show_only_for_a_repository_that_has_them_and_list_by_stat
     # a list the terminal cannot get says why, in the terminal's words
     forge.refusals["list"] = "gh: you are not signed in to github.com"
     _show(page, git, "Open")
-    expect(git.get_by_role("alert")).to_have_text("gh: you are not signed in to github.com")
+    _expect_error(git, "gh: you are not signed in to github.com")
 
 
 def test_a_pull_request_is_started_from_the_checked_out_branch_against_the_default_branch(
@@ -527,9 +535,7 @@ def test_a_pull_request_is_started_from_the_checked_out_branch_against_the_defau
     forge.refusals["create"] = "a pull request for branch east-channel already exists"
     create.click()
     # refused: the terminal's reason shows and what was typed stays
-    expect(git.get_by_role("alert")).to_have_text(
-        "a pull request for branch east-channel already exists"
-    )
+    _expect_error(git, "a pull request for branch east-channel already exists")
     expect(title).to_have_value("Sound the harbour mouth")
     assert 17 not in forge.pull_requests
 
@@ -732,7 +738,7 @@ def test_a_pull_request_is_closed_after_a_question_and_opened_again(page_for, fo
     # a refused step says why and leaves the pull request as it was
     forge.refusals["update-branch"] = "the branch is already up to date"
     _actions(page, git).get_by_role("menuitem", name="Update branch").click()
-    expect(git.get_by_role("alert")).to_have_text("the branch is already up to date")
+    _expect_error(git, "the branch is already up to date")
     expect(git.get_by_text("Open · Review required")).to_be_visible()
 
 
@@ -876,7 +882,7 @@ def test_issues_show_when_the_terminal_offers_them_and_list_by_state_and_search_
     git = expand_git_panel(page, "logbook")
     issues_view = git.get_by_role("tab", name=re.compile(r"^Issues"))
     # the view names how many issues are open
-    expect(issues_view).to_have_text(re.compile(r"^Issues\s*2$"))
+    expect(issues_view).to_have_text(re.compile(r"^Issues:\s*2$"))
     issues_view.click()
 
     _expect_listed(git, [5, 3])
@@ -900,7 +906,7 @@ def test_issues_show_when_the_terminal_offers_them_and_list_by_state_and_search_
 
     forge.refusals["issue/list"] = "gh: issues are disabled for this repository"
     _show_issues(page, git, "Open")
-    expect(git.get_by_role("alert")).to_have_text("gh: issues are disabled for this repository")
+    _expect_error(git, "gh: issues are disabled for this repository")
 
 
 def test_an_opened_issue_shows_its_details_and_is_created_edited_and_commented_on(page_for, forge):
@@ -935,7 +941,7 @@ def test_an_opened_issue_shows_its_details_and_is_created_edited_and_commented_o
     comment.fill("Booked the boat.")
     send_comment.click()
     # refused: the terminal's reason shows and what was typed stays
-    expect(git.get_by_role("alert")).to_have_text("gh: you cannot comment on a locked issue")
+    _expect_error(git, "gh: you cannot comment on a locked issue")
     expect(comment).to_have_value("Booked the boat.")
     del forge.refusals["issue/comment"]
     send_comment.click()
@@ -973,7 +979,7 @@ def test_an_issue_is_closed_the_way_picked_and_opened_again(page_for, forge):
     expect(git.get_by_text("Not planned", exact=True)).to_be_visible()
     # the open ones listed beside it, and counted on the view, no longer hold it
     expect(_listed(git, 5)).to_have_count(0)
-    expect(issues_view).to_have_text(re.compile(r"^Issues\s*1$"))
+    expect(issues_view).to_have_text(re.compile(r"^Issues:\s*1$"))
 
     comment = git.get_by_role("textbox", name="Comment")
     comment.fill("The marker was found.")

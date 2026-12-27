@@ -46,6 +46,7 @@ from utils.file_browser import (
     LOAD_FAILED,
     choose_action,
     crumb,
+    expect_browser_error,
     expect_listed,
     file_browser,
     open_actions,
@@ -200,7 +201,7 @@ def test_a_folder_the_terminal_refuses_to_list_says_so_and_lists_again_on_refres
         with _listing_of(browser.page, HOME) as told:
             refresh(browser)
         assert told.value.status == status, f"the page got {told.value.status} for a {status}"
-        expect(browser.get_by_text(LOAD_FAILED), f"after a {status}").to_be_visible()
+        expect_browser_error(browser, LOAD_FAILED, message=f"after a {status}")
         expect(browser.locator("[data-file-row]")).to_have_count(0)
         expect(browser.get_by_text(EMPTY)).to_have_count(0)
 
@@ -211,7 +212,7 @@ def test_a_folder_the_terminal_refuses_to_list_says_so_and_lists_again_on_refres
 
     disk.refused[LOGS] = 500
     browser.get_by_text("logs", exact=True).click()
-    expect(browser.get_by_text(LOAD_FAILED), "a folder opened from the list").to_be_visible()
+    expect_browser_error(browser, LOAD_FAILED, message="a folder opened from the list")
     expect(crumb(browser, "logs")).to_be_visible()
     browser.get_by_role("button", name="Back", exact=True).click()
     expect_listed(browser, "logs/", "nets.txt", "oars.txt")
@@ -285,7 +286,7 @@ def test_a_search_says_when_nothing_matches_or_it_failed_and_loads_more_results(
 
     disk.matches[0] = 500
     search.fill("rope")
-    expect(browser.get_by_text("Failed to search files", exact=True)).to_be_visible()
+    expect_browser_error(browser, "Failed to search files")
     expect(browser.get_by_text("No matches", exact=True)).to_have_count(0)
 
     disk.matches[0] = {"results": [_match("tide-1.txt"), _match("tide-2.txt")], "next_offset": 2}

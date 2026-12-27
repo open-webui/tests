@@ -147,7 +147,12 @@ def test_a_name_with_a_slash_is_refused_and_cancel_saves_nothing(
 
     panel.get_by_role("textbox", name="File name").fill("notes/harbour")
     panel.get_by_role("button", name="Save", exact=True).click()
-    expect(panel.get_by_role("alert")).to_have_text("Enter a file name without slashes.")
+    expect(panel.locator("[aria-live]")).to_have_text("Enter a file name without slashes.")
+    expect(
+        panel.get_by_text("Enter a file name without slashes.", exact=True).and_(
+            page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
     panel.get_by_role("button", name="Cancel").click()
 
     expect(panel).to_have_count(0)

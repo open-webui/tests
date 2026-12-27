@@ -230,7 +230,12 @@ def test_a_save_after_another_tab_saved_keeps_the_draft_and_offers_the_latest(pa
     replace_text(page, "From this tab.\n")
     _save(page)
 
-    expect(page.get_by_role("alert")).to_contain_text("This skill has a newer version")
+    expect(
+        page.locator("[aria-live]").filter(has_text="This skill has a newer version")
+    ).to_have_count(1)
+    expect(
+        page.get_by_text("This skill has a newer version").and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
     expect(code_editor(page)).to_contain_text("From this tab.")
     assert read(owner, skill["id"], "references/tables.md") == b"From the other tab.\n"
     page.get_by_role("button", name="Reload latest").click()

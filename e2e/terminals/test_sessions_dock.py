@@ -204,6 +204,15 @@ def _expect_states(page: Page, *expected: str) -> None:
     assert _states(page) == sorted(expected), f"the dock lists {_states(page)}"
 
 
+def _expect_dock_error(page: Page, text: str) -> None:
+    """The dock error shows visibly and reaches the dock's live region."""
+    dock = _dock(page)
+    expect(dock.locator("[aria-live]")).to_have_text(text)
+    expect(
+        dock.get_by_text(text, exact=True).and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
+
+
 def test_the_dock_follows_the_terminals_live_list_and_output_of_the_chats_commands(
     terminal, admin, make_user, page_for, upstream
 ):
@@ -245,7 +254,7 @@ def test_the_dock_follows_the_terminals_live_list_and_output_of_the_chats_comman
     assert _asked_for(resumed.path)["offset"] == "1", (
         f"after one piece of output the dock asked again with {resumed.path}"
     )
-    expect(_dock(page).get_by_text(NO_LIVE_UPDATES)).to_be_visible()
+    _expect_dock_error(page, NO_LIVE_UPDATES)
     resumed.send(json.dumps(_output("plotted\r\n", next_offset=2, status="done", exit_code=3)))
     expect_on_screen(_dock(page), "plotted")
     expect(_dock(page).get_by_text(NO_LIVE_UPDATES)).to_have_count(0)
@@ -347,13 +356,13 @@ def test_a_dock_refused_the_terminals_live_list_says_so_and_does_not_ask_again(
 
     # a broken stream is opened again
     listing.close(1011)
-    expect(_dock(page).get_by_text(NO_LIVE_UPDATES)).to_be_visible()
+    _expect_dock_error(page, NO_LIVE_UPDATES)
     again = _stream(terminal, "/execute", 2)
     again.send(json.dumps([_process()]))
     expect(_dock(page).get_by_text(NO_LIVE_UPDATES)).to_have_count(0)
 
     again.close(4003)
-    expect(_dock(page).get_by_text(NO_LIVE_UPDATES)).to_be_visible()
+    _expect_dock_error(page, NO_LIVE_UPDATES)
     _expect_states(page, f"{COMMAND} (Running)")
     # nothing more happens: no third stream and no request for the list
     time.sleep(3)
@@ -620,12 +629,14 @@ def test_the_machine_sessions_modal_lists_opens_and_stops_sessions_across_chats(
         ("command", "cmd-2"),
     }, f"unexpected DELETE calls on terminal: {deleted}"
 
-    # A failing sessions listing shows the error alert.
+    # A failing sessions listing shows the error visibly and announces it via the live region.
     fail_list[0] = True
     dialog.get_by_role("button", name="Refresh", exact=True).click()
-    alert = dialog.get_by_role("alert")
-    expect(alert).to_contain_text("Sessions unavailable")
-    expect(alert).to_contain_text("sessions backend offline")
+    live = dialog.locator("[aria-live]").filter(has_text="Sessions unavailable")
+    expect(live).to_contain_text("sessions backend offline")
+    visible = dialog.get_by_text("Sessions unavailable").and_(page.locator(":not([aria-live])"))
+    expect(visible).to_be_visible()
+    expect(visible).to_contain_text("sessions backend offline")
 
 
 def _process_report_of(process_id: str):

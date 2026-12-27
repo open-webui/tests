@@ -288,7 +288,14 @@ def test_a_provider_refusing_the_session_shows_why_until_the_call_is_ended(
     page.get_by_role("button", name="Voice mode").click()
 
     overlay = call_panel(page)
-    expect(overlay.get_by_role("alert")).to_contain_text("Provider rejected voice configuration")
+    expect(
+        overlay.locator("[aria-live]").filter(has_text="Provider rejected voice configuration")
+    ).to_have_count(1)
+    expect(
+        overlay.get_by_text("Provider rejected voice configuration").and_(
+            page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
     expect(call_status(page, "Call disconnected")).to_be_visible()
     expect(overlay.get_by_role("button", name="Mute")).to_be_disabled()
     overlay.get_by_role("button", name="End call").click()
@@ -308,11 +315,21 @@ def test_a_dropped_call_shows_why_and_retry_calls_again(voice_page_for, make_use
     panel = call_panel(page)
     expect(panel.get_by_role("button", name="Minimize")).to_be_visible()
     expect(panel.get_by_role("button", name="Expand")).to_have_count(0)
-    expect(panel.get_by_role("alert")).to_contain_text("Voice provider connection closed")
+    expect(
+        panel.locator("[aria-live]").filter(has_text="Voice provider connection closed")
+    ).to_have_count(1)
+    expect(
+        panel.get_by_text("Voice provider connection closed").and_(
+            page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
     expect(call_status(page, "Call disconnected")).to_be_visible()
     panel.get_by_role("button", name="Retry").click()
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
-    expect(panel.get_by_role("alert")).to_have_count(0)
+    expect(
+        panel.locator("[aria-live]").filter(has_text="Voice provider connection closed")
+    ).to_have_count(0)
+    expect(panel.get_by_text("Voice provider connection closed")).to_have_count(0)
     realtime.wait_for(lambda: len(realtime.calls) == 2, "a second call after Retry")
 
 

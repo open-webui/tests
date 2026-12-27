@@ -42,7 +42,7 @@ import uuid
 from dataclasses import dataclass, field
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 
 from harness.backends import wait_until
 from harness.listener import json_answer
@@ -347,12 +347,21 @@ def _viewer_streams(browser: ScriptedBrowser) -> list:
     return _streams(browser, "/stream")
 
 
+def _expect_error(container: Locator, text: str, timeout: float | None = None) -> None:
+    """The error shows visibly and reaches the container's live region."""
+    kw = {"timeout": timeout} if timeout is not None else {}
+    expect(container.locator("[aria-live]")).to_have_text(text, **kw)
+    expect(
+        container.get_by_text(text, exact=True).and_(container.page.locator(":not([aria-live])"))
+    ).to_be_visible(**kw)
+
+
 def test_a_chrome_viewer_the_terminal_refuses_as_expired_says_so(scripted):
     page, browser = scripted()
     browser.terminal.refuse_sessions(404, "/browser/view/*")
     view = open_browser_tab(page)
 
-    expect(view.get_by_role("alert")).to_have_text(SESSION_EXPIRED)
+    _expect_error(view, SESSION_EXPIRED)
     expect(view.get_by_role("status")).to_have_count(0)
     assert browser.mode == "chrome", f"a refused viewer left the terminal in {browser.mode} mode"
     # a refused viewer is not asked for again: the next try would come one second later
@@ -374,7 +383,7 @@ def test_a_chrome_viewer_that_keeps_breaking_off_is_tried_three_times_then_says_
     browser.terminal.script_sessions(break_off, "/browser/view/*")
     view = open_browser_tab(page)
 
-    expect(view.get_by_role("alert")).to_have_text(CHROME_CONNECTION_FAILED, timeout=20_000)
+    _expect_error(view, CHROME_CONNECTION_FAILED, timeout=20_000)
     expect(view.get_by_role("status")).to_have_count(0)
     assert len(_viewer_streams(browser)) == VIEWER_TRIES, (
         f"the viewer was opened {len(_viewer_streams(browser))} times before the tab gave up"
@@ -404,7 +413,7 @@ def test_a_desktop_that_does_not_start_shows_the_terminals_reason_and_retry_asks
     browser.terminal.route("GET", "/desktop", json_answer({"detail": reason}, 503))
     add_tab(page, "Desktop")
 
-    expect(_desktop(page).get_by_text(reason)).to_be_visible()
+    _expect_error(_desktop(page), reason)
     assert not _screen_streams(browser), "the tab opened a screen without a desktop"
 
     browser.terminal.route(
@@ -432,7 +441,7 @@ def test_a_desktop_stream_that_ends_is_opened_again_unless_the_terminal_refused_
     add_tab(page, "Desktop")
 
     # the first stream ended as any connection can; the second was refused
-    expect(_desktop(page).get_by_text(DESKTOP_DENIED)).to_be_visible(timeout=20_000)
+    _expect_error(_desktop(page), DESKTOP_DENIED, timeout=20_000)
     streams = _screen_streams(browser)
     assert len(streams) == 2, f"the screen was opened {len(streams)} times"
     assert not [stream.failure for stream in streams if stream.failure], (

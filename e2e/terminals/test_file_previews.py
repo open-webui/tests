@@ -236,7 +236,14 @@ def test_a_query_typed_into_a_database_shows_its_rows_and_a_bad_one_what_is_wron
 
     query.fill("SELECT label FROM bottles")
     query.press("Control+Enter")
-    expect(browser.get_by_text("no such table: bottles")).to_be_visible()
+    expect(browser.locator("[aria-live]").filter(has_text="no such table: bottles")).to_have_count(
+        1
+    )
+    expect(
+        browser.get_by_text("no such table: bottles").and_(
+            browser.page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
 
 
 def test_a_long_table_of_a_database_is_paged_a_hundred_rows_at_a_time(folder, browse):
@@ -299,9 +306,13 @@ def test_a_3d_model_draws_in_a_viewer_and_a_broken_one_says_why_not(folder, brow
 
     back_to(browser, folder.name)
     open_file(browser, "broken.gltf")
-    expect(browser.get_by_text(re.compile("^Error previewing file: .+"))).to_be_visible(
-        timeout=VIEWER_LOAD_TIMEOUT_MS
+    pattern = re.compile("^Error previewing file: .+")
+    expect(browser.locator("[aria-live]").filter(has_text=pattern)).to_have_count(
+        1, timeout=VIEWER_LOAD_TIMEOUT_MS
     )
+    expect(
+        browser.get_by_text(pattern).and_(browser.page.locator(":not([aria-live])"))
+    ).to_be_visible(timeout=VIEWER_LOAD_TIMEOUT_MS)
 
 
 NOTE_WITH_A_PICTURE = "# Label proof\n\n![the label](art/label.png)\n\n[the yields](yield.tsv)\n"
@@ -422,7 +433,12 @@ def test_a_file_that_is_no_text_says_so_and_an_unknown_picture_is_named_as_binar
 
     back_to(browser, folder.name)
     open_file(browser, "dump.bin")
-    expect(browser.get_by_text("Could not read file.", exact=True)).to_be_visible()
+    expect(browser.locator("[aria-live]").filter(has_text="Could not read file.")).to_have_count(1)
+    expect(
+        browser.get_by_text("Could not read file.", exact=True).and_(
+            browser.page.locator(":not([aria-live])")
+        )
+    ).to_be_visible()
     expect(file_text(browser)).to_have_count(0)
 
     back_to(browser, folder.name)

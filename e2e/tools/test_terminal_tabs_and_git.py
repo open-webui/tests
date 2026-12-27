@@ -821,10 +821,9 @@ def test_stage_boxes_stage_one_file_or_all_of_them(terminal_page, repository):
 
 def _branch_menu(git: Locator) -> Locator:
     git.get_by_role("button", name="Switch branch").click()
-    search = git.page.get_by_role("textbox", name="Search branches")
-    menu = git.page.get_by_role("menu").filter(has=search)
-    expect(search).to_be_visible()
-    return menu
+    dialog = git.page.get_by_role("dialog", name="Switch branch", exact=True)
+    expect(dialog.get_by_role("textbox", name="Search branches")).to_be_visible()
+    return dialog
 
 
 def test_a_branch_made_in_the_branch_menu_takes_the_commit_and_main_stays_as_it_was(
@@ -836,7 +835,7 @@ def test_a_branch_made_in_the_branch_menu_takes_the_commit_and_main_stays_as_it_
     menu = _branch_menu(git)
     menu.get_by_role("menuitem", name="New branch").click()
     menu.get_by_role("textbox", name="New branch").fill("evening-tides")
-    menu.get_by_role("menuitem", name="Create branch").click()
+    menu.get_by_role("button", name="Create branch").click()
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("evening-tides")
     assert _git(repository, "branch", "--show-current").strip() == "evening-tides"
 
@@ -920,7 +919,7 @@ def test_a_commit_is_pushed_and_a_new_branch_published_from_the_sync_button(
     menu = _branch_menu(git)
     menu.get_by_role("menuitem", name="New branch").click()
     menu.get_by_role("textbox", name="New branch").fill("spring-tides")
-    menu.get_by_role("menuitem", name="Create branch").click()
+    menu.get_by_role("button", name="Create branch").click()
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("spring-tides")
     git.get_by_role("button", name="Publish", exact=True).click()
     expect(git.get_by_role("button", name="Fetch", exact=True)).to_be_visible()
@@ -1015,7 +1014,7 @@ def test_commit_and_push_and_commit_and_publish_take_one_tap(terminal_page, repo
     menu = _branch_menu(git)
     menu.get_by_role("menuitem", name="New branch").click()
     menu.get_by_role("textbox", name="New branch").fill("neap-tides")
-    menu.get_by_role("menuitem", name="Create branch").click()
+    menu.get_by_role("button", name="Create branch").click()
     expect(git.get_by_role("button", name="Switch branch")).to_have_text("neap-tides")
     (repository / "neap.txt").write_text("small range this week\n")
     expect(git.get_by_role("checkbox", name="Stage neap.txt")).to_be_visible()
@@ -1039,7 +1038,14 @@ def test_a_push_the_remote_refuses_still_keeps_the_commit(terminal_page, reposit
     git.get_by_label("Commit summary").fill("Push against the tide")
     _commit_and_push(git, "Commit & Push").click()
 
-    expect(git.get_by_role("alert"), "the refused push shows no error").to_be_visible()
+    live = git.locator("[aria-live]").first
+    expect(live, "the refused push shows no error").not_to_have_text("")
+    expect(
+        git.get_by_text(live.inner_text().strip(), exact=True).and_(
+            page.locator(":not([aria-live])")
+        ),
+        "the refused push shows no visible error",
+    ).to_be_visible()
     expect(git.get_by_text("No changes", exact=True)).to_be_visible()
     assert _git(repository, "log", "-1", "--format=%s").strip() == "Push against the tide", (
         "the refused push took the commit with it"
@@ -1364,6 +1370,7 @@ def test_branches_are_searched_renamed_copied_and_deleted_from_the_branch_menu(
     # the branch that is checked out cannot be deleted
     expect(_branch_actions(menu, "main").get_by_role("menuitem", name="Delete")).to_have_count(0)
     page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog", name="Switch branch", exact=True)).to_have_count(0)
     expect(page.get_by_role("menu")).to_have_count(0)
     menu = _branch_menu(git)
     _branch_actions(menu, "neap-tides").get_by_role("menuitem", name="Delete").click()
@@ -1396,15 +1403,18 @@ def test_a_branch_with_commits_of_its_own_is_kept_when_deleted_and_the_panel_say
     _branch_actions(menu, "storm-tides").get_by_role("menuitem", name="Delete").click()
     page.get_by_role("dialog").get_by_role("button", name="Confirm").click()
 
-    expect(git.get_by_role("alert")).to_contain_text("not fully merged")
+    expect(git.locator("[aria-live]").filter(has_text="not fully merged")).to_have_count(1)
+    expect(
+        git.get_by_text("not fully merged").and_(page.locator(":not([aria-live])"))
+    ).to_be_visible()
     assert "storm-tides" in _branches(repository), "the unmerged branch was deleted"
 
 
 def _worktrees_menu(git: Locator) -> Locator:
     git.get_by_role("button", name="Worktrees").click()
-    search = git.page.get_by_role("textbox", name="Search worktrees")
-    expect(search).to_be_visible()
-    return git.page.get_by_role("menu").filter(has=search)
+    dialog = git.page.get_by_role("dialog", name="Worktrees", exact=True)
+    expect(dialog.get_by_role("textbox", name="Search worktrees")).to_be_visible()
+    return dialog
 
 
 def test_a_worktree_made_in_the_worktrees_menu_opens_in_the_files_tab(terminal_page, repository):
@@ -1419,7 +1429,7 @@ def test_a_worktree_made_in_the_worktrees_menu_opens_in_the_files_tab(terminal_p
         expect(main_tree).to_be_disabled()
         expect(main_tree).to_have_attribute("aria-checked", "true")
         menu.get_by_role("menuitem", name="New worktree").click()
-        create = menu.get_by_role("menuitem", name="Create worktree")
+        create = menu.get_by_role("button", name="Create worktree")
         expect(create).to_be_disabled()
         menu.get_by_role("textbox", name="Worktree branch").fill("night-tides")
         menu.get_by_role("textbox", name="Worktree directory").fill(f"../{night.name}")

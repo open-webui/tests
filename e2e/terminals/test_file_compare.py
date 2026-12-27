@@ -292,7 +292,12 @@ def test_a_terminal_too_old_to_compare_documents_says_to_update_it(
 
         comparison = _compare(browser, "letter.docx", "letter-revised.docx")
 
-        expect(comparison.get_by_role("alert")).to_contain_text(UPDATE_IT)
+        expect(comparison.locator("[aria-live]").filter(has_text=UPDATE_IT)).to_contain_text(
+            UPDATE_IT
+        )
+        expect(
+            comparison.get_by_text(UPDATE_IT).and_(comparison.page.locator(":not([aria-live])"))
+        ).to_be_visible()
         # once the terminal is updated, Retry shows what it compared
         compared = {
             "original": {"name": "letter.docx", "path": f"{HOME}/letter.docx", "notices": []},
@@ -317,7 +322,8 @@ def test_a_terminal_too_old_to_compare_documents_says_to_update_it(
         comparison.get_by_role("button", name="Retry", exact=True).click()
         differences = comparison.get_by_role("region", name="File differences")
         expect(differences.get_by_text(REVISED[1])).to_be_visible()
-        expect(comparison.get_by_role("alert")).to_have_count(0)
+        expect(comparison.locator("[aria-live]").filter(has_text=UPDATE_IT)).to_have_count(0)
+        expect(comparison.get_by_text(UPDATE_IT)).to_have_count(0)
         asked = json.loads(terminal.requests_to("/files/compare")[-1].body)
         assert asked == {
             "original": f"{HOME}/letter.docx",

@@ -149,3 +149,14 @@ def folder_menu(browser: Locator) -> Locator:
 
 def crumb(browser: Locator, label: str) -> Locator:
     return browser.get_by_role("button", name=label, exact=True)
+
+
+def expect_browser_error(
+    browser: Locator, text: str, *, exact: bool = True, message: str | None = None
+) -> None:
+    """The error shows visibly and reaches a live region inside the file browser."""
+    expect(browser.locator("[aria-live]").filter(has_text=text), message).to_have_count(1)
+    expect(
+        browser.get_by_text(text, exact=exact).and_(browser.page.locator(":not([aria-live])")),
+        message,
+    ).to_be_visible()
