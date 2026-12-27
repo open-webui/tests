@@ -190,6 +190,8 @@ def test_a_saved_speech_engine_reads_a_reply_aloud(
     engine = serve_audio_engine(listener)
     admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
     settings = _settings_dialog(admin_page)
+    # wait for GET /api/v1/audio/config to populate the tab before switching engines
+    expect(settings.get_by_label("Allowed File Extensions", exact=True)).not_to_have_value("")
     # local Whisper would load a model on save, which an offline instance cannot
     settings.get_by_role("combobox", name="Speech-to-Text Engine").select_option(label="OpenAI")
     settings.get_by_role("combobox", name="Text-to-Speech Engine").select_option(label="OpenAI")

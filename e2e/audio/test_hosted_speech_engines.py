@@ -80,6 +80,8 @@ def audio_settings(page: Page) -> Locator:
     """Admin Settings > Audio, freshly loaded from the server."""
     page.goto("/admin/settings/audio")
     settings = page.get_by_role("dialog")
+    # wait for GET /api/v1/audio/config to populate the tab before editing engines
+    expect(settings.get_by_role("combobox", name="Speech-to-Text Engine")).to_have_value("web")
     expect(settings.get_by_role("combobox", name="Text-to-Speech Engine")).to_be_visible()
     return settings
 

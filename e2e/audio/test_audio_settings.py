@@ -353,6 +353,8 @@ def test_allowed_audio_file_extensions_save_normalize_and_filter_transcriptions(
 ):
     admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
     settings = admin_page.get_by_role("dialog")
+    # wait for GET /api/v1/audio/config to populate the tab before editing allowed extensions
+    expect(settings.get_by_role("combobox", name="Speech-to-Text Engine")).to_have_value("openai")
     extensions_input = settings.get_by_label("Allowed File Extensions", exact=True)
     expect(extensions_input).to_be_visible()
 

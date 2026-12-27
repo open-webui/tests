@@ -83,9 +83,10 @@ def test_local_whisper_picked_and_loaded_in_the_audio_tab_transcribes_dictation(
 ):
     admin_page = page_for(make_user(role="admin"), path="/admin/settings/audio")
     settings = admin_page.get_by_role("dialog")
-    settings.get_by_role("combobox", name="Speech-to-Text Engine").select_option(
-        label="Whisper (Local)"
-    )
+    stt_engine = settings.get_by_role("combobox", name="Speech-to-Text Engine")
+    # wait for GET /api/v1/audio/config to populate the tab before switching off Web API
+    expect(stt_engine).to_have_value("web")
+    stt_engine.select_option(label="Whisper (Local)")
     settings.get_by_role("textbox", name="STT Model").fill(str(tiny_whisper))
     with admin_page.expect_response(_is_audio_settings_save) as saved:
         settings.get_by_role("button", name="Update model").click()
