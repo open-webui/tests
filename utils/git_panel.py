@@ -14,6 +14,8 @@ def expand_git_panel(page: Page, folder: str) -> Locator:
     files = page.get_by_role("region", name="File browser")
     files.get_by_text(folder, exact=True).click()
     git = page.get_by_role("region", name="Git")
+    # wait for the Git panel to reflect the opened repository before expanding it
+    expect(git.get_by_role("button", name=f"Worktrees: {folder}", exact=True)).to_be_visible()
     git.get_by_role("button", name="Expand Git panel").click()
     collapse = git.get_by_role("button", name="Collapse Git panel")
     expect(collapse).to_be_visible()

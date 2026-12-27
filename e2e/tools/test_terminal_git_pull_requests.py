@@ -316,7 +316,8 @@ def _serve_files(server, forge: Forge) -> None:
 
     def status(request):
         root = _query(request, "root").rstrip("/")
-        if root == HOME:
+        # `.` is the terminal's starting folder (HOME), not a repository
+        if root not in (LOGBOOK, SKETCHES, CHARTS):
             return json_answer(
                 {"is_repo": False, "branch": "", "files": [], "ahead": 0, "behind": 0}
             )
