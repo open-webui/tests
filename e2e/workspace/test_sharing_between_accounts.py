@@ -243,7 +243,12 @@ def test_a_base_revoked_while_attached_sends_none_of_its_text(owner, make_user, 
         add_text_file(client, base["id"], "gate.txt", "The harbour gate code is 4242.")
     reader_page = page_for(reader)
     _knowledge_offered(reader_page, base).click()
-    expect(reader_page.get_by_role("button", name=base["name"])).to_be_visible()
+    # the # suggestion popup closes asynchronously after the chip renders
+    composer = reader_page.locator("form").filter(has=chat_input(reader_page))
+    expect(composer.get_by_role("button", name=base["name"])).to_be_visible()
+    expect(
+        reader_page.get_by_role("tooltip").get_by_role("button", name=base["name"])
+    ).to_have_count(0)
 
     owner_page = page_for(owner, path=f"/workspace/knowledge/{base['id']}")
     with owner_page.expect_response(_access_saved) as saved:
