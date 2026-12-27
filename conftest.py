@@ -360,6 +360,27 @@ def _is_terminal_test(path: Path) -> bool:
     return "terminals" in path.parts[:-1] or "terminal" in path.name or "tether" in path.name
 
 
+def pytest_configure(config) -> None:
+    if os.getenv("PYTEST_XDIST_WORKER") or config.option.collectonly:
+        return
+    if not getattr(config.option, "numprocesses", None):
+        return
+    from harness import preload
+    from harness.instance import BOOT_IMPORT, BOOT_SERVE, ISOLATED_ENV, resolve_backend
+
+    backend = resolve_backend()
+    if backend is not None:
+        preload.start_shared(backend, BOOT_IMPORT, BOOT_SERVE, ISOLATED_ENV)
+
+
+def pytest_unconfigure(config) -> None:
+    if os.getenv("PYTEST_XDIST_WORKER"):
+        return
+    from harness import preload
+
+    preload.stop_shared()
+
+
 def pytest_collection_modifyitems(config, items) -> None:
     # `-m terminal` is every test of a terminal module, with no marker in the files themselves
     for item in items:

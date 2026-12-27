@@ -21,7 +21,9 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 # Read by native libraries (BLAS, OpenMP, torch, Arrow, OpenSSL, libc, the interpreter) while
 # the modules load, where the recorder cannot see it. Measured with a getenv interposer.
@@ -62,14 +64,17 @@ NATIVE_PREFIXES = (
     "RUST_",
     "SQLITE_",
     "SSL",
-    "TMPDIR",
     "TOKENIZERS_",
     "TORCH_",
     "TZ",
     "XML_",
 )
 # modules that scan the whole environment at import, and the names they look at
-SCANNED_PREFIXES = {"tqdm.utils": "TQDM_", "fsspec.config": "FSSPEC"}
+SCANNED_PREFIXES = {
+    "tqdm.utils": "TQDM_",
+    "fsspec.config": "FSSPEC",
+    "pydantic_settings.sources.utils": "CHROMA_",
+}
 # set here so nothing starts a thread at import; a child gets OpenBLAS's own thread count back,
 # and Arrow's jemalloc runs without its purge thread, which a forked child loses anyway
 OWN_SETTINGS = {"OPENBLAS_NUM_THREADS": "1", "JE_ARROW_MALLOC_CONF": "background_thread:false"}
@@ -80,7 +85,7 @@ PR_SET_PDEATHSIG = 1
 
 OPENBLAS_PROBE = """
 import json, os
-import numpy, scipy.linalg
+import numpy
 from threadpoolctl import threadpool_info
 print(json.dumps({os.path.realpath(lib["filepath"]): lib["num_threads"] for lib in threadpool_info()
                   if lib["internal_api"] == "openblas"}))
@@ -277,6 +282,7 @@ def become_instance(request: dict, preloaded: Preloaded) -> None:
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+    tempfile.tempdir = None  # let tempfile pick up this worker's TMPDIR
     os.chdir(request["cwd"])
 
     for path in openblas_paths():
@@ -399,16 +405,21 @@ def serve(listener: socket.socket, lifeline: int, preloaded: Preloaded) -> dict:
 
 def stop_children(children: dict[int, socket.socket]) -> None:
     for pid in children:
-        os.kill(pid, signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + 30
     while children and time.monotonic() < deadline:
-        pid, _ = os.waitpid(-1, os.WNOHANG)
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
         if pid:
             children.pop(pid, None)
         else:
             time.sleep(0.1)
     for pid in children:
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
 
 if __name__ == "__main__":
@@ -426,8 +437,13 @@ if __name__ == "__main__":
     LISTENER.listen(16)
     if DISABLED is None:
         DISABLED = unsafe_state({0, 1, 2, LIFELINE, READY, LISTENER.fileno()})
+    READY_PAYLOAD = json.dumps({"disabled": DISABLED} if DISABLED else {"ready": True})
+    READY_PATH = Path(CONTROL_PATH).with_name("ready.json")
+    READY_TMP = READY_PATH.with_suffix(".tmp")
+    READY_TMP.write_text(READY_PAYLOAD, encoding="utf-8")
+    os.replace(READY_TMP, READY_PATH)
     with os.fdopen(READY, "w") as ready:
-        ready.write(json.dumps({"disabled": DISABLED} if DISABLED else {"ready": True}))
+        ready.write(READY_PAYLOAD)
     if DISABLED:
         print(f"disabled: {DISABLED}", flush=True)
         sys.exit(0)
