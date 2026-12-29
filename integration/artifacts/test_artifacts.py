@@ -45,6 +45,11 @@ Since 18568e0a92 (#36742) the frame around a page picks its sandbox and the view
 names one, so the test reads the sandbox flags from the policy each served page carries. In a
 backend copy of dev 20e2893512 it went red when a page without tools got the closed flags, and
 when a page with tools got the open ones.
+
+Since f5bdf826fa, `POST /{id}/call` refuses with 409 until the caller has approved the artifact's
+current version in `ui.artifactTools`, and refuses a reader again after an edit changes the page
+until they approve the new version. The tool-call test passes on dev cbfec02ec0 and fails on
+f5bdf826fa~1 (unapproved calls answer 200 instead of 409).
 """
 
 from __future__ import annotations
@@ -146,6 +151,18 @@ def _share(owner: Actor, artifact_id: str, *grants: dict) -> dict:
         return _ok(
             client.post(
                 f"{ARTIFACTS}/{artifact_id}/access/update", json={"access_grants": list(grants)}
+            )
+        )
+
+
+def _approve_tools(actor: Actor, artifact_id: str, version_id: str) -> None:
+    with actor.client() as client:
+        current = _ok(client.get("/api/v1/users/user/settings")) or {}
+        existing = (current.get("ui") or {}).get("artifactTools") or {}
+        _ok(
+            client.post(
+                "/api/v1/users/user/settings/update",
+                json={"ui": {"artifactTools": {**existing, artifact_id: version_id}}},
             )
         )
 
@@ -926,7 +943,23 @@ def test_artifact_tool_call_enforces_allowlist_and_caller_tool_access(
             tools=[f"{public_tool}.ping", f"{priv_tool}.secret_op"],
         )
         artifact_id = artifact["id"]
+        v1 = artifact["version_id"]
         _share(owner, artifact_id, grant("user", reader.id, "read"))
+
+        # Calls are refused with 409 until the viewer approves this artifact version
+        for actor in (owner, reader):
+            with actor.client() as client:
+                unapproved = client.post(
+                    f"{ARTIFACTS}/{artifact_id}/call",
+                    json={"name": f"{public_tool}.ping", "arguments": {"msg": "early"}},
+                )
+            assert unapproved.status_code == 409, (
+                f"unapproved tool call was not refused with 409: "
+                f"{unapproved.status_code} {unapproved.text}"
+            )
+
+        _approve_tools(owner, artifact_id, v1)
+        _approve_tools(reader, artifact_id, v1)
 
         with owner.client() as client:
             ping_owner = _ok(
@@ -969,6 +1002,45 @@ def test_artifact_tool_call_enforces_allowlist_and_caller_tool_access(
         )
         assert "secret:steal" not in unauth_call.text
 
+        # Editing the page invalidates the reader's approval until they approve the new version
+        with owner.client() as client:
+            updated = _ok(
+                client.post(
+                    f"{ARTIFACTS}/{artifact_id}/update",
+                    json={
+                        "expected_version_id": v1,
+                        "operations": [
+                            put_op("index.html", "<!doctype html><html><body>v2</body></html>")
+                        ],
+                    },
+                )
+            )
+            v2 = updated["version_id"]
+            assert _ok(
+                client.post(
+                    f"{ARTIFACTS}/{artifact_id}/call",
+                    json={"name": f"{public_tool}.ping", "arguments": {"msg": "own-edit"}},
+                )
+            ) == {"result": "pong:own-edit"}
+        with reader.client() as client:
+            stale_reader = client.post(
+                f"{ARTIFACTS}/{artifact_id}/call",
+                json={"name": f"{public_tool}.ping", "arguments": {"msg": "stale"}},
+            )
+        assert stale_reader.status_code == 409, (
+            f"reader's old approval still worked after the page changed: "
+            f"{stale_reader.status_code} {stale_reader.text}"
+        )
+        _approve_tools(reader, artifact_id, v2)
+        with reader.client() as client:
+            reapproved_reader = _ok(
+                client.post(
+                    f"{ARTIFACTS}/{artifact_id}/call",
+                    json={"name": f"{public_tool}.ping", "arguments": {"msg": "reapproved"}},
+                )
+            )
+        assert reapproved_reader == {"result": "pong:reapproved"}
+
         with stranger.client() as client:
             stranger_call = client.post(
                 f"{ARTIFACTS}/{artifact_id}/call",
@@ -1000,6 +1072,8 @@ def test_a_tool_called_from_an_artifact_runs_as_the_person_using_the_page(
         )
         artifact_id = artifact["id"]
         _share(owner, artifact_id, grant("user", reader.id, "read"))
+        _approve_tools(owner, artifact_id, artifact["version_id"])
+        _approve_tools(reader, artifact_id, artifact["version_id"])
 
         honest = _call(owner, artifact_id, whoami, {})
         owner_naming_reader = _call(
