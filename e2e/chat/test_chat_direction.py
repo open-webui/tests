@@ -64,9 +64,8 @@ def _choose(chat: ChatSurface, mode: str) -> None:
 
 
 def _composer(chat: ChatSurface) -> Locator:
-    # the editor inside follows its text, so the box around it carries the setting; the main
-    # chat's box is #message-input-container, a side tab's has an id of its own
-    return chat.panel.locator("[data-composer-id]")
+    # the editor inside has dir="auto", so the container directly around it carries the setting
+    return chat.panel.locator("[id*='chat-input'][id$='-container']")
 
 
 def _left_edge(locator: Locator) -> float:
