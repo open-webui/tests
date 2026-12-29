@@ -252,7 +252,6 @@ def test_a_call_to_a_devices_terminal_reaches_the_device_as_its_owner_and_is_ans
     [entry] = [entry for entry in _terminal_entries(owner) if entry["id"] == device.terminal_id]
     assert entry == {
         "id": f"tether:{device.connection_id}",
-        "url": "",
         "name": f"Workstation {tag}",
         "template_id": None,
         "scope": None,
