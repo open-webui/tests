@@ -1,9 +1,11 @@
 """Dependency smoke: how responses and live updates travel, each library through its feature.
 
-starlette-compress compresses a response in the encoding the client asks for, with Brotli,
-gzip and zstandard doing the work, and leaves a small response, or one for a client that names
-no encoding, as it is (twin of unit/deps/test_starlette_compress.py). A response sent whole goes
-through `brotli.compress`, a file streamed in parts through a `brotli.Compressor`.
+starlette-compress compresses responses with gzip by default (`COMPRESSION_MIDDLEWARE_ENCODINGS`
+defaults to `gzip` since #37312 `baaf116170` and `4f13e25a17`), ignoring Brotli and zstd until
+configured, and leaves a small response, or one for a client that names no encoding, as it is
+(twin of unit/deps/test_starlette_compress.py). With `COMPRESSION_MIDDLEWARE_ENCODINGS` set to
+`gzip,brotli,zstd`, it serves all three encodings; a response sent whole goes through one-shot
+compression and a file streamed in parts goes through `gzip.GzipFile` or `brotli.Compressor`.
 /api/changelog is a large public response that shows it, and its body is CHANGELOG.md turned
 into HTML by Markdown (bold text and links included) and split into versions and items by
 BeautifulSoup, each item cut at its first ": " into a title and its text.
@@ -19,17 +21,18 @@ pycrdt merges the live edits two tabs make to one note: a long edit still arrive
 server has folded its oldest updates into one snapshot, and an update that arrives twice counts
 once.
 
-Discriminates: passes on dev bbfa876af; in a backend copy, dropping `CompressMiddleware` fails
-every encoding, `CompressMiddleware` with a `minimum_size` of 1 compresses the health check and
-one that treats a request without `Accept-Encoding` as asking for gzip compresses the plain
-changelog, a `brotli.Compressor` that emits nothing (patched in at import) fails the
-streamed download and the Brotli changelog, skipping `markdown.markdown` empties the changelog,
-an item whose content is its raw HTML fails the changelog test, a provider session with
-`auto_decompress=False` hands the Brotli bytes to the stream parser (as does a brotlicffi
-`Decompressor` patched to garble), emitting chat events to a room other than `user:{id}` starves
-the socket of them and not applying the stored updates before `ydoc.get_update()` sends the
-second tab an empty document. On dev ef67cc3fa, a compaction that keeps an empty snapshot fails
-the long edit, and a merge that appends each stored update's text fails the repeated update.
+Discriminates: passes on dev cbfec02ec0; on baaf116170~1 (before #37312) the default changelog
+check fails because Brotli and zstd are enabled by default. In a backend copy, dropping
+`CompressMiddleware` fails every encoding, `CompressMiddleware` with a `minimum_size` of 1
+compresses the health check and one that treats a request without `Accept-Encoding` as asking for
+gzip compresses the plain changelog, a `brotli.Compressor` that emits nothing (patched in at
+import) fails the streamed Brotli download and the Brotli changelog, skipping `markdown.markdown`
+empties the changelog, an item whose content is its raw HTML fails the changelog test, a provider
+session with `auto_decompress=False` hands the Brotli bytes to the stream parser (as does a
+brotlicffi `Decompressor` patched to garble), emitting chat events to a room other than `user:{id}`
+starves the socket of them and not applying the stored updates before `ydoc.get_update()` sends
+the second tab an empty document. On dev ef67cc3fa, a compaction that keeps an empty snapshot
+fails the long edit, and a merge that appends each stored update's text fails the repeated update.
 A Socket.IO server that keeps the websocket transport whatever the setting fails both long
 polling tests. Twin of unit/deps/test_pycrdt.py and unit/deps/test_python_socketio.py.
 """
@@ -71,16 +74,45 @@ def _changelog(instance, encoding: str) -> httpx.Response:
         return client.get("/api/changelog", headers={"Accept-Encoding": encoding})
 
 
-@pytest.mark.parametrize("encoding", ["br", "gzip", "zstd"])
-def test_the_changelog_is_compressed_in_the_encoding_asked_for(instance, encoding):
-    plain = _changelog(instance, "identity")
-    compressed = _changelog(instance, encoding)
+def _streamed_logbook_download(account, encoding: str) -> tuple[str, httpx.Response]:
+    # past one 64 KiB read, so the file leaves in several parts
+    logbook = "".join(f"Tide {index}: high water at the harbour mouth.\n" for index in range(8000))
+    with account.client() as client:
+        uploaded = client.post(
+            "/api/v1/files/",
+            params={"process": "false"},
+            files={"file": ("logbook.txt", logbook.encode(), "text/plain")},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        downloaded = client.get(
+            f"/api/v1/files/{uploaded.json()['id']}/content",
+            headers={"Accept-Encoding": encoding},
+        )
+    return logbook, downloaded
 
+
+def test_the_changelog_is_gzip_compressed_by_default(instance):
+    plain = _changelog(instance, "identity")
     assert plain.status_code == 200, plain.text
-    assert compressed.status_code == 200, compressed.text
-    assert compressed.headers.get("content-encoding") == encoding
-    assert compressed.num_bytes_downloaded < plain.num_bytes_downloaded
-    assert compressed.json() == plain.json()
+
+    for accept in ("gzip", "zstd, br, gzip"):
+        compressed = _changelog(instance, accept)
+        assert compressed.status_code == 200, compressed.text
+        assert compressed.headers.get("content-encoding") == "gzip", (
+            f"Accept-Encoding: {accept!r} returned {compressed.headers.get('content-encoding')!r}"
+        )
+        assert compressed.num_bytes_downloaded < plain.num_bytes_downloaded
+        assert compressed.json() == plain.json()
+
+    for disabled in ("br", "zstd"):
+        uncompressed = _changelog(instance, disabled)
+        assert uncompressed.status_code == 200, uncompressed.text
+        actual = uncompressed.headers.get("content-encoding")
+        assert "content-encoding" not in uncompressed.headers, (
+            f"{disabled} should be off by default, got {actual!r}"
+        )
+        assert uncompressed.num_bytes_downloaded == plain.num_bytes_downloaded
+        assert uncompressed.json() == plain.json()
 
 
 def test_a_small_response_is_sent_plain_even_to_a_client_that_accepts_gzip(instance):
@@ -103,22 +135,16 @@ def test_a_client_that_names_no_encoding_gets_the_body_plain(instance):
     assert answered.num_bytes_downloaded == len(answered.content) > 10_000
 
 
-def test_a_large_file_download_is_streamed_brotli_compressed(make_user):
-    # past one 64 KiB read, so the file leaves in several parts
-    logbook = "".join(f"Tide {index}: high water at the harbour mouth.\n" for index in range(8000))
-    with make_user().client() as client:
-        uploaded = client.post(
-            "/api/v1/files/",
-            params={"process": "false"},
-            files={"file": ("logbook.txt", logbook.encode(), "text/plain")},
-        )
-        assert uploaded.status_code == 200, uploaded.text
-        downloaded = client.get(
-            f"/api/v1/files/{uploaded.json()['id']}/content", headers={"Accept-Encoding": "br"}
-        )
+def test_a_large_file_download_is_streamed_gzip_compressed(make_user):
+    logbook, downloaded = _streamed_logbook_download(make_user(), "gzip")
 
     assert downloaded.status_code == 200, downloaded.text
-    assert downloaded.headers.get("content-encoding") == "br"
+    encoding = downloaded.headers.get("content-encoding")
+    assert encoding == "gzip", f"large file download was not gzip-compressed: {encoding!r}"
+    length = downloaded.headers.get("content-length")
+    assert "content-length" not in downloaded.headers, (
+        f"compressed download was buffered with content-length={length!r}"
+    )
     assert downloaded.num_bytes_downloaded < len(logbook) // 5
     assert downloaded.text == logbook
 
@@ -300,6 +326,42 @@ def test_an_update_sent_twice_is_applied_once(make_user):
         typist.call("ydoc:document:update", edit)
         with _document_tab(account, document_id) as (_, states):
             assert _a_state_reads(states, "hi"), "the repeated update was applied again"
+
+
+@pytest.fixture(scope="module")
+def all_encodings(instance_with):
+    """An instance with Brotli and zstd enabled alongside gzip."""
+    return instance_with({"COMPRESSION_MIDDLEWARE_ENCODINGS": "gzip,brotli,zstd"})
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("encoding", ["br", "gzip", "zstd"])
+def test_with_all_encodings_on_the_changelog_is_compressed_as_asked(all_encodings, encoding):
+    plain = _changelog(all_encodings, "identity")
+    compressed = _changelog(all_encodings, encoding)
+
+    assert plain.status_code == 200, plain.text
+    assert compressed.status_code == 200, compressed.text
+    assert compressed.headers.get("content-encoding") == encoding, (
+        f"Accept-Encoding: {encoding!r} returned {compressed.headers.get('content-encoding')!r}"
+    )
+    assert compressed.num_bytes_downloaded < plain.num_bytes_downloaded
+    assert compressed.json() == plain.json()
+
+
+@pytest.mark.slow
+def test_with_all_encodings_on_a_large_file_download_is_streamed_brotli_compressed(all_encodings):
+    logbook, downloaded = _streamed_logbook_download(create_user(all_encodings), "br")
+
+    assert downloaded.status_code == 200, downloaded.text
+    encoding = downloaded.headers.get("content-encoding")
+    assert encoding == "br", f"large file download was not Brotli-compressed: {encoding!r}"
+    length = downloaded.headers.get("content-length")
+    assert "content-length" not in downloaded.headers, (
+        f"compressed download was buffered with content-length={length!r}"
+    )
+    assert downloaded.num_bytes_downloaded < len(logbook) // 5
+    assert downloaded.text == logbook
 
 
 @pytest.fixture(scope="module")
