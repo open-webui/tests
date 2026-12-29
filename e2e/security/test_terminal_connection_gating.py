@@ -5,10 +5,9 @@ resolves one by id, where before only the list had hidden it. A user chats with 
 from the chat input's Terminal menu; the admin then switches it off through a config import, which
 saves the connection without rebuilding the terminal list cached in Redis. The user's next message
 in that chat still names the terminal, and the reply shows that the terminal is unavailable
-instead of the model being offered its tools. Since the terminal rework on dev (6f2fc7bc7) a
-switched-off terminal answers as one that does not exist, so the reply reads "Machine
-unavailable: Machine '<id>' not found" (worded for terminals before df6be8c3a) where it said "is
-disabled" before.
+instead of the model being offered its tools. After 6f2fc7bc7 a switched-off terminal answered as
+not found; since 6386ef795a users with access again see "Machine unavailable: Machine '<name>' is
+disabled".
 
 Since 21da7627b the page opens a new chat's working directory on the terminal before the first
 message is sent, and a terminal that refuses ends the send with a toast before the model is
@@ -19,9 +18,9 @@ Discriminates: passes on dev ef67cc3fa with its built frontend; with the `enable
 from `get_terminal_tools` in a backend copy the model is offered the terminal's tools and the
 reply shows no error. Retargeted for 21da7627b: passes on dev a072aaf31 with its build, and with
 the same check removed there the message after the switch-off is answered with no refusal.
-Retargeted for 6f2fc7bc7: passes on dev c15f28649 with its build, and in a backend copy whose
-`find_terminal_connection` and `get_terminal_tools` drop their `enabled` checks the second
-message is answered "ready" with no refusal.
+Retargeted for 6f2fc7bc7 and 6386ef795a: passes on dev cbfec02ec0 with its build, and in a backend
+copy whose `find_machine_connection` drops its `enabled` check the second message is answered
+"ready" with no refusal.
 
 Issue open-webui/open-webui#34643: while a Terminals orchestrator could not list its terminals
 for a moment, the page left them out of the terminal menu and dropped the person's pick for good,
@@ -120,7 +119,7 @@ def test_a_terminal_switched_off_mid_chat_offers_no_tools(page_for, cached_insta
 
         cached_instance.upstream.queue(reply.text("ready", match=reply.answering(SECOND_PROMPT)))
         send(page, SECOND_PROMPT)
-        refusal = re.compile(r"Machine unavailable: Machine '.+' not found")
+        refusal = f"Machine unavailable: Machine '{NAME}' is disabled"
         expect(conversation(page).get_by_text(refusal)).to_be_visible()
 
     def offered(prompt: str) -> list[str]:
