@@ -19,11 +19,14 @@ name test fails on dev 1fc5b8f6d and passes on fix/agent-reply-keeps-name (the r
 shows the raw id without the fix).
 
 Once the agent's terminal is gone, its chat and a new chat take the default model, also when the
-person had the agent as their default model (#33843, #33860, #35006). The gone terminal stays
-picked as "Unavailable machine", a message sent with it says so, and once it is cleared the next
-message goes to the default model.
-That test passes on dev e8c0ad85e and fails on a frontend build of it with both fixes undone,
-where no model is selected.
+person had the agent as their default model (#33843, #33860, #35006). In the saved chat the gone
+terminal stays picked as "Unavailable machine" (#37351, fix feaa1e9de8), a message sent with it
+says so, and once it is cleared the next message goes to the default model. Since 6386ef795a a new
+chat on `/` opens directly on the default model with no "Unavailable machine" blocker and answers
+directly.
+That test passes on dev e8c0ad85e and on fix feaa1e9de8; it fails on dev cbfec02ec0 (the saved
+chat hides "Unavailable machine", #37351) and on a frontend build of e8c0ad85e with the #33843 and
+#35006 fixes undone (no model is selected).
 
 Three more journeys. A Codex model brings its reasoning efforts as a model control: the chat
 input shows it with the model's default, and a pick reaches the agent's turn (the agent is
@@ -269,20 +272,23 @@ def _selected_model(page: Page) -> Locator:
 def test_once_the_agents_terminal_is_gone_its_chat_and_a_new_chat_take_the_default_model(
     agent_chat, admin, upstream
 ):
-    """Regression (open-webui#35006): once the gone terminal stayed picked as unavailable, the
-    chat and a new chat opened on "Select a model". Red on dev b9e9857b1."""
+    """Regression (open-webui#35006, #37351): once the gone terminal stayed picked as unavailable,
+    the chat and a new chat opened on "Select a model" (b9e9857b1), and with folders enabled the
+    saved chat hid "Unavailable machine" (cbfec02ec0, fixed by feaa1e9de8). Since 6386ef795a a new
+    chat on `/` leaves the gone machine unpicked and answers directly on the default model."""
     page = agent_chat()
     send(page, "remember me")
     expect_reply(page, "Agent heard: remember me")
     _wait_until_saved(page)
+    chat_url = page.url
     token = session_token(page)
     stored = page.request.get(
-        loopback_url(page.url, f"/api/v1/chats/{page.url.rsplit('/c/', 1)[1]}"),
+        loopback_url(chat_url, f"/api/v1/chats/{chat_url.rsplit('/c/', 1)[1]}"),
         headers={"Authorization": f"Bearer {token}"},
     ).json()["chat"]
     [agent_model] = stored["models"]
     saved = page.request.post(
-        loopback_url(page.url, "/api/v1/users/user/settings/update"),
+        loopback_url(chat_url, "/api/v1/users/user/settings/update"),
         headers={"Authorization": f"Bearer {token}"},
         data={"ui": {"models": [agent_model]}},
     )
@@ -299,8 +305,22 @@ def test_once_the_agents_terminal_is_gone_its_chat_and_a_new_chat_take_the_defau
     expect(_selected_model(page)).not_to_contain_text(AGENT_NAME)
     expect(unavailable).to_be_visible()
 
+    # Opening `/` while localStorage still holds the gone machine starts unpicked (6386ef795a).
     page.goto("/")
     expect(chat_input(page)).to_be_visible()
+    expect(_selected_model(page)).to_contain_text(MOCK_MODEL_ID)
+    expect(_selected_model(page)).not_to_contain_text(AGENT_NAME)
+    expect(unavailable).to_have_count(0)
+    new_question = f"fresh chat {uuid.uuid4().hex[:6]}"
+    upstream.queue(
+        reply.text("Fresh chat on the default model.", match=reply.answering(new_question))
+    )
+    send(page, new_question)
+    expect_reply(page, "Fresh chat on the default model.")
+
+    # In the saved chat, the gone machine blocks sends until cleared via "Unavailable machine".
+    page.goto(chat_url)
+    expect(last_reply(page)).to_contain_text("Agent heard: remember me", timeout=REPLY_TIMEOUT_MS)
     expect(_selected_model(page)).to_contain_text(MOCK_MODEL_ID)
     expect(unavailable).to_be_visible()
     send(page, f"still there {uuid.uuid4().hex[:6]}")
