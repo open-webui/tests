@@ -33,19 +33,19 @@ in a tab named Notes, and a reply's link to /notes leads there too. Since 963843
 keeps its own /c/<id> address while a page tab is in front, whereas Home and a folder still show
 the page tab's address. The first six tests pass on dev 5168c0b61.
 
-Since 324f48b25b an attachable page open in split screen beside a new chat (such as a note) shows
-as an attachment pill in the chat input, flushes unsaved edits before sending and is attached to
-the first message, unless dismissed from the composer until another new chat starts. Clicking New
-Chat keeps an attachable beside tab open next to the new chat, and opening a new chat tab while
-an attachable page is active opens it in the pane beside that page, leaving the page uncovered.
+Since 324f48b25b an attachable page open in split screen beside a new chat (such as a note,
+beside Home or beside a secondary new chat tab) shows as an attachment pill in the chat input,
+flushes unsaved edits before sending and is attached to the first message, unless dismissed from
+the composer until another new chat starts. Since 7102983e4e clicking New Chat opens Home cleanly
+without carrying over an attachable beside tab from the previous chat, and opening a new chat tab
+opens it in the active pane.
 
-Discriminates: the three split attachment and keep-beside tests pass on dev 324f48b25b (five
-sequential runs on default slow mode and two runs in parallel). The first pins the beside note
-pill, flushing unsaved note edits before sending and attaching the note to the first message only.
-The second pins dismissing the beside pill so the note stays omitted until a new chat starts. The
-third pins keeping an attachable note on New Chat while dropping a non-attachable list, and
-opening a new chat tab beside an active note with that note attached. No mutated frontend build
-was run for these three tests.
+Discriminates: the two split-attachment tests pass on dev cbfec02ec0. The first pins the beside
+note pill, flushing unsaved note edits before sending, attaching the note to the first message
+only, and attaching the beside note from a secondary new chat tab opened in the pane beside it.
+The second pins dismissing the beside pill so the note stays omitted until another new chat
+starts, clicking New Chat dropping the previous chat's beside note, skipping a non-attachable
+Notes list in split screen, and restoring the pill once the note is opened beside the new chat.
 
 A note tab can be closed while the note's live document is still loading (#37128, fix bd2f561214)
 without flushing an unsynced editor and failing with "Tab is not connected", while closing a loaded
@@ -71,7 +71,7 @@ from harness.calendar_api import HOUR_NS, NO_REMINDER, create_event, default_cal
 from harness.chat_history import seed_chat
 from harness.workspace_search import create_note
 from utils.cached_chat import this_turns_tool_results
-from utils.chat_surface import ChatSurface, enter_chat_text, main_chat, open_sidebar
+from utils.chat_surface import ChatSurface, enter_chat_text, main_chat
 from utils.chat_ui import (
     REPLY_TIMEOUT_MS,
     chat_input,
@@ -611,6 +611,33 @@ def test_a_note_beside_a_new_chat_attaches_its_flushed_edits_to_the_first_messag
         f"a follow-up message re-attached the beside note: {follow_up_message!r}"
     )
 
+    # a secondary new chat tab opened in the pane beside the note also attaches it
+    main.tab_bar.get_by_role("button", name="New tab", exact=True).click()
+    page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^New Chat\b")).click()
+    expect(chat_tab_bar(page)).to_have_count(2)
+    expect(main.tab_bar.get_by_role("tab", name="New Chat 1", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    new_panel = page.get_by_role("tabpanel", name="New Chat 1", exact=True)
+    expect(new_panel).to_have_count(1, timeout=REPLY_TIMEOUT_MS)
+    panel_id = new_panel.get_attribute("id")
+    assert panel_id, "the new chat tab panel has no id"
+    new_chat = ChatSurface(page, page.locator(f"[id='{panel_id}']"), "side chat")
+    expect(new_chat.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(
+        _beside_pill(new_chat, note_title),
+        "a new chat tab opened beside the note did not show the note as an attachment",
+    ).to_be_visible()
+
+    side_question = f"Any spare dry socks? ({uuid.uuid4().hex[:8]})"
+    upstream.queue(reply.text("Packed two pairs.", match=reply.answering(side_question)))
+    send(new_chat, side_question)
+    new_chat.expect_reply("Packed two pairs.")
+    [side_request] = _requests_answering(upstream, side_question)
+    assert f'<file type="note" id="{note_id}"' in str(
+        reply.conversation(side_request)[-1]["content"]
+    ), "the new chat tab beside the note did not attach the note to its first message"
+
 
 def test_dismissing_the_beside_note_omits_it_until_another_new_chat_starts(
     page_for, make_user, upstream
@@ -650,11 +677,31 @@ def test_dismissing_the_beside_note_omits_it_until_another_new_chat_starts(
         f"the dismissed beside note was still sent with the message: {omitted_message!r}"
     )
 
-    # starting another new chat keeps the note beside it and restores the attachment pill
+    # starting another new chat opens Home cleanly without carrying the previous chat's beside note
     page.get_by_role("link", name="New Chat").first.click()
     expect(page).to_have_url(re.compile(r"/$"))
+    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
+    expect(
+        chat_tab_bar(page),
+        "clicking New Chat carried the previous chat's beside note onto Home",
+    ).to_have_count(1)
+    expect(_tab(page, note_title)).to_have_count(0)
+
+    # a non-attachable Notes list beside Home offers no pill, while reopening the note restores it
+    _library_link(page).click()
+    _expect_selected(page, "Notes", LIBRARY_NOTES)
+    split_screen(page)
     expect(chat_tab_bar(page)).to_have_count(2)
-    expect(editor).to_be_visible()
+    notes_list = page_tab(page, "Notes")
+    note_link = notes_list.get_by_role("link", name=note_title, exact=True)
+    expect(note_link).to_be_visible()
+    expect(
+        _beside_pill(main, "Notes"),
+        "a non-attachable Notes list open beside Home appeared as an attachment pill",
+    ).to_have_count(0)
+
+    note_link.click()
+    expect(editor).to_contain_text(note_text)
     expect(
         _beside_pill(main, note_title),
         "starting a new chat did not restore the beside note pill after an earlier dismissal",
@@ -668,104 +715,6 @@ def test_dismissing_the_beside_note_omits_it_until_another_new_chat_starts(
     attached_message = str(reply.conversation(attached_request)[-1]["content"])
     assert f'<file type="note" id="{note_id}"' in attached_message, (
         f"the new chat after dismissal did not re-attach the beside note: {attached_message!r}"
-    )
-
-
-def test_new_chat_keeps_an_attachable_beside_tab_and_new_chat_tabs_open_beside_it(
-    page_for, make_user, upstream
-):
-    account = make_user()
-    note_title = f"Mooring guide {uuid.uuid4().hex[:8]}"
-    note_text = "West quay berths four to six are reserved for ferries."
-    with account.client() as client:
-        note_id = create_note(client, note_title, note_text)
-
-    page, chat_id, title = _open_chat(page_for, account)
-
-    # a non-attachable page beside a saved chat (the Notes list) is not kept on New Chat
-    _library_link(page).click()
-    _expect_selected(page, "Notes", f"/c/{chat_id}")
-    split_screen(page)
-    expect(chat_tab_bar(page)).to_have_count(2)
-
-    page.get_by_role("link", name="New Chat").first.click()
-    expect(page).to_have_url(re.compile(r"/$"))
-    expect(chat_input(page)).to_be_visible(timeout=REPLY_TIMEOUT_MS)
-    expect(
-        chat_tab_bar(page),
-        "clicking New Chat kept a non-attachable Notes list open beside Home",
-    ).to_have_count(1)
-    expect(_tab(page, "Notes")).to_have_count(0)
-
-    # reopen the saved chat and open the note in the split pane beside it
-    sidebar = open_sidebar(page)
-    chat_row(sidebar, title).click()
-    expect(chat_tab_bar(page)).to_have_count(2)
-    notes_list = page_tab(page, "Notes")
-    note_link = notes_list.get_by_role("link", name=note_title, exact=True)
-    expect(note_link).to_be_visible()
-    note_link.click()
-    editor = _note_editor(page, note_title)
-    expect(editor).to_contain_text(note_text)
-    note_bar = chat_tab_bar(page).filter(has=page.get_by_role("tab", name=note_title, exact=True))
-    expect(note_bar).to_have_count(1)
-    expect(main_chat(page).tab_bar.get_by_role("tab", name=note_title, exact=True)).to_have_count(0)
-
-    # clicking New Chat keeps the attachable note open beside Home and offers it in the composer
-    page.get_by_role("link", name="New Chat").first.click()
-    expect(page).to_have_url(re.compile(r"/$"))
-    expect(
-        chat_tab_bar(page),
-        "clicking New Chat did not keep the attachable note open in split screen beside Home",
-    ).to_have_count(2)
-    expect(home_chat_tab(page)).to_have_attribute("aria-selected", "true")
-    expect(note_bar).to_have_count(1)
-    expect(note_bar.get_by_role("tab", name=note_title, exact=True)).to_have_attribute(
-        "aria-selected", "true"
-    )
-    expect(main_chat(page).tab_bar.get_by_role("tab", name=note_title, exact=True)).to_have_count(0)
-    expect(editor).to_be_visible()
-    expect(_beside_pill(main_chat(page), note_title)).to_be_visible()
-
-    # with the attachable note active, opening a new chat tab puts it beside the note, not over it
-    editor.click()
-    note_bar.get_by_role("button", name="New tab", exact=True).click()
-    page.get_by_role("menu").get_by_role("menuitem", name=re.compile(r"^New Chat\b")).click()
-
-    expect(chat_tab_bar(page)).to_have_count(2)
-    expect(
-        main_chat(page).tab_bar.get_by_role("tab", name="New Chat 1", exact=True),
-        "opening a new chat tab while a note was active did not open it in the pane beside "
-        "the note",
-    ).to_have_attribute("aria-selected", "true")
-    expect(
-        note_bar.get_by_role("tab", name="New Chat 1", exact=True),
-        "opening a new chat tab while a note was active covered the note in its own pane",
-    ).to_have_count(0)
-    expect(
-        note_bar.get_by_role("tab", name=note_title, exact=True),
-        "the active note was covered when opening a new chat tab",
-    ).to_have_attribute("aria-selected", "true")
-    expect(editor).to_be_visible()
-
-    new_panel = page.get_by_role("tabpanel", name="New Chat 1", exact=True)
-    expect(new_panel).to_have_count(1, timeout=REPLY_TIMEOUT_MS)
-    panel_id = new_panel.get_attribute("id")
-    assert panel_id, "the new chat tab panel has no id"
-    new_chat = ChatSurface(page, page.locator(f"[id='{panel_id}']"), "side chat")
-    expect(new_chat.input).to_be_visible(timeout=REPLY_TIMEOUT_MS)
-    expect(
-        _beside_pill(new_chat, note_title),
-        "the new chat tab opened beside the note does not show the note as an attachment",
-    ).to_be_visible()
-
-    question = f"Which berths are reserved? ({uuid.uuid4().hex[:8]})"
-    upstream.queue(reply.text("Berths four to six.", match=reply.answering(question)))
-    send(new_chat, question)
-    new_chat.expect_reply("Berths four to six.")
-    [asked] = _requests_answering(upstream, question)
-    assert f'<file type="note" id="{note_id}"' in str(reply.conversation(asked)[-1]["content"]), (
-        "the new chat tab beside the note did not attach the note to its first message"
     )
 
 
