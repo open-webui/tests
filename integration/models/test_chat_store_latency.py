@@ -31,6 +31,14 @@ there is nothing to look up, so it now opens as fast, also when it was saved bef
 renamed to Machines. Discriminates: fails on dev c56ba4e75 just before the fix (no machine opens
 about 1.4 times slower than a machine on SQLite and 1.65 on Postgres, bound 1.2) and passes on dev
 90116cd36 with the fix of PR #34963 merged (0.9 to 1.0).
+
+Regression open-webui/open-webui#34670 and #37217: opening a chat previously loaded every message
+a second time to estimate context usage. PR #34671 skipped that read while compaction was off, and
+commit 965e000707 (#37217) reused the messages already loaded for the response so opening a 130 MB
+chat with compaction on opens as fast as with it off while still reporting context usage when on
+and omitting it when off. Discriminates: fails on dev 965e000707~1 just before #37217 (compaction
+on opens about 1.28 times slower than off on SQLite, bound 1.15) and passes on dev 965e000707 and
+cbfec02ec0 (about 1.00 to 1.04 times).
 """
 
 from __future__ import annotations
@@ -68,8 +76,8 @@ OPENS_TIMED = 7
 # about 1.4 on dev before the fix of #34962 and 0.9 to 1.0 with it
 NO_MACHINE_TO_MACHINE_BOUND = 1.2
 CHAT_CONFIG = ("/api/v1/chats/config", "/api/v1/chats/config")
-# the 130 MB chat opens about 1.4 times slower with compaction on than off, 1.0 times before #34670
-ON_TO_OFF_RATIO_FLOOR = 1.15
+# about 1.28 to 1.4 before #37217 (second DB read with compaction on) and about 1.0 with it
+ON_TO_OFF_RATIO_BOUND = 1.15
 
 
 @pytest.fixture
@@ -414,10 +422,10 @@ def test_a_130_mb_chat_with_no_machine_opens_as_fast_as_one_with_a_machine(owner
         )
 
 
-def test_with_compaction_off_opening_a_130_mb_chat_skips_the_usage_estimate(
+def test_a_130_mb_chat_with_compaction_on_opens_as_fast_as_with_it_off(
     admin, make_user, fat_chat, preserve
 ):
-    """open-webui/open-webui#34670."""
+    """open-webui/open-webui#34670 and open-webui/open-webui#37217."""
     preserve(CHAT_CONFIG)
     owner = make_user()
     large = fat_chat(owner, "fat-130mb")
@@ -452,7 +460,8 @@ def test_with_compaction_off_opening_a_130_mb_chat_skips_the_usage_estimate(
         f"with compaction on the chat reported no context usage: {usage_when_on}"
     )
     assert usage_when_off is None, f"with compaction off the chat reported {usage_when_off}"
-    assert on_seconds / off_seconds > ON_TO_OFF_RATIO_FLOOR, (
-        f"the 130 MB chat opened in {off_seconds:.3f} s with compaction off and {on_seconds:.3f} s "
-        f"with it on; with it off the open should skip reading the chat again for the estimate"
+    assert on_seconds / off_seconds < ON_TO_OFF_RATIO_BOUND, (
+        f"the 130 MB chat opened in {on_seconds:.3f} s with compaction on and {off_seconds:.3f} s "
+        f"with it off. Computing context usage should reuse the loaded messages without reading "
+        f"the chat again"
     )
