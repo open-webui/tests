@@ -117,10 +117,11 @@ def test_compacting_stores_the_summary_on_the_current_message(make_user, upstrea
         last_id
     ]
     [prompt] = summary_prompts(upstream)
-    compacted_part = prompt.split("### Messages Being Compacted:")[1]
-    compacted_part, recent_part = compacted_part.split("### Recent Messages Kept In Context:")
+    compacted_part, task_part = prompt.split("### Messages Being Compacted:")[1].split("### Task:")
     assert "question 1" in compacted_part and "answer 2" in compacted_part
-    assert "answer 3" in recent_part and "question 1" not in recent_part
+    assert "question 3" in compacted_part
+    assert "answer 3" not in prompt
+    assert "question 1" not in task_part
 
 
 def test_the_next_turn_sends_the_summary_and_what_follows_it(make_user, upstream, compaction_on):
@@ -230,28 +231,39 @@ def test_a_second_compaction_builds_on_the_previous_summary(make_user, upstream,
 
 
 def test_only_the_current_branch_is_summarized(make_user, upstream, compaction_on):
-    history = turns(2)
+    history = turns(3)
     upstream.queue(reply.text(SUMMARY, match=is_summary_request))
     with make_user().client() as client:
-        chat_id, last_id = seed_chat(client, history)
-        # a sibling answer to question 2, left behind when the user went back to the first one
+        chat_id, _ = seed_chat(client, history)
+        # an abandoned sibling branch off question 2, left behind when the user kept answer 2
         chat = client.get(f"/api/v1/chats/{chat_id}").json()["chat"]
         messages = chat["history"]["messages"]
-        sibling_id = str(uuid.uuid4())
-        messages[sibling_id] = {
-            **messages[last_id],
-            "id": sibling_id,
+        abandoned_reply_id = str(uuid.uuid4())
+        abandoned_followup_id = str(uuid.uuid4())
+        messages[abandoned_reply_id] = {
+            **messages[history[3]["id"]],
+            "id": abandoned_reply_id,
             "content": "an abandoned answer",
+            "childrenIds": [abandoned_followup_id],
         }
-        messages[history[2]["id"]]["childrenIds"].append(sibling_id)
+        messages[abandoned_followup_id] = {
+            **messages[history[4]["id"]],
+            "id": abandoned_followup_id,
+            "parentId": abandoned_reply_id,
+            "content": "an abandoned follow-up",
+            "childrenIds": [],
+        }
+        messages[history[2]["id"]]["childrenIds"].append(abandoned_reply_id)
         updated = client.post(f"/api/v1/chats/{chat_id}", json={"chat": chat})
         assert updated.status_code == 200, updated.text
         result = compact(client, chat_id)
 
     assert result["compacted"] is True
+    assert (result["dropped_messages"], result["kept_messages"]) == (5, 1)
     [prompt] = summary_prompts(upstream)
     assert "answer 2" in prompt
     assert "an abandoned answer" not in prompt
+    assert "an abandoned follow-up" not in prompt
 
 
 def test_the_model_can_be_chosen_and_must_exist(make_user, upstream, compaction_on):
