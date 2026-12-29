@@ -13,7 +13,7 @@ access to that folder. Sharing takes `sharing.artifacts` and public sharing take
 `sharing.public_artifacts`, while regular user access requires `features.artifacts`. An admin lists
 everyone's artifacts and owners only while `BYPASS_ADMIN_ACCESS_CONTROL` is on.
 
-Discriminates: passes on dev 5168c0b61 (32 of 32). In a backend copy, checking `'read'` instead of
+Discriminates: passes on dev cbfec02ec0 (32 of 32). In a backend copy, checking `'read'` instead of
 `permission` in `get_artifact_with_access` and dropping the owner check on `delete_artifact_by_id`
 turned all write, preview-upload, share and delete matrix rows red (user and group); dropping the
 folder branch in `has_artifact_access` turned folder-inherited access red; mapping `'artifact'` to
@@ -191,33 +191,63 @@ def test_each_account_gets_what_its_grant_allows(
             assert attempt.after == attempt.before, f"a refused {role} changed the owner's artifact"
 
 
+def _approve_artifact_tools(actor: Actor, artifact_id: str, version_id: str) -> None:
+    with actor.client() as client:
+        current = _ok(client.get("/api/v1/users/user/settings", params={"raw": True})) or {}
+        existing = (current.get("ui") or {}).get("artifactTools")
+        approvals = existing if isinstance(existing, dict) else {}
+        _ok(
+            client.post(
+                "/api/v1/users/user/settings/update",
+                json={"ui": {"artifactTools": {**approvals, artifact_id: version_id}}},
+            )
+        )
+
+
 @pytest.mark.parametrize("via", ["user", "group"])
 def test_call_and_preview_upload_follow_read_and_write_grants(via, role_cast, shared_tool):
     accounts = role_cast(via)
 
-    def declare_tool(owner: Actor, artifact_id: str) -> dict:
-        with owner.client() as client:
+    # Calling a tool requires both read access and per-version approval in user settings
+    unapproved_statuses, call_statuses = {}, {}
+    for role in ("owner", "stranger", "reader", "writer", "admin"):
+        artifact_id = create_shared(accounts)
+        with accounts.owner.client() as client:
             v1 = _ok(client.get(f"{ARTIFACTS}/{artifact_id}"))["version_id"]
-            _ok(
+            v2 = _ok(
                 client.post(
                     f"{ARTIFACTS}/{artifact_id}/update",
                     json={"expected_version_id": v1, "tools": [f"{shared_tool}.ping"]},
                 )
+            )["version_id"]
+        actor = accounts.actor(role)
+        with actor.client() as client:
+            before_approval = client.post(
+                f"{ARTIFACTS}/{artifact_id}/call",
+                json={"name": f"{shared_tool}.ping", "arguments": {}},
             )
-        return {}
+        unapproved_statuses[role] = before_approval.status_code
 
-    called = attempts(
-        accounts,
-        "POST",
-        f"{ARTIFACTS}/{{id}}/call",
-        {"name": f"{shared_tool}.ping", "arguments": {}},
-        setup=declare_tool,
-        look=OWNERS_ARTIFACT,
+        _approve_artifact_tools(actor, artifact_id, v2)
+        with actor.client() as client:
+            after_approval = client.post(
+                f"{ARTIFACTS}/{artifact_id}/call",
+                json={"name": f"{shared_tool}.ping", "arguments": {}},
+            )
+        call_statuses[role] = after_approval.status_code
+        if after_approval.status_code == ALLOWED:
+            assert after_approval.json() == {"result": "pong"}
+
+    assert unapproved_statuses == {
+        "owner": 409,
+        "stranger": REFUSED,
+        "reader": 409,
+        "writer": 409,
+        "admin": 409,
+    }, f"unapproved POST {ARTIFACTS}/{{id}}/call shared via {via}: {unapproved_statuses}"
+    assert call_statuses == {**READ, "admin": ALLOWED}, (
+        f"approved POST {ARTIFACTS}/{{id}}/call shared via {via}: {call_statuses}"
     )
-    assert {role: attempt.status for role, attempt in called.items()} == {
-        **READ,
-        "admin": ALLOWED,
-    }, f"POST {ARTIFACTS}/{{id}}/call shared via {via}"
 
     # Preview upload is multipart form data and requires write access
     preview_statuses = {}
