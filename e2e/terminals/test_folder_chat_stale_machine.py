@@ -247,7 +247,17 @@ def _stored_machine(actor, chat_id: str) -> tuple[str | None, str | None]:
 
 
 def _composer_container(page: Page) -> Locator:
-    return chat_input(page).locator("xpath=ancestor::div[@data-composer-id][1]")
+    return chat_input(page).locator("xpath=ancestor::*[@data-composer-id][1]")
+
+
+def _expect_composer_inert(page: Page, expected: bool, message: str) -> None:
+    composer = _composer_container(page)
+    input_box = chat_input(page).locator("xpath=ancestor::div[parent::*[@data-composer-id]][1]")
+    controls_bar = composer.locator("[data-machine-controls]").locator(
+        "xpath=ancestor::div[parent::*[@data-composer-id]][1]"
+    )
+    expect(input_box, message).to_have_js_property("inert", expected)
+    expect(controls_bar, message).to_have_js_property("inert", expected)
 
 
 def _machine_button(page: Page, label: str) -> Locator:
@@ -267,7 +277,9 @@ def _expect_locked_on_unavailable_machine(page: Page) -> None:
     expect(
         composer, "the composer should be locked while its machine is unavailable"
     ).to_be_visible()
-    expect(composer).to_have_js_property("inert", True)
+    _expect_composer_inert(
+        page, True, "the composer should be locked while its machine is unavailable"
+    )
     expect(chat_input(page)).to_have_attribute("aria-label", OFFLINE_PLACEHOLDER)
     expect(composer.get_by_text(UNAVAILABLE_MACHINE, exact=True)).to_be_visible()
 
@@ -342,10 +354,11 @@ def test_replacing_an_unavailable_folder_machine_unlocks_and_continues_the_folde
     dialog.get_by_label("Working directory").fill(NEW_WORKSPACE)
     _save_folder_dialog(page, dialog)
 
-    expect(
-        _composer_container(page),
+    _expect_composer_inert(
+        page,
+        False,
         "the open folder chat stayed locked after replacing its unavailable machine (#36182)",
-    ).to_have_js_property("inert", False)
+    )
     expect(chat_input(page)).to_have_attribute("aria-label", READY_PLACEHOLDER)
     expect(_machine_button(page, machine_b_name)).to_be_visible()
     expect(_composer_container(page).get_by_text(UNAVAILABLE_MACHINE, exact=True)).to_have_count(0)
@@ -436,10 +449,11 @@ def test_clearing_an_unavailable_folder_machine_unlocks_the_open_chat_and_clears
     expect(_folder_machine_button(dialog)).to_have_accessible_name("Machine: None")
     _save_folder_dialog(page, dialog)
 
-    expect(
-        _composer_container(page),
+    _expect_composer_inert(
+        page,
+        False,
         "the open folder chat stayed locked until reload after clearing its machine (#36182)",
-    ).to_have_js_property("inert", False)
+    )
     expect(chat_input(page)).to_have_attribute("aria-label", READY_PLACEHOLDER)
 
     # With the folder lock gone, the person can clear the chat's old machine and keep chatting.
@@ -465,10 +479,11 @@ def test_clearing_an_unavailable_folder_machine_unlocks_the_open_chat_and_clears
     expect(_folder_machine_button(folder_dialog)).to_have_accessible_name("Machine: None")
     _save_folder_dialog(page, folder_dialog)
 
-    expect(
-        _composer_container(page),
+    _expect_composer_inert(
+        page,
+        False,
         "the folder page stayed locked after clearing its unavailable machine (#36182)",
-    ).to_have_js_property("inert", False)
+    )
     expect(
         _composer_container(page).get_by_text(UNAVAILABLE_MACHINE, exact=True),
         "the folder page kept the unavailable machine pill after clearing it (#36182)",
