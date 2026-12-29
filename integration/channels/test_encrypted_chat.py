@@ -386,11 +386,12 @@ def test_a_user_without_the_permission_cannot_start_or_join(refused_at, admin, m
             assert _status(unpermitted_tab, channel_id)["ok"] is False
             answer = _relay(unpermitted_tab, "join", channel=channel_id, session=ticket["session"])
         _settle()
+        permitted_events = list(permitted_tab.encryption_events)
 
     assert answer["ok"] is False, (
         f"a user without the Encrypted Channels permission was let in at {refused_at}: {answer}"
     )
-    assert permitted_tab.encryption_events == [], permitted_tab.encryption_events
+    assert permitted_events == [], permitted_events
 
 
 def test_an_admin_needs_no_permission(admin, make_user, relay_on):
