@@ -120,6 +120,7 @@ PUBLIC_ROUTES = {
 # Routes whose role the dependency chain does not tell, by (method, path): how they check.
 CHECKED_IN_HANDLER = {
     ("GET", "/api/v1/chats/share/{share_id}"): "a share open to anyone needs no account",
+    ("POST", "/api/v1/channels/webhooks/{webhook_id}/{token}"): "the path carries the secret",
 }
 
 # the harness runs in OFFLINE_MODE, which turns runtimes off unless they are asked for

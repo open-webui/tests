@@ -125,6 +125,46 @@ def test_a_wrong_token_is_refused(channel):
     assert _messages(member, channel_id) == []
 
 
+def test_a_wrong_token_is_refused_before_the_message_is_checked(channel):
+    channel_id, manager, member = channel
+    webhook = _webhook(manager, channel_id)
+    url = f"{manager.base_url}/api/v1/channels/webhooks/{webhook['id']}/not-the-token"
+
+    refused = httpx.post(url, json={"text": "no content field"}, timeout=60.0)
+
+    assert refused.status_code == 401, refused.text
+    assert _messages(member, channel_id) == []
+
+
+def test_a_message_without_content_is_named_but_not_repeated(channel):
+    channel_id, manager, member = channel
+    webhook = _webhook(manager, channel_id)
+    url = f"{manager.base_url}/api/v1/channels/webhooks/{webhook['id']}/{webhook['token']}"
+
+    refused = httpx.post(url, json={"text": "sent-by-the-caller"}, timeout=60.0)
+
+    assert refused.status_code == 422, refused.text
+    assert [error["loc"] for error in refused.json()["detail"]] == [["body", "content"]]
+    assert "sent-by-the-caller" not in refused.text
+    assert _messages(member, channel_id) == []
+
+
+def test_a_message_with_an_invalid_number_is_refused_without_a_server_error(channel):
+    channel_id, manager, member = channel
+    webhook = _webhook(manager, channel_id)
+    url = f"{manager.base_url}/api/v1/channels/webhooks/{webhook['id']}/{webhook['token']}"
+
+    refused = httpx.post(
+        url,
+        content=b'{"content": NaN}',
+        headers={"Content-Type": "application/json"},
+        timeout=60.0,
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert _messages(member, channel_id) == []
+
+
 def test_a_deleted_webhook_stops_accepting_posts(channel):
     channel_id, manager, member = channel
     webhook = _webhook(manager, channel_id)
