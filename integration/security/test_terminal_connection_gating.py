@@ -9,9 +9,11 @@ created it; the fix makes it admin-only. Each entry point is driven against a fa
 server that records whether anything reached it.
 
 Since the terminal rework on dev (6f2fc7bc7) one lookup serves every entry point, and a terminal
-that is switched off or not granted to the caller answers exactly as an id that does not exist:
-404 "Machine '<id>' not found" on the proxy, close 4004 on the WebSocket and "not found"
-in a chat. Before it they answered 403 and 4003 with "disabled" or "Access denied".
+that is switched off or not granted to the caller answers as an id that does not exist on the
+proxy (404 "Machine '<id>' not found") and on the WebSocket (close 4004). Before it they
+answered 403 and 4003 with "disabled" or "Access denied". In a chat, 6386ef795a restored the
+"Machine '<name>' is disabled" refusal for callers who have access to that machine, while
+callers without access still get "Machine '<id>' not found" and neither gets tools.
 
 A chat with a terminal selected is the fourth entry point. Without Redis every chat rebuilds the
 terminal list from the saved connections and leaves disabled ones out, so the gate only shows on
@@ -28,7 +30,10 @@ not listed). Retargeted for 6f2fc7bc7: passes on dev c15f28649; in a backend cop
 disabled-terminal proxy, session, close and chat tests fail (the fake terminal gets the request
 and the shell, the chat is offered `run_command`), and with their access checks dropped the user
 rows of the empty-grants tests and the grant-of-their-own test fail (the user reaches the
-terminal).
+terminal). Retargeted for 6386ef795a: passes on dev cbfec02ec0; in a backend copy whose
+`find_machine_connection` drops its `enabled` check the disabled-terminal chat test fails (the
+chat reaches the switched-off terminal), and without the access check on the disabled branch in
+`get_machine_tools` the ungranted caller learns the disabled machine's name and status.
 
 The closed-before-sign-in test pins PR open-webui/open-webui#33863 (fix ac45fc0fc, issue #33850):
 a terminal WebSocket the browser closed before sending its sign-in made the server try to close
@@ -318,10 +323,11 @@ def _switch_off_by_import(launched, connection: dict) -> None:
 
 def _chat_on_terminal(launched, member: Actor, connection: dict) -> tuple[dict, list[str]]:
     """The stored reply and the tools the model was offered; none if it was never asked."""
+    before = len(launched.upstream.chat_requests())
     launched.upstream.queue(reply.text("ready"))
     with member.client() as client:
         _, message = ask(client, "list my files", machine_id=connection["id"])
-    requests = launched.upstream.chat_requests()
+    requests = launched.upstream.chat_requests()[before:]
     offered = [
         tool["function"]["name"] for request in requests for tool in request.get("tools", [])
     ]
@@ -338,7 +344,23 @@ def test_a_chat_gets_no_tools_from_a_disabled_terminal_still_cached(cached_termi
     assert "run_command" not in offered, "a switched-off terminal still hands its tools to a chat"
     assert terminal.received == [], "the chat reached the switched-off terminal"
     error = (message.get("error") or {}).get("content", "")
-    assert "Machine unavailable" in error and "not found" in error, message
+    assert (
+        "Machine unavailable" in error and f"Machine '{connection['name']}' is disabled" in error
+    ), message
+
+    stranger = create_user(launched)
+    stranger_message, stranger_offered = _chat_on_terminal(launched, stranger, connection)
+
+    assert "run_command" not in stranger_offered, (
+        "a switched-off terminal still hands its tools to an ungranted user"
+    )
+    assert terminal.received == [], "an ungranted chat reached the switched-off terminal"
+    stranger_error = (stranger_message.get("error") or {}).get("content", "")
+    assert (
+        "Machine unavailable" in stranger_error
+        and f"Machine '{connection['id']}' not found" in stranger_error
+        and connection["name"] not in stranger_error
+    ), stranger_message
 
 
 @pytest.mark.slow
