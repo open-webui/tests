@@ -13,9 +13,9 @@ refused pick was not made). A picked terminal that is deleted stays picked and r
 machine, at once for a person it was shared with and on an admin's page after a reload, until
 another is picked (#34651; before, it was unpicked).
 When the input is too narrow for the menu's button to show the terminal's name, the button keeps
-only its icon and the chat input's More menu offers the menu as well (e4b969f60; before, the
-button left the input). From f94747246 (#36621) the More menu offered it only once the icons did
-not fit either; dev 7fa4e4837 put back the offer as soon as the name does not fit.
+only its icon and stays usable beside the working directory button on the row below the input
+(95fc14c6b3 moved the machine and model controls to their own row and removed Machine from the
+More menu, whereas from e4b969f60 through 7fa4e4837 the More menu offered it when narrow).
 While a reply is being written, no other terminal can be picked and the working directory
 button beside the Machine button cannot be used; the Machine menu still opens, for looking only
 (7b37a6224; before, its button could not be clicked). Once the reply is written both can be
@@ -33,9 +33,9 @@ Discriminates: passes on the dev c15f28649 build with Terminals 0.4.1 and Open T
 builds of a frontend copy with one change each: the Settings cog shown to everyone (the cog test);
 no terminal carrying the check, the picked terminal kept when it is picked again (the picked test);
 the pick not stored on a saved chat, a saved chat opened without its terminal, and a refused pick
-that says nothing (the saved chat test); a lost terminal reading Machine (the deleted test); the
-controls never moved into the More menu (the narrow test). The narrow test passes on dev
-d695b4f28 and fails on dev 13980d86d, whose More menu offered the terminal only below 400 pixels.
+that says nothing (the saved chat test); a lost terminal reading Machine (the deleted test). The
+narrow test passes on dev cbfec02ec0 (hiding the terminal's label at 320 pixels while keeping both
+buttons usable, and restoring the label when widened).
 The reply-written test is red on dev 485103cde and on 0.13.3: both buttons stay usable while the
 reply is written (#34383); the lock it expects is in the 0.13.3 release notes, and only the MoA
 merge sets the flag the input reads. It passes with the fix on branch
@@ -67,7 +67,7 @@ from harness.terminal_server import (
 from harness.terminals import create_template, share_template
 from utils.cached_chat import ask, chat_requests, choose_terminal, offered_tools
 from utils.chat_surface import MAIN_CHAT, ChatSurface
-from utils.chat_ui import close_menu, expect_reply, last_reply, open_input_menu, send
+from utils.chat_ui import close_menu, expect_reply, last_reply, send
 from utils.tooltips import tooltip_button
 from utils.user_terminals import TEMPLATES, listed_terminal, open_terminal_menu
 
@@ -142,11 +142,6 @@ def _settings_tab(settings: Locator, group: str) -> Locator:
 def _terminal_button(page: Page, label: str) -> Locator:
     """The chat input's Terminal button, which reads the picked terminal."""
     return page.get_by_role("main").get_by_role("button", name=label, exact=True)
-
-
-def _in_more_menu(page: Page, label: str) -> Locator:
-    """The Terminal entry of the chat input's open More menu, which reads the picked terminal."""
-    return page.get_by_role("menu").get_by_role("menuitem", name=label, exact=True)
 
 
 def _checked(page: Page) -> dict[str, str]:
@@ -381,7 +376,7 @@ def test_a_picked_terminal_that_is_deleted_reads_unavailable_terminal_until_anot
         expect(_terminal_button(picking, "Unavailable machine")).to_have_count(0)
 
 
-def test_a_chat_input_too_narrow_for_the_terminal_offers_it_in_its_more_menu(
+def test_a_chat_input_too_narrow_for_the_terminal_name_keeps_it_usable_as_an_icon(
     page_for, make_user, connect
 ):
     person = make_user()
@@ -390,25 +385,24 @@ def test_a_chat_input_too_narrow_for_the_terminal_offers_it_in_its_more_menu(
     page = page_for(person)
     choose_terminal(page, harbour)
     shown_name = _terminal_button(page, harbour).get_by_text(harbour, exact=True)
+    folder = page.get_by_role("main").get_by_role("button", name="Choose working directory")
     expect(shown_name).to_be_visible()
-    open_input_menu(page)
-    expect(_in_more_menu(page, harbour)).to_have_count(0)
-    close_menu(page)
+    expect(folder).to_be_visible()
 
-    page.set_viewport_size({"width": 400, "height": 800})
+    page.set_viewport_size({"width": 320, "height": 800})
 
-    # the button stays as an icon without the name and the More menu offers it too (e4b969f60)
+    # narrow rows hide labels while keeping both buttons usable on the row (95fc14c6b3)
     expect(_terminal_button(page, harbour)).to_be_visible()
     expect(shown_name).to_be_hidden()
-    open_input_menu(page)
-    _in_more_menu(page, harbour).click()
-    listed_terminal(page, quarry).click()
-    expect(
-        page.get_by_role("menu").get_by_role("menuitem", name=quarry, exact=True)
-    ).to_be_visible()
-    close_menu(page)
+    expect(folder).to_be_visible()
+    expect(folder).to_be_enabled()
+    open_terminal_menu(page, picked=harbour)
+    _pick(page, quarry, shown=quarry)
+    quarry_name = _terminal_button(page, quarry).get_by_text(quarry, exact=True)
+    expect(quarry_name).to_be_hidden()
+
     page.set_viewport_size({"width": 1920, "height": 1080})
-    expect(_terminal_button(page, quarry)).to_be_visible()
+    expect(quarry_name).to_be_visible()
 
 
 def _chat_terminal_button(chat: ChatSurface, label: str) -> Locator:
