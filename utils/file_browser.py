@@ -47,9 +47,7 @@ def rest_pointer(browser: Locator) -> None:
     corner = browser.bounding_box()
     assert corner, "the file browser has no place on the page"
     browser.page.mouse.move(corner["x"] + 2, corner["y"] + 2)
-    expect(browser.locator("[data-file-list]").get_by_role("button", expanded=True)).to_have_count(
-        0
-    )
+    expect(browser.page.get_by_label("File preview", exact=True)).to_have_count(0)
 
 
 def select(browser: Locator, name: str, key: str = "Control") -> None:
@@ -115,6 +113,8 @@ def sort_by(browser: Locator, order: str) -> None:
 
 def row_menu(browser: Locator, name: str) -> Locator:
     expect(browser.page.get_by_role("menu")).to_have_count(0)
+    # an earlier click can leave the pointer on a row whose preview covers the row asked for
+    rest_pointer(browser)
     entry = row(browser, name)
     entry.hover()
     entry.get_by_label("More", exact=True).click()
