@@ -36,7 +36,9 @@ test fails, in its plain-prompt case.
 
 Since dev a8b478ed7 the summary request replays the run's own request with the summary
 instructions appended, so the calls reach it as they are; the plain prompt, which must name each
-call, is sent when the provider refuses the replay or the summary goes to another model.
+call, is sent when the provider refuses the replay or the summary goes to another model. Since dev
+4eefb2c310 (open-webui/open-webui#37151, PR #37196) both paths send only the compacted rounds and
+leave the kept recent rounds out of the summary request.
 
 Two gaps between turn summaries and summaries made inside a reply. A turn that started from a
 summary and then compacted between tool rounds wrote the new summary without the old one whenever
@@ -379,17 +381,31 @@ def test_the_summary_request_names_the_tools_and_arguments(
         long_tool_run(client, upstream, log_tool)
 
     answered = [
-        json.dumps(body)
+        json.dumps(body["messages"])
         for body in summary_requests(upstream)
         if not (replay_refused and is_replayed_summary_request(body))
     ]
     assert len(answered) == len(SUMMARIES), f"{len(answered)} summary requests were answered"
     first, second = answered
     assert "read_log" in first
-    for page in range(1, 7):
-        assert page_name(page) in first, f"page {page} is missing from the summary prompt"
+    for page in range(1, 5):
+        assert page_name(page) in first, (
+            f"compacted page {page} is missing from the first summary request"
+        )
+    for page in (5, 6):
+        assert page_name(page) not in first, (
+            f"kept page {page} was sent to the first summary request"
+        )
     assert SUMMARIES[0] in second, "the second summary was not given the first one"
-    assert page_name(9) in second
+    assert "read_log" in second
+    for page in range(5, 9):
+        assert page_name(page) in second, (
+            f"compacted page {page} is missing from the second summary request"
+        )
+    for page in (9, 10):
+        assert page_name(page) not in second, (
+            f"kept page {page} was sent to the second summary request"
+        )
 
 
 def test_between_compactions_requests_only_append(make_user, upstream, compaction, log_tool):
