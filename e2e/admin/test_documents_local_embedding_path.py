@@ -19,14 +19,13 @@ from playwright.sync_api import Locator, Page, expect
 from harness.actors import admin_of
 from harness.instance import LaunchedInstance
 from harness.local_embedding import local_embedding_env, save_keyword_model
-from utils.admin_settings import save
+from utils.admin_settings import PENDING_CHANGES, SAVED, submit
 
 pytestmark = [pytest.mark.regression, pytest.mark.requires_browser, pytest.mark.requires_source]
 
 RETRIEVAL_CONFIG = ("/api/v1/retrieval/config", "/api/v1/retrieval/config/update")
 EMBEDDING_SETTINGS = ("/api/v1/retrieval/embedding", "/api/v1/retrieval/embedding/update")
 PATH_ERROR = "Model filesystem path detected. Model shortname is required for update"
-SAVED = "Settings saved successfully!"
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +63,16 @@ def test_saving_the_documents_settings_on_a_local_model_path_shows_no_error(
     ).fill("3")
     dialog.get_by_label("Embedding Batch Size", exact=True).fill("7")
 
-    save(dialog)
+    # first embedding update lazily loads SentenceTransformer, which can take over 5s
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith(RETRIEVAL_CONFIG[1])
+        )
+    ) as saved_config:
+        submit(dialog)
+    assert saved_config.value.status == 200, saved_config.value.text()
+    expect(page.get_by_text(SAVED).first).to_be_visible()
+    expect(dialog.get_by_role("button", name=PENDING_CHANGES)).to_have_count(0)
     # a toast clears itself after a few seconds, which `to_have_count(0)` would wait for
     shown = page.get_by_text(PATH_ERROR).count()
     assert shown == 0, "Save showed the filesystem path error for a model that is set as a path"
