@@ -35,6 +35,8 @@ On dev 40dfd56cc, booting the sweep's instance without `ENABLE_RUNTIMES` turns
 On dev 5168c0b61, dropping the `artifact_view` type check in `get_artifact_page` turns the session
 case of `test_an_artifact_frame_wants_an_artifact_ticket` red, and removing the token check turns
 both red.
+On dev cbfec02ec, which reads a body before it checks the login, the broken body turns
+`test_a_signed_out_client_is_refused_every_signed_in_route` red (HTTP 422).
 """
 
 from __future__ import annotations
@@ -68,6 +70,8 @@ HTTP_METHODS = {"get", "post", "put", "patch", "delete"}
 PATH_CONVERTER = re.compile(r"\{([^}:]+):[^}]+\}")
 # a JSON string where handlers want an object, a form or nothing: validation fails if reached
 INVALID_BODY = b'"not the body this route wants"'
+# cut off in the middle: only a server that reads the body before the login check answers 422
+BROKEN_BODY = b'{"cut": "of'
 REFUSED = {401, 403}
 
 BROWSER_VIEW = "/api/v1/machines/{server_id}/browser/view/{sid}/{browser_token}/{path}"
@@ -360,7 +364,13 @@ def _expected_role(route: tuple[str, str], source_routes) -> str:
     return "signed_in" if role in (None, "public") else role
 
 
-def _not_refused(client: httpx.Client, live_routes: dict, roles: set[str], source_routes) -> list:
+def _not_refused(
+    client: httpx.Client,
+    live_routes: dict,
+    roles: set[str],
+    source_routes,
+    body: bytes = INVALID_BODY,
+) -> list:
     """Every route demanding one of `roles` that `client` was not refused on, with its status."""
     reached = []
     for (method, path), operation in sorted(live_routes.items()):
@@ -369,7 +379,7 @@ def _not_refused(client: httpx.Client, live_routes: dict, roles: set[str], sourc
         response = client.request(
             method,
             _placeholder_path(path, operation),
-            content=INVALID_BODY,
+            content=body,
             headers={"Content-Type": "application/json"},
         )
         if response.status_code not in REFUSED:
@@ -468,12 +478,13 @@ def test_a_pending_account_is_refused_every_verified_route(
     assert not reached, f"routes a pending account was not refused on: {reached}"
 
 
+@pytest.mark.parametrize("body", [INVALID_BODY, BROKEN_BODY], ids=["invalid", "broken"])
 def test_a_signed_out_client_is_refused_every_signed_in_route(
-    source_routes, live_routes, sweep_instance, teams_on
+    source_routes, live_routes, sweep_instance, teams_on, body
 ):
     with httpx.Client(base_url=sweep_instance.base_url, timeout=60.0) as client:
         reached = _not_refused(
-            client, live_routes, {"signed_in", "verified", "admin"}, source_routes
+            client, live_routes, {"signed_in", "verified", "admin"}, source_routes, body
         )
 
     assert not reached, f"routes a signed-out client was not refused on: {reached}"
