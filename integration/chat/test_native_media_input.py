@@ -9,8 +9,9 @@ as `input_audio` parts and reach an Ollama provider in the user message's `image
 `video_input` is ticked, attached MP4 and WebM files reach the provider as base64 `video_url`
 data URLs, while `.ts` source files arriving as `video/mp2t` stay out. Files sent natively are
 skipped by RAG file context retrieval while non-media files attached beside them are still
-injected. Another account's private media or a missing file never leaks bytes and falls back to a
-placeholder text part, and large `input_audio` and `video_url` parts count as a fixed token cost
+injected. Another account's private media is dropped before saving on a chat and falls back to a
+placeholder when referenced inline without leaking bytes. Missing media falls back to a
+placeholder text part too. Large `input_audio` and `video_url` parts count as a fixed token cost
 in context usage rather than by base64 text length.
 
 ffmpeg is not required by these tests; non-WAV/MP3 transcoding through `convert_audio_to_wav` is
@@ -349,7 +350,11 @@ def test_foreign_or_missing_media_falls_back_without_leaking_bytes(admin, make_u
     stranger = make_user()
     tag = uuid.uuid4().hex[:6]
     prompt = f"try foreign media {tag}"
-    upstream.queue(reply.text("handled safely", match=reply.answering(prompt)))
+    inline_prompt = f"try inline foreign media {tag}"
+    upstream.queue(
+        reply.text("handled safely", match=reply.answering(prompt)),
+        reply.text("inline handled safely", match=reply.answering(inline_prompt)),
+    )
 
     secret_wav = WAV_BYTES + b"SECRET_AUDIO_BYTES"
     secret_mp4 = MP4_BYTES + b"SECRET_VIDEO_BYTES"
@@ -357,37 +362,100 @@ def test_foreign_or_missing_media_falls_back_without_leaking_bytes(admin, make_u
         foreign_wav = upload_media(owner_client, "private.wav", secret_wav, "audio/wav")
         foreign_mp4 = upload_media(owner_client, "private.mp4", secret_mp4, "video/mp4")
 
-    missing_id = f"missing-{uuid.uuid4()}"
+    missing_wav_id = f"missing-{uuid.uuid4()}"
     missing_wav = {
         "type": "file",
-        "id": missing_id,
-        "url": f"/api/v1/files/{missing_id}",
+        "id": missing_wav_id,
+        "url": f"/api/v1/files/{missing_wav_id}",
         "name": "gone.wav",
         "content_type": "audio/wav",
+    }
+    missing_mp4_id = f"missing-{uuid.uuid4()}"
+    missing_mp4 = {
+        "type": "file",
+        "id": missing_mp4_id,
+        "url": f"/api/v1/files/{missing_mp4_id}",
+        "name": "gone.mp4",
+        "content_type": "video/mp4",
     }
 
     with (
         media_preset(admin, {"audio_input": True, "video_input": True}) as media_model,
         stranger.client() as stranger_client,
     ):
-        _, answer = ask(
+        turn, answer = ask(
             stranger_client,
             prompt,
             model=media_model,
-            message_files=[foreign_wav, foreign_mp4, missing_wav],
+            message_files=[foreign_wav, foreign_mp4, missing_wav, missing_mp4],
         )
+        stored_chat = stranger_client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert stored_chat.status_code == 200, stored_chat.text
+        stored_user_message = stored_chat.json()["chat"]["history"]["messages"][
+            turn.user_message_id
+        ]
+
+        # Also exercise middleware's own access check on inline file URLs outside saved chat files
+        foreign_wav_url = f"/api/v1/files/{foreign_wav['id']}/content"
+        foreign_mp4_url = f"/api/v1/files/{foreign_mp4['id']}/content"
+        inline_resp = stranger_client.post(
+            "/api/chat/completions",
+            json={
+                "model": media_model,
+                "stream": False,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": inline_prompt},
+                            {"type": "input_audio", "input_audio": {"url": foreign_wav_url}},
+                            {"type": "video_url", "video_url": {"url": foreign_mp4_url}},
+                        ],
+                    }
+                ],
+            },
+        )
+        assert inline_resp.status_code == 200, inline_resp.text
+
+    secret_wav_b64 = base64.b64encode(secret_wav).decode()
+    secret_mp4_b64 = base64.b64encode(secret_mp4).decode()
 
     assert answer["content"] == "handled safely"
+    saved_ids = {f.get("id") for f in stored_user_message.get("files") or []}
+    assert foreign_wav["id"] not in saved_ids, (
+        f"another user's audio attachment was saved on the chat: {saved_ids}"
+    )
+    assert foreign_mp4["id"] not in saved_ids, (
+        f"another user's video attachment was saved on the chat: {saved_ids}"
+    )
+
     req = _request_for(upstream, prompt)
     parts = _user_parts(req)
     assert not _parts_of_type(parts, "input_audio"), f"foreign/missing audio leaked: {parts}"
-    assert not _parts_of_type(parts, "video_url"), f"foreign video leaked: {parts}"
+    assert not _parts_of_type(parts, "video_url"), f"foreign/missing video leaked: {parts}"
     wire = str(req["messages"])
-    assert base64.b64encode(secret_wav).decode() not in wire, "another user's audio bytes leaked"
-    assert base64.b64encode(secret_mp4).decode() not in wire, "another user's video bytes leaked"
+    assert secret_wav_b64 not in wire, "another user's audio bytes leaked"
+    assert secret_mp4_b64 not in wire, "another user's video bytes leaked"
+    assert foreign_wav["id"] not in wire, "another user's audio id reached the provider"
+    assert foreign_mp4["id"] not in wire, "another user's video id reached the provider"
     texts = [p.get("text", "") for p in _parts_of_type(parts, "text")]
-    assert sum("[audio could not be loaded]" in t for t in texts) == 2, texts
+    assert sum("[audio could not be loaded]" in t for t in texts) == 1, texts
     assert sum("[video could not be loaded]" in t for t in texts) == 1, texts
+
+    inline_req = _request_for(upstream, inline_prompt)
+    inline_parts = _user_parts(inline_req)
+    assert not _parts_of_type(inline_parts, "input_audio"), (
+        f"inline foreign audio leaked: {inline_parts}"
+    )
+    assert not _parts_of_type(inline_parts, "video_url"), (
+        f"inline foreign video leaked: {inline_parts}"
+    )
+    inline_wire = str(inline_req["messages"])
+    assert secret_wav_b64 not in inline_wire, "another user's audio bytes leaked inline"
+    assert secret_mp4_b64 not in inline_wire, "another user's video bytes leaked inline"
+    inline_texts = [p.get("text", "") for p in _parts_of_type(inline_parts, "text")]
+    assert sum("[audio could not be loaded]" in t for t in inline_texts) == 1, inline_texts
+    assert sum("[video could not be loaded]" in t for t in inline_texts) == 1, inline_texts
 
 
 def test_responses_api_forwards_native_input_audio(admin, listener, preserve):
