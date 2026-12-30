@@ -5,11 +5,13 @@ skills are created with, because `[^|>]+` turned shell variables, prices and inl
 as `<$PATH>` into mentions that `strip_skill_mentions` deleted before the model saw them.
 `0edd731c7` then strips only mentions of skills that actually resolved, which keeps lowercase
 look-alikes such as Perl's `<$fh>`, and stops trimming the message's own whitespace. A resolved
-mention still collapses to its label.
+mention still collapses to its label. Since `7c9c4dd20d` (#37396) Open WebUI appends the
+`<available_skills>` manifest to the user message sent to the provider while leaving the user's
+text before it and the stored chat message untouched.
 
 Twin of unit/chat/test_skill_mention_text_preservation.py.
 
-Discriminates: passes on dev bbfa876af; reverting `0edd731c7` (strip every match, trim the
+Discriminates: passes on dev 6d6b9a4720; reverting `0edd731c7` (strip every match, trim the
 message) fails the `<$fh>` and whitespace cases, and reverting `0afe69e1a` on top fails all seven.
 """
 
@@ -45,11 +47,34 @@ def skill_id(admin):
         client.delete(f"/api/v1/skills/id/{new_id}/delete")
 
 
+def _strip_available_skills(text: str) -> str:
+    """Drop a trailing `<available_skills>` block appended to the user message (#37396)."""
+    close_tag = "\n</available_skills>"
+    if not text.endswith(close_tag):
+        return text
+    inner_end = len(text) - len(close_tag)
+    last_close = text.rfind(close_tag, 0, inner_end)
+    search_from = last_close + len(close_tag) if last_close != -1 else 0
+    pos = text.rfind("\n\n<available_skills>\n", search_from, inner_end)
+    if pos != -1:
+        return text[:pos]
+    if search_from == 0 and text.startswith("<available_skills>\n", 0, inner_end):
+        return ""
+    return text
+
+
 def _sent_to_the_model(admin, upstream, content: str) -> str:
     with admin.client() as client:
-        ask(client, content)
+        turn, _ = ask(client, content)
+        stored = client.get(f"/api/v1/chats/{turn.chat_id}")
+        stored.raise_for_status()
+        stored_user = stored.json()["chat"]["history"]["messages"][turn.user_message_id]["content"]
+    assert stored_user == content, (
+        f"stored user message changed (expected {content!r}, got {stored_user!r})"
+    )
     messages = upstream.chat_requests()[-1]["messages"]
-    return [message for message in messages if message["role"] == "user"][-1]["content"]
+    sent = [message for message in messages if message["role"] == "user"][-1]["content"]
+    return _strip_available_skills(sent)
 
 
 @pytest.mark.parametrize("text", NOT_MENTIONS)
