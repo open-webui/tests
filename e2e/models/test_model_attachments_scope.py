@@ -145,7 +145,7 @@ def test_the_tool_and_filter_do_not_follow_the_chat_to_another_model(chat_for, h
     on_master = sent_request(chat, upstream, "who holds locker 7?")
     assert "lookup_locker" in offered_tool_names(on_master)
     assert (
-        reply.conversation(on_master)[-1]["content"]
+        reply.strip_trailing_context(reply.conversation(on_master)[-1]["content"])
         == "who holds locker 7? (checked at the harbour gate)"
     )
 
