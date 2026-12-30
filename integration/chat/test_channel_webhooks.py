@@ -7,10 +7,15 @@ the webhook's id and token and no account: the message lands in the channel unde
 name. A wrong token, a deleted webhook and channels switched off are all refused, and nothing
 lands.
 
+Fix 90a4086f3b (PR #37376): removing the creator of a group channel revokes their webhook
+management and stops their webhooks from posting into the channel until an admin adds them back.
+
 Discriminates: in a backend copy, dropping the manager check from `create_channel_webhook` turns
 the member test red (the member creates one), `get_webhook_by_id_and_token` ignoring the token
 turns the wrong-token test red and `post_webhook_message` skipping `check_channels_access` turns
-the switched-off test red.
+the switched-off test red. The removed creator webhook test passes on dev 6d6b9a4720 and fails on
+90a4086f3b^ (the removed creator still manages webhooks and their webhook still posts into the
+group channel).
 """
 
 from __future__ import annotations
@@ -193,3 +198,72 @@ def test_switched_off_channels_refuse_a_webhook_post(channel, admin):
     assert refused.status_code == 403, refused.text
     enable_channels(admin)
     assert _messages(member, channel_id) == []
+
+
+@pytest.mark.regression
+def test_a_removed_group_channel_creators_webhooks_stop_until_they_are_added_back(channel, admin):
+    """PR #37376 (90a4086f3b): a removed creator loses webhook management and posting."""
+    channel_id, creator, member = channel
+    creator_hook = _webhook(creator, channel_id)
+    admin_hook = _webhook(admin, channel_id)
+    assert _post_as_webhook(creator, creator_hook, "before removal").status_code == 200
+
+    with admin.client() as client:
+        removed = client.post(
+            f"/api/v1/channels/{channel_id}/update/members/remove",
+            json={"user_ids": [creator.id]},
+        )
+    assert removed.status_code == 200, removed.text
+
+    # Removed creator cannot list, create, update or delete webhooks, and their webhook stops.
+    with creator.client() as client:
+        listed = client.get(f"/api/v1/channels/{channel_id}/webhooks")
+        created = client.post(
+            f"/api/v1/channels/{channel_id}/webhooks/create", json={"name": "After removal"}
+        )
+        updated = client.post(
+            f"/api/v1/channels/{channel_id}/webhooks/{creator_hook['id']}/update",
+            json={"name": "Renamed"},
+        )
+        deleted = client.delete(
+            f"/api/v1/channels/{channel_id}/webhooks/{creator_hook['id']}/delete"
+        )
+    assert (
+        listed.status_code,
+        created.status_code,
+        updated.status_code,
+        deleted.status_code,
+    ) == (403, 403, 403, 403), (
+        f"removed group channel creator kept webhook management (#37376): "
+        f"list={listed.status_code} create={created.status_code} "
+        f"update={updated.status_code} delete={deleted.status_code}"
+    )
+
+    blocked_post = _post_as_webhook(creator, creator_hook, "while removed")
+    assert blocked_post.status_code == 401, (
+        f"removed creator's webhook still posted into the group channel (#37376): "
+        f"{blocked_post.status_code} {blocked_post.text}"
+    )
+    # An admin's webhook on the same channel still posts normally.
+    assert _post_as_webhook(admin, admin_hook, "admin bot still works").status_code == 200
+    contents_while_removed = [m["content"] for m in _messages(member, channel_id)]
+    assert "while removed" not in contents_while_removed
+    assert "admin bot still works" in contents_while_removed
+
+    # Adding the creator back restores both webhook management and posting through their webhook.
+    with admin.client() as client:
+        readded = client.post(
+            f"/api/v1/channels/{channel_id}/update/members/add",
+            json={"user_ids": [creator.id]},
+        )
+    assert readded.status_code == 200, readded.text
+
+    with creator.client() as client:
+        listed_again = client.get(f"/api/v1/channels/{channel_id}/webhooks")
+    assert listed_again.status_code == 200, listed_again.text
+    restored_post = _post_as_webhook(creator, creator_hook, "after return")
+    assert restored_post.status_code == 200, (
+        f"re-added creator's webhook did not work again (#37376): "
+        f"{restored_post.status_code} {restored_post.text}"
+    )
+    assert "after return" in [m["content"] for m in _messages(member, channel_id)]

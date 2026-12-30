@@ -18,6 +18,9 @@ already exists for exactly those people, from either side, and nothing else: nev
 channel of the same two people, never a group direct message with someone more in it. d706235d60
 (PR #36638) rewrote that lookup to read only direct messages.
 
+Fix 90a4086f3b (PR #37376): removing the creator of a group channel revokes their right to manage
+it (adding or removing members, updating or deleting the channel) until an admin adds them back.
+
 Discriminates: in a backend copy, skipping the owner check in `add_members_by_id` turns the plain
 member add row red (HTTP 200 and a new member), leaving the membership row in place in
 `remove_members_by_id` turns the removal test red (the person still reads the channel), counting
@@ -30,7 +33,9 @@ pending users are added to group channels and new DMs succeed, `?archived=false`
 archived members) and pass with b63c19d95, 61dd13b30 and e6b2a82c0 applied. The direct message
 lookup test passes on dev 0ef83a734; in a backend copy of it, dropping `Channel.type == 'dm'` or
 the exact member count from `get_dm_channel_by_user_ids` turns it red (the group channel or the
-group direct message comes back), and so does a lookup that never finds the existing one.
+group direct message comes back), and so does a lookup that never finds the existing one. The
+removed creator management test passes on dev 6d6b9a4720 and fails on 90a4086f3b^ (a removed
+group channel creator can still add themselves back, remove members, update or delete the channel).
 """
 
 from __future__ import annotations
@@ -381,3 +386,65 @@ def test_channel_mention_picker_hides_archived_users_while_member_list_keeps_the
         assert set(archived_only) == {leaving.id}, (
             f"{label} archived=true filter returned {set(archived_only)}"
         )
+
+
+@pytest.mark.regression
+def test_a_removed_group_channel_creator_loses_management_until_added_back(
+    channels_on, admin, make_user
+):
+    """PR #37376 (90a4086f3b): a removed group channel creator cannot manage it until re-added."""
+    creator, member, other, newcomer = make_user(), make_user(), make_user(), make_user()
+    channel_id = group_channel(creator, member, other)
+
+    with creator.client() as client:
+        before_rename = client.post(
+            _channel_path(channel_id, "/update"),
+            json={"name": "team-room", "type": "group"},
+        )
+    assert before_rename.status_code == 200, before_rename.text
+
+    removed = _change_members(admin, channel_id, "remove", [creator.id])
+    assert removed.status_code == 200, removed.text
+    assert _status_of_reading(creator, channel_id) == REFUSED
+    assert channel_id not in _listed_ids(creator)
+
+    # Once removed, the creator cannot re-add themselves, change members, edit or delete.
+    readd_self = _change_members(creator, channel_id, "add", [creator.id])
+    add_other = _change_members(creator, channel_id, "add", [newcomer.id])
+    remove_member = _change_members(creator, channel_id, "remove", [member.id])
+    with creator.client() as client:
+        edited = client.post(
+            _channel_path(channel_id, "/update"),
+            json={"name": "hijacked-room", "type": "group"},
+        )
+        deleted = client.delete(_channel_path(channel_id, "/delete"))
+
+    assert (
+        readd_self.status_code,
+        add_other.status_code,
+        remove_member.status_code,
+        edited.status_code,
+        deleted.status_code,
+    ) == (REFUSED, REFUSED, REFUSED, REFUSED, REFUSED), (
+        f"removed group channel creator kept management access (#37376): "
+        f"readd={readd_self.status_code} add={add_other.status_code} "
+        f"remove={remove_member.status_code} edit={edited.status_code} delete={deleted.status_code}"
+    )
+    assert _member_ids(member, channel_id) == {member.id, other.id}
+    with member.client() as client:
+        current = client.get(_channel_path(channel_id))
+    assert current.status_code == 200 and current.json()["name"] == "team-room"
+
+    # When an admin adds the creator back, they can manage the channel again.
+    restored = _change_members(admin, channel_id, "add", [creator.id])
+    assert restored.status_code == 200, restored.text
+    assert _change_members(creator, channel_id, "add", [newcomer.id]).status_code == 200
+    assert _change_members(creator, channel_id, "remove", [newcomer.id]).status_code == 200
+    with creator.client() as client:
+        renamed = client.post(
+            _channel_path(channel_id, "/update"),
+            json={"name": "team-room-v2", "type": "group"},
+        )
+        deleted_after = client.delete(_channel_path(channel_id, "/delete"))
+    assert renamed.status_code == 200 and renamed.json()["name"] == "team-room-v2", renamed.text
+    assert deleted_after.status_code == 200 and deleted_after.json() is True, deleted_after.text

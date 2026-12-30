@@ -40,6 +40,9 @@ The Clear memory test passes on dev d1afcc925 and fails on 928f9853c^ (Clear mem
 folder memories the person added) and in a dev backend copy whose Clear memory drops the person's
 whole memory vector collection (the folder's Context memory is no longer recalled). Dropping
 `added_by` from the `search_memories` tool turns the shared-folder test red.
+The `/api/v1/memories/query` Folder only checks (fix 47763d8010, #37224) pass on dev 6d6b9a4720
+and fail on 47763d8010^ (querying a Folder only folder returns personal memories, including when
+the folder has no folder memories of its own).
 """
 
 from __future__ import annotations
@@ -696,16 +699,19 @@ def test_folder_only_mode_isolates_memory_recall_and_memory_tools_to_the_folder(
     other_user = "other project uses relaxed mode"
     other_ctx = "other spec note about caching"
 
-    _add_memory(account, global_user, memory_type="user")
-    _add_memory(account, global_ctx, memory_type="context", path="specs/global")
-    _add_memory(account, vault_user, memory_type="user", folder_id=folder_only)
-    _add_memory(
+    global_user_mem = _add_memory(account, global_user, memory_type="user")
+    global_ctx_mem = _add_memory(account, global_ctx, memory_type="context", path="specs/global")
+    vault_user_mem = _add_memory(account, vault_user, memory_type="user", folder_id=folder_only)
+    vault_ctx_mem = _add_memory(
         account, vault_ctx, memory_type="context", path="specs/vault", folder_id=folder_only
     )
-    _add_memory(account, other_user, memory_type="user", folder_id=other_folder)
-    _add_memory(
+    other_user_mem = _add_memory(account, other_user, memory_type="user", folder_id=other_folder)
+    other_ctx_mem = _add_memory(
         account, other_ctx, memory_type="context", path="specs/other", folder_id=other_folder
     )
+    global_ids = {global_user_mem["id"], global_ctx_mem["id"]}
+    vault_ids = {vault_user_mem["id"], vault_ctx_mem["id"]}
+    other_ids = {other_user_mem["id"], other_ctx_mem["id"]}
 
     _, provider_body = _chat_request_for(
         account,
@@ -763,6 +769,28 @@ def test_folder_only_mode_isolates_memory_recall_and_memory_tools_to_the_folder(
         f"list_memory_paths in Folder only chat leaked outside paths: {paths}"
     )
 
+    # /api/v1/memories/query for a Folder only folder returns only its memories, and 404 when empty.
+    empty_folder_only = _create_folder(account, "empty-vault", data={"memory": "folder"})
+    with account.client() as client:
+        queried_vault = client.post(
+            "/api/v1/memories/query",
+            json={"content": "german logging spec", "k": 10, "folder_id": folder_only},
+        )
+        queried_empty = client.post(
+            "/api/v1/memories/query",
+            json={"content": "german", "k": 5, "folder_id": empty_folder_only},
+        )
+    assert queried_vault.status_code == 200, queried_vault.text
+    queried_vault_ids = set((queried_vault.json().get("ids") or [[]])[0])
+    assert queried_vault_ids and queried_vault_ids <= vault_ids, (
+        f"/memories/query on a Folder only folder leaked outside memories (#37224): "
+        f"{queried_vault.json()}"
+    )
+    assert queried_empty.status_code == 404, (
+        f"/memories/query on an empty Folder only folder returned {queried_empty.status_code} "
+        f"instead of 404 (#37224): {queried_empty.text}"
+    )
+
     # Follow-up turn on a saved Folder only chat without `folder_id` in the payload still resolves
     # the folder from the saved chat and keeps account memories out.
     follow_prompt = f"check stored memories again ({uuid.uuid4().hex[:8]})"
@@ -798,6 +826,32 @@ def test_folder_only_mode_isolates_memory_recall_and_memory_tools_to_the_folder(
 
     # Switching back to Default restores account memories alongside folder memories.
     _set_folder_memory_mode(account, folder_only, None)
+    _set_folder_memory_mode(account, empty_folder_only, None)
+    with account.client() as client:
+        restored_query = client.post(
+            "/api/v1/memories/query",
+            json={"content": "german logging spec", "k": 10, "folder_id": folder_only},
+        )
+        empty_default_query = client.post(
+            "/api/v1/memories/query",
+            json={"content": "german", "k": 5, "folder_id": empty_folder_only},
+        )
+    assert restored_query.status_code == 200, restored_query.text
+    restored_ids = set((restored_query.json().get("ids") or [[]])[0])
+    assert restored_ids & global_ids, (
+        f"/memories/query after switching back to Default missed account memories: "
+        f"{restored_query.json()}"
+    )
+    assert not (restored_ids & other_ids), (
+        f"/memories/query after switching back to Default leaked another folder: "
+        f"{restored_query.json()}"
+    )
+    assert empty_default_query.status_code == 200, empty_default_query.text
+    empty_default_ids = set((empty_default_query.json().get("ids") or [[]])[0])
+    assert empty_default_ids & global_ids, (
+        f"/memories/query on an empty Default folder missed account memories: "
+        f"{empty_default_query.json()}"
+    )
     _, restored_body = _chat_request_for(
         account,
         upstream,

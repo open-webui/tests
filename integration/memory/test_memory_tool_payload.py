@@ -12,6 +12,13 @@ the request's metadata, which the chat no longer fills in for each reply. They n
 reply's own metadata. A replace that left out the path also cleared the memory's path until
 5180e81407, which keeps it and clears it only for an empty path.
 
+Issue #37381 (fixed by 4ab6e9d376, #37393): when a user has more than 80 memories, background
+memory review previously sent 80 memories in no fixed order and omitted the total count, so an
+existing memory about the conversation could fall outside those 80 and get duplicated. It now
+sends memories matching recent user messages (by path hint and vector search) first, fills the
+remaining slots up to 80 with the most recently updated memories, and includes the
+`(showing 80 of N memories)` count notice.
+
 The model reading a stored memory back through `list_memories` is also checked here (moved from
 the browser memories tests, whose page showed nothing more than the tool result).
 
@@ -22,7 +29,8 @@ stored meta holds the whole model entry and both replies carry `meta`). The `lis
 fails in a backend copy whose tool lists nothing. The model-id, replace and background review
 tests pass on dev d1afcc925 and fail on dd676a9df8^ (no model and no message recorded); the
 replace test fails on 5180e81407^ (the replace drops the path). Recording no message id in
-`apply_memory_updates` on dev turns those three red.
+`apply_memory_updates` on dev turns those three red. The >80-memories background review test
+passes on dev 6d6b9a4720 and fails on 4ab6e9d376^ (recent memory dropped and count notice absent).
 """
 
 from __future__ import annotations
@@ -238,6 +246,130 @@ def test_a_memory_the_background_review_saves_names_the_reply_it_reviewed(instan
         "message_id": turn.assistant_message_id,
         "model": MOCK_MODEL_ID,
     }, f"the reviewed memory does not name its chat, reply and model (#36503): {origin}"
+
+
+@pytest.mark.slow
+def test_background_memory_review_with_over_80_memories_includes_matching_old_and_recent_memories(
+    instance_with,
+):
+    """open-webui/open-webui#37381 (fixed by 4ab6e9d376, #37393)."""
+    reviewing = instance_with(REVIEW_EVERY_TURN)
+    account = create_user(reviewing)
+    tag = uuid.uuid4().hex[:8]
+    old_path_content = f"holds a green passport issued in Bern ({tag})"
+    old_semantic_content = f"strictly allergic to peanuts and shellfish ({tag})"
+    recent_content = f"bought a blue touring bicycle yesterday ({tag})"
+
+    with account.client() as client:
+        # Seed the two relevant memories earliest so recency-only truncation would drop them.
+        first_batch = client.post(
+            "/api/v1/memories/update",
+            json={
+                "operations": [
+                    {
+                        "action": "add",
+                        "type": "user",
+                        "path": "travel/passports",
+                        "content": old_path_content,
+                    },
+                    {
+                        "action": "add",
+                        "type": "user",
+                        "path": "",
+                        "content": old_semantic_content,
+                    },
+                ]
+            },
+        )
+        assert first_batch.status_code == 200, first_batch.text
+        semantic_id = first_batch.json()[1]["memory"]["id"]
+
+        # updated_at is stored in whole seconds; advance so the three batches have distinct times.
+        time.sleep(1.1)
+        fillers = [
+            {
+                "action": "add",
+                "type": "context",
+                "path": f"warehouse/bin-{idx:02d}",
+                "content": f"archived crate {idx:02d} in depot east ({tag})",
+            }
+            for idx in range(81)
+        ]
+        filler_batch = client.post("/api/v1/memories/update", json={"operations": fillers})
+        assert filler_batch.status_code == 200, filler_batch.text
+
+        time.sleep(1.1)
+        recent_batch = client.post(
+            "/api/v1/memories/update",
+            json={
+                "operations": [
+                    {"action": "add", "type": "user", "path": "", "content": recent_content}
+                ]
+            },
+        )
+        assert recent_batch.status_code == 200, recent_batch.text
+        total = len(_stored_memories(client))
+        assert total == 84, f"expected 84 seeded memories, got {total}"
+
+        updated_semantic = f"strictly allergic to peanuts, shellfish and sesame ({tag})"
+        prompt = (
+            f"Check my travel passports note and remember I am also allergic "
+            f"to peanuts and sesame ({tag})"
+        )
+        review_ops = {
+            "operations": [
+                {
+                    "action": "replace",
+                    "id": semantic_id,
+                    "type": "user",
+                    "path": "",
+                    "content": updated_semantic,
+                }
+            ]
+        }
+        reviewing.upstream.queue(
+            reply.text("Noted.", match=_chat_reply_to(prompt)),
+            reply.text(json.dumps(review_ops), match=_reviews(prompt)),
+        )
+        ask(client, prompt, features={"memory": True})
+
+        deadline = time.monotonic() + REVIEW_WAIT
+        review_requests = []
+        while time.monotonic() < deadline:
+            review_requests = [
+                body for body in reviewing.upstream.chat_requests() if _reviews(prompt)(body)
+            ]
+            current = _stored_memories(client)
+            if review_requests and any(m["content"] == updated_semantic for m in current):
+                break
+            time.sleep(0.2)
+        after = _stored_memories(client)
+
+    assert review_requests, "the background memory review never ran"
+    review_prompt = "\n".join(
+        str(msg.get("content") or "") for msg in review_requests[-1].get("messages") or []
+    )
+    assert "(showing 80 of 84 memories)" in review_prompt, (
+        f"background review did not report that only 80 of 84 memories were shown (#37381): "
+        f"{review_prompt[:600]}"
+    )
+    listed_lines = [line for line in review_prompt.splitlines() if line.startswith("- id=")]
+    assert len(listed_lines) == 80, (
+        f"background review sent {len(listed_lines)} memories instead of 80 (#37381)"
+    )
+    assert old_path_content in review_prompt, (
+        "background review missed the older memory matching the path hint (#37381)"
+    )
+    assert old_semantic_content in review_prompt, (
+        "background review missed the older memory matching by meaning (#37381)"
+    )
+    assert recent_content in review_prompt, (
+        "background review missed the most recently updated memory (#37381)"
+    )
+    assert len(after) == 84, (
+        f"updating the existing memory changed total memory count from 84 to {len(after)}"
+    )
+    assert any(m["id"] == semantic_id and m["content"] == updated_semantic for m in after)
 
 
 def test_the_model_reads_a_memory_through_its_list_memories_tool(account, upstream):

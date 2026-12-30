@@ -83,6 +83,14 @@ sub-agent's run is still listed after the lockout) until the fix merges.
 while its background sub-agent runs stops `process_pending_internal_messages` (`f5909e2cf`) from
 starting a follow-up completion in the parent chat. Turns red if `not user.archived_at` is dropped
 from `is_verified_user` (the follow-up reaches the model provider and appends an assistant reply).
+
+Regression open-webui/open-webui#37382, #37383, #37384 and #37385 (fixed by 7d3845bee7, #37394):
+archiving a chat or all chats now stops and archives its sub-agents, drops late reports and
+refuses cross-chat messages to archived chats while unarchiving (or moving into a folder)
+unarchives its sub-agents too; waking a finished sub-agent keeps its parent folder's system
+prompt and attached knowledge and enforces both `SUBAGENTS_MAX_ITERATIONS` and
+`SUBAGENTS_MAX_ASYNC`; and a message queued while a sub-agent's current turn fails starts a new
+reply so the message is still answered. Passes on dev 6d6b9a4720 and fails on 7d3845bee7^.
 """
 
 from __future__ import annotations
@@ -99,6 +107,7 @@ from harness import upstream as reply
 from harness.actors import give_access_back, lock_out, sign_in
 from harness.backends import wait_until
 from harness.chat import ask, send_message, wait_for_reply
+from harness.knowledge_bases import add_text_file, knowledge_base
 from harness.subagents import delegated, report_of
 from harness.tool_calls import without_hidden_calls
 from harness.upstream import MOCK_MODEL_ID
@@ -1149,4 +1158,437 @@ def test_the_report_reply_keeps_the_chats_controls_and_the_subagent_keeps_its_ow
     )
     assert all(values == {"temperature": None, "max_tokens": None} for values in subagent), (
         f"the sub-agent, which may run another model, was sent the lead chat's settings: {subagent}"
+    )
+
+
+KNOWLEDGE_TOOLS = {
+    "list_knowledge",
+    "list_knowledge_bases",
+    "search_knowledge_bases",
+    "query_knowledge_bases",
+    "grep_knowledge_files",
+    "search_knowledge_files",
+    "query_knowledge_files",
+    "view_knowledge_file",
+    "view_file",
+}
+
+
+def message_to(chat_id: str, text: str, prompt: str, **options) -> reply.Reply:
+    return reply.tool_call(
+        "send_message",
+        {"chat_id": chat_id, "message": text},
+        match=reply.answering(prompt),
+        **options,
+    )
+
+
+def offered_tools(request: dict) -> set[str]:
+    return {tool["function"]["name"] for tool in request.get("tools") or []}
+
+
+def system_text(request: dict) -> str:
+    return "\n".join(str(m["content"]) for m in request["messages"] if m["role"] == "system")
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("archive_mode", ["the chat", "all chats"])
+def test_archiving_a_chat_or_all_chats_stops_and_archives_its_subagent_and_refuses_messages(
+    archive_mode, background_on, admin, make_user, upstream
+):
+    """open-webui/open-webui#37382 (fixed by 7d3845bee7, #37394)."""
+    background_on(SUBAGENTS_MAX_ASYNC=1)
+    prompt, task = unique("hand this over"), unique("watch the harbour")
+    later, next_task = unique("one more thing"), unique("second errand")
+    try_parent, try_sub = unique("ping parent"), unique("ping subagent")
+    wake_prompt, wake_note = unique("wake the subagent"), unique("check the buoys again")
+    never_answered = threading.Event()
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.text("never used", hold=never_answered, match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("Should never happen.", match=report_of(task)),
+        dispatch(next_task, later),
+        reply.text("done", match=delegated(next_task)),
+        reply.text("Sent off.", match=reply.answering(later)),
+        reply.text("It came back.", match=report_of(next_task)),
+    )
+    try:
+        with make_user().client() as client, admin.client() as admin_client:
+            turn, stored = ask(client, prompt)
+            [handle] = dispatch_handles(stored)
+            sub_id = handle["subagent_chat_id"]
+            wait_for_request(upstream, delegated(task))
+            running = set(client.get(f"/api/v1/chats/{sub_id}/runs").json()["run_ids"])
+            assert running, "the sub-agent has no task to stop"
+
+            if archive_mode == "the chat":
+                archived = client.post(f"/api/v1/chats/{turn.chat_id}/archive")
+                assert archived.status_code == 200 and archived.json()["archived"] is True, (
+                    archived.text
+                )
+            else:
+                archived = client.post("/api/v1/chats/archive/all")
+                assert archived.status_code == 200 and archived.json() is True, archived.text
+
+            stopped = wait_until(lambda: not (listed_runs(admin_client) & running), timeout=10)
+            assert stopped, (
+                f"archiving {archive_mode} left its sub-agent running: "
+                f"{sorted(listed_runs(admin_client) & running)} (#37382)"
+            )
+            parent_chat = client.get(f"/api/v1/chats/{turn.chat_id}").json()
+            sub_chat = client.get(f"/api/v1/chats/{sub_id}").json()
+            assert parent_chat["archived"] is True, "parent chat is not archived"
+            assert sub_chat["archived"] is True, (
+                f"archiving {archive_mode} left the sub-agent chat unarchived (#37382)"
+            )
+
+            never_answered.set()
+            next_turn, next_stored = ask(client, later)
+            assert tool_outputs(next_stored)[0].startswith("{"), (
+                f"archiving {archive_mode} left the sub-agent holding the background slot: "
+                f"{tool_outputs(next_stored)} (#37382)"
+            )
+            wait_for_message(client, next_turn.chat_id, finished_reply("It came back."))
+
+            # Sending a cross-chat message to either archived chat must be refused.
+            blocked_note = unique("still there?")
+            upstream.queue(
+                message_to(turn.chat_id, blocked_note, try_parent),
+                reply.text("Parent refused.", match=reply.answering(try_parent)),
+                message_to(sub_id, blocked_note, try_sub),
+                reply.text("Sub-agent refused.", match=reply.answering(try_sub)),
+                reply.text("Should not wake.", match=reply.answering(blocked_note)),
+            )
+            _, parent_ping = ask(client, try_parent)
+            _, sub_ping = ask(client, try_sub)
+            assert tool_outputs(parent_ping) == ["Error: that chat is archived."], (
+                f"send_message to an archived parent chat was not refused: "
+                f"{tool_outputs(parent_ping)} (#37382)"
+            )
+            assert tool_outputs(sub_ping) == ["Error: that chat is archived."], (
+                f"send_message to an archived sub-agent was not refused: "
+                f"{tool_outputs(sub_ping)} (#37382)"
+            )
+
+            # No late report or follow-up reply may appear in the archived parent chat.
+            assert reports_in(client, turn.chat_id) == [], (
+                f"a late report landed in the archived parent chat: "
+                f"{reports_in(client, turn.chat_id)} (#37382)"
+            )
+            assert not [r for r in upstream.chat_requests() if report_of(task)(r)], (
+                "an archived parent chat started a follow-up reply to its stopped sub-agent"
+            )
+            assert not [r for r in upstream.chat_requests() if reply.answering(blocked_note)(r)], (
+                "an archived chat woke up on a cross-chat message"
+            )
+
+            # Unarchiving the parent (via moving to a folder or toggling archive) unarchives the
+            # sub-agent too so it can receive messages again.
+            if archive_mode == "the chat":
+                folder = client.post("/api/v1/folders/", json={"name": unique("Restored")})
+                assert folder.status_code == 200, folder.text
+                moved = client.post(
+                    f"/api/v1/chats/{turn.chat_id}/folder",
+                    json={"folder_id": folder.json()["id"]},
+                )
+                assert moved.status_code == 200, moved.text
+            else:
+                unarchived = client.post(f"/api/v1/chats/{turn.chat_id}/archive")
+                assert unarchived.status_code == 200 and unarchived.json()["archived"] is False, (
+                    unarchived.text
+                )
+
+            assert client.get(f"/api/v1/chats/{turn.chat_id}").json()["archived"] is False
+            assert client.get(f"/api/v1/chats/{sub_id}").json()["archived"] is False, (
+                f"unarchiving {archive_mode} left its sub-agent chat archived (#37382)"
+            )
+
+            upstream.queue(
+                message_to(sub_id, wake_note, wake_prompt),
+                reply.text("Woke it.", match=reply.answering(wake_prompt)),
+                reply.text("Buoys checked.", match=reply.answering(wake_note)),
+            )
+            _, woke = ask(client, wake_prompt)
+            assert tool_outputs(woke) == ["Sent."], tool_outputs(woke)
+            wait_for_message(client, sub_id, finished_reply("Buoys checked."))
+    finally:
+        never_answered.set()
+
+
+@pytest.mark.regression
+def test_a_woken_subagent_keeps_its_parent_folders_system_prompt_and_knowledge(
+    background_on, make_user, upstream
+):
+    """open-webui/open-webui#37383 (fixed by 7d3845bee7, #37394)."""
+    background_on()
+    folder_prompt = unique("Answer as the harbour master")
+    prompt, task = unique("hand this over"), unique("check the dock notes")
+    wake_prompt, wake_note = unique("follow up with helper"), unique("confirm the bird colony note")
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.text("Initial check done.", match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("Initial report read.", match=report_of(task)),
+    )
+    with make_user(role="admin").client() as client:
+        with (
+            knowledge_base(client, unique("Harbour notes")) as knowledge_id,
+            knowledge_base(client, unique("Unattached notes")) as other_kb_id,
+        ):
+            add_text_file(client, knowledge_id, "notes.txt", "Herons nest in colonies.")
+            add_text_file(client, other_kb_id, "other.txt", "Pelicans dive for fish.")
+            attached = [{"type": "collection", "id": knowledge_id, "name": "Harbour notes"}]
+            folder = client.post(
+                "/api/v1/folders/",
+                json={
+                    "name": unique("Harbour"),
+                    "data": {"system_prompt": folder_prompt, "files": attached},
+                },
+            )
+            assert folder.status_code == 200, folder.text
+            folder_id = folder.json()["id"]
+
+            turn, stored = ask(client, prompt, folder_id=folder_id)
+            [handle] = dispatch_handles(stored)
+            sub_id = handle["subagent_chat_id"]
+            wait_for_message(client, turn.chat_id, finished_reply("Initial report read."))
+
+            # Wake the finished sub-agent from a chat outside the folder.
+            upstream.queue(
+                message_to(sub_id, wake_note, wake_prompt),
+                reply.text("Sent follow-up.", match=reply.answering(wake_prompt)),
+                reply.tool_call(
+                    "search_knowledge_files",
+                    {"query": ""},
+                    "wake_kb",
+                    match=reply.answering(wake_note),
+                ),
+                reply.text("Herons nest in colonies.", match=reply.answering(wake_note)),
+            )
+            _, sent = ask(client, wake_prompt)
+            assert tool_outputs(sent) == ["Sent."], tool_outputs(sent)
+            wait_for_message(client, sub_id, finished_reply("Herons nest in colonies."))
+
+    [initial_sub] = [r for r in upstream.chat_requests() if delegated(task)(r)]
+    woken_requests = [r for r in upstream.chat_requests() if reply.answering(wake_note)(r)]
+    assert len(woken_requests) >= 2, f"woken sub-agent did not run its tool turn: {woken_requests}"
+    woken_first, woken_last = woken_requests[0], woken_requests[-1]
+
+    assert system_text(woken_first).startswith(folder_prompt), (
+        f"woken sub-agent lost its parent folder's system prompt (#37383): "
+        f"{system_text(woken_first)!r}"
+    )
+    assert "search_knowledge_bases" not in offered_tools(woken_first), (
+        f"woken sub-agent got global knowledge tools instead of folder-scoped ones (#37383): "
+        f"{sorted(offered_tools(woken_first) & KNOWLEDGE_TOOLS)}"
+    )
+    assert offered_tools(woken_first) & KNOWLEDGE_TOOLS == (
+        offered_tools(initial_sub) & KNOWLEDGE_TOOLS
+    ), (
+        f"woken sub-agent knowledge tools {sorted(offered_tools(woken_first) & KNOWLEDGE_TOOLS)} "
+        f"differ from initial {sorted(offered_tools(initial_sub) & KNOWLEDGE_TOOLS)} (#37383)"
+    )
+    tool_result = [
+        entry["content"] for entry in reply.conversation(woken_last) if entry.get("role") == "tool"
+    ][-1]
+    assert "notes.txt" in tool_result and "other.txt" not in tool_result, (
+        f"woken sub-agent was not scoped to its parent folder's knowledge (#37383): {tool_result}"
+    )
+
+
+@pytest.mark.regression
+def test_a_woken_subagent_stops_at_max_iterations(background_on, make_user, upstream):
+    """open-webui/open-webui#37384 (fixed by 7d3845bee7, #37394): max_iterations on wake."""
+    background_on(SUBAGENTS_MAX_ITERATIONS=2)
+    prompt, task = unique("hand this over"), unique("check the tide")
+    wake_prompt, wake_note = unique("wake the helper"), unique("keep polling the clock")
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.text("Initial tide checked.", match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text("Tide noted.", match=report_of(task)),
+    )
+    with make_user().client() as client:
+        turn, stored = ask(client, prompt)
+        [handle] = dispatch_handles(stored)
+        sub_id = handle["subagent_chat_id"]
+        wait_for_message(client, turn.chat_id, finished_reply("Tide noted."))
+
+        looping = [
+            reply.tool_call(
+                "get_current_timestamp", {}, call_id=f"wake_{n}", match=reply.answering(wake_note)
+            )
+            for n in range(5)
+        ]
+        upstream.queue(
+            message_to(sub_id, wake_note, wake_prompt),
+            reply.text("Woke it.", match=reply.answering(wake_prompt)),
+            *looping,
+            reply.text("Should have stopped earlier.", match=reply.answering(wake_note)),
+        )
+        _, sent = ask(client, wake_prompt)
+        assert tool_outputs(sent) == ["Sent."], tool_outputs(sent)
+
+        woken_reply = wait_for_message(
+            client,
+            sub_id,
+            lambda m: (
+                m["role"] == "assistant"
+                and m.get("done") is True
+                and m.get("content") != "Initial tide checked."
+            ),
+        )
+
+    woken_requests = [r for r in upstream.chat_requests() if reply.answering(wake_note)(r)]
+    assert len(woken_requests) == 3, (
+        f"woken sub-agent made {len(woken_requests)} model calls with Max iterations=2 (#37384)"
+    )
+    assert (woken_reply.get("error") or {}).get(
+        "content"
+    ) == "Tool-call iteration limit reached.", (
+        f"woken sub-agent did not stop with iteration limit error (#37384): {woken_reply}"
+    )
+
+
+@pytest.mark.regression
+def test_waking_a_subagent_respects_and_occupies_the_max_background_limit(
+    background_on, make_user, upstream
+):
+    """open-webui/open-webui#37384 (fixed by 7d3845bee7, #37394): max_async on wake."""
+    background_on(SUBAGENTS_MAX_ASYNC=1)
+    p1, task1 = unique("start first"), unique("first job")
+    p2, task2 = unique("start second"), unique("second job")
+    wake_blocked_p, wake_blocked_note = unique("try wake while full"), unique("should be refused")
+    wake_ok_p, wake_ok_note = unique("wake while free"), unique("hold the slot on wake")
+    p3, task3 = unique("delegate while woken busy"), unique("third job blocked")
+    p4, task4 = unique("delegate after wake done"), unique("fourth job allowed")
+    second_held = threading.Event()
+    woken_held = threading.Event()
+    upstream.queue(
+        dispatch(task1, p1),
+        reply.text("First done.", match=delegated(task1)),
+        reply.text("First handed over.", match=reply.answering(p1)),
+        reply.text("First report read.", match=report_of(task1)),
+        dispatch(task2, p2),
+        reply.text("Second done.", hold=second_held, match=delegated(task2)),
+        reply.text("Second handed over.", match=reply.answering(p2)),
+        reply.text("Second report read.", match=report_of(task2)),
+        dispatch(task3, p3),
+        reply.text("Should never run.", match=delegated(task3)),
+        reply.text("Third attempt done.", match=reply.answering(p3)),
+        dispatch(task4, p4),
+        reply.text("Fourth done.", match=delegated(task4)),
+        reply.text("Fourth handed over.", match=reply.answering(p4)),
+        reply.text("Fourth report read.", match=report_of(task4)),
+    )
+    try:
+        with make_user().client() as client:
+            # Sub-agent 1 finishes so it is idle and wakeable.
+            turn1, stored1 = ask(client, p1)
+            sub1_id = dispatch_handles(stored1)[0]["subagent_chat_id"]
+            wait_for_message(client, turn1.chat_id, finished_reply("First report read."))
+
+            # Sub-agent 2 occupies the sole background slot; waking sub-agent 1 must be refused.
+            turn2, _ = ask(client, p2)
+            wait_for_request(upstream, delegated(task2))
+            upstream.queue(
+                message_to(sub1_id, wake_blocked_note, wake_blocked_p),
+                reply.text("Wake blocked.", match=reply.answering(wake_blocked_p)),
+                reply.text("Should never wake.", match=reply.answering(wake_blocked_note)),
+            )
+            _, blocked = ask(client, wake_blocked_p)
+            assert tool_outputs(blocked) == [
+                "Error: Async subagent capacity reached (1 running). "
+                "Wait for one to finish or increase subagents.max_async."
+            ], (
+                "waking a finished sub-agent ignored Max background (#37384): "
+                f"{tool_outputs(blocked)}"
+            )
+            assert not [
+                r for r in upstream.chat_requests() if reply.answering(wake_blocked_note)(r)
+            ], "the refused wake still reached the model"
+
+            # Free slot by letting sub-agent 2 finish, then wake sub-agent 1 and hold it running.
+            second_held.set()
+            wait_for_message(client, turn2.chat_id, finished_reply("Second report read."))
+
+            upstream.queue(
+                message_to(sub1_id, wake_ok_note, wake_ok_p),
+                reply.text("Wake sent.", match=reply.answering(wake_ok_p)),
+                reply.text(
+                    "Woken work done.", hold=woken_held, match=reply.answering(wake_ok_note)
+                ),
+            )
+            _, sent_wake = ask(client, wake_ok_p)
+            assert tool_outputs(sent_wake) == ["Sent."], tool_outputs(sent_wake)
+            wait_for_request(upstream, reply.answering(wake_ok_note))
+
+            # While woken sub-agent 1 is running, starting another background sub-agent is refused.
+            _, refused_delegate = ask(client, p3)
+            assert tool_outputs(refused_delegate) == [
+                "Error: Async subagent capacity reached (1 running). "
+                "Wait for one to finish or increase subagents.max_async."
+            ], (
+                "a woken sub-agent did not occupy a background slot (#37384): "
+                f"{tool_outputs(refused_delegate)}"
+            )
+
+            # Once woken sub-agent 1 finishes, the slot is released and a new delegation succeeds.
+            woken_held.set()
+            wait_for_message(client, sub1_id, finished_reply("Woken work done."))
+            turn4, stored4 = ask(client, p4)
+            assert dispatch_handles(stored4)[0]["status"] == "dispatched"
+            wait_for_message(client, turn4.chat_id, finished_reply("Fourth report read."))
+    finally:
+        second_held.set()
+        woken_held.set()
+
+
+@pytest.mark.regression
+def test_a_message_sent_to_a_subagent_whose_current_turn_fails_is_still_answered(
+    background_on, make_user, upstream
+):
+    """open-webui/open-webui#37385 (fixed by 7d3845bee7, #37394)."""
+    background_on()
+    prompt, task = unique("hand this over"), unique("draft the status")
+    send_prompt, queued_note = unique("send extra info"), unique("Include the Q4 numbers.")
+    recovered = unique("Status drafted with Q4 numbers.")
+    sub_held = threading.Event()
+    upstream.queue(
+        dispatch(task, prompt),
+        reply.error(500, "temporary upstream failure", hold=sub_held, match=delegated(task)),
+        reply.text("Handed over.", match=reply.answering(prompt)),
+        reply.text(recovered, match=reply.answering(queued_note)),
+        reply.text("Lead got the recovered report.", match=report_of(task)),
+    )
+    try:
+        with make_user().client() as client:
+            turn, stored = ask(client, prompt)
+            sub_id = dispatch_handles(stored)[0]["subagent_chat_id"]
+            wait_for_request(upstream, delegated(task))
+
+            # Queue a cross-chat message while the sub-agent's failing turn is still in flight.
+            upstream.queue(
+                message_to(sub_id, queued_note, send_prompt),
+                reply.text("Queued it.", match=reply.answering(send_prompt)),
+            )
+            _, sent = ask(client, send_prompt)
+            assert tool_outputs(sent) == ["Sent."], tool_outputs(sent)
+            wait_for_message(
+                client, sub_id, lambda m: m["role"] == "user" and queued_note in str(m["content"])
+            )
+
+            sub_held.set()
+            wait_for_message(client, sub_id, finished_reply(recovered))
+            wait_for_message(client, turn.chat_id, finished_reply("Lead got the recovered report."))
+            [report] = reports_in(client, turn.chat_id)
+    finally:
+        sub_held.set()
+
+    assert "Status: completed" in report["content"], (
+        f"the sub-agent did not recover to answer the queued message (#37385): {report['content']}"
+    )
+    assert recovered in report["content"], (
+        f"the final report missed the answer to the queued message (#37385): {report['content']}"
     )
