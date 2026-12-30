@@ -444,7 +444,16 @@ def test_an_old_chat_continues_and_keeps_the_new_turn(open_as, upgraded, provide
 
     expect_reply(page, "Yes, the Wiener Schnitzel is.")
     [request] = [body for body in provider.chat_requests() if _the_chat_asking(question)(body)]
-    sent = [(entry["role"], entry["content"]) for entry in reply.conversation(request)]
+    # since 7c9c4dd20d (#37396) context blocks append to the user message sent to the provider
+    sent = [
+        (
+            entry["role"],
+            reply.strip_trailing_context(entry["content"])
+            if entry["role"] == "user" and isinstance(entry["content"], str)
+            else entry["content"],
+        )
+        for entry in reply.conversation(request)
+    ]
     assert sent[-5:] == [
         ("user", "What is a Schnitzel?"),
         ("assistant", "Schnitzel is a breaded cutlet."),
@@ -456,6 +465,7 @@ def test_an_old_chat_continues_and_keeps_the_new_turn(open_as, upgraded, provide
     expect(last_reply(page)).to_contain_text("Yes, the Wiener Schnitzel is.")
     expect(replies(page)).to_have_count(3)
     expect(conversation(page).get_by_text("How do I eat it?")).to_be_visible()
+    expect(conversation(page).get_by_text(question, exact=True)).to_be_visible()
 
 
 def test_the_shared_note_opens_with_its_text_for_the_account_it_was_shared_with(open_as, upgraded):
