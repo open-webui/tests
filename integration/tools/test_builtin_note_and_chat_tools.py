@@ -3,16 +3,16 @@
 The notes tools are offered while notes are switched on and the account may use them: a note the
 model writes is private to the account, `search_notes` and `manage_note` with `view` see only notes
 the account owns or was granted, and `manage_note` (replacing `write_note` and
-`replace_note_content` in dev 222785d71) needs write access to update, edits only a note the
-model viewed with `manage_note` in the same reply, and applies whole replacements or offset ranges,
-refusing a range whose expected text no longer matches. Since v0.12.4 it also finds and replaces
-exact text: a single match is replaced, several matches change nothing and come back with each
-position and its surroundings unless the model picks an occurrence or asks for every match, and
-a missing text or a find mixed with offsets is refused. Since v0.12.5 (b34885efc) a note can
-hold several pages: `manage_note` with `view` reads one page by `page_id` or, without it, lists the
-pages; `search_notes` names the page holding the match and links to it with `?page=`; and on a note
-with several pages `manage_note` edits only the named page, and refuses with
-`page_conflict` an edit without a page or of a page changed after the model read it. The chat
+`replace_note_content` in dev 222785d71) needs write access to update and applies whole
+replacements or offset ranges, refusing a range whose expected text no longer matches. Since v0.12.4
+it also finds and replaces exact text: a single match is replaced, several matches change nothing
+and come back with each position and its surroundings unless the model picks an occurrence or asks
+for every match, and a missing text or a find mixed with offsets is refused. Since v0.12.5
+(b34885efc) a note can hold several pages: `manage_note` with `view` reads one page by `page_id` or,
+without it, lists the pages; `search_notes` names the page holding the match and links to it with
+`?page=`; and on a note with several pages `manage_note` edits only the named page, refusing an edit
+without a page with `page_conflict` (since dev 7b043c5960 `manage_note` no longer enforces a
+same-reply `view` or tracks per-turn read revisions). The chat
 tools search and read the account's own earlier chats and never the one being answered. Since
 0.13.1 (#33695, issue #33608) the admin's Chat Read Limit (`VIEW_CHAT_MAX_CHARS`, unset by
 default) caps what `view_chat` returns: the newest messages are kept, the oldest one kept is cut
@@ -33,19 +33,18 @@ stored note or chat.
 
 Discriminates: in a backend copy, `view` skipping its grant check turned the stranger test
 red; `_has_write_access_to_note` asking for read in place of write turned the reader edit test
-red; dropping the expected-text check turned the mismatch test red; dropping the read-first check
-turned the unread edit test red; applying ranges front to back turned the two-range test red;
-`search_chats` keeping the current chat turned the exclusion test red; `view_chat` not reversing
-the walk turned the order test red; the notes gate ignoring the permission turned the
-barred-account test red; and for the text form, dropping the ambiguity check turned the
-several-matches test red, ignoring occurrence or taking only the first match under replace_all
-turned the matching chosen-match case red, skipping a missing text turned text_not_found red,
-letting find win over start/end turned invalid_operation red, and refusing replace_text without
-find turned its two-range case red. For pages (dev 05e115366): `view` ignoring `page_id`
-turned the page read test red, `matching_page` always answering the first page turned the
-search test red, an edit without a page falling back to the first page turned the named-page
-test red, and skipping the read-revision check together with the revision sent with the write
-(either one alone still refuses) turned the changed-page test red. For the chat read limit (dev
+red; dropping the expected-text check turned the mismatch test red; applying ranges front to back
+turned the two-range test red; `search_chats` keeping the current chat turned the exclusion test
+red; `view_chat` not reversing the walk turned the order test red; the notes gate ignoring the
+permission turned the barred-account test red; and for the text form, dropping the ambiguity check
+turned the several-matches test red, ignoring occurrence or taking only the first match under
+replace_all turned the matching chosen-match case red, skipping a missing text turned text_not_found
+red, letting find win over start/end turned invalid_operation red, and refusing replace_text without
+find turned its two-range case red. For pages (dev 05e115366): `view` ignoring `page_id` turned the
+page read test red, `matching_page` always answering the first page turned the search test red and
+an edit without a page falling back to the first page turned the named-page test red. After dev
+7b043c5960, updating a note without a same-reply `view` passes on 6d6b9a4720 and fails on
+7b043c5960~1 (`read_required`). For the chat read limit (dev
 e8c0ad85e): never reading the limit turned the cut and empty-message tests red, counting
 `len(content)` without the text fallback turned the empty-message test red, the field without
 `gt=0, strict=True` turned the 0, -5 and "500" cases red, dropping the keep-when-omitted pop
@@ -60,7 +59,6 @@ red (the note chat offered no tools with `builtin_tools` off).
 from __future__ import annotations
 
 import json
-import threading
 import time
 import uuid
 
@@ -68,8 +66,7 @@ import pytest
 
 from harness import upstream as reply
 from harness.access import make_group
-from harness.backends import wait_until
-from harness.chat import ask, send_message, wait_for_reply
+from harness.chat import ask
 from harness.chat_history import seed_chat
 from harness.model_presets import preset_with_capabilities
 from harness.tool_calls import offered_tools, run_tool
@@ -201,9 +198,21 @@ def test_replacing_the_whole_note_keeps_the_title_unless_given(make_user, upstre
     note_id = create_note(owner, "Lake log", NOTE_BODY)
 
     result = edit(owner, upstream, note_id, content="rewritten")
-    edit(owner, upstream, note_id, content="v2", title="Renamed")
-
     assert result["applied_operation_count"] == 0
+    after_first = stored_note(owner, note_id)
+    assert (after_first["title"], after_first["data"]["content"]["md"]) == ("Lake log", "rewritten")
+
+    # Since dev 7b043c5960, manage_note updates no longer require a view in the same reply.
+    renamed = call(
+        owner,
+        upstream,
+        "manage_note",
+        method="update",
+        note_id=note_id,
+        content="v2",
+        title="Renamed",
+    )
+    assert renamed.get("status") == "success", renamed
     stored = stored_note(owner, note_id)
     assert (stored["title"], stored["data"]["content"]["md"]) == ("Renamed", "v2")
 
@@ -325,16 +334,6 @@ def test_an_unknown_note_and_a_missing_content_are_reported(make_user, upstream)
     assert (missing["code"], empty["code"]) == ("not_found", "content_required")
 
 
-def test_an_edit_of_a_note_the_model_has_not_read_is_refused(make_user, upstream):
-    owner = make_user()
-    note_id = create_note(owner, "Lake log", NOTE_BODY)
-
-    unread = call(owner, upstream, "manage_note", method="update", note_id=note_id, content="blind")
-
-    assert unread.get("code") == "read_required", f"an unread note was edited: {unread}"
-    assert stored_note(owner, note_id)["data"]["content"]["md"] == NOTE_BODY
-
-
 # --- note pages ---------------------------------------------------------------------------------
 
 
@@ -407,46 +406,6 @@ def test_a_note_with_several_pages_is_edited_one_named_page_at_a_time(two_page_n
     assert unnamed.get("code") == "page_conflict", f"an edit without a page was applied: {unnamed}"
     assert named.get("status") == "success", named
     assert page_texts(owner, note_id) == {"main": NOTE_BODY, gulls: "Gull count: none today."}
-
-
-def test_an_edit_of_a_page_changed_after_it_was_read_is_refused(two_page_note, upstream):
-    owner, note_id, gulls = two_page_note
-    prompt = f"read then edit the page ({uuid.uuid4().hex[:8]})"
-    answering = reply.answering(prompt)
-    page_changed = threading.Event()
-    arguments = {"note_id": note_id, "page_id": gulls}
-    upstream.queue(
-        reply.tool_call("manage_note", {"method": "view", **arguments}, match=answering),
-        reply.tool_call(
-            "manage_note",
-            {"method": "update", **arguments, "content": "stale rewrite"},
-            "call_2",
-            match=answering,
-            hold=page_changed,
-        ),
-        reply.text("done", match=answering),
-    )
-
-    try:
-        with owner.client() as client:
-            turn = send_message(client, prompt)
-            # the second request carries the view result, so the page has been read
-            read = wait_until(lambda: len(requests_answering(upstream, answering)) >= 2, 30.0)
-            assert read, "the model was never asked again after the view"
-            write_page(owner, note_id, gulls, "edited by hand meanwhile")
-            page_changed.set()
-            wait_for_reply(client, turn)
-    finally:
-        page_changed.set()
-
-    final = requests_answering(upstream, answering)[-1]
-    [*_, result] = [
-        json.loads(entry["content"])
-        for entry in reply.conversation(final)
-        if entry["role"] == "tool"
-    ]
-    assert result.get("code") == "page_conflict", f"a stale page was overwritten: {result}"
-    assert page_texts(owner, note_id)[gulls] == "edited by hand meanwhile"
 
 
 def requests_answering(upstream, answering) -> list[dict]:
