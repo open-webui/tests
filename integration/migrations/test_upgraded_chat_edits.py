@@ -280,14 +280,49 @@ def _wait_for(client: httpx.Client, chat_id: str, message_id: str, done: Callabl
     raise AssertionError(f"the reply never finished; last stored state: {message}")
 
 
+def _without_context_blocks(text: str) -> str:
+    """Drop trailing context blocks Open WebUI appends to user messages sent to the provider."""
+    end = len(text)
+    while True:
+        for tag in reply.CONTEXT_TAGS.values():
+            close_tag = f"\n</{tag}>"
+            if not text.endswith(close_tag, 0, end):
+                continue
+            open_tag = f"<{tag}>\n"
+            inner_end = end - len(close_tag)
+            last_close = text.rfind(close_tag, 0, inner_end)
+            search_from = last_close + len(close_tag) if last_close != -1 else 0
+            pos = text.rfind(f"\n\n{open_tag}", search_from, inner_end)
+            if pos != -1:
+                end = pos
+            elif search_from == 0 and text.startswith(open_tag, 0, inner_end):
+                end = 0
+            else:
+                continue
+            break
+        else:
+            return text[:end]
+
+
 def _sent_texts(request: dict) -> list[str]:
     texts = []
     for message in request["messages"]:
+        role = message["role"]
+        if role not in ("user", "assistant"):
+            continue
         content = message.get("content")
         if isinstance(content, list):
-            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-        if message["role"] in ("user", "assistant"):
-            texts.append(content or "")
+            parts = [
+                _without_context_blocks(part.get("text", ""))
+                if role == "user"
+                else part.get("text", "")
+                for part in content
+                if isinstance(part, dict)
+            ]
+            content = "".join(parts)
+        elif role == "user" and isinstance(content, str):
+            content = _without_context_blocks(content)
+        texts.append(content or "")
     return texts
 
 
