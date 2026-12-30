@@ -27,6 +27,9 @@ another account's key. An API key generates no key either, and once the account 
 it gets its key. A script confirms its identity by signing in again, which `confirmed_post` does
 when an action is refused for that, so the shared admin's sign-in may be of any age.
 
+A script that opens an artifact page gets a link that needs no sign-in. Replacing or deleting the
+key ends the links made with it, while links from the new key or the owner's own sign-in go on.
+
 Discriminates: fails with the endpoint-restriction check in `get_current_user_by_api_key`
 removed (the key reaches a path outside the allowed list); matching an entry as a plain string
 prefix fails the segment test, and dropping the custom header from the ASGI middleware fails the
@@ -39,6 +42,8 @@ rotation test fails on dev 812bb3864 (rotating an archived user's key returns HT
 new key) and passes with 9097db95d applied. The recent sign-in test fails on dev 50f17fcdf9,
 before 4de45d77d2 (the admin's session for a new account generates it a key), and in a backend
 copy of dev 675336f448 dropping the sign-in check from the admin rotation alone turns it red.
+On dev 185c2d10b, where a link made with a key lasts an hour whatever happens to the key, all three
+page link cases fail (HTTP 200).
 """
 
 from __future__ import annotations
@@ -53,6 +58,7 @@ import pytest
 
 from harness import upstream as reply
 from harness.actors import confirmed_post, generate_api_key, needs_identity_check, sign_in
+from harness.artifacts import ARTIFACTS, create_artifact, switch_artifacts
 from harness.backends import read_rows
 from harness.upstream import MOCK_MODEL_ID
 
@@ -489,3 +495,40 @@ def test_an_admin_cannot_rotate_an_archived_accounts_key_but_can_delete_it(
     rotated = rotate_for(admin, account.id)
     assert rotated.status_code == 200, rotated.text
     assert status_with_key(instance, rotated.json()["api_key"]) == 200
+
+
+@pytest.mark.parametrize("ending", ["replaced", "deleted", "deleted by an admin"])
+def test_a_page_link_made_with_a_key_ends_with_that_key(
+    instance, admin, make_user, api_keys_on, ending
+):
+    switch_artifacts(admin, True)
+    owner = make_user()
+    page = create_artifact(owner)
+
+    def page_link(token: str) -> str:
+        with instance.client(token) as client:
+            opened = client.post(
+                f"{ARTIFACTS}/{page['id']}/view", json={"origin": instance.base_url}
+            )
+        assert opened.status_code == 200, opened.text
+        return opened.json()["path"]
+
+    def status(link: str) -> int:
+        return httpx.get(f"{instance.base_url}{link}", timeout=60.0).status_code
+
+    from_key, from_sign_in = page_link(generate_api_key(owner)), page_link(owner.token)
+    assert (status(from_key), status(from_sign_in)) == (200, 200)
+
+    if ending == "replaced":
+        new_key = generate_api_key(owner)
+        assert status(page_link(new_key)) == 200
+    else:
+        if ending == "deleted by an admin":
+            deleted = delete_for(admin, owner.id)
+        else:
+            with owner.client() as client:
+                deleted = client.delete("/api/v1/auths/api_key")
+        assert deleted.status_code == 200 and deleted.json() is True, deleted.text
+
+    assert status(from_key) == 401, f"the link still opens the page after its key was {ending}"
+    assert status(from_sign_in) == 200, "the link from the owner's own sign-in ended too"
