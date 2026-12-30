@@ -176,6 +176,11 @@ def _split_trailing_context(text: str) -> tuple[str, list[str]]:
     return text[:end], blocks
 
 
+def strip_trailing_context(text: str) -> str:
+    """Return user text without the trailing context blocks Open WebUI appended (#37396)."""
+    return _split_trailing_context(text)[0]
+
+
 def _user_context_blocks(body: dict, tag: str) -> list[str]:
     """Every `<tag>...</tag>` context block appended to user messages in `body`, oldest first."""
     open_tag = f"<{tag}>\n"

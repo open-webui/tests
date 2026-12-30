@@ -72,9 +72,9 @@ def _send_after_pick(chat: ChatSurface, upstream, trigger: str, name: str) -> di
 
 
 def _question_sent(request: dict) -> str:
-    """The person's message as sent, ahead of the skill Open WebUI loaded for it."""
+    """The person's message as sent, without the trailing context blocks Open WebUI appends."""
     users = [entry for entry in request["messages"] if entry["role"] == "user"]
-    return str(users[-1]["content"])
+    return reply.strip_trailing_context(str(users[-1]["content"]))
 
 
 def _skill_text(request: dict) -> str:
