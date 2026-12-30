@@ -43,7 +43,7 @@ playwright install chromium                                 # for e2e/
 (cd ../open-webui && npm ci --force && npm run build)       # for e2e/: the frontend it serves
 ```
 
-The checkout is found through `OPEN_WEBUI_SOURCE_DIR` (pointing at `.../open-webui/backend`), else as a sibling `open-webui/` next to this repo. The frontend build is `build/` next to that backend, or `OPEN_WEBUI_BUILD_DIR`. The postgres migration tests also want `pgserver` (in the `dev` extra) and skip without it.
+The checkout is found through `OPEN_WEBUI_SOURCE_DIR` (pointing at `.../open-webui/backend`), else as a sibling `open-webui/` next to this repo. The frontend build is `build/` next to that backend, or `OPEN_WEBUI_BUILD_DIR`. The postgres migration tests also want `pgserver` (in the `dev` extra) and skip without it. `pgserver` 0.1.4 bundles pgvector 0.6.2, while Open WebUI requires 0.8 or newer. Run `python scripts/install_pgvector.py` after installing `pgserver` to build pgvector 0.8.7 into it.
 
 The Open Terminal tests start the real `open-terminal` from PyPI. Install it into an environment of its own, so its dependencies stay out of the backend's, and name its executable in `OPEN_TERMINAL_BIN` (or put it on `PATH`); the tests skip without it:
 

@@ -257,6 +257,11 @@ jobs:
           retry 10 uv pip install --python "$RUNNER_TEMP/open-terminal" open-terminal
           echo "OPEN_TERMINAL_BIN=$RUNNER_TEMP/open-terminal/bin/open-terminal" >> "$GITHUB_ENV"
 
+      # pgserver 0.1.4 bundles pgvector 0.6.2, while Open WebUI requires 0.8 or newer.
+      - name: Upgrade pgvector in pgserver
+        if: steps.shard.outputs.needs_pgvector == 'true'
+        run: bash tests/scripts/fallback.sh retry 5 python tests/scripts/install_pgvector.py
+
       - name: Download the embedding model
         if: steps.shard.outputs.needs_embedding_model == 'true' && steps.embedding-model.outputs.cache-hit != 'true'
         run: bash tests/scripts/fallback.sh retry 10 python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2', device='cpu')"
@@ -462,6 +467,11 @@ jobs:
             exit 1
           fi
           trap - EXIT
+
+      # pgserver 0.1.4 bundles pgvector 0.6.2, while Open WebUI requires 0.8 or newer.
+      - name: Upgrade pgvector in pgserver
+        if: steps.shard.outputs.needs_pgvector == 'true'
+        run: bash tests/scripts/fallback.sh retry 5 python tests/scripts/install_pgvector.py
 
       - name: Download the embedding model
         if: steps.shard.outputs.needs_embedding_model == 'true' && steps.embedding-model.outputs.cache-hit != 'true'

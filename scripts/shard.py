@@ -196,6 +196,10 @@ def _uses_redis(path: Path) -> bool:
     return False
 
 
+def _uses_pgvector(path: Path) -> bool:
+    return "pgvector" in _read_module(path)
+
+
 def _group_key(module: str) -> str | None:
     if module in SERIAL_MODULES:
         return "integration/serial"
@@ -367,6 +371,7 @@ def needs(items: list[str]) -> dict[str, bool]:
         "needs_open_terminal": any(_uses_open_terminal(path) for _, path in modules),
         "needs_redis": any(_uses_redis(path) for _, path in modules),
         "needs_embedding_model": any(module in EMBEDDING_MODEL_MODULES for module, _ in modules),
+        "needs_pgvector": any(_uses_pgvector(path) for _, path in modules),
     }
 
 
