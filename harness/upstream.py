@@ -112,8 +112,13 @@ def mentioning(prompt: str) -> Callable[[dict], bool]:
     return matches
 
 
-# Since 003c9e085 Open WebUI hands the model its context as tool rounds of its own before a reply
-CONTEXT_TOOLS = frozenset({"list_attached_knowledge", "list_available_skills", "recall_memories"})
+# Since 7c9c4dd20d (#37396) these context blocks append to the user message as XML tags.
+CONTEXT_TAGS = {
+    "list_attached_knowledge": "attached_knowledge",
+    "list_available_skills": "available_skills",
+    "recall_memories": "memory_context",
+}
+CONTEXT_TOOLS = frozenset(CONTEXT_TAGS)
 
 
 def conversation(body: dict) -> list[dict]:
@@ -140,8 +145,72 @@ def conversation(body: dict) -> list[dict]:
     return kept
 
 
+def _split_trailing_context(text: str) -> tuple[str, list[str]]:
+    """Split injected trailing `<tag>...</tag>` context blocks off a user text string."""
+    blocks: list[str] = []
+    end = len(text)
+    while True:
+        for tag in CONTEXT_TAGS.values():
+            close_tag = f"\n</{tag}>"
+            if not text.endswith(close_tag, 0, end):
+                continue
+            open_tag = f"<{tag}>\n"
+            inner_end = end - len(close_tag)
+            last_close = text.rfind(close_tag, 0, inner_end)
+            search_from = last_close + len(close_tag) if last_close != -1 else 0
+            pos = text.rfind(f"\n\n{open_tag}", search_from, inner_end)
+            if pos != -1:
+                start = pos + 2
+                next_end = pos
+            elif search_from == 0 and text.startswith(open_tag, 0, inner_end):
+                start = 0
+                next_end = 0
+            else:
+                continue
+            blocks.append(text[start:end])
+            end = next_end
+            break
+        else:
+            break
+    blocks.reverse()
+    return text[:end], blocks
+
+
+def _user_context_blocks(body: dict, tag: str) -> list[str]:
+    """Every `<tag>...</tag>` context block appended to user messages in `body`, oldest first."""
+    open_tag = f"<{tag}>\n"
+    blocks: list[str] = []
+    for entry in body.get("messages", []):
+        if entry.get("role") != "user":
+            continue
+        content = entry.get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    head, found = _split_trailing_context(item.get("text") or "")
+                    if not head:
+                        blocks.extend(block for block in found if block.startswith(open_tag))
+        elif isinstance(content, str):
+            _, found = _split_trailing_context(content)
+            blocks.extend(block for block in found if block.startswith(open_tag))
+    return blocks
+
+
+def synthetic_context_calls(body: dict) -> list[str]:
+    """Legacy synthetic context tool calls still present in `body`."""
+    return [
+        call["function"]["name"]
+        for entry in body.get("messages", [])
+        for call in entry.get("tool_calls") or []
+        if call.get("function", {}).get("name") in CONTEXT_TOOLS
+    ]
+
+
 def context_results(body: dict, name: str) -> list[str]:
-    """What each `name` context round in `body` gave the model, oldest first."""
+    """What each `name` context block or tool round in `body` gave the model, oldest first."""
+    tag = CONTEXT_TAGS.get(name, name if name in CONTEXT_TAGS.values() else None)
+    if tag is not None:
+        return _user_context_blocks(body, tag)
     messages = body.get("messages", [])
     call_ids = {
         call["id"]

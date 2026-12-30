@@ -66,11 +66,12 @@ The own-question test fails on dev a7b364296 (the replayed question carries "hea
 
 Since PR #34259 (open-webui/open-webui#34257) the skills list, the attached knowledge list and
 recalled memories go out only when they changed or compaction dropped them, so two tests follow
-one chat through a skill added mid-chat, a regenerate, a Continue and a compaction. Both pass on
-dev 2547992b8 and on the fix branch e5e2fbbf0. In backend copies of e5e2fbbf0, a changed list
-written over the earlier one turned the new-skill test red, the context restored after compaction
-placed before the question turned the compaction test red, and context turns sent with empty
-text but replayed with none turned the new-skill test red on its unchanged turn and its Continue.
+one chat through a skill added mid-chat, a regenerate, a Continue and a compaction. Since
+7c9c4dd20d (open-webui/open-webui#37396) those three blocks (`<available_skills>`,
+`<attached_knowledge>` and `<memory_context>`) are appended to the user message sent to the
+provider without synthetic context tool calls and without altering the stored chat message.
+Those four context tests pass on dev 6d6b9a4720 (with 7c9c4dd20d) and fail on 7c9c4dd20d~1
+(where Open WebUI injected synthetic context tool calls).
 """
 
 from __future__ import annotations
@@ -99,7 +100,7 @@ from harness.prompt_caching import (
 )
 from harness.python_tools import EVERYONE_READS
 from harness.terminal_server import TERMINAL_SERVERS_CONFIG, configure_terminals, read_grant
-from harness.upstream import CONTEXT_TOOLS, Reply, context_results
+from harness.upstream import CONTEXT_TAGS, Reply, context_results, synthetic_context_calls
 from harness.web_retrieval import (
     LOCAL_WEB_FETCH,
     RETRIEVAL_CONFIG,
@@ -693,9 +694,17 @@ def test_unchanged_memories_in_the_system_context_only_append(
         chat = Conversation(client, upstream, cached_setup.id, features={"memory": True})
         for text in ("good morning", "what about the weather?", "and the tides?"):
             chat.say(text)
+        assert_no_context_in_stored_chat(chat)
 
     requests = chat.requests()
-    assert "takes the early ferry" in context_results(requests[0], "recall_memories")[0]
+    assert_no_synthetic_context_calls(requests)
+    recalled = context_results(requests[0], "memory_context")
+    assert recalled and "takes the early ferry" in recalled[0], (
+        f"recalled memories were not appended to the first user message: {recalled}"
+    )
+    assert len(context_results(requests[-1], "memory_context")) == 1, (
+        "unchanged memories were appended again on a later turn"
+    )
     assert_append_only(requests, chat.generated)
 
 
@@ -763,7 +772,29 @@ def context_account(cached_setup, admin, make_user):
 
 
 def missing_context(request: dict) -> list[str]:
-    return [name for name in sorted(CONTEXT_TOOLS) if not context_results(request, name)]
+    return [tag for tag in sorted(CONTEXT_TAGS.values()) if not context_results(request, tag)]
+
+
+def assert_no_synthetic_context_calls(requests: list[dict]) -> None:
+    """No provider request carries synthetic context tool calls (#37396)."""
+    for index, request in enumerate(requests, start=1):
+        calls = synthetic_context_calls(request)
+        assert not calls, (
+            f"request {index} of {len(requests)} sent synthetic context tool calls {calls} (#37396)"
+        )
+
+
+def assert_no_context_in_stored_chat(chat: Conversation) -> None:
+    """Stored user messages stay untouched without injected context blocks (#37396)."""
+    user_messages = [entry for entry in chat._messages().values() if entry.get("role") == "user"]
+    assert user_messages, "the stored chat has no user messages"
+    tags = tuple(f"<{tag}>" for tag in CONTEXT_TAGS.values())
+    for entry in user_messages:
+        text = str(entry.get("content") or "")
+        leaked = [tag for tag in tags if tag in text]
+        assert not leaked, (
+            f"injected context blocks {leaked} leaked into stored user message: {text!r}"
+        )
 
 
 def test_the_context_lists_only_append_through_a_new_skill_a_regenerate_and_a_continue(
@@ -780,13 +811,26 @@ def test_the_context_lists_only_append_through_a_new_skill_a_regenerate_and_a_co
         chat.regenerate()
         chat.continue_reply()
         chat.say("thanks")
+        assert_no_context_in_stored_chat(chat)
 
     requests = chat.requests()
     assert len(requests) == 6, f"expected six provider requests, got {len(requests)}"
+    assert_no_synthetic_context_calls(requests)
     first, unchanged, new_skill, regenerated, continued, following = requests
-    assert missing_context(first) == [], "the first request did not carry every context list"
-    assert "Tide tables" in context_results(new_skill, "list_available_skills")[-1], (
-        "the skill added mid-chat was never listed"
+    assert missing_context(first) == [], (
+        f"the first request did not carry every user-message context block: "
+        f"missing {missing_context(first)}"
+    )
+    unchanged_counts = {
+        tag: len(context_results(unchanged, tag)) for tag in sorted(CONTEXT_TAGS.values())
+    }
+    assert unchanged_counts == dict.fromkeys(sorted(CONTEXT_TAGS.values()), 1), (
+        f"an unchanged turn re-appended context blocks: {unchanged_counts}"
+    )
+    skill_blocks = context_results(new_skill, "available_skills")
+    assert len(skill_blocks) == 2 and "Tide tables" in skill_blocks[-1], (
+        f"the skill added mid-chat was not appended as a new <available_skills> block: "
+        f"{skill_blocks}"
     )
     steps = {
         "an unchanged turn": (first, unchanged),
@@ -825,11 +869,13 @@ def test_after_compaction_the_new_prefix_only_appends(
         )
         chat.say("and tomorrow?")
         chat.say("thanks")
+        assert_no_context_in_stored_chat(chat)
 
     sent = upstream.chat_requests()
     assert len([body for body in sent if not body.get("stream")]) == 1, "nothing was compacted"
     requests = [body for body in sent if body.get("stream")]
     assert len(requests) == 6, f"expected six chat requests, got {len(requests)}"
+    assert_no_synthetic_context_calls(requests)
     compacted = requests[3]
     assert summary in str(compacted["messages"][0]["content"]), (
         f"the compacted request carries no summary: {compacted['messages'][0]}"
@@ -1096,11 +1142,16 @@ def test_a_memory_change_with_the_system_context_on_only_appends(
         chat.say("hello")
         client.post("/api/v1/memories/add", json={"content": "takes the early ferry"})
         chat.say("again")
+        assert_no_context_in_stored_chat(chat)
 
     requests = chat.requests()
-    recalled = context_results(requests[-1], "recall_memories")
+    assert_no_synthetic_context_calls(requests)
+    recalled = context_results(requests[-1], "memory_context")
+    assert len(recalled) == 2 and "lives by the harbour" in recalled[0], (
+        f"the first turn's recalled memory did not stay on the first user message: {recalled}"
+    )
     assert "takes the early ferry" in recalled[-1], (
-        f"the new memory never reached the model: {recalled}"
+        f"the new memory was not appended as a <memory_context> block: {recalled}"
     )
     assert_append_only(requests, chat.generated)
 
