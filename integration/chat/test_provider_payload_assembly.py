@@ -28,16 +28,19 @@ Nine 0.11.1 fixes and later ones land on the request body that reaches the provi
 * PR #27661 (`fcc130c9b`): the usage capability is read before the custom-model fallback
   (`ENABLE_CUSTOM_MODEL_FALLBACK`, an instance of its own) swaps in the default model, so a
   custom model on the fallback still gets token counts by its own capability.
-* #33940: since 0.13.1 the skill list and recalled memories reach the model as tool rounds Open
-  WebUI adds itself, with no reasoning stored. On a llama.cpp connection those tool call turns
-  went out without `reasoning_content`, which DeepSeek's thinking mode rejects whenever tools are
-  sent, so the first message of a chat failed. They now carry an empty `reasoning_content`; a
-  strict OpenAI-style provider still gets no reasoning field on them.
-* #34257: those rounds were added before every reply and saved with it, so the fourth question
-  carried four copies of the same skill list, knowledge list and memories. Now a list goes out
+* #33940: hidden tool rounds Open WebUI adds itself (such as preloading an explicitly activated
+  skill with `view_skill`) carry no stored reasoning. On a llama.cpp connection those tool call
+  turns went out without `reasoning_content`, which DeepSeek's thinking mode rejects whenever
+  tools are sent, so the first message of a chat failed. They now carry an empty
+  `reasoning_content`; a strict OpenAI-style provider still gets no reasoning field on them.
+* #34257 and #37396 (`7c9c4dd20d`): the skill list, attached knowledge list and recalled memories
+  used to be repeated before every reply as synthetic tool rounds. Since #34257 a list goes out
   only when it changed or is no longer among the messages sent (first turn, after compaction) and
-  memories already in them are not recalled again. The empty text of their assistant turns let
-  proxies insert placeholder text; with #34264 those turns carry no text. Memories still go out
+  memories already in them are not recalled again. Since #37396 (`7c9c4dd20d`) those three blocks
+  are appended to the user message sent to the provider (`<available_skills>`,
+  `<attached_knowledge>` and `<memory_context>`) without synthetic context tool calls and without
+  altering the stored chat message. Preloaded tool turns (`view_skill`) and the model's own tool
+  turns carry no text (#34264) so proxies cannot insert placeholder text. Memories still go out
   only with Memory on in the chat and the memories permission, also when a tool of the user's own
   is named recall_memories.
 * 0.13.5: a connection whose provider type is vLLM or OpenRouter gets a replayed reply's reasoning
@@ -57,18 +60,20 @@ provider-nested reasoning details ignored, chat attachments filtered by url, `ca
 the two same-model replay cases. `think_tags` as the default reasoning format fails the llama.cpp
 and strict-provider tests, `memory.id` dropped from the sort keys fails both tie tests, and the
 capability read moved below the fallback swap fails the fallback usage test. Retargeted for
-3aacd9ffa and e6ae368f5, where recalled memories reach the model as a recall_memories result Open
-WebUI preloads after the user's message; passes on dev da9bca0fc. The memory order test also
-pins that round's place (0.13.1): right after the question and out of the system prompt; it passes
-on dev e8c0ad85e and fails in a backend copy that puts the preloaded rounds before the question.
-The DeepSeek test fails on dev b13d02e09 (the first message gets DeepSeek's 400) and passes on the
-fix branch fix-hidden-tool-turns-reasoning-content; with the fix but the stored history replayed
-without the llama.cpp reasoning format, the second message fails.
-The #34257 once-per-chat test fails on dev 2547992b8 (four copies each) and passes on the fix
-branch fix/skills-list-repeated-every-turn; the new-skill and compaction tests pass on both. The
-no-text test fails on dev (empty text) until the #34264 fix lands.
-The own-tool memory test passes on dev 2547992b8 and fails on e5e2fbbf0, which sent the memories
-with Memory off and without the permission whenever a tool named recall_memories was enabled.
+7c9c4dd20d (#37396), where recalled memories, the skill list and attached knowledge are appended
+to the user message as `<memory_context>`, `<available_skills>` and `<attached_knowledge>` blocks
+without synthetic context tool calls and without altering stored messages; passes on dev
+6d6b9a4720. The memory order test pins that block's sorted order (#28292)
+and placement on the user message out of the system prompt. The DeepSeek, strict-provider and
+no-text preloaded-tool tests activate a skill so Open WebUI preloads a hidden `view_skill` tool
+round; the DeepSeek test fails when `reasoning_content` is omitted from unreasoned tool turns
+(#33940), the strict-provider test fails when a reasoning field is added for default providers,
+and the no-text test fails when empty text is sent instead of `None` (#34264).
+The #34257 once-per-chat test fails when unchanged context blocks are re-sent every turn and
+passes on dev 6d6b9a4720 alongside the new-skill and compaction tests.
+The own-tool memory test passes on dev 2547992b8 and 6d6b9a4720 and fails on e5e2fbbf0, which
+sent the memories with Memory off and without the permission whenever a tool named recall_memories
+was enabled.
 The two tool turn without text tests (#34264), one replaying a stored reply and one sent by an
 Anthropic client, fail on dev a14385816, which sends that turn with an empty text, and pass on
 the fix branch fix/litellm-placeholder-after-tool-call.
@@ -89,7 +94,13 @@ from harness.chat import ChatTurn, ask, send_message, wait_for_reply
 from harness.knowledge_bases import knowledge_base
 from harness.listener import Answer, ReceivedRequest, json_answer
 from harness.python_tools import EVERYONE_READS, python_tool
-from harness.upstream import CONTEXT_TOOLS, MOCK_MODEL_ID, context_results, conversation
+from harness.upstream import (
+    CONTEXT_TAGS,
+    MOCK_MODEL_ID,
+    context_results,
+    conversation,
+    synthetic_context_calls,
+)
 
 pytestmark = [pytest.mark.regression, pytest.mark.api, pytest.mark.requires_source]
 
@@ -132,22 +143,6 @@ def _replayed_assistant(upstream) -> dict:
     return next(entry for entry in sent if entry["role"] == "assistant")
 
 
-def _without_other_context(messages: list[dict], kept: str) -> list[dict]:
-    """`messages` without the context rounds Open WebUI adds for tools other than `kept`."""
-    other_ids = {
-        call["id"]
-        for entry in messages
-        for call in entry.get("tool_calls") or []
-        if call["function"]["name"] in CONTEXT_TOOLS - {kept}
-    }
-    return [
-        entry
-        for entry in messages
-        if entry.get("tool_call_id") not in other_ids
-        and not any(call["id"] in other_ids for call in entry.get("tool_calls") or [])
-    ]
-
-
 def _reasoning_reply(detail: dict, model: str = MOCK_MODEL_ID) -> dict:
     summary = [{"type": "output_text", "text": "step one"}]
     answer = {"type": "message", "content": [{"type": "output_text", "text": "hello"}]}
@@ -169,9 +164,20 @@ def test_memory_context_lists_memories_in_a_stable_order(make_user, upstream):
             assert added.status_code == 200, added.text
         turn = send_message(client, "what do you remember?", features={"memory": True})
         wait_for_reply(client, turn)
+        stored = client.get(f"/api/v1/chats/{turn.chat_id}")
+        assert stored.status_code == 200, stored.text
+        stored_user = stored.json()["chat"]["history"]["messages"][turn.user_message_id]["content"]
 
-    # recalled memories reach the model as a recall_memories result Open WebUI preloads
-    [recalled] = context_results(upstream.chat_requests()[-1], "recall_memories")
+    sent = upstream.chat_requests()[-1]
+    assert not synthetic_context_calls(sent), (
+        f"recalled memories used synthetic context tool calls (#37396): "
+        f"{synthetic_context_calls(sent)}"
+    )
+    assert "<memory_context>" not in stored_user, (
+        f"memory context leaked into the stored user message (#37396): {stored_user!r}"
+    )
+
+    [recalled] = context_results(sent, "memory_context")
     entries = [line[2:] for line in recalled.splitlines() if line.startswith("- ")]
     assert entries == [
         "work/project: alpha note",
@@ -179,15 +185,16 @@ def test_memory_context_lists_memories_in_a_stable_order(make_user, upstream):
         "work/project: Zeta note",
     ], "memory context follows row order, so the cached prompt prefix changes (#28292)"
 
-    # 0.13.1: the recall is a hidden tool round after the question, out of the system prompt
-    messages = upstream.chat_requests()[-1]["messages"]
+    # #37396: recalled memories are appended to the user message, out of the system prompt
+    messages = sent["messages"]
     last_user = max(index for index, entry in enumerate(messages) if entry["role"] == "user")
-    # a skill shared with everyone on this instance adds its own context round
-    after = _without_other_context(messages[last_user + 1 :], "recall_memories")
-    assert [entry["role"] for entry in after] == ["assistant", "tool"], (
-        f"the memories do not follow the question as a tool round: {after}"
+    user_content = str(messages[last_user]["content"])
+    assert user_content.startswith("what do you remember?") and recalled in user_content, (
+        f"the memories were not appended after the user question: {user_content!r}"
     )
-    assert [call["function"]["name"] for call in after[0]["tool_calls"]] == ["recall_memories"]
+    assert messages[last_user + 1 :] == [], (
+        f"unexpected messages followed the user message: {messages[last_user + 1 :]}"
+    )
     system = " ".join(str(entry["content"]) for entry in messages if entry["role"] == "system")
     assert "alpha note" not in system, "the memories are still in the system prompt"
 
@@ -197,7 +204,8 @@ def test_no_memories_adds_no_memory_context(make_user, upstream):
         wait_for_reply(client, send_message(client, "hello", features={"memory": True}))
 
     sent = upstream.chat_requests()[-1]
-    assert context_results(sent, "recall_memories") == []
+    assert not synthetic_context_calls(sent)
+    assert context_results(sent, "memory_context") == []
     assert [entry["role"] for entry in conversation(sent)] == ["user"]
 
 
@@ -632,12 +640,12 @@ def _deepseek_thinking_mode(request: ReceivedRequest) -> Answer:
     return second_provider.sse({"reasoning_content": "thinking"}, {"content": "ok"})
 
 
-def _context_tool_turns(body: dict) -> list[dict]:
-    """The assistant turns of `body` that call the context tools Open WebUI adds itself."""
+def _preloaded_skill_turns(body: dict) -> list[dict]:
+    """The assistant turns of `body` that call `view_skill`, which Open WebUI preloads itself."""
     return [
         entry
         for entry in body["messages"]
-        if any(call["function"]["name"] in CONTEXT_TOOLS for call in entry.get("tool_calls") or [])
+        if any(call["function"]["name"] == "view_skill" for call in entry.get("tool_calls") or [])
     ]
 
 
@@ -693,7 +701,7 @@ def skilled_chat(admin, make_user):
             assert made.status_code == 200, made.text
             client.get("/api/models", params={"refresh": "true"}).raise_for_status()
         created_models.append(model_id)
-        return account, model_id
+        return account, model_id, skill_id
 
     yield chat_model
     with admin.client() as client:
@@ -709,10 +717,16 @@ def test_a_deepseek_thinking_chat_with_a_skill_and_memories_answers(
     with admin.client() as client:
         second_provider.attach(client, listener, DEEPSEEK_MODEL, provider="llama.cpp")
     listener.route("POST", "/v1/chat/completions", _deepseek_thinking_mode)
-    account, model_id = skilled_chat(DEEPSEEK_MODEL)
+    account, model_id, skill_id = skilled_chat(DEEPSEEK_MODEL)
 
     with account.client() as client:
-        first_turn = send_message(client, "hi there", model=model_id, features={"memory": True})
+        first_turn = send_message(
+            client,
+            "hi there",
+            model=model_id,
+            skill_ids=[skill_id],
+            features={"memory": True},
+        )
         first = wait_for_reply(client, first_turn)
         assert not first.get("error"), f"the first message failed on DeepSeek (#33940): {first}"
         second_turn = send_message(
@@ -726,31 +740,52 @@ def test_a_deepseek_thinking_chat_with_a_skill_and_memories_answers(
         second = wait_for_reply(client, second_turn)
 
     assert not second.get("error"), f"the second message failed on DeepSeek (#33940): {second}"
-    sent = listener.requests_to("/v1/chat/completions")[-1].json()
-    names = {
-        call["function"]["name"]
-        for turn in _context_tool_turns(sent)
-        for call in turn["tool_calls"]
-    }
-    assert {"list_available_skills", "recall_memories"} <= names, (
-        f"the skill list and the memories never reached the model as tool rounds: {sorted(names)}"
+    requests = [entry.json() for entry in listener.requests_to("/v1/chat/completions")]
+    assert len(requests) == 2, f"expected two provider requests, got {len(requests)}"
+    for sent in requests:
+        assert not synthetic_context_calls(sent), (
+            f"unexpected synthetic context tool calls reached DeepSeek (#37396): "
+            f"{synthetic_context_calls(sent)}"
+        )
+    sent = requests[-1]
+    assert context_results(sent, "available_skills"), (
+        "the skill list never reached DeepSeek as an <available_skills> block"
+    )
+    assert context_results(sent, "memory_context"), (
+        "the memories never reached DeepSeek as a <memory_context> block"
+    )
+    preloaded = _preloaded_skill_turns(sent)
+    assert preloaded, "the activated skill never reached DeepSeek as a preloaded view_skill round"
+    assert all(turn.get("reasoning_content") == "" for turn in preloaded), (
+        f"the preloaded view_skill round did not carry an empty reasoning_content: {preloaded}"
     )
 
 
 def test_a_strict_provider_gets_no_reasoning_field_on_added_tool_rounds(upstream, skilled_chat):
-    account, model_id = skilled_chat(MOCK_MODEL_ID)
+    account, model_id, skill_id = skilled_chat(MOCK_MODEL_ID)
     with account.client() as client:
         wait_for_reply(
-            client, send_message(client, "hi there", model=model_id, features={"memory": True})
+            client,
+            send_message(
+                client,
+                "hi there",
+                model=model_id,
+                skill_ids=[skill_id],
+                features={"memory": True},
+            ),
         )
 
-    turns = _context_tool_turns(upstream.chat_requests()[-1])
-    assert turns, "the skill list and the memories never reached the model as tool rounds"
+    sent = upstream.chat_requests()[-1]
+    assert not synthetic_context_calls(sent), (
+        f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+    )
+    turns = _preloaded_skill_turns(sent)
+    assert turns, "the activated skill never reached the model as a preloaded view_skill round"
     leaked = [sorted({"thinking", "reasoning_content"} & set(turn)) for turn in turns]
     assert leaked == [[]] * len(turns), f"a strict provider got a reasoning field: {leaked}"
 
 
-# --- #34257: unchanged context is sent once, by tools the model has ------------------------------
+# --- #34257: unchanged context is sent once, in user-message context blocks ----------------------
 
 
 @pytest.fixture
@@ -762,7 +797,9 @@ def context_chat(admin, skilled_chat):
         yield skilled_chat(MOCK_MODEL_ID, knowledge=knowledge)
 
 
-def _chat_turns(client, model_id: str, count: int, turn: ChatTurn | None = None) -> ChatTurn:
+def _chat_turns(
+    client, model_id: str, count: int, turn: ChatTurn | None = None, **extra
+) -> ChatTurn:
     """`count` more questions in the chat of `turn` (a new chat without one); returns the last."""
     for number in range(count):
         turn = send_message(
@@ -772,6 +809,7 @@ def _chat_turns(client, model_id: str, count: int, turn: ChatTurn | None = None)
             chat_id=turn.chat_id if turn else None,
             parent_id=turn.assistant_message_id if turn else None,
             features={"memory": True},
+            **extra,
         )
         replied = wait_for_reply(client, turn)
         assert not replied.get("error"), f"the chat failed: {replied}"
@@ -784,30 +822,42 @@ def _last_chat_request(upstream) -> dict:
 
 
 def _context_copies(body: dict) -> dict[str, int]:
-    return {name: len(context_results(body, name)) for name in sorted(CONTEXT_TOOLS)}
+    return {tag: len(context_results(body, tag)) for tag in sorted(CONTEXT_TAGS.values())}
 
 
 def test_unchanged_skills_knowledge_and_memories_are_sent_once_per_chat(upstream, context_chat):
-    account, model_id = context_chat
+    account, model_id, _ = context_chat
     with account.client() as client:
         _chat_turns(client, model_id, 4)
 
-    copies = _context_copies(_last_chat_request(upstream))
-    assert copies == dict.fromkeys(sorted(CONTEXT_TOOLS), 1), (
+    sent = _last_chat_request(upstream)
+    assert not synthetic_context_calls(sent), (
+        f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+    )
+    copies = _context_copies(sent)
+    assert copies == dict.fromkeys(sorted(CONTEXT_TAGS.values()), 1), (
         f"the fourth question carries the unchanged lists and memories again (#34257): {copies}"
     )
 
 
 def test_context_tool_turns_carry_no_text(upstream, context_chat):
-    account, model_id = context_chat
+    account, model_id, skill_id = context_chat
     with account.client() as client:
-        _chat_turns(client, model_id, 2)
+        _chat_turns(client, model_id, 2, skill_ids=[skill_id])
 
-    turns = _context_tool_turns(_last_chat_request(upstream))
-    assert turns, "the context never reached the model as tool rounds"
-    contents = [turn["content"] for turn in turns]
-    # an empty string is what proxies fill with placeholder text
-    assert contents == [None] * len(turns), f"a context tool turn carries text (#34257): {contents}"
+    requests = [body for body in upstream.chat_requests() if body.get("stream")]
+    assert len(requests) == 2, f"expected two chat requests, got {len(requests)}"
+    for sent in requests:
+        assert not synthetic_context_calls(sent), (
+            f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+        )
+        turns = _preloaded_skill_turns(sent)
+        assert turns, "the activated skill never reached the model as a preloaded view_skill round"
+        contents = [turn["content"] for turn in turns]
+        # an empty string is what proxies fill with placeholder text
+        assert contents == [None] * len(turns), (
+            f"a preloaded skill tool turn carries text (#34257): {contents}"
+        )
 
 
 def test_the_models_own_tool_turn_without_text_carries_no_text(make_user, upstream):
@@ -889,7 +939,7 @@ def test_a_tool_call_without_text_from_an_anthropic_client_carries_no_text(make_
 
 
 def test_a_new_skill_lists_the_skills_again(admin, upstream, context_chat):
-    account, model_id = context_chat
+    account, model_id, _ = context_chat
     tag = uuid.uuid4().hex[:8]
     with account.client() as client:
         turn = _chat_turns(client, model_id, 2)
@@ -912,14 +962,18 @@ def test_a_new_skill_lists_the_skills_again(admin, upstream, context_chat):
             with admin.client() as admin_client:
                 admin_client.delete(f"/api/v1/skills/id/tide-tables-{tag}/delete")
 
-    listed = context_results(_last_chat_request(upstream), "list_available_skills")
+    sent = _last_chat_request(upstream)
+    assert not synthetic_context_calls(sent), (
+        f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+    )
+    listed = context_results(sent, "available_skills")
     assert f"Tide tables {tag}" in listed[-1], (
         f"the new skill is missing from the latest list: {listed}"
     )
 
 
 def test_compaction_lists_the_context_again(admin, preserve, upstream, context_chat):
-    account, model_id = context_chat
+    account, model_id, _ = context_chat
     preserve(CHATS_CONFIG)
     with account.client() as client:
         turn = _chat_turns(client, model_id, 3)
@@ -940,7 +994,11 @@ def test_compaction_lists_the_context_again(admin, preserve, upstream, context_c
     assert [body for body in upstream.chat_requests() if not body.get("stream")], (
         "nothing was compacted"
     )
-    copies = _context_copies(_last_chat_request(upstream))
+    sent = _last_chat_request(upstream)
+    assert not synthetic_context_calls(sent), (
+        f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+    )
+    copies = _context_copies(sent)
     missing = [name for name, count in copies.items() if not count]
     assert not missing, f"after compaction the model no longer has {missing}: {copies}"
 
@@ -957,7 +1015,7 @@ class Tools:
 def test_an_own_recall_memories_tool_sends_no_memories_past_the_gate(
     admin, preserve, upstream, context_chat, gate
 ):
-    account, model_id = context_chat
+    account, model_id, _ = context_chat
     features = {"memory": True}
     if gate == "memory switched off":
         features = {}
@@ -977,7 +1035,11 @@ def test_an_own_recall_memories_tool_sends_no_memories_past_the_gate(
         replied = wait_for_reply(client, turn)
         assert not replied.get("error"), f"the chat failed: {replied}"
 
-    recalled = context_results(_last_chat_request(upstream), "recall_memories")
+    sent = _last_chat_request(upstream)
+    assert not synthetic_context_calls(sent), (
+        f"unexpected synthetic context tool calls (#37396): {synthetic_context_calls(sent)}"
+    )
+    recalled = context_results(sent, "memory_context")
     assert recalled == [], f"memories reached the model with {gate}: {recalled}"
 
 
