@@ -7,16 +7,25 @@ dropped, while the same event without a repeat was listed: a weekly event from 2
 was missing from the next day. The expansion now looks back by the event's length as well and
 keeps every occurrence that ends after the range starts.
 
+Fix `65df57f915` (#37344): repeating events share a 200,000-entry budget evenly when listed over
+a range, so many dense repeating events stay bounded instead of multiplying the 5,000 per-event
+cap without limit, while a single repeating event still expands up to 5,000 and non-repeating
+events remain listed.
+
 Discriminates: passes on dev a5bc78300; with ad01bca2b reverted the occurrences running across
-the range start are missing. The nearby tests pass on both.
+the range start are missing. The nearby tests pass on both. The shared budget test passes on
+dev 6d6b9a4720 and fails on 65df57f915~1 (45 daily repeating events return 225,000 occurrences,
+5,000 each, instead of sharing 200,000 evenly).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 
 import pytest
 
+from harness.caldav_server import vcalendar, vevent
 from harness.calendar_api import (
     DAY_NS,
     HOUR_NS,
@@ -138,3 +147,72 @@ def test_an_occurrence_starting_inside_the_range_is_still_listed_once(calendar):
     starts = _listed_starts(client, event_id, day_before, day_before + DAY_NS)
 
     assert starts == [SERIES_START + dt.timedelta(weeks=1)]
+
+
+# ---------------------------------------------------------------- shared occurrence budget (#37344)
+
+
+def test_many_repeating_events_share_the_occurrence_budget_evenly(calendar):
+    """Regression test for #37344 (65df57f915): repeating events share 200,000 entries evenly."""
+    client, calendar_id = calendar
+    range_start = to_ns(dt.datetime(2030, 1, 1, 0, 0, tzinfo=dt.timezone.utc))
+    range_end = to_ns(dt.datetime(2050, 1, 1, 0, 0, tzinfo=dt.timezone.utc))
+
+    # Nearby: a single daily repeating event over 20 years still expands up to its 5,000 cap.
+    solo = create_event(
+        client,
+        calendar_id,
+        title="Daily 0",
+        start_at=range_start,
+        end_at=range_start + HOUR_NS,
+        rrule="RRULE:FREQ=DAILY",
+    )
+    assert solo.status_code == 200, solo.text
+    solo_id = solo.json()["id"]
+    solo_listed = [
+        ev for ev in events_between(client, range_start, range_end) if ev["id"] == solo_id
+    ]
+    assert len(solo_listed) == 5000, f"a single repeating event expanded to {len(solo_listed)}"
+
+    # Add 44 more daily repeating events (45 total) plus one non-repeating event in one import.
+    extra_events = [
+        vevent(
+            f"daily-budget-{index}@example.com",
+            f"Daily {index}",
+            "20300101T000000Z",
+            "20300101T010000Z",
+            rrule="FREQ=DAILY",
+        )
+        for index in range(1, 45)
+    ]
+    extra_events.append(
+        vevent(
+            "single-budget@example.com",
+            "Single Anchor Event",
+            "20300115T120000Z",
+            "20300115T130000Z",
+        )
+    )
+    imported = client.post(
+        f"/api/v1/calendars/{calendar_id}/import",
+        files={"file": ("budget.ics", vcalendar(extra_events), "text/calendar")},
+    )
+    assert imported.status_code == 200, imported.text
+
+    listed = events_between(client, range_start, range_end)
+    single_matches = [ev for ev in listed if ev["title"] == "Single Anchor Event"]
+    assert len(single_matches) == 1, "the non-repeating event was dropped by the repeating budget"
+
+    repeating_counts = Counter(ev["id"] for ev in listed if ev["title"].startswith("Daily "))
+    expected_share = 200_000 // 45
+    total_repeating = sum(repeating_counts.values())
+    assert len(repeating_counts) == 45, (
+        f"only {len(repeating_counts)} of 45 repeating events appeared in the range"
+    )
+    assert total_repeating <= 200_000, (
+        f"45 repeating events exceeded the 200,000 occurrence budget: {total_repeating}"
+    )
+    assert set(repeating_counts.values()) == {expected_share}, (
+        f"repeating events did not share the budget evenly (expected {expected_share} each): "
+        f"min={min(repeating_counts.values())}, max={max(repeating_counts.values())}"
+    )

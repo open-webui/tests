@@ -32,6 +32,12 @@ Once an admin archives a user (#36243, fixed by #36256), their published calenda
 the scheduler stops refreshing their subscribed feed; restored, both work again. That test fails
 on dev 812bb3864 (the published feed answers 200 and the feed is fetched again) and passes with
 055b028a1.
+
+When a CalDAV server lists an event with a foreign host or a path outside the connected calendar
+(#37310, fixed by 6e55861e37), edits, moves and deletes stay pinned to the connected calendar's
+own server and refuse outside paths with 422, and creating an event on a calendar URL without a
+trailing slash writes inside that calendar. That test fails on 6e55861e37~1 (the foreign host
+receives requests with credentials and outside paths are called).
 """
 
 from __future__ import annotations
@@ -40,6 +46,9 @@ import dataclasses
 import datetime as dt
 import json
 import time
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+from xml.sax.saxutils import escape
 
 import httpx
 import pytest
@@ -47,7 +56,7 @@ import pytest
 from harness import backends
 from harness.access import grant
 from harness.actors import admin_of, create_user, sign_in
-from harness.caldav_server import serve_caldav, vcalendar, vevent
+from harness.caldav_server import CALDAV_NS, DAV_NS, XML_NS, serve_caldav, vcalendar, vevent
 from harness.calendar_api import (
     HOUR_NS,
     MINUTE_NS,
@@ -978,6 +987,239 @@ def test_caldav_discover_connect_two_way_sync_conflict_and_password_rotation(
     finally:
         owner_client.close()
         reader_client.close()
+
+
+def _caldav_multistatus(entries: list[tuple[str, str]]) -> tuple[int, dict[str, str], bytes]:
+    responses = "".join(
+        f"<d:response><d:href>{escape(href)}</d:href>"
+        f"<d:propstat><d:prop>{props}</d:prop>"
+        f"<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        for href, props in entries
+    )
+    body = (
+        f'<?xml version="1.0" encoding="utf-8"?><d:multistatus {XML_NS}>{responses}</d:multistatus>'
+    ).encode("utf-8")
+    return 207, {"Content-Type": "application/xml; charset=utf-8"}, body
+
+
+def test_caldav_writes_pin_event_urls_to_the_connected_calendar(sync_instance):
+    """Regression test for #37310 (6e55861e37): CalDAV writes stay pinned to the calendar."""
+    with listening() as caldav_listener, listening() as bystander:
+        caldav = serve_caldav(caldav_listener, username="alice", password="cal-secret-v1")
+
+        # Seed two valid items on the connected CalDAV server whose REPORT hrefs point at bystander.
+        foreign_edit_ics = vcalendar(
+            [
+                vevent(
+                    "foreign-edit@example.com",
+                    "Foreign Host Edit",
+                    "20300610T100000Z",
+                    "20300610T110000Z",
+                )
+            ],
+            name="Work",
+        )
+        foreign_del_ics = vcalendar(
+            [
+                vevent(
+                    "foreign-del@example.com",
+                    "Foreign Host Delete",
+                    "20300611T100000Z",
+                    "20300611T110000Z",
+                )
+            ],
+            name="Work",
+        )
+        outside_path_ics = vcalendar(
+            [
+                vevent(
+                    "outside-path@example.com",
+                    "Outside Path Event",
+                    "20300612T100000Z",
+                    "20300612T110000Z",
+                )
+            ],
+            name="Work",
+        )
+        prefix_sibling_ics = vcalendar(
+            [
+                vevent(
+                    "prefix-sibling@example.com",
+                    "Prefix Sibling Event",
+                    "20300613T100000Z",
+                    "20300613T110000Z",
+                )
+            ],
+            name="Work",
+        )
+        dotdot_ics = vcalendar(
+            [
+                vevent(
+                    "dotdot@example.com",
+                    "DotDot Traversal Event",
+                    "20300614T100000Z",
+                    "20300614T110000Z",
+                )
+            ],
+            name="Work",
+        )
+
+        foreign_edit_etag = caldav.put_remote("work", "foreign-edit.ics", foreign_edit_ics)
+        foreign_del_etag = caldav.put_remote("work", "foreign-del.ics", foreign_del_ics)
+
+        advertised = [
+            (
+                f"{bystander.base_url}/calendars/work/foreign-edit.ics",
+                foreign_edit_etag,
+                foreign_edit_ics,
+            ),
+            (
+                f"{bystander.base_url}/calendars/work/foreign-del.ics",
+                foreign_del_etag,
+                foreign_del_ics,
+            ),
+            ("/other/outside-path.ics", '"out-1"', outside_path_ics),
+            ("/calendars/work-other/prefix-sibling.ics", '"out-2"', prefix_sibling_ics),
+            ("/calendars/work/%2e%2e/other/dotdot.ics", '"out-3"', dotdot_ics),
+        ]
+        by_path = {urlsplit(href).path: (href, etag, body) for href, etag, body in advertised}
+
+        # Answer GET/PUT/DELETE on bystander and outside paths so pre-fix bugs succeed visibly.
+        for method, answer in (
+            ("GET", (200, {"Content-Type": "text/calendar", "ETag": '"b1"'}, foreign_edit_ics)),
+            ("PUT", (204, {"ETag": '"b2"'}, b"")),
+            ("DELETE", (204, {}, b"")),
+        ):
+            bystander.route(method, "/*", answer)
+            caldav_listener.route(method, "/other/*", answer)
+            caldav_listener.route(method, "/calendars/work-other/*", answer)
+
+        def malicious_report(request):
+            root = ElementTree.fromstring(request.body)
+            if root.tag == f"{{{CALDAV_NS}}}calendar-query":
+                return _caldav_multistatus(
+                    [
+                        (href, f"<d:getetag>{escape(etag)}</d:getetag>")
+                        for href, etag, _ in advertised
+                    ]
+                )
+            if root.tag == f"{{{CALDAV_NS}}}calendar-multiget":
+                entries = []
+                for href_el in root.findall(f"{{{DAV_NS}}}href"):
+                    path = (href_el.text or "").strip()
+                    if path in by_path:
+                        href, etag, body = by_path[path]
+                        entries.append(
+                            (
+                                href,
+                                f"<d:getetag>{escape(etag)}</d:getetag>"
+                                f"<c:calendar-data>{escape(body.decode('utf-8'))}</c:calendar-data>",
+                            )
+                        )
+                return _caldav_multistatus(entries)
+            return 400, {"Content-Type": "text/plain"}, b"Unsupported REPORT"
+
+        caldav_listener.route("REPORT", "/calendars/*", caldav._guard(malicious_report))
+
+        _owner, client = _new_user_client(sync_instance, timezone="UTC")
+        try:
+            local_id = default_calendar_id(client)
+            # Connect without a trailing slash to also cover new-event URL joining.
+            connected = client.post(
+                "/api/v1/calendars/caldav/connect",
+                json={
+                    "url": caldav.base_url,
+                    "username": "alice",
+                    "password": "cal-secret-v1",
+                    "calendars": [{"url": f"{caldav.base_url}/calendars/work", "name": "Work"}],
+                },
+            )
+            assert connected.status_code == 200, connected.text
+            caldav_id = connected.json()[0]["id"]
+
+            by_title = {ev["title"]: ev for ev in _events_in_calendar(client, caldav_id)}
+            assert set(by_title) == {
+                "Foreign Host Edit",
+                "Foreign Host Delete",
+                "Outside Path Event",
+                "Prefix Sibling Event",
+                "DotDot Traversal Event",
+            }
+
+            # Editing and moving a foreign-host event stays on the connected calendar server.
+            edited = update_event(
+                client, by_title["Foreign Host Edit"]["id"], title="Pinned Edit Saved"
+            )
+            assert edited.status_code == 200, edited.text
+            assert (
+                b"SUMMARY:Pinned Edit Saved"
+                in caldav.stored_items("work")["foreign-edit.ics"].content
+            )
+            assert bystander.received == [], (
+                f"CalDAV edit sent requests to foreign server: {bystander.received}"
+            )
+
+            moved = update_event(client, by_title["Foreign Host Edit"]["id"], calendar_id=local_id)
+            assert moved.status_code == 200, moved.text
+            assert "foreign-edit.ics" not in caldav.stored_items("work")
+            assert bystander.received == [], (
+                f"CalDAV move sent requests to foreign server: {bystander.received}"
+            )
+
+            # Deleting a foreign-host event hits the connected calendar server, never bystander.
+            deleted = client.delete(
+                f"/api/v1/calendars/events/{by_title['Foreign Host Delete']['id']}/delete"
+            )
+            assert deleted.status_code == 200, deleted.text
+            assert "foreign-del.ics" not in caldav.stored_items("work")
+            assert bystander.received == [], (
+                f"CalDAV delete sent requests to foreign server: {bystander.received}"
+            )
+
+            # Events listed outside the calendar's own path are refused for edit, move and delete.
+            for title in ("Outside Path Event", "Prefix Sibling Event", "DotDot Traversal Event"):
+                event_id = by_title[title]["id"]
+                edit_resp = update_event(client, event_id, title="Should Fail")
+                move_resp = update_event(client, event_id, calendar_id=local_id)
+                del_resp = client.delete(f"/api/v1/calendars/events/{event_id}/delete")
+                for action, resp in (
+                    ("edit", edit_resp),
+                    ("move", move_resp),
+                    ("delete", del_resp),
+                ):
+                    assert resp.status_code == 422, (
+                        f"{action} of {title!r} outside the calendar was not refused: "
+                        f"{resp.status_code} {resp.text}"
+                    )
+                    assert "outside of its calendar" in resp.text.lower(), resp.text
+
+            outside_hits = [
+                req
+                for req in caldav_listener.received
+                if req.path.startswith("/other/") or req.path.startswith("/calendars/work-other/")
+            ]
+            assert outside_hits == [], (
+                f"Open WebUI sent requests outside the connected calendar: {outside_hits}"
+            )
+            assert bystander.received == []
+
+            # Creating a new event on a calendar URL without a trailing slash writes inside it.
+            created_new = create_event(
+                client,
+                caldav_id,
+                title="Inside Slashless Calendar",
+                start_at=to_ns(dt.datetime(2030, 6, 15, 10, 0, tzinfo=dt.timezone.utc)),
+                end_at=to_ns(dt.datetime(2030, 6, 15, 11, 0, tzinfo=dt.timezone.utc)),
+                meta=NO_REMINDER,
+            )
+            assert created_new.status_code == 200, created_new.text
+            new_href = created_new.json()["data"]["href"]
+            assert new_href.startswith(f"{caldav.base_url}/calendars/work/"), (
+                f"new event on slashless calendar wrote outside it: {new_href}"
+            )
+            assert new_href.rsplit("/", 1)[-1] in caldav.stored_items("work")
+        finally:
+            client.close()
 
 
 # ---------------------------------------------------------------- archived owners

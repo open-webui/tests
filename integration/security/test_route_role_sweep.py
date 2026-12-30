@@ -37,6 +37,9 @@ case of `test_an_artifact_frame_wants_an_artifact_ticket` red, and removing the 
 both red.
 On dev cbfec02ec, which reads a body before it checks the login, the broken body turns
 `test_a_signed_out_client_is_refused_every_signed_in_route` red (HTTP 422).
+On dev cc030a8f62~1, signed-out `/api/version` and `/api/config` return `version` and
+`deployment_id` without `Cache-Control: private, no-store`, turning
+`test_version_and_config_redact_deployment_details_when_signed_out` red.
 """
 
 from __future__ import annotations
@@ -514,3 +517,84 @@ def test_no_pinned_admin_route_was_opened_to_users(source_routes):
     ]
 
     assert not downgraded, f"admin-only routes that no longer require an admin: {downgraded}"
+
+
+def test_version_and_config_redact_deployment_details_when_signed_out(sweep_instance):
+    """Signed-out /api/version and /api/config hide version and deployment_id (cc030a8f62)."""
+    with httpx.Client(base_url=sweep_instance.base_url, timeout=30.0) as anonymous:
+        anon_version = anonymous.get("/api/version")
+        anon_config = anonymous.get("/api/config")
+        bad_token_version = anonymous.get(
+            "/api/version", headers={"Authorization": "Bearer not-a-valid-token"}
+        )
+
+    assert anon_version.status_code == 200, anon_version.text
+    assert anon_version.headers.get("cache-control") == "private, no-store"
+    anon_version_body = anon_version.json()
+    revision = anon_version_body.get("revision")
+    assert isinstance(revision, str) and revision, (
+        f"signed-out /api/version omitted revision: {anon_version_body}"
+    )
+    assert "version" not in anon_version_body, (
+        f"signed-out /api/version leaked version: {anon_version_body}"
+    )
+    assert "deployment_id" not in anon_version_body, (
+        f"signed-out /api/version leaked deployment_id: {anon_version_body}"
+    )
+
+    assert anon_config.status_code == 200, anon_config.text
+    assert anon_config.headers.get("cache-control") == "private, no-store"
+    assert "version" not in anon_config.json(), (
+        f"signed-out /api/config leaked version: {anon_config.json().get('version')!r}"
+    )
+
+    assert bad_token_version.status_code == 200, bad_token_version.text
+    assert bad_token_version.headers.get("cache-control") == "private, no-store"
+    assert bad_token_version.json() == {"revision": revision}, bad_token_version.json()
+
+    with create_user(sweep_instance, role="pending").client() as pending_client:
+        pending_version = pending_client.get("/api/version")
+    assert pending_version.status_code == 200, pending_version.text
+    assert pending_version.headers.get("cache-control") == "private, no-store"
+    assert pending_version.json() == {"revision": revision}, (
+        f"pending /api/version leaked deployment details: {pending_version.json()}"
+    )
+
+    verified = create_user(sweep_instance)
+    admin = admin_of(sweep_instance)
+    for actor in (verified, admin):
+        with actor.client() as client:
+            auth_version = client.get("/api/version")
+            auth_config = client.get("/api/config")
+        assert auth_version.status_code == 200, auth_version.text
+        assert auth_version.headers.get("cache-control") == "private, no-store"
+        version_body = auth_version.json()
+        assert version_body.get("revision") == revision, version_body
+        assert isinstance(version_body.get("version"), str) and version_body["version"], (
+            f"authenticated /api/version omitted version: {version_body}"
+        )
+        assert isinstance(version_body.get("deployment_id"), str), (
+            f"authenticated /api/version omitted deployment_id: {version_body}"
+        )
+        assert revision != version_body["version"], (
+            f"signed-out revision exposed raw version string: {revision!r}"
+        )
+
+        assert auth_config.status_code == 200, auth_config.text
+        assert auth_config.headers.get("cache-control") == "private, no-store"
+        assert auth_config.json().get("version") == version_body["version"], (
+            f"authenticated /api/config version did not match /api/version: "
+            f"{auth_config.json().get('version')!r} != {version_body['version']!r}"
+        )
+
+    # Cookie-authenticated browser requests to /api/version receive the same full payload.
+    with httpx.Client(
+        base_url=sweep_instance.base_url, cookies={"token": verified.token}, timeout=30.0
+    ) as cookie_client:
+        cookie_version = cookie_client.get("/api/version")
+    assert cookie_version.status_code == 200, cookie_version.text
+    assert cookie_version.headers.get("cache-control") == "private, no-store"
+    cookie_body = cookie_version.json()
+    assert cookie_body["revision"] == revision
+    assert isinstance(cookie_body.get("version"), str) and cookie_body["version"]
+    assert isinstance(cookie_body.get("deployment_id"), str)

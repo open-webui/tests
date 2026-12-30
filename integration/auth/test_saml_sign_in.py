@@ -38,10 +38,16 @@ signing requirement the provider's metadata states fails both signed-request tes
 email and NameID text only up to a comment (the CVE-2017-11427 class) fails both comment tests;
 leaving the SAML routes open with SSO off fails the switched-off test; building the URLs from the
 request's host fails the metadata and login request tests.
+The XML signature transform and encrypted key-reference tests pass on dev 6d6b9a4720; on
+042a1b8e28~1, XPath/XSLT transforms, 3 transforms, 2 references, a CipherReference and a transform
+inside EncryptedData sign in or fetch the probe listener; on 0dbb775bb5~1 (#37306), a key
+reference with child elements, 11 key references and external RetrievalMethod/KeyInfoReference
+elements sign in or fetch the probe listener.
 """
 
 from __future__ import annotations
 
+import base64
 import copy
 import secrets
 import urllib.parse
@@ -51,6 +57,7 @@ import pytest
 from lxml import etree
 
 from harness.actors import create_user
+from harness.listener import listening
 from harness.oidc_provider import group_member_ids, group_named, oauth_settings, session_user
 from harness.saml_idp import (
     DS,
@@ -66,12 +73,14 @@ from harness.saml_idp import (
     browser_for,
     default_entity_id,
     encode,
+    encrypt,
     new_key_pair,
     post_response,
     saml_env,
     serving_idp,
     sign_in,
     started_login,
+    xmlsec,
 )
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source, pytest.mark.slow]
@@ -687,3 +696,247 @@ def test_an_assertion_encrypted_for_the_service_provider_signs_in(configured, id
     )
     assert_sent_back_with(post_response(configured, unreadable), configured, PROVIDER_FAILED)
     assert accounts_with(configured, stranger.email) == []
+
+
+# --------------------------------------------------------------------------- XML hardening
+
+
+XENC = "http://www.w3.org/2001/04/xmlenc#"
+DSIG11 = "http://www.w3.org/2009/xmldsig11#"
+RETRIEVAL_ENCRYPTED_KEY = "http://www.w3.org/2001/04/xmlenc#EncryptedKey"
+IDENTITY_XSLT = (
+    b'<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    b'<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/>'
+    b"</xsl:copy></xsl:template></xsl:stylesheet>"
+)
+
+
+def _sign_assertion_with(assertion: etree._Element, signer, kind: str) -> None:
+    """Sign `assertion` with the real IdP key using a shape SAMLResponse must refuse."""
+    signature = xmlsec.template.create(
+        assertion,
+        xmlsec.constants.TransformExclC14N,
+        xmlsec.constants.TransformRsaSha256,
+        ns="ds",
+    )
+    assertion.find(f"{{{SAML}}}Issuer").addnext(signature)
+    uri = f"#{assertion.get('ID')}"
+    if kind == "multiple-references":
+        for _ in range(2):
+            reference = xmlsec.template.add_reference(
+                signature, xmlsec.constants.TransformSha256, uri=uri
+            )
+            xmlsec.template.add_transform(reference, xmlsec.constants.TransformEnveloped)
+    else:
+        reference = xmlsec.template.add_reference(
+            signature, xmlsec.constants.TransformSha256, uri=uri
+        )
+        xmlsec.template.add_transform(reference, xmlsec.constants.TransformEnveloped)
+        if kind == "xpath-transform":
+            transform = xmlsec.template.add_transform(reference, xmlsec.constants.TransformXPath)
+            etree.SubElement(transform, f"{{{DS}}}XPath").text = "true()"
+        elif kind == "xslt-transform":
+            transform = xmlsec.template.add_transform(reference, xmlsec.constants.TransformXslt)
+            transform.append(etree.fromstring(IDENTITY_XSLT))
+        elif kind == "too-many-transforms":
+            xmlsec.template.add_transform(reference, xmlsec.constants.TransformExclC14N)
+            xmlsec.template.add_transform(reference, xmlsec.constants.TransformExclC14N)
+    xmlsec.template.add_x509_data(xmlsec.template.ensure_key_info(signature))
+    xmlsec.tree.add_ids(assertion, ["ID"])
+    key = xmlsec.Key.from_memory(signer.key_pem, xmlsec.constants.KeyDataFormatPem)
+    key.load_cert_from_memory(signer.certificate_pem, xmlsec.constants.KeyDataFormatPem)
+    context = xmlsec.SignatureContext()
+    context.key = key
+    context.sign(signature)
+
+
+def _encrypted_with_sibling_key(idp: SamlIdp, instance, request_id: str) -> etree._Element:
+    """An encrypted response whose sibling EncryptedKey is referenced by #enc-key."""
+    document = idp.document(
+        **addressed_to(instance, CONFIGURED_ENTITY_ID),
+        in_response_to=request_id,
+        encrypt_for=SERVICE_PROVIDER.certificate_pem,
+    )
+    document = etree.fromstring(etree.tostring(document))
+    encrypted_assertion = document.find(f"{{{SAML}}}EncryptedAssertion")
+    encrypted_data = encrypted_assertion.find(f"{{{XENC}}}EncryptedData")
+    key_info = encrypted_data.find(f"{{{DS}}}KeyInfo")
+    encrypted_key = key_info.find(f"{{{XENC}}}EncryptedKey")
+    encrypted_key.set("Id", "enc-key")
+    key_info.remove(encrypted_key)
+    encrypted_assertion.append(encrypted_key)
+    etree.SubElement(
+        key_info,
+        f"{{{DS}}}RetrievalMethod",
+        URI="#enc-key",
+        Type=RETRIEVAL_ENCRYPTED_KEY,
+    )
+    return document
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["xpath-transform", "xslt-transform", "too-many-transforms", "multiple-references"],
+)
+def test_a_signature_with_disallowed_transforms_or_references_is_refused(saml, idp, kind):
+    """Regression test for 042a1b8e28: signatures with unsafe transforms or references fail."""
+    person = idp.sign_in_as()
+    with started_login(saml) as (browser, request_id):
+        document = idp.document(**addressed_to(saml), in_response_to=request_id, signature="none")
+        _sign_assertion_with(document.find(f"{{{SAML}}}Assertion"), idp.signer, kind)
+        refused = post_response(saml, encode(document), browser=browser)
+
+    assert_sent_back_with(refused, saml, PROVIDER_FAILED)
+    assert accounts_with(saml, person.email) == []
+
+
+def test_an_encrypted_assertion_with_disallowed_signature_transform_is_refused(configured, idp):
+    """Regression test for 042a1b8e28: transforms inside a decrypted assertion are checked too."""
+    person = idp.sign_in_as()
+    with started_login(configured) as (browser, request_id):
+        document = idp.document(
+            **addressed_to(configured, CONFIGURED_ENTITY_ID),
+            in_response_to=request_id,
+            signature="none",
+        )
+        assertion = document.find(f"{{{SAML}}}Assertion")
+        _sign_assertion_with(assertion, idp.signer, "xpath-transform")
+        encrypt(assertion, SERVICE_PROVIDER.certificate_pem)
+        refused = post_response(configured, encode(document), browser=browser)
+
+    assert_sent_back_with(refused, configured, PROVIDER_FAILED)
+    assert accounts_with(configured, person.email) == []
+
+
+def test_encrypted_assertion_refuses_cipher_references_and_unsafe_key_references(configured, idp):
+    """Regression test for 042a1b8e28 and #37306 (0dbb775bb5): encrypted XML hardening."""
+    # Nearby: a clean same-document #enc-key RetrievalMethod with no child elements signs in.
+    clean_person = idp.sign_in_as()
+    with started_login(configured) as (browser, request_id):
+        clean_doc = _encrypted_with_sibling_key(idp, configured, request_id)
+        signed = post_response(configured, encode(clean_doc), browser=browser)
+    assert signed.token, f"a valid same-document RetrievalMethod failed: {signed.error}"
+    assert session_user(configured, signed.token)["email"] == clean_person.email
+
+    with listening() as probe:
+        # 1. RetrievalMethod carrying a child element (even with an allowed C14N transform).
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = _encrypted_with_sibling_key(idp, configured, request_id)
+            rm = doc.find(f".//{{{DS}}}RetrievalMethod")
+            transforms = etree.SubElement(rm, f"{{{DS}}}Transforms")
+            etree.SubElement(
+                transforms,
+                f"{{{DS}}}Transform",
+                Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#",
+            )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        # 2. More than 10 key references (11 same-document #enc-key RetrievalMethods).
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = _encrypted_with_sibling_key(idp, configured, request_id)
+            key_info = doc.find(f".//{{{XENC}}}EncryptedData/{{{DS}}}KeyInfo")
+            for _ in range(10):
+                etree.SubElement(
+                    key_info,
+                    f"{{{DS}}}RetrievalMethod",
+                    URI="#enc-key",
+                    Type=RETRIEVAL_ENCRYPTED_KEY,
+                )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        # 3. External RetrievalMethod URI alongside a working EncryptedKey.
+        probe.route("GET", "/key", (200, {"Content-Type": "application/xml"}, b"<empty/>"))
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = idp.document(
+                **addressed_to(configured, CONFIGURED_ENTITY_ID),
+                in_response_to=request_id,
+                encrypt_for=SERVICE_PROVIDER.certificate_pem,
+            )
+            doc = etree.fromstring(etree.tostring(doc))
+            key_info = doc.find(f".//{{{XENC}}}EncryptedData/{{{DS}}}KeyInfo")
+            etree.SubElement(
+                key_info,
+                f"{{{DS}}}RetrievalMethod",
+                URI=f"{probe.base_url}/key",
+                Type=RETRIEVAL_ENCRYPTED_KEY,
+            )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        # 4. External KeyInfoReference URI alongside a working EncryptedKey.
+        probe.route("GET", "/keyinfo", (200, {"Content-Type": "application/xml"}, b"<empty/>"))
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = idp.document(
+                **addressed_to(configured, CONFIGURED_ENTITY_ID),
+                in_response_to=request_id,
+                encrypt_for=SERVICE_PROVIDER.certificate_pem,
+            )
+            doc = etree.fromstring(etree.tostring(doc))
+            key_info = doc.find(f".//{{{XENC}}}EncryptedData/{{{DS}}}KeyInfo")
+            etree.SubElement(
+                key_info, f"{{{DSIG11}}}KeyInfoReference", URI=f"{probe.base_url}/keyinfo"
+            )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        # 5. External xenc:CipherReference instead of CipherValue.
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = idp.document(
+                **addressed_to(configured, CONFIGURED_ENTITY_ID),
+                in_response_to=request_id,
+                encrypt_for=SERVICE_PROVIDER.certificate_pem,
+            )
+            doc = etree.fromstring(etree.tostring(doc))
+            cipher_data = doc.find(f".//{{{XENC}}}EncryptedData/{{{XENC}}}CipherData")
+            cipher_value = cipher_data.find(f"{{{XENC}}}CipherValue")
+            raw_cipher = base64.b64decode(cipher_value.text)
+            probe.route(
+                "GET", "/cipher", (200, {"Content-Type": "application/octet-stream"}, raw_cipher)
+            )
+            cipher_data.remove(cipher_value)
+            etree.SubElement(
+                cipher_data, f"{{{XENC}}}CipherReference", URI=f"{probe.base_url}/cipher"
+            )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        # 6. Disallowed transform placed inside EncryptedData before decryption.
+        person = idp.sign_in_as()
+        with started_login(configured) as (browser, request_id):
+            doc = idp.document(
+                **addressed_to(configured, CONFIGURED_ENTITY_ID),
+                in_response_to=request_id,
+                encrypt_for=SERVICE_PROVIDER.certificate_pem,
+            )
+            doc = etree.fromstring(etree.tostring(doc))
+            key_info = doc.find(f".//{{{XENC}}}EncryptedData/{{{DS}}}KeyInfo")
+            etree.SubElement(
+                key_info,
+                f"{{{DS}}}Transform",
+                Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116",
+            )
+            assert_sent_back_with(
+                post_response(configured, encode(doc), browser=browser), configured, PROVIDER_FAILED
+            )
+        assert accounts_with(configured, person.email) == []
+
+        assert probe.received == [], (
+            f"Open WebUI fetched external XML references before rejecting them: {probe.received}"
+        )
