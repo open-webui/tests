@@ -17,15 +17,22 @@ is offered the same `play_animation` tool during the call: the avatar plays the 
 model's next request carries its result, started. A Standard call's stage reads Voice call until
 it speaks.
 
-Discriminates: passes on the dev d989375b4 build. A frontend copy of it whose call overlay never
-shows the avatar turns the avatar and gesture started tests red, one whose overlay never falls
-back to the orb turns both fallback tests and the failed avatar case red, and a backend copy
-without the avatar's files among the model's readable files turns the avatar and gesture
-started tests red, the caller only reading the model. The reduced motion and unknown gesture
-cases pass there as well; integration/audio/test_realtime_calls.py proves the latter. The
-Standard call test passes on dev c31423955 and turns red in a build of it whose Standard call
-never shows the avatar (the canvas never appears), in one that answers every gesture unavailable
-(the result is unavailable) and with a backend copy that never offers the tool.
+Since ea55f3ab4a a full-size avatar call stands on the page without a window frame. Its
+Listening status stays in the live status region for screen readers while hidden visually, and
+its controls hide until the pointer hovers the panel, keyboard focus enters it or a touch tap
+reveals them. Minimizing the call switches back to the compact bar with visible status and
+controls.
+
+Discriminates: passes on dev 6d6b9a4720 (and earlier on dev d989375b4 before windowless avatar
+chrome). A frontend copy of it whose call overlay never shows the avatar turns the avatar and
+gesture started tests red, one whose overlay never falls back to the orb turns both fallback
+tests and the failed avatar case red, and a backend copy without the avatar's files among the
+model's readable files turns the avatar and gesture started tests red, the caller only reading
+the model. The reduced motion and unknown gesture cases pass there as well;
+integration/audio/test_realtime_calls.py proves the latter. The Standard call test passes on dev
+c31423955 and turns red in a build of it whose Standard call never shows the avatar (the canvas
+never appears), in one that answers every gesture unavailable (the result is unavailable) and
+with a backend copy that never offers the tool.
 
 `test_the_voice_model_plays_a_gesture_on_the_avatar_and_hears_it_started` and
 `test_a_standard_call_shows_the_avatar_and_the_chat_model_plays_its_gesture` are red on dev
@@ -49,7 +56,15 @@ from harness.upstream import MOCK_MODEL_ID
 from harness.voice_avatars import SERVER_CHECKED_BONES, animation, avatar, upload
 from utils.chat_ui import conversation, expect_reply
 from utils.model_editor import open_chat_on
-from utils.voice_call import TURN_TIMEOUT_MS, call_status, start_call
+from utils.voice_call import (
+    TURN_TIMEOUT_MS,
+    call_panel,
+    call_status,
+    end_call_button,
+    expand_call,
+    minimize_call,
+    start_call,
+)
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -142,17 +157,81 @@ def gesture_statuses(realtime) -> list[str]:
     return [result["status"] for result in realtime.calls[-1].gesture_results]
 
 
+def expect_controls_revealed(page: Page, revealed: bool) -> None:
+    end_call = end_call_button(page)
+    expect(end_call).to_have_css("pointer-events", "auto" if revealed else "none")
+    expected_opacity = 1 if revealed else 0
+    page.wait_for_function(
+        """(expected) => {
+            const panel = document.getElementById('call-panel');
+            const button = panel?.querySelector('button[aria-label="End call"]');
+            if (!button) return false;
+            let opacity = 1;
+            for (let node = button; node && node !== panel; node = node.parentElement) {
+                opacity *= parseFloat(getComputedStyle(node).opacity);
+            }
+            return opacity === expected;
+        }""",
+        arg=expected_opacity,
+    )
+
+
 def test_a_model_with_an_avatar_shows_it_in_the_call_in_place_of_the_orb(
     voice_page_for, make_user, realtime, avatar_model
 ):
     model = avatar_model()
-    page = voice_page_for(make_user())
+    caller = make_user()
+    page = voice_page_for(caller)
 
     fetched = call_on(page, model)
 
     wait_until_fetched(page, fetched, model["meta"]["voice_avatar"]["file_id"])
     expect_avatar_shown(page)
-    expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
+    expect(call_status(page, "Listening")).to_be_attached(timeout=TURN_TIMEOUT_MS)
+    expect(call_status(page, "Listening")).to_be_hidden()
+
+    # windowless avatar chrome hides at rest and reveals on hover, keyboard focus or touch tap
+    page.mouse.move(0, 0)
+    expect_controls_revealed(page, False)
+
+    call_panel(page).hover()
+    expect_controls_revealed(page, True)
+
+    # minimizing leaves windowless mode so status and controls stay visible without hover
+    minimize_call(page)
+    page.mouse.move(0, 0)
+    expect(call_status(page, "Listening")).to_be_visible()
+    expect_controls_revealed(page, True)
+
+    expand_call(page)
+    page.mouse.move(0, 0)
+    expect_controls_revealed(page, False)
+
+    call_panel(page).focus()
+    page.keyboard.press("Tab")
+    expect_controls_revealed(page, True)
+
+    call_panel(page).hover()
+    end_call_button(page).click()
+    expect(call_panel(page)).to_have_count(0)
+
+    # tablet touch viewport has no hover support and starts in windowless desktop layout
+    touch_page = voice_page_for(
+        caller, has_touch=True, is_mobile=True, viewport={"width": 820, "height": 1180}
+    )
+    assert not touch_page.evaluate("() => matchMedia('(hover: hover)').matches"), (
+        "touch context unexpectedly reports hover support"
+    )
+    call_on(touch_page, model)
+    expect_avatar_shown(touch_page)
+    expect(call_status(touch_page, "Listening")).to_be_attached(timeout=TURN_TIMEOUT_MS)
+    expect_controls_revealed(touch_page, False)
+
+    call_panel(touch_page).tap()
+    expect_controls_revealed(touch_page, True)
+
+    end_call_button(touch_page).tap()
+    expect(call_panel(touch_page)).to_have_count(0)
 
 
 def test_a_model_without_an_avatar_keeps_the_orb(voice_page_for, make_user, realtime):
@@ -162,6 +241,8 @@ def test_a_model_without_an_avatar_keeps_the_orb(voice_page_for, make_user, real
 
     expect(call_status(page, "Listening")).to_be_visible(timeout=TURN_TIMEOUT_MS)
     expect_orb_shown(page)
+    page.mouse.move(0, 0)
+    expect_controls_revealed(page, True)
 
 
 @pytest.mark.parametrize("failure", ["rig-the-browser-refuses", "file-deleted"])
