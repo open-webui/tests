@@ -33,7 +33,9 @@ and shared reader; artifact ref pins the Artifact picker, `ArtifactFrame` render
 `artifact:updated` refresh and `artifact:access:updated` revocation handling; Markdown preview pins
 `CanvasFilePreview` rendering, inline `MarkdownFileEditor` autosave and reload persistence; machine
 file link pins the `File` machine picker, `CanvasFileLink` owner-only path tooltip privacy and
-`FileLinks` live change sync.
+`FileLinks` live change sync. Importing a JSON Canvas referencing files stored elsewhere on the
+site (636d05a4cd, #37341) prompts with "Import files?", aborts on Cancel and copies the file onto
+the canvas on Confirm; passes on dev 6d6b9a4720.
 """
 
 from __future__ import annotations
@@ -881,3 +883,148 @@ def test_a_machine_linked_file_hides_its_path_from_viewers_and_syncs_changes(
             reader_node,
             "shared viewer's open canvas did not display the synced machine file update",
         ).to_contain_text(v2_text)
+
+
+def _trigger_json_canvas_import(
+    page: Page, canvas_title: str, filename: str, payload: dict
+) -> None:
+    """Open the canvas tab's More menu, pick Import JSON Canvas and feed `payload`."""
+    expect(page.get_by_role("tab", name=canvas_title)).to_have_attribute("aria-selected", "true")
+    more = page.get_by_role("main").get_by_role("button", name="More", exact=True)
+    expect(more).to_be_visible()
+    more.click()
+    menu = page.get_by_role("menu")
+    import_item = menu.get_by_role("menuitem", name="Import JSON Canvas", exact=True)
+    expect(import_item).to_be_visible()
+    with page.expect_file_chooser() as chooser:
+        import_item.click()
+    chooser.value.set_files(
+        {
+            "name": filename,
+            "mimeType": "application/json",
+            "buffer": json.dumps(payload).encode(),
+        }
+    )
+
+
+def test_importing_a_canvas_with_site_files_asks_before_copying_them(
+    page_for, make_user, canvas_on
+):
+    owner, reader = make_user(), make_user()
+    tag = uuid.uuid4().hex[:6]
+    site_filename = f"site-brief-{tag}.txt"
+    site_content = f"Stored elsewhere on this site {tag}"
+    imported_note = f"Imported note {tag}"
+    plain_note = f"Plain note {tag}"
+
+    with owner.client() as client:
+        uploaded = client.post(
+            "/api/v1/files/",
+            params={"process": "false"},
+            files={"file": (site_filename, site_content.encode(), "text/plain")},
+        )
+    assert uploaded.status_code == 200, uploaded.text
+    site_file_id = uploaded.json()["id"]
+
+    canvas_title = f"Import board {tag}"
+    canvas = create_canvas(owner, canvas_title)
+    _share_for_reading(owner, canvas["id"], reader)
+
+    site_canvas_payload = {
+        "nodes": [
+            {
+                "id": "note1",
+                "type": "text",
+                "text": imported_note,
+                "x": 0,
+                "y": 0,
+                "width": 200,
+                "height": 100,
+            },
+            {
+                "id": "file1",
+                "type": "file",
+                "file": f"/api/v1/files/{site_file_id}/content",
+                "name": site_filename,
+                "x": 260,
+                "y": 0,
+                "width": 360,
+                "height": 240,
+            },
+        ],
+        "edges": [],
+    }
+
+    owner_page = page_for(owner, path=f"/canvases/{canvas['id']}")
+    expect(owner_page.get_by_role("button", name="Sticky note")).to_be_visible()
+
+    _trigger_json_canvas_import(owner_page, canvas_title, f"site-{tag}.canvas", site_canvas_payload)
+    confirm = owner_page.get_by_role("dialog", name="Import files?", exact=True)
+    expect(
+        confirm, "importing a canvas referencing a site file did not ask for confirmation"
+    ).to_be_visible()
+    file_link = confirm.get_by_role("link", name=site_filename, exact=True)
+    expect(file_link).to_be_visible()
+    expect(file_link).to_have_attribute(
+        "href", re.compile(rf"/api/v1/files/{site_file_id}/content$")
+    )
+
+    confirm.get_by_role("button", name="Cancel", exact=True).click()
+    expect(confirm).to_be_hidden()
+    expect(owner_page.locator(".svelte-flow__node")).to_have_count(0)
+    expect(owner_page.get_by_text(imported_note, exact=True)).to_have_count(0)
+    assert stored_elements(owner, canvas["id"])["nodes"] == {}, (
+        "cancelling the site-file import confirmation still imported nodes"
+    )
+
+    _trigger_json_canvas_import(owner_page, canvas_title, f"site-{tag}.canvas", site_canvas_payload)
+    confirm = owner_page.get_by_role("dialog", name="Import files?", exact=True)
+    expect(confirm).to_be_visible()
+    confirm.get_by_role("button", name="Import", exact=True).click()
+    expect(confirm).to_be_hidden()
+
+    expect(owner_page.locator(".svelte-flow__node")).to_have_count(2)
+    expect(owner_page.get_by_text(imported_note, exact=True)).to_be_visible()
+    expect(owner_page.locator(".svelte-flow__node").filter(has_text=site_content)).to_be_visible()
+
+    stored = wait_until_stored(
+        owner,
+        canvas["id"],
+        lambda elements: (
+            any(
+                node.get("type") == "file" and node.get("name") == site_filename
+                for node in elements["nodes"].values()
+            )
+            and imported_note in node_texts(elements)
+        ),
+    )
+    copied_node = next(
+        node
+        for node in stored["nodes"].values()
+        if node.get("type") == "file" and node.get("name") == site_filename
+    )
+    assert copied_node.get("file") and copied_node["file"] != site_file_id, (
+        f"confirmed import did not save its own copy of the site file: {copied_node}"
+    )
+
+    reader_page = page_for(reader, path=f"/canvases/{canvas['id']}")
+    expect(reader_page.get_by_text(imported_note, exact=True)).to_be_visible()
+    expect(reader_page.locator(".svelte-flow__node").filter(has_text=site_content)).to_be_visible()
+
+    plain_payload = {
+        "nodes": [
+            {
+                "id": "plain1",
+                "type": "text",
+                "text": plain_note,
+                "x": 0,
+                "y": 300,
+                "width": 200,
+                "height": 100,
+            }
+        ],
+        "edges": [],
+    }
+    _trigger_json_canvas_import(owner_page, canvas_title, f"plain-{tag}.canvas", plain_payload)
+    expect(owner_page.get_by_text(plain_note, exact=True)).to_be_visible()
+    expect(owner_page.get_by_role("dialog", name="Import files?", exact=True)).to_have_count(0)

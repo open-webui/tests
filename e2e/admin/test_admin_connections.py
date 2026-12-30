@@ -34,6 +34,11 @@ its SVG logo even after the catalog preview cached it, saves it as a PNG data UR
 PNG logo for the provider's models instead of falling back to the default favicon. Passes on dev
 329d62a727; fails before 954b532833 (stored as SVG or dropped on cache hit, so the model profile
 image redirects to `/static/favicon.png`).
+Named and reordered connections (493248e7fe) show name and URL in each row, match search by name,
+persist dragged order across reloads and order the chat model selector headers to match. Secret
+references in SensitiveInput (d06600bb17, 185c2d10bf) unmask automatically and show their provider
+badge (`File`, `AWS`) in place of the visibility toggle while plain keys stay masked. Both pass on
+dev 6d6b9a4720.
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ from utils.admin_connections import (
     add_model_id,
     admin_connections,
     api_switch,
+    connection_address,
     connection_dialog,
     connection_row,
     is_ollama_save,
@@ -65,7 +71,7 @@ from utils.admin_connections import (
     open_admin_connections,
 )
 from utils.chat_ui import chat_input, expect_reply, send
-from utils.model_selector import model_options, select_model
+from utils.model_selector import SELECTOR_BUTTON, model_options, model_search, select_model
 from utils.tooltips import tooltip_button
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -486,3 +492,187 @@ def test_a_catalog_model_provider_saves_its_svg_logo_as_png_and_serves_it_for_mo
     expect(logo_img).to_be_visible()
     expect(logo_img).to_have_js_property("complete", True)
     assert logo_img.evaluate("el => el.naturalWidth") == 128
+
+
+# --------------------------------------------------------------------------- naming & reordering
+
+
+def _sortable_connection_item(settings: Locator, url: str) -> Locator:
+    """The draggable list item for the connection saved with `url`, including its drag handle."""
+    address = connection_address(settings.page, url)
+    expect(address).to_be_visible()
+    handle = settings.page.locator(".connection-item-handle")
+    return settings.locator("div").filter(has=address).filter(has=handle).last
+
+
+def _row_top(locator: Locator) -> float:
+    box = locator.bounding_box()
+    assert box is not None, f"expected a visible bounding box for {locator}"
+    return box["y"]
+
+
+def test_named_connections_can_be_searched_by_name_and_reordered(
+    page_for, make_user, admin, preserve, listener, prefix
+):
+    preserve(OPENAI_CONFIG, OLLAMA_CONFIG)
+    north_model = f"north-model-{prefix}"
+    south_model = f"south-model-{prefix}"
+    north_name = f"North Cluster {prefix}"
+    south_name = f"South Cluster {prefix}"
+    north_url = f"{listener.base_url}/north/v1"
+    south_url = f"{listener.base_url}/south/v1"
+    listener.route(
+        "GET", "/north/v1/models", json_answer({"object": "list", "data": [{"id": north_model}]})
+    )
+    listener.route(
+        "GET", "/south/v1/models", json_answer({"object": "list", "data": [{"id": south_model}]})
+    )
+
+    page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    settings = admin_connections(page)
+
+    for url, name, key in (
+        (north_url, north_name, "sk-north"),
+        (south_url, south_name, "sk-south"),
+    ):
+        form = add_connection(settings, CHAT_COMPLETIONS)
+        form.get_by_label("URL", exact=True).fill(url)
+        form.get_by_label("Name", exact=True).fill(name)
+        form.get_by_role("textbox", name="API Key").fill(key)
+        with page.expect_response(is_openai_save):
+            form.get_by_role("button", name="Save").click()
+        expect(form).to_be_hidden()
+
+    north_row = connection_row(settings, north_url)
+    south_row = connection_row(settings, south_url)
+    expect(north_row.get_by_text(north_name, exact=True)).to_be_visible()
+    expect(north_row.get_by_text(north_url, exact=True)).to_be_visible()
+    expect(south_row.get_by_text(south_name, exact=True)).to_be_visible()
+    expect(south_row.get_by_text(south_url, exact=True)).to_be_visible()
+    assert saved_openai_connection(admin, north_url)[1]["name"] == north_name
+    assert saved_openai_connection(admin, south_url)[1]["name"] == south_name
+
+    search = settings.locator("form").get_by_role("textbox", name="Search", exact=True)
+    search.fill(south_name)
+    expect(connection_address(page, south_url)).to_be_visible()
+    expect(connection_address(page, north_url)).to_have_count(0)
+    settings.get_by_role("button", name="Clear search", exact=True).click()
+    expect(connection_address(page, north_url)).to_be_visible()
+    expect(connection_address(page, south_url)).to_be_visible()
+
+    north_item = _sortable_connection_item(settings, north_url)
+    south_item = _sortable_connection_item(settings, south_url)
+    assert _row_top(north_item) < _row_top(south_item), (
+        "newly added connections did not start in insertion order"
+    )
+
+    north_box = north_item.bounding_box()
+    south_handle = south_item.locator(".connection-item-handle")
+    assert north_box is not None
+    with page.expect_response(is_openai_save), page.expect_response(is_ollama_save):
+        south_handle.drag_to(
+            north_item,
+            target_position={"x": north_box["width"] / 2, "y": 2},
+        )
+
+    assert _row_top(south_item) < _row_top(north_item), (
+        "dragging South Cluster above North Cluster did not reorder the connection list"
+    )
+    _, north_saved = saved_openai_connection(admin, north_url)
+    _, south_saved = saved_openai_connection(admin, south_url)
+    assert south_saved["order"] < north_saved["order"], (
+        f"reordered connection order was not saved: south={south_saved}, north={north_saved}"
+    )
+
+    page.reload()
+    settings = admin_connections(page)
+    assert _row_top(_sortable_connection_item(settings, south_url)) < _row_top(
+        _sortable_connection_item(settings, north_url)
+    ), "reordered connection order did not persist across reload"
+
+    open_chat(page)
+    expect(model_options(page, south_model)).to_have_count(1)
+    expect(model_options(page, north_model)).to_have_count(1)
+    model_search(page).fill("")
+    listbox = page.get_by_role("listbox", name="Available models")
+    south_header = listbox.get_by_text(south_name, exact=True)
+    north_header = listbox.get_by_text(north_name, exact=True)
+    expect(south_header).to_be_visible()
+    expect(north_header).to_be_visible()
+    assert _row_top(south_header) < _row_top(north_header), (
+        "chat model selector headers did not follow the saved connection order"
+    )
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("button", name=SELECTOR_BUTTON)).to_be_visible()
+
+
+# --------------------------------------------------------------------------- secret references
+
+
+def test_secret_references_unmask_and_show_a_provider_badge_in_api_key_input(
+    page_for, make_user, admin, preserve, listener
+):
+    preserve(OPENAI_CONFIG)
+    url = f"{listener.base_url}/v1"
+    file_ref = "file:///run/secrets/openai_key"
+    aws_ref = "arn:aws:secretsmanager:us-east-1:123456789012:secret:openai-key"
+    page = page_for(make_user(role="admin"), path=CONNECTIONS)
+    settings = admin_connections(page)
+
+    form = add_connection(settings, CHAT_COMPLETIONS)
+    key_input = form.get_by_role("textbox", name="API Key", exact=True)
+    key_container = key_input.locator("..")
+    reveal_button = key_container.get_by_role(
+        "button", name="Make password visible in the user interface", exact=True
+    )
+
+    key_input.fill("sk-plain-key")
+    expect(key_input, "a plain API key was not masked").to_have_css("-webkit-text-security", "disc")
+    expect(reveal_button).to_be_visible()
+    expect(key_container.get_by_text("File", exact=True)).to_have_count(0)
+    expect(key_container.get_by_text("AWS", exact=True)).to_have_count(0)
+
+    key_input.fill(file_ref)
+    expect(key_input, "a file secret reference stayed masked").to_have_css(
+        "-webkit-text-security", "none"
+    )
+    expect(key_container.get_by_text("File", exact=True)).to_be_visible()
+    expect(reveal_button).to_have_count(0)
+
+    key_input.fill(aws_ref)
+    expect(key_input, "an AWS secret reference stayed masked").to_have_css(
+        "-webkit-text-security", "none"
+    )
+    expect(key_container.get_by_text("AWS", exact=True)).to_be_visible()
+    expect(key_container.get_by_text("File", exact=True)).to_have_count(0)
+    expect(reveal_button).to_have_count(0)
+
+    key_input.fill("sk-plain-again")
+    expect(key_input, "returning to a plain API key did not re-mask the field").to_have_css(
+        "-webkit-text-security", "disc"
+    )
+    expect(key_container.get_by_text("AWS", exact=True)).to_have_count(0)
+    expect(reveal_button).to_be_visible()
+
+    form.get_by_label("URL", exact=True).fill(url)
+    key_input.fill(file_ref)
+    expect(key_container.get_by_text("File", exact=True)).to_be_visible()
+    with page.expect_response(is_openai_save):
+        form.get_by_role("button", name="Save").click()
+    expect(form).to_be_hidden()
+    assert saved_openai_connection(admin, url)[0] == file_ref
+
+    tooltip_button(connection_row(settings, url), "Configure").click()
+    editing = connection_dialog(page, "Edit Connection")
+    edit_key = editing.get_by_role("textbox", name="API Key", exact=True)
+    edit_container = edit_key.locator("..")
+    expect(edit_key).to_have_value(file_ref)
+    expect(edit_key, "saved secret reference opened masked in Edit Connection").to_have_css(
+        "-webkit-text-security", "none"
+    )
+    expect(edit_container.get_by_text("File", exact=True)).to_be_visible()
+    expect(
+        edit_container.get_by_role(
+            "button", name="Make password visible in the user interface", exact=True
+        )
+    ).to_have_count(0)

@@ -17,6 +17,10 @@ A saved chat that two models answered shows both answers side by side in the mai
 dragged into a tab beside another chat (`utils/chat_surface.py`). Opened in a tab it showed one
 answer (open-webui/open-webui#34030, fix PR open-webui/open-webui#34064), so the tab variants are
 red on dev c15f28649.
+
+Named connections group their models under connection headers in saved connection order when the
+selector opens without a search query, flatten when searching and follow order updates
+(493248e7fe, passes on dev 6d6b9a4720).
 """
 
 from __future__ import annotations
@@ -29,11 +33,13 @@ from playwright.sync_api import Page, expect
 
 from harness import upstream as reply
 from harness.actors import Actor
+from harness.listener import json_answer
 from harness.python_tools import EVERYONE_READS
+from harness.second_provider import OPENAI_CONFIG
 from harness.upstream import MOCK_MODEL_ID
 from utils.chat_surface import DRAGGED_TAB, MAIN_CHAT, SIDE_CHAT
 from utils.chat_ui import REPLY_TIMEOUT_MS, chat_input, conversation, expect_reply, replies, send
-from utils.model_selector import SELECTOR_BUTTON, select_model
+from utils.model_selector import SELECTOR_BUTTON, model_search, select_model
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
 
@@ -255,3 +261,124 @@ def test_a_saved_chat_two_models_answered_shows_both_answers(chat_for, two_prese
         f"the {chat.place} shows one model's answer only",
     ).to_be_visible()
     expect(replies(chat)).to_have_count(2)
+
+
+def _save_named_openai_connections(admin: Actor, connections: list[tuple[str, str, int]]) -> None:
+    """Append or update `(url, name, order)` OpenAI connections on top of the default mock."""
+    with admin.client() as client:
+        current = client.get(OPENAI_CONFIG[0])
+        assert current.status_code == 200, current.text
+        data = current.json()
+        urls = list(data["OPENAI_API_BASE_URLS"])
+        keys = list(data["OPENAI_API_KEYS"])
+        configs = dict(data["OPENAI_API_CONFIGS"])
+        for url, name, order in connections:
+            if url in urls:
+                index = str(urls.index(url))
+                configs[index] = {
+                    **configs.get(index, {}),
+                    "enable": True,
+                    "name": name,
+                    "order": order,
+                }
+            else:
+                index = str(len(urls))
+                urls.append(url)
+                keys.append("sk-grouped")
+                configs[index] = {"enable": True, "name": name, "order": order}
+        saved = client.post(
+            OPENAI_CONFIG[1],
+            json={
+                **data,
+                "OPENAI_API_BASE_URLS": urls,
+                "OPENAI_API_KEYS": keys,
+                "OPENAI_API_CONFIGS": configs,
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        refreshed = client.get("/api/models", params={"refresh": "true"})
+        assert refreshed.status_code == 200, refreshed.text
+
+
+def _top(locator) -> float:
+    box = locator.bounding_box()
+    assert box is not None, f"expected a visible bounding box for {locator}"
+    return box["y"]
+
+
+def test_model_selector_groups_models_by_connection_order_and_flattens_during_search(
+    page_for, make_user, admin, preserve, listener
+):
+    preserve(OPENAI_CONFIG)
+    tag = uuid.uuid4().hex[:6]
+    first_name = f"First Lab {tag}"
+    second_name = f"Second Lab {tag}"
+    first_model = f"lab-alpha-{tag}"
+    second_model = f"lab-beta-{tag}"
+    first_url = f"{listener.base_url}/first/v1"
+    second_url = f"{listener.base_url}/second/v1"
+    listener.route(
+        "GET", "/first/v1/models", json_answer({"object": "list", "data": [{"id": first_model}]})
+    )
+    listener.route(
+        "GET", "/second/v1/models", json_answer({"object": "list", "data": [{"id": second_model}]})
+    )
+    _save_named_openai_connections(
+        admin,
+        [(first_url, first_name, 0), (second_url, second_name, 1)],
+    )
+
+    account = make_user(role="admin")
+    with account.client() as client:
+        saved = client.post(
+            "/api/v1/users/user/settings/update", json={"ui": {"models": [first_model]}}
+        )
+    assert saved.status_code == 200, saved.text
+
+    page = page_for(account)
+    expect(_selected_model(page, first_model)).to_be_visible()
+    page.get_by_role("button", name=SELECTOR_BUTTON).click()
+    listbox = page.get_by_role("listbox", name="Available models")
+    expect(listbox).to_be_visible()
+
+    first_header = listbox.get_by_text(first_name, exact=True)
+    second_header = listbox.get_by_text(second_name, exact=True)
+    first_option = listbox.get_by_role("option", name=f"Select {first_model} model")
+    second_option = listbox.get_by_role("option", name=f"Select {second_model} model")
+    for item in (first_header, first_option, second_header, second_option):
+        expect(item).to_be_visible()
+    assert _top(first_header) < _top(first_option) < _top(second_header) < _top(second_option), (
+        "model selector did not group models under their connection headers in saved order"
+    )
+
+    search = model_search(page)
+    search.fill(tag)
+    expect(first_option).to_be_visible()
+    expect(second_option).to_be_visible()
+    expect(first_header, "connection header remained visible during search").to_have_count(0)
+    expect(second_header, "connection header remained visible during search").to_have_count(0)
+
+    search.fill("")
+    for item in (first_header, first_option, second_header, second_option):
+        expect(item).to_be_visible()
+    assert _top(first_header) < _top(first_option) < _top(second_header) < _top(second_option), (
+        "clearing search did not restore grouped connection headers in saved order"
+    )
+
+    _save_named_openai_connections(
+        admin,
+        [(first_url, first_name, 1), (second_url, second_name, 0)],
+    )
+    page.reload()
+    expect(_selected_model(page, first_model)).to_be_visible()
+    page.get_by_role("button", name=SELECTOR_BUTTON).click()
+    listbox = page.get_by_role("listbox", name="Available models")
+    first_header = listbox.get_by_text(first_name, exact=True)
+    second_header = listbox.get_by_text(second_name, exact=True)
+    first_option = listbox.get_by_role("option", name=f"Select {first_model} model")
+    second_option = listbox.get_by_role("option", name=f"Select {second_model} model")
+    for item in (second_header, second_option, first_header, first_option):
+        expect(item).to_be_visible()
+    assert _top(second_header) < _top(second_option) < _top(first_header) < _top(first_option), (
+        "reordering connections did not reorder their groups in the chat model selector"
+    )
