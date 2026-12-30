@@ -2,18 +2,20 @@
 
 What the admin sets on one OpenAI or Ollama connection in Admin Settings > Connections is read
 back through `/api/models`: the model allowlist keeps only the listed models, the prefix goes in
-front of each id, the tags and the connection type are carried on each model, and a connection
-switched off or deleted lists nothing. A key changed on the connection is the one the provider
-gets on the next chat. The providers are local stand-ins, and every test puts the connection
-settings back afterwards.
+front of each id, the tags and the connection type are carried on each model, the connection's
+name and order (`493248e7fe`) propagate onto both base models and derived custom workspace models
+and update when connections are reordered, and a connection switched off or deleted lists nothing.
+A key changed on the connection is the one the provider gets on the next chat. The providers are
+local stand-ins, and every test puts the connection settings back afterwards.
 
 Twin of e2e/admin/test_admin_connections.py.
 
-Discriminates: passes on dev 176d31d1d; in a backend copy, the OpenAI model list ignoring
-`model_ids` fails the OpenAI listing test (the model left off shows), ignoring `enable` fails the
-switch-off test, the chat taking the first connection's key fails the key test (the provider gets
-the instance's own key) and the Ollama model list ignoring `model_ids` fails the Ollama listing
-test.
+Discriminates: passes on dev 6d6b9a4720; the named and ordered connections test fails on
+493248e7fe~1 (base and custom models carry neither `connection_name` nor `connection_order`). In a
+backend copy, the OpenAI model list ignoring `model_ids` fails the OpenAI listing test (the model
+left off shows), ignoring `enable` fails the switch-off test, the chat taking the first
+connection's key fails the key test (the provider gets the instance's own key) and the Ollama
+model list ignoring `model_ids` fails the Ollama listing test.
 """
 
 from __future__ import annotations
@@ -23,9 +25,10 @@ import uuid
 import httpx
 import pytest
 
-from harness.listener import Listener, json_answer
+from harness.listener import Listener, json_answer, listening
 from harness.ollama_provider import OLLAMA_CONFIG, serve_ollama
 from harness.second_provider import OPENAI_CONFIG
+from harness.upstream import MOCK_MODEL_ID
 
 pytestmark = [pytest.mark.journey, pytest.mark.api, pytest.mark.requires_source]
 
@@ -191,3 +194,126 @@ def test_the_allowlist_prefix_and_tags_shape_the_ollama_models(admin, preserve, 
     assert "qwen3:latest" not in listed
     assert ours[f"{prefix}.llama3:latest"]["tags"] == tags
     assert ours[f"{prefix}.llama3:latest"]["connection_type"] == "local"
+
+
+def create_custom_model(client: httpx.Client, model_id: str, base_model_id: str) -> None:
+    form = {
+        "id": model_id,
+        "name": f"Custom {model_id}",
+        "base_model_id": base_model_id,
+        "meta": {},
+        "params": {},
+    }
+    created = client.post("/api/v1/models/create", json=form)
+    assert created.status_code == 200, f"creating custom model {model_id} failed: {created.text}"
+
+
+def test_connection_name_and_order_follow_base_and_custom_models_across_reorders(
+    admin, preserve, listener
+):
+    preserve(OPENAI_CONFIG, OLLAMA_CONFIG)
+    tag = uuid.uuid4().hex[:6]
+    openai_a_prefix, openai_b_prefix = f"oa{tag}", f"ob{tag}"
+    ollama_a_prefix, ollama_b_prefix = f"ola{tag}", f"olb{tag}"
+    custom_openai_id = f"custom-openai-{tag}"
+    custom_ollama_id = f"custom-ollama-{tag}"
+    openai_a_base = f"{openai_a_prefix}.alpha"
+    openai_b_base = f"{openai_b_prefix}.beta"
+    ollama_a_base = f"{ollama_a_prefix}.llama3:latest"
+    ollama_b_base = f"{ollama_b_prefix}.qwen3:latest"
+
+    with (
+        listening() as second_openai,
+        listening() as first_ollama,
+        listening() as second_ollama,
+        admin.client() as client,
+    ):
+        openai_a_url = serve_openai_models(listener, "alpha")
+        openai_b_url = serve_openai_models(second_openai, "beta", "ignored")
+        serve_ollama(first_ollama, "llama3:latest")
+        serve_ollama(second_ollama, "qwen3:latest")
+
+        add_openai(
+            client,
+            openai_a_url,
+            "sk-primary",
+            prefix_id=openai_a_prefix,
+            name="Primary Cloud",
+            order=0,
+        )
+        add_openai(
+            client,
+            openai_b_url,
+            "sk-backup",
+            prefix_id=openai_b_prefix,
+            model_ids=["beta"],
+            name="Backup Cloud",
+            order=2,
+        )
+        ollama_current = client.get(OLLAMA_CONFIG[0]).json()
+        ollama_saved = client.post(
+            OLLAMA_CONFIG[1],
+            json={
+                **ollama_current,
+                "ENABLE_OLLAMA_API": True,
+                "OLLAMA_BASE_URLS": [first_ollama.base_url, second_ollama.base_url],
+                "OLLAMA_API_CONFIGS": {
+                    "0": {"prefix_id": ollama_a_prefix, "name": "Local GPU", "order": 1},
+                    "1": {"prefix_id": ollama_b_prefix, "name": "Lab Node", "order": 3},
+                },
+            },
+        )
+        assert ollama_saved.status_code == 200, ollama_saved.text
+
+        try:
+            create_custom_model(client, custom_openai_id, openai_a_base)
+            create_custom_model(client, custom_ollama_id, ollama_a_base)
+
+            before = listed_models(client)
+            assert before[openai_a_base]["connection_name"] == "Primary Cloud"
+            assert before[openai_a_base]["connection_order"] == 0
+            assert before[openai_b_base]["connection_name"] == "Backup Cloud"
+            assert before[openai_b_base]["connection_order"] == 2
+            assert before[ollama_a_base]["connection_name"] == "Local GPU"
+            assert before[ollama_a_base]["connection_order"] == 1
+            assert before[ollama_b_base]["connection_name"] == "Lab Node"
+            assert before[ollama_b_base]["connection_order"] == 3
+            assert before[MOCK_MODEL_ID]["connection_name"] == ""
+            assert before[MOCK_MODEL_ID]["connection_order"] is None
+            assert before[custom_openai_id]["connection_name"] == "Primary Cloud"
+            assert before[custom_openai_id]["connection_order"] == 0
+            assert before[custom_ollama_id]["connection_name"] == "Local GPU"
+            assert before[custom_ollama_id]["connection_order"] == 1
+
+            change_openai(client, openai_a_url, name="Secondary Cloud", order=3)
+            change_openai(client, openai_b_url, order=0)
+            ollama_reordered = client.post(
+                OLLAMA_CONFIG[1],
+                json={
+                    **ollama_current,
+                    "ENABLE_OLLAMA_API": True,
+                    "OLLAMA_BASE_URLS": [first_ollama.base_url, second_ollama.base_url],
+                    "OLLAMA_API_CONFIGS": {
+                        "0": {"prefix_id": ollama_a_prefix, "name": "Rack Ollama", "order": 2},
+                        "1": {"prefix_id": ollama_b_prefix, "name": "Lab Node", "order": 1},
+                    },
+                },
+            )
+            assert ollama_reordered.status_code == 200, ollama_reordered.text
+
+            after = listed_models(client)
+            assert after[openai_a_base]["connection_name"] == "Secondary Cloud"
+            assert after[openai_a_base]["connection_order"] == 3
+            assert after[openai_b_base]["connection_name"] == "Backup Cloud"
+            assert after[openai_b_base]["connection_order"] == 0
+            assert after[ollama_a_base]["connection_name"] == "Rack Ollama"
+            assert after[ollama_a_base]["connection_order"] == 2
+            assert after[ollama_b_base]["connection_name"] == "Lab Node"
+            assert after[ollama_b_base]["connection_order"] == 1
+            assert after[custom_openai_id]["connection_name"] == "Secondary Cloud"
+            assert after[custom_openai_id]["connection_order"] == 3
+            assert after[custom_ollama_id]["connection_name"] == "Rack Ollama"
+            assert after[custom_ollama_id]["connection_order"] == 2
+        finally:
+            for model_id in (custom_openai_id, custom_ollama_id):
+                client.post("/api/v1/models/model/delete", json={"id": model_id})
