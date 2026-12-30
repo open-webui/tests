@@ -18,9 +18,10 @@ second container under a recorded name in another module is new, and each is the
 `name (file)`.
 
 Unpinned: bounds as read on upstream dev at v0.11.3 (a253bf0c3), updated for #29983, #35119,
-#36445 and the model runtimes (3b000c985). The task registry, the warned-URL set and the plugin
-source caches have behavioural tests in `integration/footprint/`, which also finds the per-chat
-lock map growing (red); the timer lock map has none.
+#36445, the model runtimes (3b000c985), secret references (d06600bb17) and the Excel worker
+(#37068). The task registry, the warned-URL set and the plugin source caches have behavioural tests
+in `integration/footprint/`, which also finds the per-chat lock map growing (red); the timer lock
+map has none.
 Discriminates: a module-level `{}`, a new lazily created `app.state` cache or a second
 `_tasks = set()` in another module added to a copy of dev 40dfd56cc fails; deleting a recorded
 container from the copy, or moving one to another module, passes.
@@ -78,6 +79,15 @@ KNOWN = {
     "tunnels": "utils/machines/tunnel.py, live machine tunnels per instance, popped when task ends",
     "turns": "routers/mcp.py, in-flight agent turns, popped in finally by utils/agents/runner.py",
     "used_assertions": "routers/saml.py, SAML replay guard without Redis, expired swept on add",
+    "_entries": (
+        "utils/secrets.py, one per admin/deployment secret reference, refreshed in place,"
+        " never removed"
+    ),
+    "_startup_secrets": "utils/secrets.py, startup env secret references, populated once at boot",
+    "text_parts": (
+        "retrieval/loaders/excel_worker.py, one-shot subprocess script, exits after one workbook"
+        " (#37068)"
+    ),
 }
 
 
