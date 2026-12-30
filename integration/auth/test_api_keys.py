@@ -27,8 +27,9 @@ another account's key. An API key generates no key either, and once the account 
 it gets its key. A script confirms its identity by signing in again, which `confirmed_post` does
 when an action is refused for that, so the shared admin's sign-in may be of any age.
 
-A script that opens an artifact page gets a link that needs no sign-in. Replacing or deleting the
-key ends the links made with it, while links from the new key or the owner's own sign-in go on.
+A script that opens an artifact page gets a link that needs no sign-in. The links made with a key
+end once the key stops working: replaced, deleted, API keys switched off or the permission
+withdrawn. Links from the new key or the owner's own sign-in go on.
 
 Discriminates: fails with the endpoint-restriction check in `get_current_user_by_api_key`
 removed (the key reaches a path outside the allowed list); matching an entry as a plain string
@@ -42,7 +43,7 @@ rotation test fails on dev 812bb3864 (rotating an archived user's key returns HT
 new key) and passes with 9097db95d applied. The recent sign-in test fails on dev 50f17fcdf9,
 before 4de45d77d2 (the admin's session for a new account generates it a key), and in a backend
 copy of dev 675336f448 dropping the sign-in check from the admin rotation alone turns it red.
-On dev 185c2d10b, where a link made with a key lasts an hour whatever happens to the key, all three
+On dev 185c2d10b, where a link made with a key lasts an hour whatever happens to the key, all five
 page link cases fail (HTTP 200).
 """
 
@@ -497,7 +498,10 @@ def test_an_admin_cannot_rotate_an_archived_accounts_key_but_can_delete_it(
     assert status_with_key(instance, rotated.json()["api_key"]) == 200
 
 
-@pytest.mark.parametrize("ending", ["replaced", "deleted", "deleted by an admin"])
+@pytest.mark.parametrize(
+    "ending",
+    ["replaced", "deleted", "deleted by an admin", "switched off", "left without permission"],
+)
 def test_a_page_link_made_with_a_key_ends_with_that_key(
     instance, admin, make_user, api_keys_on, ending
 ):
@@ -522,6 +526,10 @@ def test_a_page_link_made_with_a_key_ends_with_that_key(
     if ending == "replaced":
         new_key = generate_api_key(owner)
         assert status(page_link(new_key)) == 200
+    elif ending == "switched off":
+        save_admin_config(admin, ENABLE_API_KEYS=False)
+    elif ending == "left without permission":
+        allow_api_keys_for_users(admin, False)
     else:
         if ending == "deleted by an admin":
             deleted = delete_for(admin, owner.id)
