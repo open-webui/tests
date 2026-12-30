@@ -27,6 +27,7 @@ carries an 11 KB `Content-Security-Policy` header, as monday.com's does. With `c
 the server advertises Client ID Metadata Document support and resolves HTTPS URL client ids by
 fetching their metadata document (rewriting `cimd_origin_map` from public origin to loopback);
 `registration_supported = False` omits dynamic registration from its metadata.
+`issued_client_secret` is the client secret its next registrations answer, random without it.
 `revoke_refresh_tokens()` withdraws the live refresh tokens, `forget_clients()` drops every
 registered client so the authorize answers `invalid_client`, and `ProtectedMcp.presented` lists
 every bearer token the MCP server was shown.
@@ -112,7 +113,7 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
-def _client_credentials(request: AuthorizationRequest) -> tuple[str, str]:
+def client_credentials(request: AuthorizationRequest) -> tuple[str, str]:
     """The client id and secret, sent as HTTP Basic or in the form (`client_secret_post`)."""
     authorization = request.headers.get("Authorization", "")
     if authorization.startswith("Basic "):
@@ -145,6 +146,7 @@ class McpAuthorizationServer:
     id_token_signature: str | None = None  # `provider` or `client-secret`; None issues no ID token
     cimd_supported: bool = False
     registration_supported: bool = True
+    issued_client_secret: str | None = None
     iss_parameter_supported: bool = False
     trailing_slash_issuer: bool = False
     callback_iss: str | None = None  # override the callback `iss` (empty string omits it)
@@ -222,7 +224,7 @@ class McpAuthorizationServer:
         client = {
             **metadata,
             "client_id": f"client-{secrets.token_hex(6)}",
-            "client_secret": secrets.token_urlsafe(24),
+            "client_secret": self.issued_client_secret or secrets.token_urlsafe(24),
             "client_id_issued_at": int(time.time()),
             "client_secret_expires_at": 0,
         }
@@ -294,7 +296,7 @@ class McpAuthorizationServer:
         return 302, {}, f"{query['redirect_uri']}?{urllib.parse.urlencode(answer)}"
 
     def _token(self, request: AuthorizationRequest) -> tuple[int, dict]:
-        client_id, secret = _client_credentials(request)
+        client_id, secret = client_credentials(request)
         client = self._resolve_client(client_id)
         if client is None:
             return 401, {"error": "invalid_client"}

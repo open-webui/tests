@@ -83,6 +83,11 @@ client again. Open WebUI now checks `iss` against the provider's live discovery 
 dynamic and static OAuth 2.1 registrations, while still rejecting mismatched or missing `iss`
 values and still accepting providers whose live `issuer` genuinely ends with `/`. Red on dev
 62e9c82857 until #36607 merges, and passes on e09da3f650.
+
+The issued secret test pins PR open-webui/open-webui#37378 (fix b172a73af): a client secret the
+authorization server hands out at registration is sent back exactly as issued, for the code and for
+the refresh, even when it is written like a secret file address. Fails on dev 185c2d10b (the
+connect answers 404), passes on 10184eb7e.
 """
 
 from __future__ import annotations
@@ -100,7 +105,7 @@ from cryptography.fernet import Fernet
 from harness import upstream as reply
 from harness.actors import admin_of, create_user
 from harness.chat import ask, send_message, wait_for_reply
-from harness.mcp_oauth import SCOPE, serving_protected_mcp
+from harness.mcp_oauth import SCOPE, client_credentials, serving_protected_mcp
 from harness.oidc_provider import browser_for
 from harness.terminal_server import read_grant
 from harness.tool_calls import run_tool
@@ -219,6 +224,27 @@ def test_an_expiring_token_is_refreshed_before_the_tool_call(
     assert refreshes[0]["refresh_token"] == connected["refresh_token"]
     assert connected["access_token"] not in mcp.presented, "the MCP server saw the old token"
     assert mcp.presented[-1] == auth_server.issued[-1]["access_token"]
+
+
+@pytest.mark.regression
+def test_a_client_secret_the_server_issued_is_sent_back_unchanged(
+    instance, admin, preserve, upstream, mcp, person
+):
+    preserve(TOOL_SERVERS)
+    auth_server = mcp.auth_server
+    auth_server.issued_client_secret = "file:///run/secrets/issued-by-the-server"
+    auth_server.access_token_lifetime = EXPIRING_SOON
+    server_id = f"oauth_mcp_{secrets.token_hex(4)}"
+    register(admin, mcp, person, server_id)
+
+    connect(instance, person, server_id)
+
+    assert echo_through_chat(person, upstream, server_id) == PHRASE
+    assert auth_server.token_grants("refresh_token"), "the expiring token was not refreshed"
+    sent = {client_credentials(entry)[1] for entry in auth_server.requests_to("/token")}
+    assert sent == {auth_server.issued_client_secret}, (
+        "Open WebUI did not send the client secret the server issued (#37378)"
+    )
 
 
 def test_a_revoked_refresh_token_drops_the_connection(instance, upstream, mcp, person, server_id):
