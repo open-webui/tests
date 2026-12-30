@@ -2,10 +2,12 @@
 
 The file browser, previews and downloads all call the terminal through
 `/api/v1/machines/<id>/<path>`. This module pins what comes back on a plain terminal: the
-terminal's own status and body, which of its headers are kept (every cookie it sets among them,
-since edecad351 for open-webui/open-webui#34092), that downloads and live updates arrive while
-the terminal is still sending, what a broken-off answer and a connection without an address
-give, the chat form of the address, and that a port of the terminal no longer opens there.
+terminal's own status and body, which of its headers are kept (cookies it sets are dropped by
+default since 4ba26daa81 for open-webui/open-webui#37364, and every one of them arrives when
+Forward cookies is on, since edecad351 for open-webui/open-webui#34092), that downloads and live
+updates arrive while the terminal is still sending, what a broken-off answer and a connection
+without an address give, the chat form of the address, and that a port of the terminal no longer
+opens there.
 Since dev eb31f5ced1 a port opens only in Chrome in the machine's Browser tab ("Machine port
 previews" in the 0.14.2 changelog), so both forms of the address refuse `proxy/<port>/` and the
 terminal never gets the call, while a page read as a file still arrives as it is. The request
@@ -27,7 +29,11 @@ Discriminates: passes on dev c15f28649. In backend copies of it, one edit each:
 * the check for an address dropped: the empty address test fails (502 in place of 503);
 * the last `except Exception` arm of the proxy dropped: the broken-off answer test fails (500);
 * the terminal's headers collected in a plain dict before the case-insensitive one, as before
-  edecad351: both cases of the cookie test fail on dev 485103cde (only the last cookie arrives).
+  edecad351: both cases of the cookie test fail (only the last cookie arrives when Forward cookies
+  is on);
+* the `forward_cookies` gate on `Set-Cookie` removed (dev 4ba26daa81~1): both cases of the cookie
+  test fail on dev 4ba26daa81~1 (cookies arrive even when Forward cookies is off), and both pass
+  on dev 6d6b9a4720.
 
 The port test passes on dev 0ef83a734. In a backend copy of it with `proxy` taken out of
 `BLOCKED_PATHS`, both of its cases fail (the terminal's page opens on Open WebUI's address).
@@ -197,10 +203,15 @@ class _RepeatedHeaders(list):
     [("files/session", "application/json"), ("files/download", "application/octet-stream")],
     ids=["buffered", "streamed"],
 )
-def test_every_cookie_the_terminal_sets_reaches_the_person(
-    person, terminal, terminal_id, path, content_type
+def test_every_cookie_the_terminal_sets_reaches_the_person_only_with_forward_cookies(
+    admin, preserve, person, terminal, path, content_type
 ):
-    """Fixed on dev in edecad351 (open-webui/open-webui#34092): only the last cookie arrived."""
+    """Fixed on dev in 4ba26daa81 (#37364) and edecad351 (#34092).
+
+    Cookies from the terminal are stripped by default, and when Forward cookies is on every
+    Set-Cookie header arrives.
+    """
+    preserve(TERMINAL_SERVERS_CONFIG)
     tag = uuid.uuid4().hex[:8]
     cookies = [f"workspace={tag}; Path=/", f"layout=split-{tag}; Path=/", "theme=dark; Path=/"]
     terminal.route(
@@ -215,13 +226,22 @@ def test_every_cookie_the_terminal_sets_reaches_the_person(
         ),
     )
 
+    with_cookies_off = _shared(admin, person, terminal)
     with person.client() as client:
-        answered = client.get(f"/api/v1/machines/{terminal_id}/{path}")
+        stripped = client.get(f"/api/v1/machines/{with_cookies_off}/{path}")
+    with_cookies_on = _shared(admin, person, terminal, forward_cookies=True)
+    with person.client() as client:
+        forwarded = client.get(f"/api/v1/machines/{with_cookies_on}/{path}")
 
-    assert answered.status_code == 200, answered.text
-    assert answered.headers.get_list("set-cookie") == cookies, (
-        f"the terminal set the cookies {cookies}; the person got "
-        f"{answered.headers.get_list('set-cookie')}"
+    assert stripped.status_code == 200, stripped.text
+    assert stripped.headers.get_list("set-cookie") == [], (
+        "the terminal's cookies reached the person even though Forward cookies is off: "
+        f"{stripped.headers.get_list('set-cookie')}"
+    )
+    assert forwarded.status_code == 200, forwarded.text
+    assert forwarded.headers.get_list("set-cookie") == cookies, (
+        f"with Forward cookies on, the terminal set the cookies {cookies}; the person got "
+        f"{forwarded.headers.get_list('set-cookie')}"
     )
 
 
