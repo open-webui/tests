@@ -64,6 +64,11 @@ a folder chat onto Pinned pins it while keeping it in its folder, and dragging i
 leaves both states unchanged.
 Retargeted for 5cf25346cc: the folder Overview groups notes under its Library section and removed
 Go to -> Chats from the right-hand rail.
+Since 95fc14c6b3 / 75c280abbb a new chat's composer offers a Folder menu ("Choose a folder") to
+search and pick an existing folder, clear it back to "No folder" or create a new folder inline
+whose settings apply when the first message is sent. Passes on dev 6d6b9a4720 and fails in a
+backend copy where `create_new_chat` drops `folder_id` (the provider receives no folder system
+prompt and the chat is stored unfiled).
 """
 
 from __future__ import annotations
@@ -264,7 +269,7 @@ def test_the_folder_settings_reach_a_new_chat_started_in_the_folder(
     [request] = [r for r in upstream.chat_requests() if reply.answering("when is high tide?")(r)]
     system = "\n".join(m["content"] for m in request["messages"] if m["role"] == "system")
     assert system.startswith(SYSTEM_PROMPT), system
-    # since 003c9e085 the folder's knowledge reaches the model as a context round of its own
+    # since 7c9c4dd20d (#37396) the folder's knowledge reaches the model as a user context block
     [knowledge] = reply.context_results(request, "list_attached_knowledge")
     assert f'type="collection" id="{knowledge_id}"' in knowledge, knowledge
     assert f'type="file" id="{file_id}"' in knowledge, knowledge
@@ -888,3 +893,87 @@ def test_the_folder_overview_edits_summary_and_description_inline_and_shows_summ
         subfolder_link.click()
         expect(page).to_have_url(re.compile(f"/folders/{subfolder_id}$"))
         expect(page.get_by_role("heading", name=subfolder_name, exact=True)).to_be_visible()
+
+
+def test_a_new_chat_picks_clears_and_creates_its_folder_from_the_composer(
+    page_for, make_user, upstream
+):
+    owner = make_user()
+    create_folder(owner, "Harbour")
+    create_folder(owner, "Shipyard")
+    page = page_for(owner)
+
+    choose = page.get_by_role("button", name="Choose a folder", exact=True)
+    expect(choose).to_be_visible()
+    choose.click()
+    folder_dialog = page.get_by_role("dialog", name="Folder", exact=True)
+    expect(folder_dialog).to_be_visible()
+    expect(folder_dialog.get_by_role("button", name="Harbour", exact=True)).to_be_visible()
+    expect(folder_dialog.get_by_role("button", name="Shipyard", exact=True)).to_be_visible()
+    expect(folder_dialog.get_by_role("button", name="No folder", exact=True)).to_have_count(0)
+
+    search = folder_dialog.get_by_placeholder("Search folders")
+    search.fill("Ship")
+    expect(folder_dialog.get_by_role("button", name="Harbour", exact=True)).to_have_count(0)
+    expect(folder_dialog.get_by_role("button", name="Shipyard", exact=True)).to_be_visible()
+
+    search.fill("Unmatched")
+    expect(folder_dialog.get_by_role("button", name="Shipyard", exact=True)).to_have_count(0)
+    expect(folder_dialog.get_by_text("No folders found", exact=True)).to_be_visible()
+
+    search.fill("Harb")
+    expect(folder_dialog.get_by_text("No folders found", exact=True)).to_have_count(0)
+    folder_dialog.get_by_role("button", name="Harbour", exact=True).click()
+    expect(folder_dialog).to_have_count(0)
+    picked_harbour = page.get_by_role("button", name="Folder: Harbour", exact=True)
+    expect(picked_harbour).to_be_visible()
+    expect(choose).to_have_count(0)
+
+    picked_harbour.click()
+    expect(folder_dialog).to_be_visible()
+    folder_dialog.get_by_role("button", name="No folder", exact=True).click()
+    expect(folder_dialog).to_have_count(0)
+    expect(choose).to_be_visible()
+    expect(picked_harbour).to_have_count(0)
+
+    choose.click()
+    expect(folder_dialog).to_be_visible()
+    folder_dialog.get_by_role("button", name="New Folder", exact=True).click()
+    expect(folder_dialog).to_have_count(0)
+    create_dialog = page.get_by_role("dialog", name="Create Folder", exact=True)
+    expect(create_dialog).to_be_visible()
+    name_input = create_dialog.get_by_placeholder("Enter folder name")
+    expect(name_input).to_be_focused()
+    name_input.fill("Drydock")
+    create_dialog.get_by_role("textbox", name="System Prompt", exact=True).fill(SYSTEM_PROMPT)
+    with page.expect_response(
+        lambda res: res.request.method == "POST" and res.url.endswith("/api/v1/folders/")
+    ) as created_res:
+        create_dialog.get_by_role("button", name="Save", exact=True).click()
+    assert created_res.value.ok, created_res.value.text()
+    expect(create_dialog).to_have_count(0)
+
+    picked_drydock = page.get_by_role("button", name="Folder: Drydock", exact=True)
+    expect(
+        picked_drydock,
+        "creating a folder from the composer did not select it for the new chat",
+    ).to_be_visible()
+    drydock_id = stored_folders(owner)["Drydock"]["id"]
+    saved = stored_folder(owner, drydock_id)["data"] or {}
+    assert saved.get("system_prompt") == SYSTEM_PROMPT
+
+    question = f"which berth is open? {uuid.uuid4().hex[:6]}"
+    upstream.queue(reply.text("Berth two is open", match=reply.answering(question)))
+    send(page, question)
+    expect_reply(page, "Berth two is open")
+    expect(page).to_have_url(re.compile("/c/"))
+    expect(picked_drydock).to_have_count(0)
+    expect(choose).to_have_count(0)
+
+    [request] = [r for r in upstream.chat_requests() if reply.answering(question)(r)]
+    system = "\n".join(m["content"] for m in request["messages"] if m["role"] == "system")
+    assert system.startswith(SYSTEM_PROMPT), system
+    chat_id = page.url.rsplit("/", 1)[-1]
+    assert stored_chat(owner, chat_id)["folder_id"] == drydock_id, (
+        "the new chat created with a composer-selected folder was not stored in that folder"
+    )
