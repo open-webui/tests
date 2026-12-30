@@ -6,8 +6,9 @@ page never gets the terminal's own token: Open WebUI hands out one it signed, an
 streams connect to `/api/v1/machines/<id>/browser/view/<tab>/<token>/stream` and `/vnc` with
 it, without a session. Proxy mode HTTP and the old `/ws` proxy socket are gone (689fcb79a,
 #36415): HTTP requests with a Browser tab's token are refused with 403 and `/ws` is refused
-with 403, and neither reaches the terminal. A file preview link minted by `POST files/preview`
-on a template terminal still loads over HTTP through `/browser/view/files/<token>/<path>`
+with 403, and neither reaches the terminal. A file preview link minted by
+`POST files/preview?path=<path>` on a template terminal still loads over HTTP through
+`/browser/view/files/<token>/<path>`
 (read-only: GET, HEAD, OPTIONS; writes answer 405), passing on only the frame's accept,
 origin, preflight, last-event-id and range headers and skipping Open WebUI's own CORS answers
 so the terminal's reach the opaque-origin frame. Outside those paths Open WebUI answers the
@@ -206,12 +207,13 @@ def _open_tab(person, terminal_id: str) -> Tab:
     return Tab(terminal_id, answer["id"], answer["token"], chat_id, answer)
 
 
-def _open_preview(person, machine_id: str) -> tuple[str, str]:
+def _open_preview(person, machine_id: str, path: str) -> tuple[str, str]:
     """Mint a file preview link in a saved chat of the person, as FilePreview does."""
     with person.client() as client:
         chat_id = seed_chat(client, [{"role": "user", "content": "preview the file"}])[0]
         minted = client.post(
             f"/api/v1/machines/{machine_id}/files/preview",
+            params={"path": path},
             headers={"X-Session-Id": chat_id},
         )
     assert minted.status_code == 200, f"minting the file preview link failed: {minted.text}"
@@ -334,7 +336,7 @@ def test_a_file_preview_asks_the_terminal_as_its_person_with_only_the_frames_own
 ):
     person = make_user()
     machine_id = share_preview_terminal(person)
-    preview_url, chat_id = _open_preview(person, machine_id)
+    preview_url, chat_id = _open_preview(person, machine_id, "clip.mp4")
     tag = uuid.uuid4().hex[:8]
     part = (206, {"Content-Type": "video/mp4", "Content-Range": "bytes 0-3/9"}, b"\x00\x01\x02\x03")
     terminal.route("GET", "/files/serve/clip.mp4", part)
@@ -590,7 +592,7 @@ def test_a_frames_cross_origin_calls_are_answered_by_the_terminal_and_not_by_ope
 ):
     person = make_user()
     machine_id = share_preview_terminal(person)
-    preview_url, _ = _open_preview(person, machine_id)
+    preview_url, _ = _open_preview(person, machine_id, "page.html")
     allowed = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST"}
     terminal.route("OPTIONS", "/files/serve/page.html", (204, allowed, b""))
     terminal.route(
@@ -661,7 +663,7 @@ def test_a_file_previews_page_runs_its_scripts_without_open_webuis_origin(
 ):
     person = make_user()
     machine_id = share_preview_terminal(person)
-    preview_url, _ = _open_preview(person, machine_id)
+    preview_url, _ = _open_preview(person, machine_id, "report.html")
     page = b"<html><body><script>document.title = 'ran'</script></body></html>"
     headers = {"Content-Type": "text/html"}
     if terminal_policy:
