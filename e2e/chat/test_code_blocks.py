@@ -52,7 +52,7 @@ from utils.chat_surface import (
     TEMPORARY_SIDE,
     ChatSurface,
 )
-from utils.chat_ui import artifacts_pane, expect_reply, last_reply, send
+from utils.chat_ui import artifacts_pane, expect_reply, last_reply, regenerate_buttons, send
 from utils.clipboard import read_text
 
 pytestmark = [pytest.mark.journey, pytest.mark.requires_browser, pytest.mark.requires_source]
@@ -391,6 +391,48 @@ def test_no_block_offers_run_once_code_execution_is_off(
 
 LONG_SCRIPT = "\n".join(f"step_{number} = {number}" for number in range(1, 151))
 
+SCROLL_CONTAINER = """section => {
+    for (let node = section.parentElement; node; node = node.parentElement) {
+        if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)
+            && node.scrollHeight > node.clientHeight) {
+            return node;
+        }
+    }
+    return null;
+}"""
+
+TWO_FRAMES = "() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+
+
+def _scroll_up_to_line(chat: ChatSurface, line: Locator) -> None:
+    """Turn the wheel up over the chat until CodeMirror renders `line` in view."""
+    # CodeMirror virtualises offscreen lines into a spacer, so scroll_into_view_if_needed times out
+    scroller = chat.conversation.evaluate_handle(SCROLL_CONTAINER).as_element()
+    assert scroller is not None, "the long reply has no scrollable conversation container"
+    try:
+        box = scroller.bounding_box()
+        assert box is not None, "the conversation container is not on screen"
+        chat.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        for _ in range(40):
+            rects = line.evaluate_all("nodes => nodes.map(n => n.getBoundingClientRect().toJSON())")
+            if len(rects) == 1:
+                rect = rects[0]
+                if rect["top"] >= box["y"] + 80 and rect["bottom"] <= box["y"] + box["height"]:
+                    return
+            before = scroller.evaluate("node => node.scrollTop")
+            if before <= 0:
+                break
+            chat.page.mouse.wheel(0, -300)
+            chat.page.wait_for_function(
+                "([node, before]) => node.scrollTop < before",
+                arg=[scroller, before],
+            )
+            # let CodeMirror's requestAnimationFrame viewport pass mount the newly visible lines
+            chat.page.evaluate(TWO_FRAMES)
+        raise AssertionError("the middle line of the long code block never scrolled into view")
+    finally:
+        scroller.dispose()
+
 
 def test_a_long_blocks_copy_button_stays_in_view_while_its_middle_is_read(
     chat_for, make_user, upstream
@@ -398,9 +440,11 @@ def test_a_long_blocks_copy_button_stays_in_view_while_its_middle_is_read(
     """In a side chat: open-webui/open-webui#34014, the code shown without its editor."""
     chat = chat_for(make_user())
     box = ask_for(chat, upstream, fenced("python", LONG_SCRIPT), "show me a long script")
+    expect(regenerate_buttons(chat)).to_have_count(1)
+    expect(box.get_by_text("That is all.", exact=True)).to_be_in_viewport()
     middle_line = editor_lines(box).filter(has_text="step_100 = 100")
 
-    middle_line.scroll_into_view_if_needed()
+    _scroll_up_to_line(chat, middle_line)
 
     expect(middle_line).to_be_in_viewport()
     expect(box.get_by_text("step_1 = 1", exact=True)).not_to_be_in_viewport()
