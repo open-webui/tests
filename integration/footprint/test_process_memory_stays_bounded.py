@@ -16,12 +16,14 @@ Discriminates: passes on dev bbfa876af, fails with 22d522c55 (#29983) reverted i
 
 from __future__ import annotations
 
+import uuid
+
 import httpx
 import pytest
 
 pytestmark = [pytest.mark.slow, pytest.mark.api, pytest.mark.requires_source]
 
-WARMUP_ROUNDS = 3
+WARMUP_ROUNDS = 20
 ROUNDS = 40
 SOURCE_BYTES = 4 * 1024 * 1024
 ALLOWED_GROWTH = 64 * 1024 * 1024
@@ -47,10 +49,15 @@ class Filter:
 
 
 def _install_load_delete(
-    client: httpx.Client, kind: str, source: str, load: bool, rounds: int = ROUNDS
+    client: httpx.Client,
+    kind: str,
+    source: str,
+    load: bool,
+    rounds: int = ROUNDS,
+    prefix: str = "bulk",
 ) -> None:
     for round_number in range(rounds):
-        plugin_id = f"bulk_{kind}_{round_number}"
+        plugin_id = f"{prefix}_{kind}_{round_number}"
         created = client.post(
             f"/api/v1/{kind}/create",
             json={
@@ -67,11 +74,14 @@ def _install_load_delete(
 
 
 def _growth_after(instance, kind: str, source: str, load: bool) -> int:
+    run_id = uuid.uuid4().hex[:8]
     with instance.client() as client:
-        # a load here would fill the cache
-        _install_load_delete(client, kind, source, load=False, rounds=WARMUP_ROUNDS)
+        # Distinct IDs let warmup settle the allocator and SQLite mmap without masking leaks.
+        _install_load_delete(
+            client, kind, source, load=load, rounds=WARMUP_ROUNDS, prefix=f"warmup_{run_id}"
+        )
         before = instance.rss_bytes()
-        _install_load_delete(client, kind, source, load)
+        _install_load_delete(client, kind, source, load, prefix=f"bulk_{run_id}")
         return instance.rss_bytes() - before
 
 
