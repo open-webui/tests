@@ -5,24 +5,26 @@ the model provider instead of transcribing or retrieving them through file conte
 capabilities default to off so providers that do not accept native media keep receiving plain
 messages. When `audio_input` is ticked, attached WAV and MP3 files reach an OpenAI-compatible
 provider as base64 `input_audio` parts (replayed on later turns), reach a Responses API provider
-as `input_audio` parts and reach an Ollama provider in the user message's `images` list. When
-`video_input` is ticked, attached MP4 and WebM files reach the provider as base64 `video_url`
-data URLs, while `.ts` source files arriving as `video/mp2t` stay out. Files sent natively are
-skipped by RAG file context retrieval while non-media files attached beside them are still
-injected. Another account's private media is dropped before saving on a chat and falls back to a
-placeholder when referenced inline without leaking bytes. Missing media falls back to a
-placeholder text part too. Large `input_audio` and `video_url` parts count as a fixed token cost
-in context usage rather than by base64 text length.
+as `input_audio` parts with `audio_url` data URLs (fix 78405bce1d, #37399 / #37386) and reach an
+Ollama provider in the user message's `images` list. When `video_input` is ticked, attached MP4
+and WebM files reach the provider as base64 `video_url` data URLs, while `.ts` source files
+arriving as `video/mp2t` stay out. Files sent natively are skipped by RAG file context retrieval
+while non-media files attached beside them are still injected. Another account's private media is
+dropped before saving on a chat and falls back to a placeholder when referenced inline without
+leaking bytes. Missing media falls back to a placeholder text part too. Large `input_audio` and
+`video_url` parts count as a fixed token cost in context usage rather than by base64 text length.
 
-ffmpeg is not required by these tests; non-WAV/MP3 transcoding through `convert_audio_to_wav` is
+ffmpeg is not required by these tests. Non-WAV/MP3 transcoding through `convert_audio_to_wav` is
 therefore not exercised here.
 
-Discriminates: passes on dev 73cc89edb8 (8/8). In a backend copy with `media_files` injection in
-`middleware.py` disabled and `'input_audio', 'video_url'` removed from `_estimate_messages_tokens`
-in `context_compaction.py`, all 8 tests fail. In a second backend copy keeping injection intact
-while undoing `media_file_ids` RAG exclusion, Responses `input_audio` forwarding, Ollama
-`input_audio` mapping to `images` and the `video/mp2t` exclusion in `get_media_capability`, the
-four matching tests fail and the other four pass.
+Discriminates: passes on dev da0363513c (8/8). `test_responses_api_forwards_native_input_audio`
+fails on 78405bce1d~1 (Responses API receives the Chat Completions nested `input_audio` shape
+without `audio_url`). In a backend copy with `media_files` injection in `middleware.py` disabled
+and `'input_audio', 'video_url'` removed from `_estimate_messages_tokens` in
+`context_compaction.py`, all 8 tests fail. In a second backend copy keeping injection intact while
+undoing `media_file_ids` RAG exclusion, Responses `input_audio` forwarding, Ollama `input_audio`
+mapping to `images` and the `video/mp2t` exclusion in `get_media_capability`, the four matching
+tests fail and the other four pass.
 """
 
 from __future__ import annotations
@@ -471,23 +473,31 @@ def test_responses_api_forwards_native_input_audio(admin, listener, preserve):
             )
         )
         wav = upload_media(client, "prompt.wav", WAV_BYTES, "audio/wav")
+        mp3 = upload_media(client, "song.mp3", MP3_BYTES, "audio/mpeg")
         with media_preset(
             admin, {"audio_input": True}, base_model=responses_api.RESPONSES_MODEL
         ) as preset_id:
-            _, answer = ask(client, prompt, model=preset_id, message_files=[wav])
+            _, answer = ask(client, prompt, model=preset_id, message_files=[wav, mp3])
 
     assert answer["content"] == "heard via responses"
     [sent] = provider.sent()
     users = [item for item in responses_api.conversation(sent) if item.get("role") == "user"]
     assert users, f"no user message reached /v1/responses: {sent}"
     content = users[-1]["content"]
+    assert any(prompt in p.get("text", "") for p in _parts_of_type(content, "input_text")), (
+        f"the user prompt text was lost beside input_audio on /v1/responses: {content}"
+    )
     audio_parts = _parts_of_type(content, "input_audio")
     assert audio_parts == [
         {
             "type": "input_audio",
-            "input_audio": {"data": base64.b64encode(WAV_BYTES).decode(), "format": "wav"},
-        }
-    ], f"Responses API did not receive native input_audio: {content}"
+            "audio_url": f"data:audio/wav;base64,{base64.b64encode(WAV_BYTES).decode()}",
+        },
+        {
+            "type": "input_audio",
+            "audio_url": f"data:audio/mpeg;base64,{base64.b64encode(MP3_BYTES).decode()}",
+        },
+    ], f"Responses API did not receive input_audio with audio_url data URLs: {content}"
 
 
 def test_ollama_receives_native_input_audio_in_images_field(admin, listener, preserve):
