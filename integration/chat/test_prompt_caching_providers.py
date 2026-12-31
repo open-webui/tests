@@ -19,7 +19,9 @@ tools list before sending fails the Responses, Ollama, deferred-tools and multi-
 tests, dropping `signature` from `anthropic-claude-v1` reasoning_details fails the OpenRouter test,
 dropping `encrypted_content` on Responses reasoning items fails the Responses tool-loop test, and
 dropping `thinking` on Ollama messages fails the Ollama tests. The protocol prefix checker control
-also verifies edits, tool reordering, cache marker drift and option changes are caught.
+also verifies edits, tool reordering, cache marker drift and option changes are caught. The
+regression tests for #37410 (PR #37412) and #37411 (PR #37417) fail on dev da0363513c and pass on
+their fix branches (509ac96f46 for #37410 and 160f2b1273 for #37411).
 """
 
 from __future__ import annotations
@@ -653,6 +655,314 @@ def test_anthropic_translated_multi_turn_tool_loop_preserves_prefix_thinking_and
     assert sent[2]["messages"][3]["content"][0]["cache_control"] == EPHEMERAL
 
 
+def _parse_anthropic_stream(body: str) -> tuple[list[dict], list[dict]]:
+    """Parse Anthropic SSE events and reassemble assistant content blocks as a client does."""
+    events = [
+        json.loads(line.removeprefix("data:"))
+        for line in body.splitlines()
+        if line.startswith("data:")
+    ]
+    blocks: dict[int, dict] = {}
+    stopped: list[int] = []
+    for event in events:
+        event_type = event.get("type")
+        if event_type == "content_block_start":
+            blocks[event["index"]] = dict(event["content_block"])
+        elif event_type == "content_block_delta":
+            block = blocks[event["index"]]
+            delta = event["delta"]
+            delta_type = delta.get("type")
+            if delta_type == "thinking_delta":
+                block["thinking"] = block.get("thinking", "") + delta.get("thinking", "")
+            elif delta_type == "signature_delta":
+                block["signature"] = block.get("signature", "") + delta.get("signature", "")
+            elif delta_type == "text_delta":
+                block["text"] = block.get("text", "") + delta.get("text", "")
+        elif event_type == "content_block_stop":
+            stopped.append(event["index"])
+    assert stopped == sorted(blocks), (
+        f"streamed content blocks did not close cleanly: "
+        f"started={sorted(blocks)}, stopped={stopped}"
+    )
+    return events, [blocks[index] for index in sorted(blocks)]
+
+
+@pytest.mark.regression
+def test_anthropic_translated_preserves_tool_use_and_tool_result_cache_control(make_user, upstream):
+    """Regression (#37411, PR #37417): translated /api/v1/messages preserves cache_control on
+    tool_use, outer tool_result (string or list) and inner document or search_result blocks."""
+    tag = uuid.uuid4().hex[:8]
+    upstream.queue(
+        reply.text("Harbour conditions noted.", match=reply.mentioning(tag)),
+        reply.text("Take a light jacket.", match=reply.mentioning(tag)),
+    )
+    tool_loop_messages = [
+        {"role": "user", "content": f"Check harbour conditions [{tag}]"},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_str",
+                    "name": "get_weather",
+                    "input": {"city": "Vienna"},
+                    "cache_control": EPHEMERAL,
+                },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_list",
+                    "name": "get_weather",
+                    "input": {"city": "Pula"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_doc",
+                    "name": "get_weather",
+                    "input": {"city": "Rovinj"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_search",
+                    "name": "get_weather",
+                    "input": {"city": "Zadar"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "toolu_plain",
+                    "name": "get_weather",
+                    "input": {"city": "Split"},
+                },
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_str",
+                    "content": "21C and sunny",
+                    "cache_control": EPHEMERAL,
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_list",
+                    "content": [{"type": "text", "text": "Wind 12kt NW."}],
+                    "cache_control": EPHEMERAL,
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_doc",
+                    "content": [
+                        {
+                            "type": "document",
+                            "title": "Harbour Notice",
+                            "context": "Pier 7 schedule",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": "Ferry at 06:40",
+                            },
+                            "cache_control": EPHEMERAL,
+                        }
+                    ],
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_search",
+                    "content": [
+                        {
+                            "type": "search_result",
+                            "title": "Tide Table",
+                            "source": "https://example.com/tides",
+                            "content": [{"type": "text", "text": "High tide 08:15"}],
+                            "cache_control": ONE_HOUR,
+                        }
+                    ],
+                },
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_plain",
+                    "content": "Plain result",
+                },
+            ],
+        },
+    ]
+    turn2_messages = [
+        *tool_loop_messages,
+        {"role": "assistant", "content": [{"type": "text", "text": "Harbour conditions noted."}]},
+        {"role": "user", "content": "What should I pack?"},
+    ]
+
+    with make_user().client() as client:
+        for msgs in (tool_loop_messages, turn2_messages):
+            res = client.post(
+                "/api/v1/messages",
+                json={
+                    "model": MOCK_MODEL_ID,
+                    "max_tokens": 128,
+                    "tools": [WEATHER_ANTHROPIC_TOOL],
+                    "messages": msgs,
+                },
+            )
+            assert res.status_code == 200, res.text
+
+    sent = [req for req in upstream.chat_requests() if tag in str(req)]
+    assert len(sent) == 2, f"expected 2 upstream requests, got {len(sent)}"
+    assert_append_only(sent)
+
+    assistant_msg = sent[0]["messages"][1]
+    calls_by_id = {call["id"]: call for call in assistant_msg["tool_calls"]}
+    assert calls_by_id["toolu_str"].get("cache_control") == EPHEMERAL, (
+        f"cache_control on tool_use was dropped (#37411): {calls_by_id['toolu_str']!r}"
+    )
+    assert "cache_control" not in calls_by_id["toolu_plain"], (
+        f"unmarked tool_use gained cache_control: {calls_by_id['toolu_plain']!r}"
+    )
+
+    tools_by_id = {
+        msg["tool_call_id"]: msg for msg in sent[0]["messages"] if msg.get("role") == "tool"
+    }
+    assert tools_by_id["toolu_str"]["content"] == [
+        {"type": "text", "text": "21C and sunny", "cache_control": EPHEMERAL}
+    ], f"outer string tool_result cache_control was dropped (#37411): {tools_by_id['toolu_str']!r}"
+    assert "cache_control" not in tools_by_id["toolu_str"]
+
+    assert tools_by_id["toolu_list"]["content"] == [
+        {"type": "text", "text": "Wind 12kt NW.", "cache_control": EPHEMERAL}
+    ], f"outer list tool_result cache_control was dropped (#37411): {tools_by_id['toolu_list']!r}"
+    assert "cache_control" not in tools_by_id["toolu_list"]
+
+    doc_content = tools_by_id["toolu_doc"]["content"]
+    assert isinstance(doc_content, list) and len(doc_content) == 1, (
+        f"document tool_result cache_control was dropped (#37411): {doc_content!r}"
+    )
+    assert doc_content[0].get("cache_control") == EPHEMERAL, (
+        f"document tool_result lost its cache_control marker (#37411): {doc_content!r}"
+    )
+    assert "Harbour Notice" in doc_content[0]["text"] and "Ferry at 06:40" in doc_content[0]["text"]
+
+    search_content = tools_by_id["toolu_search"]["content"]
+    assert isinstance(search_content, list) and len(search_content) == 1, (
+        f"search_result tool_result cache_control was dropped (#37411): {search_content!r}"
+    )
+    assert search_content[0].get("cache_control") == ONE_HOUR, (
+        f"search_result tool_result lost its cache_control marker (#37411): {search_content!r}"
+    )
+    assert (
+        "Tide Table" in search_content[0]["text"]
+        and "https://example.com/tides" in search_content[0]["text"]
+        and "High tide 08:15" in search_content[0]["text"]
+    )
+
+    assert tools_by_id["toolu_plain"]["content"] == "Plain result"
+    assert "cache_control" not in tools_by_id["toolu_plain"]
+
+
+@pytest.mark.regression
+def test_anthropic_translated_streaming_preserves_thinking_signatures_and_redacted_blocks(
+    admin, make_user, preserve, listener
+):
+    """Regression (#37411, PR #37417): streaming /api/v1/messages emits thinking_delta,
+    signature_delta and redacted_thinking blocks so turn-2 replay keeps them intact."""
+    preserve(OPENAI_CONFIG)
+    model_name = f"claude-stream-gateway-{uuid.uuid4().hex[:6]}"
+    answers = [
+        sse(
+            {"thinking_blocks": [{"type": "thinking", "index": 0, "thinking": "Check harbour "}]},
+            {"thinking_blocks": [{"type": "thinking", "index": 0, "thinking": "schedule first."}]},
+            {"thinking_blocks": [{"type": "thinking", "index": 0, "signature": "sig_stream_r1"}]},
+            {
+                "thinking_blocks": [
+                    {"type": "redacted_thinking", "data": "opaque_redacted_stream_r1"}
+                ]
+            },
+            {"content": "The ferry leaves at 06:40."},
+        ),
+        sse({"content": "Pier 7."}),
+    ]
+    listener.route("POST", "/v1/chat/completions", lambda _req: answers.pop(0))
+    with admin.client() as admin_client:
+        attach_provider(admin_client, listener, model_name)
+
+    tag = uuid.uuid4().hex[:8]
+    system = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": EPHEMERAL}]
+    turn1_messages = [{"role": "user", "content": f"When does the ferry leave? [{tag}]"}]
+
+    with make_user(role="admin").client() as client:
+        r1 = client.post(
+            "/api/v1/messages",
+            json={
+                "model": model_name,
+                "max_tokens": 256,
+                "stream": True,
+                "system": system,
+                "messages": turn1_messages,
+            },
+        )
+        assert r1.status_code == 200, r1.text
+        events_r1, assistant_r1_blocks = _parse_anthropic_stream(r1.text)
+
+        deltas = [e["delta"] for e in events_r1 if e.get("type") == "content_block_delta"]
+        assert any(d.get("type") == "thinking_delta" for d in deltas), (
+            f"stream emitted no thinking_delta events (#37411): {events_r1!r}"
+        )
+        assert any(
+            d.get("type") == "signature_delta" and d.get("signature") == "sig_stream_r1"
+            for d in deltas
+        ), f"stream dropped signature_delta from thinking_blocks (#37411): {deltas!r}"
+        assert any(
+            e.get("type") == "content_block_start"
+            and e.get("content_block")
+            == {"type": "redacted_thinking", "data": "opaque_redacted_stream_r1"}
+            for e in events_r1
+        ), f"stream dropped redacted_thinking block (#37411): {events_r1!r}"
+
+        expected_blocks = [
+            {
+                "type": "thinking",
+                "thinking": "Check harbour schedule first.",
+                "signature": "sig_stream_r1",
+            },
+            {"type": "redacted_thinking", "data": "opaque_redacted_stream_r1"},
+            {"type": "text", "text": "The ferry leaves at 06:40."},
+        ]
+        assert assistant_r1_blocks == expected_blocks, (
+            f"reassembled streamed blocks did not match expected (#37411): {assistant_r1_blocks!r}"
+        )
+
+        turn2_messages = [
+            *turn1_messages,
+            {"role": "assistant", "content": assistant_r1_blocks},
+            {"role": "user", "content": "Which pier?"},
+        ]
+        r2 = client.post(
+            "/api/v1/messages",
+            json={
+                "model": model_name,
+                "max_tokens": 256,
+                "stream": True,
+                "system": system,
+                "messages": turn2_messages,
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        _, assistant_r2_blocks = _parse_anthropic_stream(r2.text)
+        assert assistant_r2_blocks == [{"type": "text", "text": "Pier 7."}]
+
+    sent = [
+        req.json() for req in listener.requests_to("/v1/chat/completions") if tag in str(req.body)
+    ]
+    assert len(sent) == 2, f"expected 2 upstream gateway requests, got {len(sent)}"
+    assert_append_only(sent)
+
+    replayed_assistant = sent[1]["messages"][2]
+    assert replayed_assistant["role"] == "assistant"
+    assert replayed_assistant["content"] == expected_blocks, (
+        "signed thinking or redacted_thinking blocks from the streamed reply were stripped "
+        f"on turn 2 replay (#37411): {replayed_assistant!r}"
+    )
+
+
 def test_openrouter_reasoning_details_with_signature_and_tool_loop_only_appends(
     admin, make_user, preserve, listener
 ):
@@ -993,6 +1303,62 @@ def test_ollama_tool_call_labels_replay_only_appends(ollama_env, chat_settings, 
     replayed_args = sent[1]["messages"][2]["tool_calls"][0]["function"]["arguments"]
     assert replayed_args == call_args, (
         f"Ollama tool call replay altered labelled arguments: {replayed_args!r}"
+    )
+    assert_ollama_append_only(sent)
+
+
+@pytest.mark.regression
+def test_ollama_tool_call_preserves_assistant_text_across_rounds_and_turns(ollama_env, make_user):
+    """Regression (#37410, PR #37412): assistant text emitted alongside a tool call is preserved
+    when replaying turns back to Ollama, while textless tool-call turns still send empty content."""
+    server, model_id = ollama_env
+    preamble = "Checking the current time."
+    call_now = {"function": {"name": "get_current_timestamp", "arguments": {}}}
+    call_past = {"function": {"name": "get_current_timestamp", "arguments": {"days_ago": 3}}}
+
+    server.queue_chat(
+        chat_stream(
+            OLLAMA_MODEL,
+            {"thinking": "need current time"},
+            {"content": preamble},
+            {"tool_calls": [call_now]},
+            **COUNTERS,
+        ),
+        chat_stream(OLLAMA_MODEL, {"tool_calls": [call_past]}, **COUNTERS),
+        chat_stream(OLLAMA_MODEL, {"content": "Three days since Friday."}, **COUNTERS),
+        chat_stream(OLLAMA_MODEL, {"content": "Glad to help."}, **COUNTERS),
+    )
+
+    with make_user(role="admin").client() as client:
+        cid, pid, _ = _send_turn(client, model_id, "what time is it and how about three days ago?")
+        _send_turn(client, model_id, "thanks", chat_id=cid, parent_id=pid)
+
+    sent = server.chat_requests()
+    assert len(sent) == 4, f"expected 4 Ollama /api/chat requests, got {len(sent)}"
+
+    round1_replayed = sent[1]["messages"][2]
+    assert round1_replayed["role"] == "assistant"
+    assert round1_replayed["content"] == preamble, (
+        "Ollama tool-calling replay dropped the assistant text emitted alongside the tool call "
+        f"(#37410): {round1_replayed!r}"
+    )
+    assert [call["function"] for call in round1_replayed.get("tool_calls", [])] == [
+        call_now["function"]
+    ]
+    assert round1_replayed.get("thinking") == "need current time"
+
+    round2_replayed = sent[2]["messages"][4]
+    assert round2_replayed["role"] == "assistant"
+    assert round2_replayed["content"] == "", (
+        f"textless Ollama tool-call turn should still send empty content: {round2_replayed!r}"
+    )
+    assert [call["function"] for call in round2_replayed.get("tool_calls", [])] == [
+        call_past["function"]
+    ]
+
+    assert sent[3]["messages"][2]["content"] == preamble, (
+        "assistant text alongside a tool call was lost when replaying chat history on turn 2 "
+        f"(#37410): {sent[3]['messages'][2]!r}"
     )
     assert_ollama_append_only(sent)
 
