@@ -159,35 +159,41 @@ def test_a_skill_file_reaches_the_model_only_for_those_who_may_read_it(
     via, admin, make_user, upstream
 ):
     shared = _shared(admin, make_user, via)
-    # the admin reads through its bypass, but its chat lists only skills granted to it
-    _give_a_skill(shared.owner, admin)
-    actors = {
-        "owner": shared.owner,
-        "reader": shared.reader,
-        "writer": shared.writer,
-        "admin": admin,
-        "stranger": shared.stranger,
-    }
+    try:
+        # the admin reads through its bypass, but its chat lists only skills granted to it
+        _give_a_skill(shared.owner, admin)
+        actors = {
+            "owner": shared.owner,
+            "reader": shared.reader,
+            "writer": shared.writer,
+            "admin": admin,
+            "stranger": shared.stranger,
+        }
 
-    answered, found = {}, {}
-    for role, actor in actors.items():
-        result, sent = _call(actor, upstream, "read_skill_file", id=shared.skill_id, path=CHECKLIST)
-        answered[role] = result.get("content", result.get("error"))
-        if role == "stranger":
-            assert shared.secret not in sent, "the stranger's model was sent the file"
-        found[role], sent = _found(actor, upstream, shared.skill_id)
-        if role == "stranger":
-            assert shared.secret not in sent, "the stranger's search showed the file"
+        answered, found = {}, {}
+        for role, actor in actors.items():
+            result, sent = _call(
+                actor, upstream, "read_skill_file", id=shared.skill_id, path=CHECKLIST
+            )
+            answered[role] = result.get("content", result.get("error"))
+            if role == "stranger":
+                assert shared.secret not in sent, "the stranger's model was sent the file"
+            found[role], sent = _found(actor, upstream, shared.skill_id)
+            if role == "stranger":
+                assert shared.secret not in sent, "the stranger's search showed the file"
 
-    expected = {
-        "owner": shared.secret,
-        "reader": shared.secret,
-        "writer": shared.secret,
-        "admin": shared.secret,
-        "stranger": "Access denied",
-    }
-    assert answered == expected
-    assert found == expected, "grep_skill_files does not follow read access"
+        expected = {
+            "owner": shared.secret,
+            "reader": shared.secret,
+            "writer": shared.secret,
+            "admin": shared.secret,
+            "stranger": "Access denied",
+        }
+        assert answered == expected
+        assert found == expected, "grep_skill_files does not follow read access"
+    finally:
+        # a skill granted to the shared admin adds <available_skills> to its later chats
+        delete_skills_of(shared.owner)
 
 
 def test_view_skill_lists_the_files_only_for_those_who_may_read_it(admin, make_user, upstream):

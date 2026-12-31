@@ -56,11 +56,11 @@ SYSTEM_PROMPT = "Be brief."
 
 
 @pytest.fixture
-def ollama(admin, preserve, listener):
-    """The Ollama stand-in as the only Ollama connection, and a client of an admin account."""
+def ollama(make_user, preserve, listener):
+    """The Ollama stand-in as the only Ollama connection, and a client of a fresh admin."""
     preserve(OLLAMA_CONFIG)
     server = serve_ollama(listener, OLLAMA_MODEL)
-    with admin.client() as client:
+    with make_user(role="admin").client() as client:
         connect_ollama(client, listener)
         client.get("/api/models").raise_for_status()
         yield server, client
@@ -222,7 +222,7 @@ def test_a_chat_goes_on_after_a_tool_call_with_broken_arguments(ollama, argument
 
 
 @pytest.fixture
-def ollama_preset(ollama, admin):
+def ollama_preset(ollama):
     """A workspace model over the Ollama model, saved with Ollama settings and a system prompt."""
     server, client = ollama
     preset_id = f"ollama-preset-{uuid.uuid4().hex[:8]}"
